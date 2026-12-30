@@ -1,53 +1,32 @@
-import { chain, type Follows, isOfKnownTopic, isRecoveryOpen, type PendingChange } from "./follows";
+import { chain, type Follows, isRecoveryOpen, type PendingChange, waitOf } from "./follows";
 import { afterList } from "./list-answer";
-import { afterSave, queueNews, removedBy, type TopicChange } from "./session-news";
+import { afterSave, movedBy, queueNews, removedBy, wordsAfter } from "./session-news";
 
-/** The words of the topic that are left, the newest of them last, or none. */
-function without(
-  word: PendingChange,
-  isOver: (one: Omit<TopicChange, "topic">) => boolean
-): PendingChange | undefined {
-  const { topic, until } = word;
-  const left = chain(word).filter((one) => !isOver(one));
-  const last = left.at(-1);
-  return last === undefined
-    ? undefined
-    : {
-        ...last,
-        topic,
-        before: left.slice(0, -1),
-        ...(until === undefined ? {} : { until }),
-      };
-}
-
-function withoutMarks({ wasFollowed, before, ...word }: PendingChange): PendingChange {
-  return { ...word, before: before.map(({ id, kind }) => ({ id, kind })) };
-}
-
-/** The host has written this entry: what it says is settled now, on both sides. */
 export function saveNews(state: Follows, id: number): Follows {
   const entry = state.news[0];
   if (entry?.id !== id) return state;
-  const ended = new Set(entry.news.answered);
   const changes = new Map<string, PendingChange>();
-  const back = new Set(entry.news.takenOn.map(({ topic }) => topic));
-  const removed = removedBy(entry.news);
   for (const [topic, word] of state.changes) {
-    const waiting = without(
-      word,
-      (one) => ended.has(one.id) || (removed.has(topic) && isOfKnownTopic(one))
-    );
-    if (waiting !== undefined)
-      changes.set(topic, back.has(topic) ? withoutMarks(waiting) : waiting);
+    const left = wordsAfter(chain(word), topic, entry.news);
+    const last = left.at(-1);
+    if (last === undefined) continue;
+    const before = left.slice(0, -1);
+    changes.set(topic, { ...last, topic, before, ...waitOf(last, word) });
   }
-  const saved = new Set(state.saved);
-  for (const topic of removed) if (state.told.get(topic)?.notice === id) saved.add(topic);
-  for (const word of entry.news.takenOn) if (word.reason === "move") saved.add(word.topic);
-  const { listAsk, ...rest } = state;
+  const saved = new Map(state.saved);
+  for (const topic of removedBy(entry.news))
+    if (state.told.get(topic)?.notice === id) saved.set(topic, { notice: id, isMove: false });
+  for (const topic of movedBy(entry.news)) saved.set(topic, { notice: id, isMove: true });
+  const waiting = new Set([...changes.values()].flatMap(chain).map(({ id }) => id));
+  const { listAsk, isPastGaps, ...rest } = state;
+  const isAskOver = listAsk === undefined || entry.endsAsk === listAsk;
   const savedList = afterSave(state.savedList, entry.news);
   return closeQuestion({
     ...rest,
     changes,
+    split: state.split
+      .map((ids) => ids.filter((word) => waiting.has(word)))
+      .filter(({ length }) => length > 0),
     saved,
     ...(savedList === undefined ? {} : { savedList }),
     ...(entry.news.pathChangeSaved === undefined
@@ -55,13 +34,12 @@ export function saveNews(state: Follows, id: number): Follows {
       : { pathChangeSaved: entry.news.pathChangeSaved }),
     news: state.news.slice(1),
     savedNews: id,
-    ...(listAsk === undefined || entry.endsAsk === listAsk ? {} : { listAsk }),
+    ...(isAskOver ? {} : { listAsk, ...(isPastGaps === undefined ? {} : { isPastGaps }) }),
     ...(entry.news.listWasAsked ? { listWasAsked: true } : {}),
     ...(entry.news.listAskIsOver ? { listWasAsked: false } : {}),
   });
 }
 
-/** A list that asked for the host's only because of the mark is taken in without it once the mark has ended. */
 function closeQuestion(state: Follows): Follows {
   const { hostQuestion, ...rest } = state;
   return hostQuestion?.taken === undefined || !hostQuestion.isByMark || state.listWasAsked
@@ -70,27 +48,26 @@ function closeQuestion(state: Follows): Follows {
 }
 
 export function pastGaps(state: Follows): Follows {
-  return isRecoveryOpen(state) && !state.news.some(({ news }) => news.listAskIsOver)
-    ? { ...state, isPastGaps: true }
-    : state;
+  return isRecoveryOpen(state) && !state.isPastGaps ? { ...state, isPastGaps: true } : state;
 }
 
 export function endAsk(state: Follows): Follows {
-  if (!state.isPastGaps || state.hostQuestion !== undefined) return state;
-  const { isPastGaps, ...rest } = state;
-  return queueNews(
-    rest,
-    { listAskIsOver: true },
-    { holds: "host", ...(state.listAsk === undefined ? {} : { endsAsk: state.listAsk }) }
-  );
+  const { listAsk } = state;
+  if (
+    !state.isPastGaps ||
+    listAsk === undefined ||
+    state.hostQuestion !== undefined ||
+    state.news.some(({ endsAsk }) => endsAsk === listAsk)
+  )
+    return state;
+  return queueNews(state, { listAskIsOver: true }, { holds: "host", endsAsk: listAsk });
 }
 
-/** The write that ends the mark has failed. Where something needs the mark by now, it stands, and the end goes later. */
-export function askEndFailed(state: Follows, id: number): Follows {
+export function askEndFailed(state: Follows): Follows {
   const [first, ...later] = state.news;
-  if (first?.id !== id || !first.news.listAskIsOver) return state;
-  if (state.hostQuestion?.taken !== undefined) return { ...state, isPastGaps: true, news: later };
+  if (!first?.news.listAskIsOver) return state;
+  if (state.hostQuestion?.taken !== undefined) return { ...state, news: later };
   if (!later.some(({ news }) => news.listWasAsked)) return state;
   const news = later.filter(({ news }) => !news.listWasAsked);
-  return { ...state, listWasAsked: true, news };
+  return { ...state, news };
 }

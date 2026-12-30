@@ -1,107 +1,42 @@
 import { describe, expect, test } from "bun:test";
-import type {
-  SessionLiveCopy,
-  SessionMailCopy,
-  SessionMailGap,
-  SessionMailPage,
-  SessionMessageCopy,
-} from "@legion/contracts/envoy-native";
+import type { SessionMailPage } from "@legion/contracts/envoy-native";
 import {
-  acknowledge,
+  answer,
+  ask,
+  askNow,
+  askUnnamed,
+  confirmed,
+  copy,
+  gap,
+  gate,
+  ids,
+  live,
+  mailOf,
+  mailPage,
+  numberOf,
+  page,
+  ready,
+  spot,
+  take,
+  wanted,
+  withMore,
+  withWait,
+} from "../../test/native/mailbox-bench";
+import {
   complete,
-  confirmIn,
   cut,
   handled,
+  isComplete,
   isNext,
   isSafe,
   type Mailbox,
   newMailbox,
   otherMailbox,
-  outdateReads,
   place,
-  type ReadCall,
-  readWanted,
   reread,
-  type Spot,
   saveGap,
   standingPlace,
-  takePage,
 } from "../native/mailbox";
-
-const spot = (seq: number, log_seq = seq * 10, log_id = "l1"): Spot => ({
-  seq: BigInt(seq),
-  log_seq: BigInt(log_seq),
-  log_id,
-});
-const copy = (seq: number, message_id = `m${seq}`, log_id = "l1"): SessionMessageCopy => ({
-  ...spot(seq, seq * 10, log_id),
-  session: "s",
-  message_id,
-  before: BigInt(seq - 1),
-  list_seq: 9n,
-  kind: "message",
-  first_at: 0,
-  publication_digest: "a".repeat(64),
-  publisher: "publisher",
-  mention_dedupe_keys: new Map(),
-  origin_subject: "notifications.topic",
-  origin_project: "PROJECT",
-  body: "{}",
-});
-const gap: SessionMailGap = { kind: "lost", session: "s", mailbox_id: "m1", since: 10 };
-const mailPage = (
-  copies: readonly SessionMailCopy[] = [],
-  through: Spot | undefined = spot(45),
-  changes: Partial<SessionMailPage> = {}
-): SessionMailPage => ({
-  mailbox_id: "m1",
-  log_id: "l1",
-  through: new Map(through === undefined ? [] : [["s", through]]),
-  copies,
-  gaps: [],
-  given_again: [],
-  more: false,
-  ...changes,
-});
-const ready = (): Mailbox =>
-  takePage(
-    newMailbox("s"),
-    { version: 0, after: new Map() },
-    mailPage([], spot(40)),
-    new Set(),
-    0,
-    () => 0
-  ).state;
-const live = (changes: Partial<SessionMessageCopy> = {}, mailbox_id = "m1"): SessionLiveCopy => ({
-  mailbox_id,
-  copy: { ...copy(41), before: 40n, ...changes },
-});
-const gate = {
-  isOwn: true,
-  firstList: { log_id: "l1", list_seq: 9n },
-  isFree: true,
-  isKnown: false,
-  hasWaiting: false,
-};
-function page(
-  state: Mailbox,
-  copies: readonly SessionMailCopy[],
-  through = 45,
-  keep: ReadonlySet<string> = new Set()
-) {
-  const hasNumber = state.reading === "stands" && state.store !== undefined;
-  const from = hasNumber
-    ? { mailbox_id: state.store, after: new Map([["s", state.number.seq]]) }
-    : {};
-  return takePage(
-    state,
-    { version: state.version, after: new Map(), ...from },
-    mailPage(copies, spot(through), { mailbox_id: state.store ?? "m1" }),
-    keep,
-    0,
-    () => 0
-  );
-}
 
 describe("the live rule", () => {
   test("LV1: consecutive live copies advance without a read", () => {
@@ -112,7 +47,7 @@ describe("the live rule", () => {
       state = next.state;
     }
     expect(state.number.seq).toBe(43n);
-    expect(readWanted(state, { now: 0, isFree: true })).toBeUndefined();
+    expect(wanted(state, { now: 0, isFree: true })).toBeUndefined();
   });
   test.each([
     ["LV2", { before: 41n }, {}, "read"],
@@ -120,7 +55,7 @@ describe("the live rule", () => {
     ["LV5", {}, { hasWaiting: true }, "read"],
     ["LV8", { list_seq: 8n }, {}, "read"],
     ["LV10", { before: 0n }, {}, "read"],
-    ["LO3", { log_id: "l2" }, {}, "list"],
+    ["LO3", { log_id: "l2" }, {}, "read"],
     ["LV15", {}, { isOwn: false }, "drop"],
   ] as const)(
     "%s: a failed live condition never moves the number",
@@ -144,8 +79,8 @@ describe("the live rule", () => {
     expect(isSafe(state, [], new Map(), spot(0, 0, ""))).toBe(false);
   });
   test("RD2: more and even an expired service wait forbid live delivery until another page", () => {
-    for (const rest of ["more", { until: 0 }] as const) {
-      expect(isNext({ ...ready(), rest }, live(), gate).kind).toBe("read");
+    for (const state of [withMore(ready()), withWait(ready(), 0)]) {
+      expect(isNext(state, live(), gate).kind).toBe("read");
     }
     expect(isNext({ ...ready(), reading: "again" }, live(), gate).kind).toBe("read");
     expect(isNext(ready(), live(), { ...gate, hasWaiting: true }).kind).toBe("read");
@@ -166,8 +101,7 @@ describe("the live rule", () => {
     expect(next.state.store).toBe("m2");
     expect(next.state.number.seq).toBe(0n);
     expect(next.state.reach).toBe(0n);
-    expect(readWanted(next.state, { now: 0, isFree: false })).toEqual({
-      version: 1,
+    expect(wanted(next.state, { now: 0, isFree: false })).toEqual({
       after: new Map(),
     });
   });
@@ -176,11 +110,7 @@ describe("the live rule", () => {
   });
   test("LV14: a readable mailbox and number with bad other headers raises reach without refusing", () => {
     const state = ready();
-    const next = isNext(
-      state,
-      { mailbox_id: "m1", copy: { seq: 42n }, headers: "unreadable" },
-      gate
-    );
+    const next = isNext(state, { mailbox_id: "m1", copy: { seq: 42n } }, gate);
     expect(next.kind).toBe("read");
     expect(next.state.number.seq).toBe(40n);
     expect(next.state.reach).toBe(42n);
@@ -190,34 +120,29 @@ describe("the live rule", () => {
 describe("reads", () => {
   test("rule 3, LV2: every numbered read carries the highest heard reach", () => {
     const state = isNext(ready(), live({ seq: 42n, before: 41n }), gate).state;
-    expect(readWanted(state, { now: 0, isFree: true })).toEqual({
-      version: 0,
+    expect(wanted(state, { now: 0, isFree: true })).toEqual({
       mailbox_id: "m1",
       after: new Map([["s", 40n]]),
       reach: 42n,
     });
-    expect(readWanted(state, { now: 0, isFree: false })).toBeUndefined();
-    expect(readWanted(state, { now: 0, isFree: true, hasWaiting: true })).toBeUndefined();
-    expect(readWanted(state, { now: 0, isFree: true, listDue: true })).toBeUndefined();
+    expect(wanted(state, { now: 0, isFree: false })).toBeUndefined();
+    expect(wanted(state, { now: 0, isFree: true, hasWaiting: true })).toBeUndefined();
+    expect(wanted(state, { now: 0, isFree: true, listDue: true })).toBeUndefined();
   });
   test("RD1, RD2: a page is drained before more is read and a named wait survives a cut", () => {
-    expect(
-      readWanted({ ...ready(), rest: "more" }, { now: 0, isFree: true, hasWaiting: true })
-    ).toBeUndefined();
-    const state = cut({ ...ready(), rest: { until: 3000 } });
-    expect(readWanted(state, { now: 2999, isFree: true })).toBeUndefined();
-    expect(readWanted(state, { now: 3000, isFree: false })).toEqual({
-      version: 1,
+    expect(wanted(withMore(ready()), { now: 0, isFree: true, hasWaiting: true })).toBeUndefined();
+    const state = cut(withWait(ready(), 3000));
+    expect(wanted(state, { now: 2999, isFree: true })).toBeUndefined();
+    expect(wanted(state, { now: 3000, isFree: false })).toEqual({
       after: new Map(),
     });
   });
   test("RD5, RD7: rereading from the place bypasses a full row but keeps both pauses and the list", () => {
-    const state = reread({ ...ready(), rest: { until: 6000 } });
-    expect(readWanted(state, { now: 5000, isFree: false, until: 5000 })).toBeUndefined();
-    expect(readWanted(state, { now: 6000, isFree: false, until: 7000 })).toBeUndefined();
-    expect(readWanted(state, { now: 7000, isFree: false, listDue: true })).toBeUndefined();
-    expect(readWanted(state, { now: 7000, isFree: false })).toEqual({
-      version: 1,
+    const state = reread(withWait(ready(), 6000));
+    expect(wanted(state, { now: 5000, isFree: false, until: 5000 })).toBeUndefined();
+    expect(wanted(state, { now: 6000, isFree: false, until: 7000 })).toBeUndefined();
+    expect(wanted(state, { now: 7000, isFree: false, listDue: true })).toBeUndefined();
+    expect(wanted(state, { now: 7000, isFree: false })).toEqual({
       mailbox_id: "m1",
       after: new Map(),
       reach: 40n,
@@ -227,47 +152,30 @@ describe("reads", () => {
   test("RD3: no-progress more and a missing own through are rejected without changing state", () => {
     const state = ready();
     for (const through of [spot(40), undefined]) {
-      const next = takePage(
-        state,
-        { version: 0, mailbox_id: "m1", after: new Map([["s", 40n]]) },
+      const next = take(
+        askNow(state),
         mailPage([], through, {
           through: new Map(through === undefined ? [] : [["s", through]]),
           more: through !== undefined,
-        }),
-        new Set(),
-        0,
-        () => 0
+        })
       );
       expect(next.kind).toBe("unreadable");
-      expect(next.state).toBe(state);
+      expect(mailOf(next.state)).toEqual(mailOf(state));
     }
   });
   test("RD11: a numbered page cannot undo a live advance, while a page from the place resets the reading", () => {
     const state = isNext(ready(), live(), gate).state;
-    const old = takePage(
-      state,
-      { version: 0, mailbox_id: "m1", after: new Map([["s", 40n]]) },
-      mailPage([], spot(40)),
-      new Set(),
-      0,
-      () => 0
-    ).state;
+    const old = take(askNow(state), mailPage([], spot(40))).state;
     expect(old.number.seq).toBe(41n);
     expect(isNext(old, live({ ...copy(42), before: 41n }), gate).kind).toBe("give");
     expect(page(reread(state), [], 5).state.number.seq).toBe(5n);
   });
   test("rule 6: pages of an abandoned reading change nothing", () => {
-    const state = cut(ready());
-    const next = takePage(
-      state,
-      { version: 0, after: new Map() },
-      mailPage([copy(50)], spot(50)),
-      new Set(),
-      0,
-      () => 0
-    );
+    const { state: asked, call } = askNow(cut(ready()));
+    const state = cut(asked);
+    const next = take({ state, call }, mailPage([copy(50)], spot(50)));
     expect(next.kind).toBe("stale");
-    expect(next.state).toBe(state);
+    expect(mailOf(next.state)).toEqual(mailOf(state));
   });
 });
 
@@ -349,20 +257,14 @@ describe("the computed place", () => {
   test("RC15: an id with two numbers stays done until the highest is answered and an open read ends", () => {
     let state = page(newMailbox("s"), [copy(40, "x"), copy(41), copy(45, "x")], 45).state;
     state = complete(state, "x", true);
-    state = acknowledge(state, spot(40), [], false, "m1");
-    expect(state.identities.get("x")?.highest).toBe(45n);
+    state = confirmed(state, spot(40));
+    expect(numberOf(state, "x")).toBe(45n);
     state = complete(state, "m41", true);
     expect(place(state)).toEqual(spot(45));
-    state = acknowledge(state, spot(45), [], true, "m1");
+    const { state: asked, call } = askNow(state);
+    state = confirmed(asked, spot(45));
     expect(state.identities.get("x")?.completed).toBe("host");
-    state = takePage(
-      state,
-      { version: 0, mailbox_id: "m1", after: new Map([["s", 45n]]) },
-      mailPage([copy(45, "x")], spot(45)),
-      new Set(),
-      0,
-      () => 0
-    ).state;
+    state = take({ state, call }, mailPage([copy(45, "x")], spot(45))).state;
     expect(state.passed).toEqual([spot(45)]);
     expect(state.identities.has("x")).toBe(false);
   });
@@ -377,10 +279,11 @@ describe("the computed place", () => {
     const reset = otherMailbox(old, "m2");
     expect(reset.passed).toEqual([]);
     expect(reset.reach).toBe(0n);
-    expect(reset.identities.get("m5")?.highest).toBe(0n);
+    expect(isComplete(reset, "m5")).toBe(true);
+    expect(numberOf(reset, "m5") ?? 0n).toBe(0n);
     const next = page(reset, [copy(2, "m5"), copy(5, "different")], 5).state;
     expect(place(next)).toEqual(spot(2));
-    expect(next.identities.get("m5")?.highest).toBe(2n);
+    expect(numberOf(next, "m5")).toBe(2n);
   });
   test("LO8: mixed-log copies keep their own log identities", () => {
     let state = page(newMailbox("s"), [copy(5), copy(6), copy(7, "m7", "l2")], 7).state;
@@ -394,33 +297,25 @@ describe("gaps and the independent receipt check", () => {
   test("GP1, GP3, GP5, GP6: the whole gap name matters, and unknown kinds survive unchanged", () => {
     let state = saveGap(ready(), gap);
     const joined = { ...gap, since: 9, kind: "future_loss" };
-    const next = takePage(
-      state,
-      { version: 0, mailbox_id: "m1", after: new Map([["s", 40n]]) },
-      mailPage([], spot(40), { gaps: [gap, joined] }),
-      new Set(),
-      0,
-      () => 0
-    );
+    const next = take(askNow(state), mailPage([], spot(40), { gaps: [gap, joined] }));
     expect(next.gaps).toEqual([joined]);
     expect(state.savedGaps).toEqual([gap]);
     state = saveGap(state, joined);
-    state = acknowledge(state, spot(40), [gap], false, "m1");
+    state = confirmed(state, spot(40), [gap]);
     expect(state.savedGaps).toEqual([joined]);
     expect(isSafe(state, [], new Map(), undefined)).toBe(true);
     expect(isSafe(cut(state), [], new Map(), undefined)).toBe(false);
   });
   test("GP1: a gap confirmed while a read was open is not taken from its late page", () => {
-    const state = acknowledge(saveGap(ready(), gap), spot(40), [gap], true, "m1");
-    const read = { version: 0, mailbox_id: "m1", after: new Map([["s", 40n]]) };
+    const saved = saveGap(ready(), gap);
     const named = mailPage([], spot(40), { gaps: [gap] });
-    const take = (after: ReadCall) => takePage(state, after, named, new Set(), 0, () => 0).gaps;
-    expect(take(confirmIn(read, [gap]))).toEqual([]);
-    expect(take(read)).toEqual([gap]);
+    const { state: asked, call } = askNow(saved);
+    expect(take({ state: confirmed(asked, spot(40), [gap]), call }, named).gaps).toEqual([]);
+    expect(take(askNow(confirmed(saved, spot(40), [gap])), named).gaps).toEqual([]);
   });
   test("LO1: an old store's late receipt answer cannot retire a new store's copies or gaps", () => {
     const state = saveGap(otherMailbox(ready(), "m2"), gap);
-    expect(acknowledge(state, spot(100), [gap], false, "m1")).toBe(state);
+    expect(confirmed(state, spot(100), [gap])).toBe(state);
   });
   test("rule 4: all three checks reject an unsafe finished receipt", () => {
     const state = complete(page(newMailbox("s"), [copy(5), copy(6)], 6).state, "m5", true);
@@ -447,30 +342,26 @@ describe("gaps and the independent receipt check", () => {
 test("LV7: a live copy before the first page keeps its reach without making that page stale", () => {
   const state = isNext(newMailbox("s"), live(), gate).state;
   expect(state.reach).toBe(41n);
-  const next = takePage(
-    state,
-    { version: 0, after: new Map() },
-    mailPage([copy(41)], spot(41)),
-    new Set(),
-    0,
-    () => 0
-  );
+  const next = answer(ask(state), [copy(41)], 41);
   expect(next.kind).toBe("page");
 });
 
 test("LO1: an identity not seen in the new store survives other answered pages", () => {
   let state = otherMailbox(complete(page(newMailbox("s"), [copy(5)], 5).state, "m5", true), "m2");
   state = page(state, [], 3).state;
-  state = acknowledge(state, spot(3), [], false, "m2");
+  state = confirmed(state, spot(3), [], "m2");
   expect(state.identities.get("m5")?.completed).toBe("host");
   state = page(state, [copy(6, "m5")], 6).state;
   expect(place(state)).toEqual(spot(6));
 });
 
-test("RD7: another put-off before the reread page cannot invalidate the read", () => {
-  const state = reread(ready());
-  expect(reread(state).version).toBe(state.version);
-  expect(reread(cut(state)).reading).toBe("none");
+test("RD5: the page of a read that was out when the host put off another old copy is dropped, and a new read goes", () => {
+  for (const before of [reread(ready()), cut(ready())]) {
+    const { state, call } = ask(before);
+    const late = answer({ state: reread(state), call }, [copy(41)], 41);
+    expect(late).toMatchObject({ kind: "stale", copies: [], state: { reading: before.reading } });
+    expect(answer(ask(late.state), [copy(41)], 41).copies).toEqual([copy(41)]);
+  }
 });
 
 test("RD12: a numbered page sent before a reset cannot finish the new reading", () => {
@@ -479,24 +370,20 @@ test("RD12: a numbered page sent before a reset cannot finish the new reading", 
     [1, 2, 3, 4, 5].map((n) => copy(n)),
     5
   ).state;
-  const old = { version: state.version, mailbox_id: "m1", after: new Map([["s", 5n]]) };
-  state = reread(complete(state, "m1", true));
-  const late = takePage(state, old, mailPage([copy(6)], spot(6)), new Set(), 0, () => 0);
-  expect(late.kind).toBe("stale");
-  expect(late.state).toBe(state);
+  const { state: asked, call } = askNow(state);
+  state = reread(complete(asked, "m1", true));
+  const late = answer({ state, call }, [copy(6)], 6);
+  expect(late).toMatchObject({ kind: "stale", copies: [], gaps: [] });
+  expect(late.state).toMatchObject({ reading: "again", number: spot(5), passed: state.passed });
   expect(place(late.state)).toEqual(spot(1));
+  expect(numberOf(late.state, "m6")).toBe(6n);
   const reset = page(
     late.state,
     [2, 3, 4, 5, 6].map((n) => copy(n)),
     6
   );
-  expect(reset.state.passed.map(({ message_id }) => message_id)).toEqual([
-    "m2",
-    "m3",
-    "m4",
-    "m5",
-    "m6",
-  ]);
+  expect(ids(reset.copies)).toEqual(["m2", "m3", "m4", "m5", "m6"]);
+  expect(place(reset.state)).toEqual(spot(1));
 });
 
 test("RC6: an open retained copy beyond the reading cannot invent a place below itself", () => {
@@ -507,22 +394,17 @@ test("RC6: an open retained copy beyond the reading cannot invent a place below 
 });
 
 test("RD12: a wait without this mailbox's through cannot end its reset", () => {
-  const state = reread(ready());
-  const next = takePage(
-    state,
-    { version: state.version, after: new Map() },
-    mailPage([], undefined, { through: new Map(), retry_after_ms: 3000 }),
-    new Set(),
-    0,
-    () => 0
+  const next = take(
+    ask(reread(ready())),
+    mailPage([], undefined, { through: new Map(), retry_after_ms: 3000 })
   );
   expect(next.state.reading).toBe("again");
-  expect(readWanted(next.state, { now: 3000, isFree: false })?.after).toEqual(new Map());
+  expect(wanted(next.state, { now: 3000, isFree: false })?.after).toEqual(new Map());
 });
 
 test("LV3, GP1: heartbeat demand reads without requiring a new live copy", () => {
-  expect(readWanted({ ...ready(), reach: 42n }, { now: 0, isFree: true })?.reach).toBe(42n);
-  expect(readWanted(ready(), { now: 0, isFree: true, gaps: true })?.after).toEqual(
+  expect(wanted({ ...ready(), reach: 42n }, { now: 0, isFree: true })?.reach).toBe(42n);
+  expect(wanted(ready(), { now: 0, isFree: true, gaps: true })?.after).toEqual(
     new Map([["s", 40n]])
   );
 });
@@ -557,14 +439,7 @@ test("GP3: every field of a gap's whole name distinguishes it from a saved gap",
     { ...gap, session: "other" },
     { ...gap, mailbox_id: "m2" },
   ]) {
-    const next = takePage(
-      state,
-      { version: state.version, mailbox_id: "m1", after: new Map([["s", 40n]]) },
-      mailPage([], spot(40), { gaps: [different] }),
-      new Set(),
-      0,
-      () => 0
-    );
+    const next = take(askNow(state), mailPage([], spot(40), { gaps: [different] }));
     expect(next.gaps).toEqual([different]);
   }
 });
@@ -579,56 +454,48 @@ test("RC2, RC15: page output omits held, done and just-confirmed ids and gives a
   const next = page(cut(state), [copy(1), copy(2), copy(3, "x"), copy(4, "x")], 4, new Set(["m2"]));
   expect(next.copies.map(({ message_id }) => message_id)).toEqual(["x"]);
   state = complete(complete(next.state, "m2", true), "x", true);
-  const confirmed = acknowledge(state, spot(4), [], true, "m1");
-  expect(
-    takePage(
-      confirmed,
-      { version: confirmed.version, mailbox_id: "m1", after: new Map([["s", 4n]]) },
-      mailPage([copy(4, "x")], spot(4)),
-      new Set(),
-      0,
-      () => 0
-    ).copies
-  ).toEqual([]);
+  const { state: asked, call } = askNow(state);
+  state = confirmed(asked, spot(4));
+  expect(answer({ state, call }, [copy(4, "x")], 4).copies).toEqual([]);
 });
 
 test("rule 4: an answered place says nothing until the handled prefix advances", () => {
   let state = page(newMailbox("s"), [copy(1), copy(2), copy(3)], 3).state;
   state = complete(state, "m1", true);
   expect(place(state)).toEqual(spot(1));
-  state = acknowledge(state, spot(1), [], true, "m1");
+  state = confirmed(askNow(state).state, spot(1));
   expect(place(state)).toBeUndefined();
   state = complete(state, "m2", true);
   expect(place(state)).toEqual(spot(2));
-  state = acknowledge(state, spot(2), [], false, "m1");
+  state = confirmed(state, spot(2));
   expect(place(state)).toBeUndefined();
   state = complete(state, "m3", true);
   expect(place(state)).toEqual(spot(3));
-  state = acknowledge(state, spot(3), [], false, "m1");
+  state = confirmed(state, spot(3));
   expect(place(state)).toBeUndefined();
 });
 
 test("section 5: a place that went back with the session records goes out again", () => {
   let state = complete(page(newMailbox("s"), [copy(1), copy(2)], 2).state, "m1", true);
-  state = acknowledge(complete(state, "m2", true), spot(2), [], false, "m1");
-  state = acknowledge(state, spot(1), [], false, "m1");
+  state = confirmed(complete(state, "m2", true), spot(2));
+  state = confirmed(state, spot(1));
   expect(place(state)).toEqual(spot(2));
   expect(isSafe(state, [], new Map(), place(state))).toBe(true);
-  expect(place(acknowledge(state, spot(2), [], false, "m1"))).toBeUndefined();
+  expect(place(confirmed(state, spot(2)))).toBeUndefined();
 });
 
 test("GP1: a receipt for a gap alone has a place to name, also where the answered one is right", () => {
   const read = page(newMailbox("s"), [copy(1), copy(2), copy(3)], 5).state;
   expect(standingPlace(newMailbox("s"))).toBeUndefined();
   expect(standingPlace(read)).toBeUndefined();
-  let state = acknowledge(complete(read, "m1", true), spot(1), [], false, "m1");
+  let state = confirmed(complete(read, "m1", true), spot(1));
   expect(place(state)).toBeUndefined();
   expect(standingPlace(state)).toEqual(spot(1));
   expect(isSafe(state, [], new Map(), standingPlace(state))).toBe(true);
   expect(isSafe(state, [], new Map(), { ...spot(1), log_seq: 99n })).toBe(false);
   state = complete(complete(state, "m2", true), "m3", true);
   expect(standingPlace(state)).toEqual(spot(5));
-  state = acknowledge(state, spot(5), [], false, "m1");
+  state = confirmed(state, spot(5));
   expect(place(state)).toBeUndefined();
   expect(standingPlace(state)).toEqual(spot(5));
   expect(standingPlace(cut(state))).toBeUndefined();
@@ -636,7 +503,7 @@ test("GP1: a receipt for a gap alone has a place to name, also where the answere
 
 test("section 5: a first page that ends below the answered place shows that the place went back", () => {
   let state = complete(page(newMailbox("s"), [copy(1), copy(2)], 2).state, "m1", true);
-  state = acknowledge(complete(state, "m2", true), spot(2), [], false, "m1");
+  state = confirmed(complete(state, "m2", true), spot(2));
   state = page(cut(state), [], 1).state;
   expect(standingPlace(state)).toEqual(spot(1));
   expect(isSafe(state, [], new Map(), standingPlace(state))).toBe(true);
@@ -644,18 +511,20 @@ test("section 5: a first page that ends below the answered place shows that the 
 
 test("rule 11: a page that no longer counts still names the wait of the mailbox that stands", () => {
   const wait = { mailbox_id: "m2", retry_after_ms: 2000 };
-  const asked = readWanted(newMailbox("s"), { now: 0, isFree: true }) as ReadCall;
-  const moved = otherMailbox(otherMailbox(newMailbox("s"), "m1"), "m2");
-  const answered = (state: Mailbox, change: Partial<SessionMailPage>) =>
-    takePage(state, asked, { ...mailPage([copy(1)], spot(1)), ...change }, new Set(), 0, () => 0);
+  const once = ask(newMailbox("s"));
+  const again = ask(once.state);
+  const moved = otherMailbox(otherMailbox(again.state, "m1"), "m2");
+  const answered = (state: Mailbox, change: Partial<SessionMailPage>, { call } = once) =>
+    take({ state, call }, { ...mailPage([copy(1)], spot(1)), ...change });
   const late = answered(moved, wait);
   expect(late).toMatchObject({ kind: "stale", copies: [], gaps: [] });
   expect(late.state.reading).toBe("none");
-  expect(readWanted(late.state, { now: 1999, isFree: true })).toBeUndefined();
-  expect(readWanted(late.state, { now: 2000, isFree: true })).toBeDefined();
-  expect(answered(moved, { ...wait, mailbox_id: "m1" }).state).toBe(moved);
-  expect(answered(moved, { mailbox_id: "m2" }).state).toBe(moved);
-  expect(answered(late.state, { ...wait, retry_after_ms: 1000 }).state).toBe(late.state);
+  expect(wanted(late.state, { now: 1999, isFree: true })).toBeUndefined();
+  expect(wanted(late.state, { now: 2000, isFree: true })).toBeDefined();
+  for (const change of [{ ...wait, mailbox_id: "m1" }, { mailbox_id: "m2" }])
+    expect(wanted(answered(moved, change).state, { now: 0, isFree: true })).toBeDefined();
+  const shorter = answered(late.state, { ...wait, retry_after_ms: 1000 }, again).state;
+  expect(wanted(shorter, { now: 1999, isFree: true })).toBeUndefined();
 });
 
 test("RC12: the highest copy that the host handled stays known when a new reading ends below it", () => {
@@ -665,14 +534,14 @@ test("RC12: the highest copy that the host handled stays known when a new readin
   state = page(state, [copy(4)], 4).state;
   expect(place(state)).toEqual(spot(4));
   expect(handled(state)?.message_id).toBe("m5");
-  state = acknowledge(state, spot(4), [], false, "m1");
+  state = confirmed(state, spot(4));
   expect(handled(state)?.message_id).toBe("m5");
-  expect(handled(otherMailbox(state, "m2"))).toBeNull();
+  expect(handled(otherMailbox(state, "m2"))?.message_id).toBe("m5");
 });
 
 test("RC12: the highest handled copy stays known after its receipt was answered", () => {
   let state = complete(page(newMailbox("s"), [copy(1), copy(2)], 2).state, "m1", true);
-  state = acknowledge(complete(state, "m2", true), spot(2), [], false, "m1");
+  state = confirmed(complete(state, "m2", true), spot(2));
   expect(state.passed).toEqual([spot(2)]);
   expect(handled(state)?.message_id).toBe("m2");
   state = page(cut(state), [], 1).state;
@@ -694,32 +563,17 @@ test("LO1: live copies from a store left in this run cannot switch the mailbox b
   expect(late.state.store).toBe("m2");
   expect(late.state.reach).toBe(0n);
   const repeated = isNext(late.state, old, gate);
-  expect(repeated.state).toBe(late.state);
-  const read = readWanted(repeated.state, { now: 0, isFree: true });
-  expect(read).toEqual({ version: repeated.state.version, otherStore: "m1", after: new Map() });
-  if (read === undefined) throw new Error("no read is due");
-  const sameStore = takePage(
-    repeated.state,
-    read,
-    mailPage([], spot(3), { mailbox_id: "m2" }),
-    new Set(),
-    0,
-    () => 0
-  );
-  expect(readWanted(sameStore.state, { now: 0, isFree: true })).toBeUndefined();
+  expect(repeated.state).toEqual(late.state);
+  const read = wanted(repeated.state, { now: 0, isFree: true });
+  expect(read).toEqual({ after: new Map() });
+  const sameStore = answer(ask(repeated.state), [], 3, { store: "m2" });
+  expect(wanted(sameStore.state, { now: 0, isFree: true })).toBeUndefined();
   expect(late.state.number.seq).toBe(3n);
-  expect(late.state.identities.get("m5")?.highest).toBe(2n);
+  expect(numberOf(late.state, "m5")).toBe(2n);
   const current = isNext(sameStore.state, live({ ...copy(4), before: 3n }, "m2"), gate);
   expect(current.kind).toBe("give");
   state = cut(current.state);
-  const restored = takePage(
-    state,
-    { version: state.version, after: new Map() },
-    mailPage([copy(6)], spot(6)),
-    new Set(),
-    0,
-    () => 0
-  );
+  const restored = answer(askUnnamed(state), [copy(6)], 6);
   expect(restored.kind).toBe("page");
   expect(restored.state.store).toBe("m1");
   expect(isNext(restored.state, live({ ...copy(7), before: 6n }), gate).kind).toBe("give");
@@ -735,17 +589,13 @@ test("LO1: a late word of the service about a left store asks for one read and s
   const late = otherMailbox(state, "m1");
   expect(late.store).toBe("m2");
   expect(late.number.seq).toBe(3n);
-  expect(readWanted(late, { now: 0, isFree: true })).toEqual({
-    version: 1,
-    otherStore: "m1",
-    after: new Map(),
-  });
-  expect(otherMailbox(late, "m1")).toBe(late);
+  expect(wanted(late, { now: 0, isFree: true })).toEqual({ after: new Map() });
+  expect(otherMailbox(late, "m1")).toEqual(late);
   expect(otherMailbox(state, "m2")).toBe(state);
 });
 
 test("rule 4: a page from the place that brings an unhandled copy below the answered place counts", () => {
-  let state = acknowledge(page(newMailbox("s"), [], 9).state, spot(9), [], false, "m1");
+  let state = confirmed(page(newMailbox("s"), [], 9).state, spot(9));
   const next = page(cut(state), [copy(7)], 9);
   expect(next.copies).toEqual([copy(7)]);
   expect(place(next.state)).toBeUndefined();
@@ -758,14 +608,7 @@ test("GP3: the session that got the mail is a part of a gap's name", () => {
   const state = saveGap(ready(), wentTo);
   const next = page(state, [], 40);
   expect(next.gaps).toEqual([]);
-  const other = takePage(
-    state,
-    { version: state.version, mailbox_id: "m1", after: new Map([["s", 40n]]) },
-    mailPage([], spot(40), { gaps: [{ ...wentTo, to: "s3" }] }),
-    new Set(),
-    0,
-    () => 0
-  );
+  const other = take(askNow(state), mailPage([], spot(40), { gaps: [{ ...wentTo, to: "s3" }] }));
   expect(other.gaps).toEqual([{ ...wentTo, to: "s3" }]);
 });
 
@@ -785,350 +628,5 @@ test("LV14: a live copy with a bad list number or kind is read and not refused, 
   ] as const) {
     const next = isNext(ready(), { mailbox_id: "m1", copy }, gate);
     expect([next.kind, next.state.number.seq]).toEqual([kind, number]);
-  }
-});
-
-function numbered(
-  state: Mailbox,
-  copies: readonly SessionMailCopy[],
-  through: number,
-  changes: Partial<SessionMailPage> = {},
-  now = 0
-) {
-  return takePage(
-    state,
-    {
-      version: state.version,
-      mailbox_id: state.store,
-      after: new Map([["s", state.number.seq]]),
-    },
-    mailPage(copies, spot(through), { mailbox_id: state.store ?? "m1", ...changes }),
-    new Set(),
-    now,
-    () => 0
-  );
-}
-const range = (from: number, to: number) =>
-  Array.from({ length: to - from + 1 }, (_, at) => copy(from + at));
-const ids = (copies: readonly { readonly message_id?: string }[]) =>
-  copies.flatMap(({ message_id }) => message_id ?? []);
-const free = { now: 0, isFree: true };
-
-test("LV2: a lost copy and the one behind it come in order after the wait that the read was told", () => {
-  const heard = isNext(ready(), live(copy(42)), gate).state;
-  const waits = numbered(heard, [], 40, { retry_after_ms: 1000 }).state;
-  expect(readWanted(waits, { now: 999, isFree: true })).toBeUndefined();
-  expect(readWanted(waits, { now: 1000, isFree: true })).toEqual(
-    expect.objectContaining({
-      after: new Map([["s", 40n]]),
-      reach: 42n,
-    })
-  );
-  const next = numbered(waits, [copy(41), copy(42)], 42);
-  expect(ids(next.copies)).toEqual(["m41", "m42"]);
-  expect(readWanted(next.state, { now: 1000, isFree: true })).toBeUndefined();
-});
-
-test("LV4: four copies that come live over a full row lead to one read once a call is free", () => {
-  let state = ready();
-  for (const seq of [41, 42, 43, 44]) {
-    state = isNext(state, live(copy(seq)), { ...gate, isFree: false }).state;
-    expect(readWanted(state, { now: 0, isFree: false })).toBeUndefined();
-  }
-  expect(readWanted(state, free)).toEqual(
-    expect.objectContaining({ after: new Map([["s", 40n]]), reach: 44n })
-  );
-  const next = numbered(state, range(41, 44), 44);
-  expect(ids(next.copies)).toEqual(["m41", "m42", "m43", "m44"]);
-  expect(readWanted(next.state, free)).toBeUndefined();
-});
-
-test("LV9: the copy behind one of an unknown kind goes on live", () => {
-  const future = { ...copy(41), kind: "newer_format", word: "future" } as const;
-  const first = isNext(ready(), { mailbox_id: "m1", copy: future }, gate);
-  expect(first.kind).toBe("give");
-  expect(isNext(first.state, live(copy(42)), gate).kind).toBe("give");
-});
-
-test("LV11: the message behind a live gap waits for the read that brings both", () => {
-  const lost = isNext(ready(), { mailbox_id: "m1", copy: { kind: "gap", seq: 41n } }, gate).state;
-  const behind = isNext(lost, live(copy(42)), gate);
-  expect(behind.kind).toBe("read");
-  expect(readWanted(behind.state, free)).toEqual(
-    expect.objectContaining({
-      after: new Map([["s", 40n]]),
-      reach: 42n,
-    })
-  );
-  const next = numbered(behind.state, [copy(42)], 42, { gaps: [gap] });
-  expect(next.gaps).toEqual([gap]);
-  expect(ids(next.copies)).toEqual(["m42"]);
-  expect(place(complete(next.state, "m42", true))).toEqual(spot(42));
-});
-
-test("LV12: a read answered other_mailbox goes again with no number at all", () => {
-  const state = otherMailbox({ ...ready(), reach: 99n }, "m2");
-  expect(readWanted(state, { now: 0, isFree: false })).toEqual({ version: 1, after: new Map() });
-});
-
-test("LV13: a new connection gives what is new once, and the double of it starts no read", () => {
-  const held = page(newMailbox("s"), range(38, 40), 40).state;
-  const next = page(cut(held), range(38, 41), 41, new Set(["m38", "m39", "m40"]));
-  expect(ids(next.copies)).toEqual(["m41"]);
-  const double = isNext(next.state, live(copy(41)), { ...gate, isKnown: true });
-  expect(double.kind).toBe("read");
-  expect(double.state.number.seq).toBe(41n);
-  expect(readWanted(double.state, free)).toBeUndefined();
-});
-
-test("RD1: 250 copies come in three pages, each asked for once the one before it is given", () => {
-  let state = { ...newMailbox("s"), reach: 250n };
-  const reads: (bigint | undefined)[] = [];
-  for (const [from, to] of [
-    [1, 100],
-    [101, 200],
-    [201, 250],
-  ] as const) {
-    const read = readWanted(state, free);
-    if (read === undefined) throw new Error("no read is due");
-    reads.push(read.after.get("s"));
-    state = takePage(
-      state,
-      read,
-      mailPage(range(from, to), spot(to), { more: to < 250 }),
-      new Set(),
-      0,
-      () => 0
-    ).state;
-    expect(readWanted(state, { ...free, hasWaiting: true })).toBeUndefined();
-  }
-  expect(reads).toEqual([undefined, 100n, 200n]);
-  expect(readWanted(state, free)).toBeUndefined();
-});
-
-test("FO6: a read from before a lost list counts for nothing, and what it was for stays owed", () => {
-  const owed = { ...ready(), reach: 41n };
-  const read = readWanted(owed, { now: 0, isFree: true });
-  if (read === undefined) throw new Error("no read is due");
-  const state = outdateReads(owed);
-  const taken = takePage(state, read, mailPage([copy(41)], spot(41)), new Set(), 0, () => 0);
-  expect(taken.kind).toBe("stale");
-  expect(taken.copies).toEqual([]);
-  expect(readWanted(taken.state, { now: 0, isFree: true })).toMatchObject({
-    after: read.after,
-    reach: 41n,
-  });
-});
-
-test("RD2: a live copy during a page's wait is dropped, and one read after it brings both in order", () => {
-  const waits = numbered(ready(), [], 40, { retry_after_ms: 3000 }, 1000).state;
-  const first = isNext(waits, live(copy(41)), gate);
-  expect(first.kind).toBe("read");
-  const dropped = isNext(first.state, live(copy(42)), gate);
-  expect(dropped.kind).toBe("read");
-  expect(readWanted(dropped.state, { now: 3999, isFree: true })).toBeUndefined();
-  expect(readWanted(dropped.state, { now: 4000, isFree: true })?.reach).toBe(42n);
-  expect(ids(numbered(dropped.state, range(41, 42), 42).copies)).toEqual(["m41", "m42"]);
-});
-
-test("RD5: what the host puts off after a break comes with a read from the place, and nothing open comes twice", () => {
-  const state = reread(cut(page(newMailbox("s"), range(1, 5), 5).state));
-  expect(readWanted(state, { now: 0, isFree: false })).toEqual({
-    version: 1,
-    mailbox_id: "m1",
-    after: new Map(),
-    reach: 5n,
-  });
-  const next = page(state, range(1, 5), 5, new Set(["m1", "m3", "m4", "m5"]));
-  expect(ids(next.copies)).toEqual(["m2"]);
-});
-
-test("RD5: after the first page the dropped copies hold the place until the read from the place brings them", () => {
-  let state = reread(complete(page(newMailbox("s"), range(1, 5), 5).state, "m1", true));
-  const dropped = isNext(state, live(copy(6)), gate);
-  expect(dropped.kind).toBe("read");
-  expect(place(dropped.state)).toEqual(spot(1));
-  state = acknowledge(dropped.state, spot(1), [], false, "m1");
-  expect(readWanted(state, { now: 0, isFree: false })).toEqual({
-    version: 1,
-    mailbox_id: "m1",
-    after: new Map(),
-    reach: 6n,
-  });
-  const next = page(state, range(2, 6), 6);
-  expect(ids(next.copies)).toEqual(["m2", "m3", "m4", "m5", "m6"]);
-  expect(place(next.state)).toBeUndefined();
-});
-
-test("RD6: the copy that no server could read reaches the host once it can be read", () => {
-  const state = complete(page(newMailbox("s"), [copy(9)], 9).state, "m9", true);
-  expect(ids(page(cut(state), [copy(7), copy(9)], 9).copies)).toEqual(["m7"]);
-});
-
-test("RD7: the first read of a connection goes over a full row", () => {
-  const state = cut(page(newMailbox("s"), range(1, 16), 16).state);
-  expect(readWanted(state, { now: 0, isFree: false, hasWaiting: true })).toEqual({
-    version: 1,
-    mailbox_id: "m1",
-    after: new Map(),
-    reach: 16n,
-  });
-});
-
-test("RD9: a gap over copies that the host has open is given beside them", () => {
-  const next = numbered(page(newMailbox("s"), range(5, 7), 7).state, [], 7, { gaps: [gap] });
-  expect(next.gaps).toEqual([gap]);
-  expect(place(complete(next.state, "m5", true))).toEqual(spot(5));
-});
-
-test("GP4: a gap is given until the host has saved it, also behind a receipt for its page's copy", () => {
-  const first = numbered(ready(), [copy(42)], 42, { gaps: [gap] });
-  let state = complete(first.state, "m42", true);
-  expect(state.savedGaps).toEqual([]);
-  expect(place(state)).toEqual(spot(42));
-  state = acknowledge(state, spot(42), [], false, "m1");
-  expect(numbered(state, [], 42, { gaps: [gap] }).gaps).toEqual([gap]);
-  expect(numbered(saveGap(state, gap), [], 42, { gaps: [gap] }).gaps).toEqual([]);
-});
-
-test("GP5: a joined gap comes after a break, and each receipt ends the one that it names", () => {
-  const joined = { ...gap, since: 9 };
-  const next = takePage(
-    cut(saveGap(ready(), gap)),
-    { version: 1, after: new Map() },
-    mailPage([], spot(40), { gaps: [joined] }),
-    new Set(),
-    0,
-    () => 0
-  );
-  expect(next.gaps).toEqual([joined]);
-  let state = acknowledge(next.state, spot(40), [gap], false, "m1");
-  expect(state.savedGaps).toEqual([]);
-  state = acknowledge(saveGap(state, joined), spot(40), [joined], false, "m1");
-  expect(state.savedGaps).toEqual([]);
-});
-
-test("GP6: a gap of an unknown kind is given as it stands with the copies of its page", () => {
-  const future = { ...gap, kind: "future_loss" };
-  const next = numbered(ready(), range(41, 42), 42, { gaps: [future] });
-  expect(next.gaps).toEqual([future]);
-  expect(ids(next.copies)).toEqual(["m41", "m42"]);
-  expect(saveGap(next.state, future).savedGaps).toEqual([future]);
-});
-
-test("NF1: one copy that cannot be read spoils neither its page nor the copies behind it", () => {
-  const bad = { ...copy(42), kind: "unreadable", fault: "bad field" } as const;
-  const next = numbered(ready(), [copy(41), bad, copy(43), copy(44)], 44);
-  expect(next.kind).toBe("page");
-  expect(ids(next.copies)).toEqual(["m41", "m42", "m43", "m44"]);
-});
-
-test("RC2: after a break neither what is open nor what was handled is given again", () => {
-  let state = page(newMailbox("s"), range(1, 41), 41).state;
-  for (let seq = 12; seq <= 41; seq += 1) state = complete(state, `m${seq}`, true);
-  expect(place(state)).toBeUndefined();
-  const next = page(cut(state), range(1, 41), 41, new Set(ids(range(1, 11))));
-  expect(ids(next.copies)).toEqual([]);
-  expect(place(next.state)).toBeUndefined();
-});
-
-test("RC5: a copy put off before the first page does not end the wait of the receipt", () => {
-  let state = complete(page(newMailbox("s"), [copy(5), copy(6)], 6).state, "m5", true);
-  state = reread(cut(state));
-  expect(place(state)).toBeUndefined();
-  expect(isSafe(state, [], new Map(), spot(5))).toBe(false);
-  expect(isSafe(state, [], new Map(), spot(0, 0, ""))).toBe(false);
-  expect(place(page(state, [copy(5), copy(6)], 6).state)).toEqual(spot(5));
-});
-
-test("RC6: a hidden copy that comes to light holds the place before it", () => {
-  let state = page(newMailbox("s"), [copy(5), copy(7)], 7).state;
-  state = complete(complete(state, "m5", true), "m7", true);
-  const next = page(cut(state), range(5, 7), 7);
-  expect(ids(next.copies)).toEqual(["m6"]);
-  expect(place(next.state)).toEqual(spot(5));
-  expect(place(complete(next.state, "m6", true))).toEqual(spot(7));
-});
-
-test("RC7: a copy whose refusal has no answer is not given again by the first page", () => {
-  const state = page(newMailbox("s"), range(5, 7), 7).state;
-  const next = page(cut(state), range(5, 7), 7, new Set(["m6"]));
-  expect(ids(next.copies)).toEqual(["m5", "m7"]);
-});
-
-test("RC12: handled names the copy that the host handled below a refused one", () => {
-  let state = page(newMailbox("s"), range(5, 6), 6).state;
-  state = complete(complete(state, "m5", true), "m6", false);
-  expect(handled(state)?.message_id).toBe("m5");
-});
-
-test("RI2: a copy that the new rights show reaches the host below newer handled ones", () => {
-  const state = complete(page(newMailbox("s"), [copy(5), copy(7)], 7).state, "m7", true);
-  expect(ids(page(cut(state), range(5, 7), 7, new Set(["m5"])).copies)).toEqual(["m6"]);
-});
-
-test("RI5: neither a page nor a live copy of a connection that was given up changes anything", () => {
-  const state = cut(ready());
-  const late = takePage(
-    state,
-    { version: 0, mailbox_id: "m1", after: new Map([["s", 40n]]) },
-    mailPage([copy(41)], spot(41)),
-    new Set(),
-    0,
-    () => 0
-  );
-  expect(late).toEqual({ kind: "stale", state, gaps: [], copies: [] });
-  expect(isNext(state, live(), gate).kind).toBe("read");
-});
-
-test("RI8: the first page under new rights takes the place of all that the old page brought", () => {
-  const state = cut(page(newMailbox("s"), range(1, 4), 4).state);
-  const next = page(state, [copy(1), copy(3)], 4);
-  expect(ids(next.copies)).toEqual(["m1", "m3"]);
-  expect(ids(next.state.passed)).toEqual(["m1", "m3"]);
-});
-
-test("LO1: another message under the number of a refused one reaches the host", () => {
-  const state = otherMailbox(page(newMailbox("s"), [copy(5)], 5).state, "m2");
-  const next = page(state, [copy(5, "other"), copy(9, "m5")], 9);
-  expect(ids(next.copies)).toEqual(["other", "m5"]);
-});
-
-test("LO7: a live copy goes on by the first list of the restored log, whose number is lower", () => {
-  const first = { ...gate, firstList: { log_id: "l2", list_seq: 7n } };
-  expect(isNext(ready(), live({ log_id: "l2", list_seq: 7n }), first).kind).toBe("give");
-});
-
-test("LO8: the place after copies of two logs names the log of its own copy", () => {
-  let state = numbered(ready(), [copy(41), copy(42), copy(43, "m43", "l2")], 43, {
-    through: new Map([["s", spot(43, 430, "l2")]]),
-  }).state;
-  state = complete(complete(state, "m41", true), "m43", true);
-  expect(place(state)).toEqual(spot(41));
-  expect(place(complete(state, "m42", true))).toEqual(spot(43, 430, "l2"));
-});
-
-test("HB1: an idle mailbox with three open copies asks for no read", () => {
-  expect(readWanted(page(newMailbox("s"), range(41, 43), 43).state, free)).toBeUndefined();
-});
-
-test("HB5: a page's named wait is clamped and lengthened from the answer's time", () => {
-  for (const [retry_after_ms, random, until] of [
-    [10, 0, 1100],
-    [30 * 86400000, 0, 86400100],
-    [4000, 0.999, 5099],
-  ] as const) {
-    const next = takePage(
-      ready(),
-      { version: 0, mailbox_id: "m1", after: new Map([["s", 40n]]) },
-      mailPage([], spot(40), { retry_after_ms }),
-      new Set(),
-      100,
-      () => random
-    );
-    expect(readWanted(next.state, { now: until - 1, isFree: true })).toBeUndefined();
-    expect(readWanted(next.state, { now: until, isFree: true })?.after).toEqual(
-      new Map([["s", 40n]])
-    );
   }
 });

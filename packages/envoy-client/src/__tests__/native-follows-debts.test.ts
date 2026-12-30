@@ -7,12 +7,16 @@ import {
   hostList,
   knownMail,
   list,
+  marks,
+  newFollows,
+  nextList,
   pageEnded,
   remembered,
   saved,
   send,
   signed,
   stored,
+  takeAnswer,
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
@@ -22,14 +26,12 @@ import {
   heartbeat,
   isHostAsked,
   isRecoveryOpen,
-  newFollows,
-  nextList,
   reconnect,
   retryList,
   signIn,
 } from "../native/follows";
-import { takeAnswer, wholeList } from "../native/list-answer";
-import { askEndFailed, endAsk, saveNews } from "../native/list-save";
+import { wholeList } from "../native/list-answer";
+import { askEndFailed, endAsk, pastGaps, saveNews } from "../native/list-save";
 import { queueNews } from "../native/session-news";
 
 const marked = { ...follow("t", "T"), wasFollowed: true } as const;
@@ -292,6 +294,13 @@ for (const request of ["wish", "query"] as const) {
   });
 }
 
+test("LO2: another log with the very number of the own list is another list, so the sign-in names no base", () => {
+  const state = signed();
+  const next = heartbeat(state, state, knownMail({ log_id: "l2", list_seq: 10n }));
+  expect(nextList(next, 0)?.base).toBeNull();
+  expect(nextList(next, 0)).toMatchObject({ start: true, whole: false, add: [] });
+});
+
 test("stored under another log sets the first list without another sign-in", () => {
   const state = saved(answer(change(signed(), [marked]), stored(list(9, ["T"], "l2"))));
   expect(state.firstList).toEqual({ log_id: "l2", list_seq: 9n });
@@ -444,16 +453,16 @@ describe("rule 7: the mark stands until the list that waits for the host is save
       [[{ topic: "T", reason: "changed_elsewhere" }], []],
     ]);
     expect(nextList(over, 0)).toMatchObject({ start: true, base: { log_id: "l2" }, add: [] });
-    const failed = askEndFailed(state, end.id);
+    const failed = askEndFailed(state);
     expect(failed.news).toEqual([]);
     expect(isHostAsked(failed)).toBe(true);
     expect(ends(endAsk(wholeList(failed, [marked])))).toEqual([false, true]);
   });
 });
 
-test("rule 7: list_too_large is no answer to take in for a call of ends alone, nor for the whole list", () => {
-  const ends = send(change(signedIn(), [unfollow("a", "A"), unfollow("b", "B")]));
-  expect(takeAnswer(ends.state, ends.call, "list_too_large", 0, () => 0)).toBe(ends.state);
+test("rule 7: list_too_large is no answer to take in for a call of one end alone, nor for the whole list", () => {
+  const end = send(change(signedIn(), [unfollow("a", "A")]));
+  expect(takeAnswer(end.state, end.call, "list_too_large", 0, () => 0)).toBe(end.state);
   const whole = send(forgotten(remembered(hostList(["T"]))));
   expect(takeAnswer(whole.state, whole.call, "list_too_large", 0, () => 0)).toBe(whole.state);
 });
@@ -463,4 +472,23 @@ test("rule 10: a host that does not know its list hears once that its topics are
   state = saved(wholeListAfterMark(state, "not-known"));
   state = answer(state, stored(list(12)));
   expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual([]);
+});
+
+test("FO5: no heartbeat sends a list past the question that a lower list opened, nor past the save of what it adds back", () => {
+  let state = lower();
+  const wanted = knownMail({ log_id: "l1", list_seq: 9n, replaces_wanted: true });
+  state = heartbeat(state, state, wanted);
+  expect(isHostAsked(state)).toBe(true);
+  expect(nextList(state, 0)).toBeUndefined();
+  state = wholeListAfterMark(state, [marked]);
+  expect(nextList(heartbeat(state, state, wanted), 0)).toBeUndefined();
+  expect(nextList(saved(state), 0)).toMatchObject({ start: true, whole: false, add: [] });
+});
+
+test("rule 9: a page past the gaps still ends the recovery after the saves that it had to wait for", () => {
+  let state = answer(forgotten(remembered()), changed(list(20, [], "l2")));
+  state = pastGaps(state);
+  expect(marks(endAsk(state))).not.toContain("end");
+  state = saved(wholeListAfterMark(state, [follow("t", "T")]));
+  expect(marks(endAsk(state))).toEqual(["end"]);
 });

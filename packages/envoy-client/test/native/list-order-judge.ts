@@ -1,15 +1,14 @@
 import type { SessionList, SessionListResult } from "@legion/contracts/envoy-native";
 import type { ListCall } from "../../src/native/follows";
 import type { NewsEntry, TopicChange } from "../../src/native/session-news";
-import { CallJudge } from "./list-order-call";
+import { CallJudge, isFollowAlone } from "./list-order-call";
 import { Debts } from "./list-order-debts";
 import type { OpenCall, Outside, Place, Sent, Taking } from "./list-order-facts";
-import { type ListHost, takenOffByService } from "./list-order-host";
+import type { ListHost } from "./list-order-host";
 import { MarkJudge } from "./list-order-marks";
 import type { Answer, KnownMail } from "./list-order-service";
 import { TopicJudge } from "./list-order-topics";
 
-/** Hands each event to the judges of its rules, and keeps the faults that they find. */
 export class ListJudge {
   readonly faults: string[] = [];
   readonly topics: TopicJudge;
@@ -18,13 +17,15 @@ export class ListJudge {
   readonly #debts = new Debts();
   readonly #calls: CallJudge;
 
+  tooLongCalls = 0;
   #answers = 0;
   #seen = 0;
   #isAnswer = false;
+  #isRunning = false;
+  #startAt?: number;
   #isQuestion = false;
   #first?: Place;
   #isGone = false;
-  #changedLog = false;
   #given: ReadonlySet<string> = new Set();
 
   constructor(host: ListHost) {
@@ -42,14 +43,8 @@ export class ListJudge {
     return this.#given;
   }
 
-  /** A page is read only once the sign-in is stored. */
   get canRead(): boolean {
-    return (
-      this.#debts.start === "no" &&
-      !this.#debts.rights &&
-      this.#debts.lost === undefined &&
-      this.#first !== undefined
-    );
+    return this.#debts.isSignedIn && this.#first !== undefined;
   }
 
   isSure(sent: Sent): boolean {
@@ -64,8 +59,8 @@ export class ListJudge {
     this.#fault("rule 13: an answer to a list that a sign-in has replaced is taken");
   }
 
-  begins(now: number): void {
-    this.topics.begins(now);
+  begins(now: number, clock: number): void {
+    this.topics.begins(now, clock);
     this.#isGone = false;
     this.#isAnswer = false;
     this.#isQuestion = false;
@@ -77,7 +72,8 @@ export class ListJudge {
     this.#debts.starts(this.#host.disk.isNew);
     this.#seen = 0;
     this.#first = undefined;
-    this.#changedLog = false;
+    this.#isRunning = false;
+    this.#startAt = undefined;
     this.#given = new Set();
   }
 
@@ -87,21 +83,26 @@ export class ListJudge {
   }
 
   answered(sent: Sent, answer: Answer): void {
+    this.topics.isAnswered(sent.call);
+    if (answer === "list_too_large") {
+      this.#isTooLarge(sent);
+      return;
+    }
     this.#answers += 1;
-    if (answer === "list_too_large") this.#isTooLarge(sent);
-    else if (answer.status === "no_list") {
+    this.#startAt = answer.status === "stored" && sent.call.start ? sent.since : undefined;
+    if (answer.status === "ended") return;
+    if (answer.status === "no_list") {
       this.marks.hasNoList();
       this.#debts.hasNoList(sent.call, this.topics.known?.topics ?? []);
-    } else if (answer.status !== "ended") this.#hearsList(sent, answer);
+    } else this.#hearsList(sent, answer);
   }
 
   #isTooLarge(sent: Sent): void {
-    const { add, remove } = sent.call;
+    const [topic] = sent.call.add;
     this.#isAnswer = true;
-    if (this.#debts.query === "yes") this.#debts.query = "may";
-    const [topic] = add;
-    if (topic !== undefined && add.length === 1 && remove.length === 0)
-      this.topics.wishes.refuses(topic, sent);
+    this.#debts.isTooLong(sent);
+    this.tooLongCalls += 1;
+    if (topic !== undefined && isFollowAlone(sent.call)) this.topics.wishes.refuses(topic, sent);
   }
 
   #hearsList(
@@ -110,9 +111,9 @@ export class ListJudge {
   ): void {
     const { base, start, whole } = sent.call;
     const { list } = answer;
-    this.#debts.hearsList(list, answer.status, sent.since);
+    this.#debts.hearsList(list, sent.since);
     if (answer.status === "stored") {
-      this.#debts.isStored(sent);
+      this.#debts.isStored(sent, list.log_id);
       this.#takesIn(list, { sent, stored: answer });
       return;
     }
@@ -135,31 +136,28 @@ export class ListJudge {
     const isOtherLog = this.topics.known !== undefined && this.topics.known.log !== list.log_id;
     const place = { log: list.log_id, seq: list.list_seq };
     this.#isAnswer = true;
+    this.#isRunning = true;
     this.#isQuestion = how.isAddBack === true;
     this.topics.takesIn(list, how);
     if (how.stored !== undefined) {
-      this.#changedLog = false;
-      if (this.#first?.log !== place.log || place.seq < this.#first.seq) this.#first = place;
+      if (this.#first?.log !== place.log) this.#first = place;
     } else if (isOtherLog) {
-      this.#changedLog = true;
       this.#debts.start = "yes";
     }
     this.#debts.takesIn(place);
   }
 
-  /** The host has answered the question for its whole list. */
   gives(words: readonly TopicChange[] | "not-known"): void {
     const question = this.#debts.question;
     this.#debts.question = undefined;
-    if (words !== "not-known") {
-      this.topics.wishes.gives(words);
-      this.#given = new Set(words.map(({ id }) => id));
-    }
     const isUnknown = words === "not-known";
+    const known = isUnknown ? [] : words;
+    this.topics.wishes.gives(known);
+    this.#given = new Set(known.map(({ id }) => id));
     if (question?.waiting !== undefined)
       this.#takesIn(question.waiting.list, { ...question.waiting, isUnknown });
     else if (this.#debts.lost !== undefined) {
-      this.#debts.lost.topics = isUnknown ? [] : words.map(({ topic }) => topic);
+      this.#debts.lost.topics = known.map(({ topic }) => topic);
       this.#isGone = isUnknown;
       if (isUnknown) this.topics.forgetsAll();
     }
@@ -168,14 +166,6 @@ export class ListJudge {
   saved(entry: NewsEntry, now: number): void {
     this.topics.saved(entry, now);
     this.marks.saved(entry.id);
-    const off = takenOffByService(entry.news);
-    const lost = this.#debts.lost;
-    if (lost !== undefined) {
-      const given = lost.base === null ? this.#given : new Set<string>();
-      lost.topics = lost.topics.filter(
-        (topic) => !(off.includes(topic) && this.topics.removals.isGone(topic, given))
-      );
-    }
     const question = this.#debts.question;
     if (question?.waiting === undefined || question.endOut !== entry.id) return;
     this.#debts.question = undefined;
@@ -190,20 +180,23 @@ export class ListJudge {
     return this.marks.isPastGaps(this.canRead);
   }
 
-  /** What a heartbeat's answer says counts only if it went out after the latest list answer. */
   beats(
     mail: KnownMail,
     sent: { readonly at: number; readonly answers: number },
     call: OpenCall | undefined,
     now: number
   ): void {
-    if (sent.answers !== this.#answers) return;
-    const { since = Infinity, adds = new Set<string>() } = call ?? {};
-    this.topics.removals.beats(mail, sent.at, {
-      topics: adds,
-      isAbandoned: this.#debts.isAbandoned(since),
-    });
-    this.#debts.beats(mail, this.topics.known, call, now);
+    if (sent.answers !== this.#answers) {
+      if (!mail.replaces_wanted || sent.at <= (this.#startAt ?? Infinity)) return;
+      this.#startAt = undefined;
+      this.#debts.mayStartAgain();
+      return;
+    }
+    const open = call !== undefined && !this.#debts.isReplaced(call) ? call : undefined;
+    const { since = Infinity, adds = new Set<string>() } = open ?? {};
+    const isAbandoned = this.#debts.isAbandoned(since);
+    this.topics.removals.beats(mail, sent.at, { topics: adds, isAbandoned }, this.#isRunning);
+    this.#debts.beats(mail, this.topics.known, call, now, sent.at);
   }
 
   hearsOtherLog(log: string, now: number): boolean {
@@ -214,6 +207,7 @@ export class ListJudge {
     this.#hears(outside.saves);
     this.marks.asksHost(outside);
     this.#calls.goes(outside);
+    this.topics.goes(outside);
     this.#givesLive(outside);
   }
 
@@ -262,13 +256,25 @@ export class ListJudge {
   }
 
   #givesLive({ givesLive }: Outside): void {
+    const first = this.#first;
     const known = this.topics.known;
-    if (!this.canRead || this.#changedLog || this.#first === undefined || known === undefined)
-      return;
-    const { log, seq } = this.#first;
-    if (!givesLive(log, known.log === log && known.seq > seq ? known.seq : seq))
-      this.#fault("rule 13: a live copy of the present list is not given");
-    if (givesLive(log, seq - 1n))
-      this.#fault("rule 13: a live copy from before the first list is given");
+    const logs = new Set([first?.log, known?.log, "l1", "l2", "another"]);
+    for (const log of logs) {
+      if (log === undefined) continue;
+      for (const seq of new Set([
+        0n,
+        first?.seq ?? 0n,
+        (first?.seq ?? 1n) - 1n,
+        known?.seq ?? 0n,
+      ])) {
+        const wanted = first !== undefined && log === first.log && seq >= first.seq;
+        if (givesLive(log, seq) !== wanted)
+          this.#fault(
+            wanted
+              ? "rule 13: a live copy at the first-list threshold is not given"
+              : "rule 13: a live copy without a stored threshold or below it is given"
+          );
+      }
+    }
   }
 }

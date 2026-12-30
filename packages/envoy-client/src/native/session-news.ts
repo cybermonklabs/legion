@@ -41,7 +41,6 @@ export interface SessionNews {
   readonly listAskIsOver?: true;
 }
 
-/** `holds` names what waits for this write: the question for the host's whole list, or that and every list. */
 export interface NewsEntry {
   readonly id: number;
   readonly news: SessionNews;
@@ -49,21 +48,18 @@ export interface NewsEntry {
   readonly endsAsk?: number;
 }
 
-/** What the host has written of a list: only what it was told, so a topic that it heard was taken off is not in it. */
 export interface SavedList {
   readonly at: ListAt;
   readonly topics: readonly string[];
   readonly leavesOut?: readonly SessionTopicGap[];
 }
 
-/** What the host knows of its topics: the list that it has written, or that none is left where it had written no list. */
 export type KnownList = SavedList | { readonly at?: undefined; readonly topics: readonly never[] };
 
 export interface NewsQueue {
   readonly savedList?: KnownList;
   readonly news: readonly NewsEntry[];
   readonly newsCount: number;
-  readonly saved: ReadonlySet<string>;
 }
 
 export const listAt = ({ log_id, list_seq }: SessionListBase): ListAt => ({
@@ -108,18 +104,41 @@ export function isAnswerBeingSaved({ news }: NewsQueue, change: string): boolean
   return news.some((entry) => entry.news.answered.includes(change));
 }
 
-/** Whether the notice that the service took this topic off still waits for the host's write. */
 export function isRemovalBeingSaved({ news }: NewsQueue, topic: string): boolean {
   return news.some(({ news }) => removedBy(news).has(topic));
 }
 
-/** The topics that this notice says the service took off, and not another program. */
+export function isNoticeBeingSaved({ news }: NewsQueue, topic: string): boolean {
+  return news.some(({ news }) => removedBy(news).has(topic) || movedBy(news).includes(topic));
+}
+
+export const movedBy = ({ takenOn }: SessionNews): readonly string[] =>
+  takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic);
+
 export const removedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>
   new Set(
     takenOff.filter(({ reason }) => reason !== "changed_elsewhere").map(({ topic }) => topic)
   );
 
-/** What the host knows of its topics after it has written this. */
+type TopicWord = Omit<TopicChange, "topic">;
+
+export const isOfKnownTopic = ({ kind, wasFollowed }: TopicWord): boolean =>
+  kind === "follow" && wasFollowed === true;
+
+export function wordsAfter(
+  words: readonly TopicWord[],
+  topic: string,
+  news: SessionNews
+): readonly TopicWord[] {
+  const isRemoved = removedBy(news).has(topic);
+  const left = words.filter(
+    (word) => !news.answered.includes(word.id) && !(isRemoved && isOfKnownTopic(word))
+  );
+  return news.takenOn.some((word) => word.topic === topic)
+    ? left.map(({ id, kind }) => ({ id, kind }))
+    : left;
+}
+
 export function afterSave(before: KnownList | undefined, news: SessionNews): KnownList | undefined {
   const saved = news.list ?? before;
   if (news.followsGone)
@@ -129,7 +148,6 @@ export function afterSave(before: KnownList | undefined, news: SessionNews): Kno
   return withTopics(saved, (topic) => !removed.has(topic));
 }
 
-/** The same list with these of its topics alone. */
 export const withTopics = <L extends SavedList>(
   list: L,
   isKept: (topic: string) => boolean
@@ -141,6 +159,5 @@ export const withTopics = <L extends SavedList>(
     : { leavesOut: list.leavesOut.filter(({ topic }) => isKept(topic)) }),
 });
 
-/** What the host knows of its topics once it has written all that waits. */
 export const listOnceSaved = ({ savedList, news }: NewsQueue): KnownList | undefined =>
   news.reduce<KnownList | undefined>((saved, entry) => afterSave(saved, entry.news), savedList);
