@@ -1470,6 +1470,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           if (endClaim(key)) note(movingWords(role.role));
           return;
         case "pending":
+          if (pendingRoles.has(key)) return;
           pendingRoles.add(key);
           return note(roleWords(role, notice));
         case "newer":
@@ -1622,6 +1623,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     releaseRole(role) {
       const key = roleKey(role);
       givenUpRoles.set(key, "released");
+      pendingRoles.delete(key);
       const ended = silentRoles.get(key);
       if (ended === undefined) return;
       ended.cancel?.();

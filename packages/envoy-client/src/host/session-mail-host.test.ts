@@ -49,6 +49,7 @@ import {
   PUT_BACK,
   RECORD_LOST,
   refusedWords,
+  roleWords,
   takenOnWords,
 } from "./session-mail-words";
 
@@ -658,13 +659,41 @@ describe("what the agent reads on native", () => {
       await world.settle();
     }
     expect(world.read).toEqual([
-      "The claim of role deployer is pending: Envoy's role service does not answer. The session asks again by itself.",
+      roleWords(ROLE, { kind: "pending" }),
       "This session holds role deployer.",
       "This program cannot read message copy-1 to role deployer: it has format 4. It waits for a newer program. Update this program.",
       "This program cannot read message copy-2 to role deployer. Its sender was told.",
       "This program cannot read message copy-3 to role deployer. Its sender was told.",
       "This session no longer holds role deployer. Session other-c holds it now.",
     ]);
+  });
+});
+
+describe("a role that Envoy does not count as free yet", () => {
+  const PENDING = { kind: "pending" } as const;
+  const HELD = { kind: "held" } as const;
+
+  test.each([
+    ["an earlier process of this session still counts", PENDING],
+    ["another session has given it back", { ...PENDING, holder: "other-c" }],
+  ] as const)("is told as pending once where %s, and then as held", async (_, notice) => {
+    const world = new World();
+    const { host } = (await world.start()).mail;
+    for (const each of [notice, notice, HELD]) {
+      host.tell(ROLE, each);
+      await world.pass(2 * MINUTE);
+    }
+    expect(world.read).toEqual([roleWords(ROLE, PENDING), roleWords(ROLE, HELD)]);
+  });
+
+  test("is told again at a new claim after the session gave it up", async () => {
+    const world = new World();
+    const { mail } = await world.start();
+    mail.host.tell(ROLE, PENDING);
+    mail.releaseRole(ROLE);
+    mail.host.tell(ROLE, PENDING);
+    await world.settle();
+    expect(world.read).toEqual([roleWords(ROLE, PENDING), roleWords(ROLE, PENDING)]);
   });
 });
 

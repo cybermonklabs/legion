@@ -312,7 +312,7 @@ export function roleWords(
     case "held":
       return `This session holds role ${role}.`;
     case "pending":
-      return `The claim of role ${role} is pending: Envoy's role service does not answer. The session asks again by itself.`;
+      return `The claim of role ${role} is pending: Envoy does not count the role as free yet. The session asks again by itself.`;
     case "lost":
       return `This session no longer holds role ${role}.${notice.holder === undefined ? "" : ` Session ${notice.holder} holds it now.`}`;
     case "not-allowed":

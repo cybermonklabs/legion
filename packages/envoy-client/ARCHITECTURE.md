@@ -60,6 +60,7 @@ This package has no `AGENTS.md`.
   The controller tells a silence only while no transport runs, so it also ends what the library told: a library that has stopped tells no end.
   One outage silences the roles too, and their own requests go out again up to 60 seconds after the connection is back.
   So a role's silence is told only after 90 seconds without an answer in which no silence of the session stood, and those begin again in full once the session's last one has ended.
+  A claim that Envoy answered while it does not count the role as free yet is no silence: the agent reads once that it is pending, and then that the session holds the role.
   A role that is lost, refused or given up ends its silence without a further line.
   If it is claimed again while the library still counts it as silent, its 90 seconds begin with the new claim.
   If a project's return is timed before its loss, the line puts the earlier time first; it changes neither saved time.
