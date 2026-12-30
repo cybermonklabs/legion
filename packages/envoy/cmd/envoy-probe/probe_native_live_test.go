@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -156,6 +157,9 @@ func TestTheProbeHoldsASessionOnTheNativePath(t *testing.T) {
 			return admission, nil, nil
 		},
 		NativeGrant: func(session string) (natsgrant.Permissions, error) { return heartbeatGrant(session, contextID) },
+		Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
+			return strings.Repeat("b", 64), nil, nil
+		},
 	})
 	service := startReadService(t, s, nativeSession, contextID)
 	p := startProbe(t, probeOptions{
