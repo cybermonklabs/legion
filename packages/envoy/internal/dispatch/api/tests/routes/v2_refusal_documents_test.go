@@ -50,7 +50,7 @@ func TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument(t *testing.T) {
 	problem, plain := routes[index], routes[index]
 	problem.Pattern, problem.RefusalForm = "/api/v2/refusal-guard-probe", core.RefusalProblem
 	plain.Pattern, plain.RefusalForm = "/api/v2/refusal-guard-probe-plain", core.RefusalPlain
-	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{problem})
+	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{problem}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

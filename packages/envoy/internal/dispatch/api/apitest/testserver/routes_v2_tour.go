@@ -209,11 +209,11 @@ func DeclaredQueryKeys(route core.ApiRouteForTest) []string {
 }
 
 type TourContract struct {
-	location string
+	Location string
 	Document map[string]any
 	mu       sync.Mutex
-	compiler *jsonschema.Compiler
-	compiled map[string]*jsonschema.Schema
+	Compiler *jsonschema.Compiler
+	Compiled map[string]*jsonschema.Schema
 }
 
 func NewTourContract(t *testing.T) *TourContract {
@@ -251,7 +251,7 @@ func TourContractOf(location string, encoded []byte) (*TourContract, error) {
 	if err := compiler.AddResource(location, document); err != nil {
 		return nil, fmt.Errorf("load the /api/v2 document: %w", err)
 	}
-	return &TourContract{location: location, Document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}, nil
+	return &TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}, nil
 }
 
 func (contract *TourContract) Hold(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
@@ -317,17 +317,17 @@ func (contract *TourContract) CompileAt(path ...string) (*jsonschema.Schema, err
 	for _, token := range path {
 		pointer.WriteString("/" + url.PathEscape(strings.NewReplacer("~", "~0", "/", "~1").Replace(token)))
 	}
-	location := contract.location + "#" + pointer.String()
+	location := contract.Location + "#" + pointer.String()
 	contract.mu.Lock()
 	defer contract.mu.Unlock()
-	if schema, compiled := contract.compiled[location]; compiled {
+	if schema, compiled := contract.Compiled[location]; compiled {
 		return schema, nil
 	}
-	schema, err := contract.compiler.Compile(location)
+	schema, err := contract.Compiler.Compile(location)
 	if err != nil {
 		return nil, fmt.Errorf("compile the document's schema at %s: %w", pointer.String(), err)
 	}
-	contract.compiled[location] = schema
+	contract.Compiled[location] = schema
 	return schema, nil
 }
 

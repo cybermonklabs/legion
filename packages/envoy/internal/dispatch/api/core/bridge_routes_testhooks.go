@@ -301,8 +301,6 @@ var WholeDurationUnitsForTest = WholeDurationUnits
 
 var WriteErrorAtForTest = writeErrorAt
 
-var WriteErrorForTest = WriteError
-
 var WriteEventCaptureFinishForTest = (*writeEventCapture).finish
 
 type WriteEventCaptureForTest = writeEventCapture
