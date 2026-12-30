@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -130,6 +131,9 @@ func TestDumpDocumentReadsKeepOwnerAndSlugMarginals(t *testing.T) {
 	}
 }
 
+// TestDeployWritesUseEligibleCopiedRepositoryAndProgram: the replay's deploys name the eligible
+// repositories and programs of the copy at the share each had of the deploys of the mix's day, and
+// of the copy's last full day when the mix's day lies after its recovery point.
 func TestDeployWritesUseEligibleCopiedRepositoryAndProgram(t *testing.T) {
 	t.Parallel()
 	database, handler, _ := copyWithIssues(t, 4)
@@ -165,6 +169,13 @@ func TestDeployWritesUseEligibleCopiedRepositoryAndProgram(t *testing.T) {
 	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Source: mixSource{From: from, To: time.Now().UTC()}, Routes: []mixRoute{
 		readRoute(http.MethodPost, "/api/v1/deploys", 2*mixRefuseAbove)}}
 	s := planAsTheRunDoes(t, database, doc, copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: 4}}})
+	recovery := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	later := doc
+	later.Source = mixSource{From: recovery.Add(72 * time.Hour), To: recovery.Add(96 * time.Hour)}
+	shift := from.Sub(recovery.Add(-24 * time.Hour))
+	if of := planAsTheRunDoes(t, database, later, dumpCopyRecord(recovery, shift, 4)); !slices.Equal(of.pools.deployCum, s.pools.deployCum) {
+		t.Errorf("a mix of a later day weighs the copy's repositories and programs %v, want %v, by the same deploys as its last full day's", of.pools.deployCum, s.pools.deployCum)
+	}
 	var marker int64
 	d := newMixDrawer(s, s.sessionIDs(), 7159, func() int64 { marker++; return marker })
 	r := rand.New(rand.NewPCG(7159, 262))

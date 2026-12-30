@@ -39,7 +39,13 @@ func TestCommitTriggerExtractsTheFirstCompleteMarker(t *testing.T) {
 	if _, err := conn.Exec(ctx, `insert into public.events values
 		(1, 'comment.created', '{"body":"before lgm00000004217x after lgm00000004318x"}'),
 		(2, 'issue.updated', '{"body":"no marker here: lgm00000004219"}'),
-		(3, 'comment.created', '{"body":"prefix lgm00000004399x"}')`); err != nil {
+		(3, 'comment.created', '{"body":"prefix lgm00000004399x"}'),
+		(6, 'issue.updated', '{"changed":["rank"],"title":"lgm00000004223x moved"}'),
+		(7, 'issue.updated', '{"changed":["title"],"title":"lgm00000004224x named"}'),
+		(8, 'issue.updated', '{"changed":["title","rank"],"title":"lgm00000004225x named and moved"}'),
+		(9, 'issue.updated', '{"changed":[],"title":"lgm00000004226x moved to its own place"}'),
+		(10, 'issue.closed', '{"changed":["status","closed_at"],"title":"lgm00000004227x closed"}'),
+		(11, 'issue.updated', '{"title":"lgm00000004228x of a server that names no changes"}')`); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := conn.Begin(ctx)
@@ -82,6 +88,7 @@ func TestCommitTriggerExtractsTheFirstCompleteMarker(t *testing.T) {
 	want := []extracted{
 		{1, "comment.created", "lgm00000004217x"}, {3, "comment.created", "lgm00000004399x"},
 		{4, "result.recorded", "lgm00000004220x"}, {5, "result.recorded", "lgm00000004222x"},
+		{7, "issue.updated", "lgm00000004224x"}, {8, "issue.updated", "lgm00000004225x"}, {11, "issue.updated", "lgm00000004228x"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("trigger extracted %+v, want %+v", got, want)
