@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,6 +20,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -128,6 +133,28 @@ func TestACloseWhoseCommentIDIsPastInt4RunsOnceAndStaysQueued(t *testing.T) {
 				t.Errorf("after the restart #1's close comment was attempted at %s, want %s", again, attempted)
 			}
 		})
+	}
+}
+
+func TestOnlyTheInt4RefusalOfACommentIDKeepsItsCloseQueued(t *testing.T) {
+	t.Parallel()
+	refusal := errors.New("failed to encode args[2]: unable to encode 8034703645 into binary format for int4 (OID 23): 8034703645 is greater than maximum value for int4")
+	for _, tc := range []struct {
+		name      string
+		err       error
+		commentID int64
+		parks     bool
+	}{
+		{"the int4 refusal", fmt.Errorf("record the close comment k: %w", refusal), 8034703645, true},
+		{"the int4 refusal's words beside an id that fits int4", fmt.Errorf("record the close comment k: %w", refusal), math.MaxInt32, false},
+		{"a lost connection", fmt.Errorf("record the close comment k: %w", io.ErrUnexpectedEOF), 8034703645, false},
+		{"no row holds its key", errors.New("record the close comment k: no row holds its key"), 8034703645, false},
+	} {
+		got := unrecorded(tc.err, ghrepo.MustParse("acme/widgets"), 1, tc.commentID, "0123456789abcdef")
+		var comment *unrecordedCloseComment
+		if parks := errors.As(fmt.Errorf("close the pull request #1: %w", got), &comment); parks != tc.parks || !errors.Is(got, tc.err) {
+			t.Errorf("%s: parks the close %t and keeps the error %t, want %t and true", tc.name, parks, errors.Is(got, tc.err), tc.parks)
+		}
 	}
 }
 

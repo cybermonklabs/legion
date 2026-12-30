@@ -351,6 +351,10 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err != nil {
+		if comment := (*unrecordedCloseComment)(nil); errors.As(err, &comment) {
+			r.parkUnrecordedCloseComment(ctx, row, comment, err)
+			return
+		}
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
 		permanent := permanentRefusal(row, err)
