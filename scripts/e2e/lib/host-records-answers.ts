@@ -14,38 +14,54 @@ const NOTICE_MS = 45_000;
 const POLL_MS = 5_000;
 const ASKS_AGAIN_MS = 10_000;
 
+/** What a person asks of the session: a side question, or a command. */
 export type Asked = "question" | "command";
 
 type Away = Extract<DispatchState, "silent" | "signed-out" | "proxy-refuses" | "tunnel-refused">;
 
+/** A running session of one host, whose calls of Dispatch go by a route that the schedule changes. */
 interface AnsweringSession {
   readonly relay: Relay;
   readonly id: string;
   readonly dir: string;
   readonly gate: DispatchGate;
   readonly asked: Asked;
+  /** The text of the person's message, which holds `mark`. */
   readonly words: (mark: string) => string;
+  /** How often the host put the side question to its model, or ran the command. */
   readonly runs: (mark: string) => number;
+  /** Keeps the side question or the command from its end, until `release`. */
   readonly hold: (mark: string) => void;
   readonly release: (mark: string) => void;
+  /** The text of each row that the conversation shows, in order. */
   readonly rows: () => Promise<string[]>;
   readonly records: () => Promise<Json[]>;
+  readonly savesAnswers?: boolean;
+  /** Holds the next record of the message, and returns a wait for the host to be there. */
   readonly holdRecord: (delivery: Json) => Promise<() => Promise<unknown>>;
+  /** Kills the host, runs `between`, and starts it again without a hold. */
   readonly restart: (between?: () => Promise<void>) => Promise<void>;
+  /** The process that writes the conversation. */
   readonly writer: () => Promise<number>;
+  /** Whether the host queues a notice, so that its row can come after the record. */
   readonly queuesNotices: boolean;
+  /** Where the harness keeps a notice back for the agent's next request: the notices that wait, and how to make that request. */
   readonly keptBack?:
     | {
         readonly notices: () => Promise<string[]>;
         readonly askAgain: () => Promise<unknown>;
       }
     | undefined;
+  /** Whether the host has handed the message with these words to a harness that shows it later, in a turn of its own. */
   readonly handedOver?: (words: string) => boolean;
+  /** How long the mail of three other sessions may take to show, where the host gives each message a turn of its own. */
   readonly ownTurnsMs?: number;
   readonly capture: (label: string) => Promise<void>;
+  /** Saves what the session holds and ends it, where the next session needs its room. */
   readonly leave?: ((hasFailed: boolean) => Promise<void>) | undefined;
 }
 
+/** Starts a session in a directory of its own. `marks` names each message that the schedule will send to it. */
 export type OpenSession = (options: {
   readonly dir: string;
   readonly asked: Asked;
@@ -60,9 +76,12 @@ interface Post {
 }
 
 interface Seen {
+  /** Rows that hold the answer's text and the message's id. The output of a command, which the host may also show, does not name the message. */
   readonly told: number;
+  /** Completion records of the message. */
   readonly recorded: number;
   readonly ran: number;
+  /** The texts that Dispatch holds as replies to the message. */
   readonly replies: readonly string[];
 }
 
@@ -98,16 +117,73 @@ async function seen(session: AnsweringSession, { mark, id }: Post, answer: strin
   };
 }
 
+async function hasSavedAnswer(
+  session: AnsweringSession,
+  { id }: Post,
+  answer: string
+): Promise<boolean> {
+  const records = (await session.records()).filter(
+    (row) => row.payload.identity?.person?.id === id
+  );
+  assert.equal(
+    records.filter((row) => row.kind === "completion").length,
+    0,
+    "The crash cut already has a completion record"
+  );
+  const debt = records.findLast((row) => row.kind === "owed")?.payload.debt;
+  const savedAnswer = debt?.kind === "answer";
+  assert.equal(
+    savedAnswer,
+    session.savesAnswers === true,
+    "The stopped host's answer debt does not match its declared persistence contract"
+  );
+  if (!savedAnswer) return false;
+  assert.equal(debt.reply.body, answer, "The saved debt does not hold the original answer");
+  assert(
+    typeof debt.key === "string" && debt.key.trim() !== "",
+    "The saved answer has no request key"
+  );
+  assert.equal(
+    session.gate.triesOf(id)[0]?.key,
+    debt.key,
+    "The answer was not sent under the saved key"
+  );
+  if (session.asked === "command")
+    assert.equal(debt.reply.command_outcome, "ran", "The saved command result is not known");
+  return true;
+}
+
+/** A completed refusal stays refused; an unfinished saved answer is sent unchanged once Dispatch opens. */
 function assertAnswers(
-  { asked }: AnsweringSession,
+  session: AnsweringSession,
   state: "refuses" | "may-have-stored",
   {
+    id,
     answer,
     replies,
     wasRecorded,
-  }: { answer: string; replies: readonly string[]; wasRecorded: boolean }
+    savedAnswer = false,
+  }: {
+    id: string;
+    answer: string;
+    replies: readonly string[];
+    wasRecorded: boolean;
+    savedAnswer?: boolean;
+  }
 ): void {
-  if (state === "may-have-stored") {
+  const { asked, gate } = session;
+  const expectsSavedAnswer = !wasRecorded && session.savesAnswers === true;
+  assert.equal(savedAnswer, expectsSavedAnswer, "The required saved answer did not survive");
+  if (expectsSavedAnswer) {
+    const tries = gate.triesOf(id);
+    for (const { sent, key } of tries) {
+      assert.equal(key, tries[0]?.key, "The saved answer was sent under another key");
+      assert.equal(sent.body, answer, "The host changed its saved answer after the crash");
+      if (asked === "command")
+        assert.equal(sent.command_outcome, "ran", "The host forgot its saved command result");
+    }
+  }
+  if (state === "may-have-stored" || expectsSavedAnswer) {
     assert.deepEqual(replies, [answer], "Dispatch does not hold the stored answer alone");
     return;
   }
@@ -129,6 +205,7 @@ async function isKeptBack({ keptBack }: AnsweringSession, { id }: Post): Promise
   return (await keptBack?.notices())?.some((text) => text.includes(id)) === true;
 }
 
+/** Waits for the notice that the harness keeps back, if it does so, and makes the agent's next request. */
 async function bringNotice(session: AnsweringSession, given: Post): Promise<void> {
   if (session.keptBack === undefined) return;
   await until(
@@ -139,6 +216,7 @@ async function bringNotice(session: AnsweringSession, given: Post): Promise<void
   await session.keptBack.askAgain();
 }
 
+/** Makes the agent read a notice that is still kept back, so that the conversation shows what the agent was told. */
 async function readKeptBack(session: AnsweringSession, given: Post): Promise<void> {
   if (!(await isKeptBack(session, given))) return;
   await session.keptBack?.askAgain();
@@ -222,8 +300,10 @@ async function killedBeforeNotice(
   );
   relay.assertHeld(given.delivery);
   await session.capture(`${asked}-${state}-before-the-notice`);
+  let savedAnswer = false;
   const floor = relay.deliveries.length;
   await session.restart(async () => {
+    savedAnswer = await hasSavedAnswer(session, given, answer);
     gate.become(state);
     await until("Dispatch to have done with the answer of the dead host", () =>
       gate.triesOf(given.id).every(({ end }) => end !== undefined) ? true : undefined
@@ -233,13 +313,28 @@ async function killedBeforeNotice(
   await settled(session, given, floor);
   await brought(session, given);
   const { replies, ...last } = await seen(session, given, answer);
-  note(session, { asked, state, cut: "before-the-notice", id: given.id, answer, replies, ...last });
+  note(session, {
+    asked,
+    state,
+    cut: "before-the-notice",
+    id: given.id,
+    answer,
+    savedAnswer,
+    replies,
+    ...last,
+  });
   assert.deepEqual(
     last,
     { told: 0, recorded: 1, ran: 1 },
-    "After a kill before the notice the message did not go on as after any crash"
+    "After a kill with Dispatch's response held the message did not recover once without a notice"
   );
-  assertAnswers(session, state, { answer, replies, wasRecorded: false });
+  assertAnswers(session, state, {
+    id: given.id,
+    answer,
+    replies,
+    wasRecorded: false,
+    savedAnswer,
+  });
 }
 
 async function killedAfterRecord(
@@ -269,7 +364,7 @@ async function killedAfterRecord(
     { told: 1, recorded: 1, ran: 1 },
     "After a kill right after the record the message did not stay as it was"
   );
-  assertAnswers(session, state, { answer, replies, wasRecorded: true });
+  assertAnswers(session, state, { id: given.id, answer, replies, wasRecorded: true });
 }
 
 async function killedBeforeRecord(
@@ -300,18 +395,37 @@ async function killedBeforeRecord(
   relay.assertHeld(given.delivery);
   await session.capture(`${asked}-${state}-before-the-record`);
   const floor = relay.deliveries.length;
-  await session.restart(async () => gate.become("open"));
+  let savedAnswer = false;
+  await session.restart(async () => {
+    savedAnswer = await hasSavedAnswer(session, given, answer);
+    gate.become("open");
+  });
   await settled(session, given, floor);
   await brought(session, given);
   await heard(session, given, answer);
   const { replies, ...last } = await seen(session, given, answer);
-  note(session, { asked, state, cut: "before-the-record", id: given.id, answer, replies, ...last });
+  note(session, {
+    asked,
+    state,
+    cut: "before-the-record",
+    id: given.id,
+    answer,
+    savedAnswer,
+    replies,
+    ...last,
+  });
   assert.deepEqual(
     last,
     { told: 1, recorded: 1, ran: 1 },
     "After a kill between the notice and the record the message did not go on as after any crash"
   );
-  assertAnswers(session, state, { answer, replies, wasRecorded: false });
+  assertAnswers(session, state, {
+    id: given.id,
+    answer,
+    replies,
+    wasRecorded: false,
+    savedAnswer,
+  });
 }
 
 async function whileAway(session: AnsweringSession, state: Away, mark: string): Promise<void> {
@@ -420,6 +534,7 @@ async function whileAway(session: AnsweringSession, state: Away, mark: string): 
   await session.capture(`${asked}-${state}`);
 }
 
+/** The host is killed while Claude Code still keeps the notice back for the agent's next request. */
 async function killedWhileHeld(
   session: AnsweringSession,
   state: "refuses" | "may-have-stored",
@@ -443,19 +558,40 @@ async function killedWhileHeld(
   relay.assertHeld(given.delivery);
   await session.capture(`${asked}-${state}-notice-held`);
   const floor = relay.deliveries.length;
-  await session.restart(async () => gate.become("open"));
+  let savedAnswer = false;
+  await session.restart(async () => {
+    savedAnswer = await hasSavedAnswer(session, given, answer);
+    gate.become("open");
+  });
   await settled(session, given, floor);
   await brought(session, given);
   await heard(session, given, answer);
   const { replies, ...last } = await seen(session, given, answer);
-  note(session, { asked, state, cut: "notice-held", id: given.id, answer, replies, ...last });
+  note(session, {
+    asked,
+    state,
+    cut: "notice-held",
+    id: given.id,
+    answer,
+    savedAnswer,
+    replies,
+    ...last,
+  });
   assert.deepEqual(
     last,
     { told: 1, recorded: 1, ran: 1 },
     "After a kill with the notice held it was not told once, or the message ran again"
   );
+  assertAnswers(session, state, {
+    id: given.id,
+    answer,
+    replies,
+    wasRecorded: false,
+    savedAnswer,
+  });
 }
 
+/** Runs one schedule, with a session of its own for each ask and each thing that Dispatch does, side by side. */
 export async function runAnswers(
   name: string,
   open: OpenSession,
