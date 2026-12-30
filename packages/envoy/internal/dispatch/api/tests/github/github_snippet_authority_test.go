@@ -16,12 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -467,4 +469,57 @@ func TestPublicSnippetUsesTheSameColdInstallationReadsDuringRevocationCutoffOuta
 	}
 	restore()
 	acknowledged()
+}
+
+func TestColdPublicSnippetAddsNoReadsDuringAnOrdinaryRevocationWriteFailure(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	apitest.SeedExec(t, rig.database, "refuse and count application of the revocation", `
+		create sequence ordinary_revocation_attempts;
+		create function refuse_public_snippet_revocation() returns trigger language plpgsql as $$
+		begin
+			perform nextval('ordinary_revocation_attempts');
+			raise exception 'the fixture refuses the connection update';
+		end $$;
+		create trigger refuse_public_snippet_revocation before update on github_connections
+			for each statement execute function refuse_public_snippet_revocation()`)
+
+	envelope := snippetRevocationEnvelope(t)
+	publisher, stop := startSnippetRevocationIntake(t, rig, delivery.WithTestAuthorityParkAge(time.Nanosecond))
+	item, err := publisher.PublishAckWithin(testwait.Context(t), envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the failed revocation to park and be acknowledged", func() bool {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.AckFloor.Stream >= item.Sequence
+	})
+	var parked bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select is_called
+		and exists (select from delivery_owed_envelopes where delivery_guid = $1)
+		and exists (select from github_revocations_pending where delivery_guid = $1)
+		from ordinary_revocation_attempts`, envelope.SourceEventID).Scan(&parked); err != nil || !parked {
+		t.Fatalf("control: the failed ordinary revocation parked with its marker=%t error=%v", parked, err)
+	}
+	stop()
+	if err := publisher.JS().DeleteMsg(bus.Stream, item.Sequence); err != nil {
+		t.Fatalf("remove the revocation from the stream: %v", err)
+	}
+	apitest.SeedExec(t, rig.database, "make the owed table unreadable",
+		`alter table delivery_owed_envelopes rename to delivery_owed_envelopes_unavailable`)
+
+	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
+	total, user := rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "cold.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	lookupCount, mintCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints
+	graphQLCount, userCount := rig.github.Count()-total, snippetUserGraphQL(rig, "alice")-user
+	t.Logf("cold public snippet made %d lookups, %d mints and %d GraphQL requests (%d with Alice's token)",
+		lookupCount, mintCount, graphQLCount, userCount)
+	if lookupCount+mintCount+int64(graphQLCount) != 1 {
+		t.Error("want one GitHub request total")
+	}
 }
