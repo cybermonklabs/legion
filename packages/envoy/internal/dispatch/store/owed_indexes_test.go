@@ -66,6 +66,26 @@ func openSecondStore(t *testing.T, databaseURL string, files map[string]string, 
 	return withTestDeadline(t, store)
 }
 
+func holdKey(t *testing.T, store *Store, key int64, shared bool) (free func()) {
+	t.Helper()
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, store)
+	lock, unlock := "pg_advisory_lock", "pg_advisory_unlock"
+	if shared {
+		lock, unlock = lock+"_shared", unlock+"_shared"
+	}
+	if _, err := conn.Exec(ctx, "select "+lock+"($1)", key); err != nil {
+		t.Fatalf("take the advisory key %#x: %v", key, err)
+	}
+	return func() {
+		t.Helper()
+		var freed bool
+		if err := conn.QueryRow(ctx, "select "+unlock+"($1)", key).Scan(&freed); err != nil || !freed {
+			t.Fatalf("free the advisory key %#x: %t, %v", key, freed, err)
+		}
+	}
+}
+
 func leaveInvalidIndex(t *testing.T, store *Store, name, table, column string) uint32 {
 	t.Helper()
 	_, err := store.Pool.Exec(context.Background(), "create unique index concurrently "+name+" on "+table+" (("+column+" * 0))")

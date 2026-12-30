@@ -263,23 +263,3 @@ func owedStoreAtBoundary(t *testing.T, database *Store, gate pgx.QueryTracer) *S
 	store.migrations = database.migrations
 	return store
 }
-
-func holdKey(t *testing.T, store *Store, key int64, shared bool) (free func()) {
-	t.Helper()
-	ctx := context.Background()
-	conn := connectForTest(t, ctx, store)
-	lock, unlock := "pg_advisory_lock", "pg_advisory_unlock"
-	if shared {
-		lock, unlock = lock+"_shared", unlock+"_shared"
-	}
-	if _, err := conn.Exec(ctx, "select "+lock+"($1)", key); err != nil {
-		t.Fatalf("take the advisory key %#x: %v", key, err)
-	}
-	return func() {
-		t.Helper()
-		var freed bool
-		if err := conn.QueryRow(ctx, "select "+unlock+"($1)", key).Scan(&freed); err != nil || !freed {
-			t.Fatalf("free the advisory key %#x: %t, %v", key, freed, err)
-		}
-	}
-}
