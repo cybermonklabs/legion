@@ -169,6 +169,7 @@ func commitReleaseWindowBacklog(board *liveDispatch, key string) (releaseWindowS
 	issue.status, issue.seq = "backlog", seq
 	board.issues[key] = issue
 	board.putEvent(key, id, raw)
+	board.unreadable = id
 	return releaseWindowStop{id: fmt.Sprintf("dispatch-%d", id), seq: seq, raw: raw, committed: time.Now()}, nil
 }
 
