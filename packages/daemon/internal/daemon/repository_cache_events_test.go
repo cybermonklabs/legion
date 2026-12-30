@@ -976,6 +976,101 @@ func TestRepositoryCacheMakesEntriesDueWhenHistoryIsLost(t *testing.T) {
 	}
 }
 
+func TestRepositoryCacheTracksLiveCoverageBeforeReconnect(t *testing.T) {
+	t.Parallel()
+	const unrelated = `{"repository":"other/widgets","repository_id":"999"}`
+	const affected = `{"repository":"acme/widgets","repository_id":"541"}`
+	const otherSubject = "notifications.github.acme.widgets.push.branch.main"
+	for _, scenario := range []string{"acknowledged prefix removed", "durable deleted", "missing interior notice", "retained nonmatching notice"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			github := newRepositoryGitHub(t, "main")
+			logs := &syncBuffer{}
+			branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)
+			bus := startRepositoryCacheTestBus(t, &workflowRuntime{defaultBranches: branches, log: grantLogger(logs)})
+			stream, err := bus.js.StreamInfo(repositoryCacheTestStream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream.Config.Subjects = append(stream.Config.Subjects, otherSubject)
+			if _, err := bus.js.UpdateStream(&stream.Config); err != nil {
+				t.Fatal(err)
+			}
+			repo := ghrepo.MustParse("acme/widgets")
+			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "main" || github.reads.Load() != 1 {
+				t.Fatalf("warm lookup = %+v, %v after %d GETs, want main after one", got, err, github.reads.Load())
+			}
+			first := bus.publish(t, repositoryCacheMessage(t, unrelated))
+			bus.drain(t, first)
+			bus.cut(t)
+			name := consumernames.DaemonConsumerName(repositoryCacheTestProject, consumernames.DaemonRepositoryCache)
+			want, reads := "main", int32(1)
+			var tail uint64
+			switch scenario {
+			case "acknowledged prefix removed":
+				tail = bus.publish(t, repositoryCacheMessage(t, unrelated))
+				if err := bus.js.DeleteMsg(repositoryCacheTestStream, first); err != nil {
+					t.Fatal(err)
+				}
+				info, err := bus.js.StreamInfo(repositoryCacheTestStream)
+				if err != nil || info.State.FirstSeq != tail {
+					t.Fatalf("first retained sequence = %+v, %v, want %d", info, err, tail)
+				}
+			case "durable deleted":
+				tail = bus.publish(t, repositoryCacheMessage(t, affected))
+				if err := bus.js.DeleteConsumer(repositoryCacheTestStream, name); err != nil {
+					t.Fatal(err)
+				}
+				want, reads = "trunk", 2
+			case "missing interior notice":
+				missing := bus.publish(t, repositoryCacheMessage(t, affected))
+				tail = bus.publish(t, repositoryCacheMessage(t, unrelated))
+				if err := bus.js.DeleteMsg(repositoryCacheTestStream, missing); err != nil {
+					t.Fatal(err)
+				}
+				info, err := bus.js.StreamInfo(repositoryCacheTestStream)
+				if err != nil || info.State.FirstSeq != first || info.State.LastSeq != tail || info.State.Msgs != 2 {
+					t.Fatalf("stream after removing %d = %+v, %v, want retained ends %d and %d", missing, info, err, first, tail)
+				}
+				want, reads = "trunk", 2
+			case "retained nonmatching notice":
+				ack, err := bus.js.Publish(otherSubject, nil)
+				if err != nil || ack.Sequence != first+1 {
+					t.Fatalf("store nonmatching notice = %+v, %v, want sequence %d", ack, err, first+1)
+				}
+				tail = bus.publish(t, repositoryCacheMessage(t, unrelated))
+			}
+			github.mu.Lock()
+			github.defaultBranch = "trunk"
+			github.mu.Unlock()
+			bus.restore(t)
+			bus.drain(t, tail)
+			testwait.Eventually(t, "the daemon to verify catch-up", func() bool {
+				return strings.Count(logs.String(), "repository cache catch-up verified") >= 2
+			})
+			if got := github.reads.Load(); got != 1 {
+				t.Fatalf("catch-up made %d additional GETs, want zero", got-1)
+			}
+			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != want || github.reads.Load() != reads {
+				t.Errorf("lookup after catch-up = %+v, %v after %d GETs, want %s after %d", got, err, github.reads.Load(), want, reads)
+			}
+			if lost := strings.Contains(logs.String(), "repository cache retained history lost"); lost != (scenario == "missing interior notice") {
+				t.Errorf("history loss reported = %v:\n%s", lost, logs.String())
+			}
+			if scenario == "durable deleted" {
+				info, err := bus.js.ConsumerInfo(repositoryCacheTestStream, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("recreated durable started at %d and acknowledged %d messages", info.Config.OptStartSeq, info.AckFloor.Consumer)
+				if info.Config.OptStartSeq != tail || info.AckFloor.Consumer != 1 {
+					t.Errorf("recreated durable started at %d and acknowledged %d messages, want start at %d and one acknowledgement", info.Config.OptStartSeq, info.AckFloor.Consumer, tail)
+				}
+			}
+		})
+	}
+}
+
 func TestRepositoryCacheReportsAConsumerGrantRefusal(t *testing.T) {
 	t.Parallel()
 	const create = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-repository-cache.notifications.github.repository_cache"

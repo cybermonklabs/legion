@@ -28,12 +28,13 @@ var daemonGeneration = regexp.MustCompile(fmt.Sprintf(`^[a-zA-Z0-9]{%d}$`, consu
 // DaemonConsumer is a named consumer and its one authorized filter. NATS validates
 // the subject against the consumer request's filter; a bare create cannot do that.
 type DaemonConsumer struct {
-	Name, Filter string
-	Intake       bool
-	Dispatch     bool
-	Probe        bool
-	StartsAfter  string
-	MoveFailures bool
+	Name, Filter  string
+	Intake        bool
+	Dispatch      bool
+	Probe         bool
+	StartsAfter   string
+	MoveFailures  bool
+	FixedNameOnly bool
 }
 
 func DaemonConsumers(project string) ([]DaemonConsumer, error) {
@@ -73,7 +74,7 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Probe: true},
 		{Name: name(consumernames.DaemonProjectWake), Filter: private, Probe: true},
 		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},
-		{Name: name(consumernames.DaemonRepositoryCache), Filter: listenerwire.GitHubRepositoryCacheSubject},
+		{Name: name(consumernames.DaemonRepositoryCache), Filter: listenerwire.GitHubRepositoryCacheSubject, FixedNameOnly: true},
 	}, nil
 }
 
@@ -97,6 +98,9 @@ func DaemonGenerationGrant(projects []string, account, connection string) (Permi
 		for _, row := range rows {
 			if row.Name != logical {
 				continue
+			}
+			if row.FixedNameOnly {
+				return Permissions{}, fmt.Errorf("natsgrant: daemon consumer %q uses its fixed name", logical)
 			}
 			physical := logical + "~" + generation
 			grant := Permissions{

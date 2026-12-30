@@ -207,24 +207,22 @@ func TestDaemonMaySubscribeOnlyToTheRepositoryCacheProjection(t *testing.T) {
 
 func TestRepositoryCachePullGrantUsesTheExactFilter(t *testing.T) {
 	t.Parallel()
-	const logical = "legion-go-ACME-repository-cache"
+	const name = "legion-go-ACME-repository-cache"
 	const suffix = "aaaaaaaaaaaaaaaaaaaaaa"
 	const cache = "notifications.github.repository_cache"
 	fixed, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME"}, "daemon-account")
 	require.NoError(t, err)
-	replay, err := natsgrant.DaemonGenerationGrant([]string{"ACME"}, "daemon-account", logical+"/"+suffix)
-	require.NoError(t, err)
-	for _, row := range []struct {
-		name  string
-		grant natsgrant.Permissions
-	}{{logical, fixed}, {logical + "~" + suffix, replay}} {
-		create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + row.name
-		require.True(t, publishes(row.grant, create+"."+cache))
-		require.False(t, publishes(row.grant, create))
-		require.False(t, publishes(row.grant, create+".notifications.github.acme.widgets.push.branch.main"))
-		require.False(t, publishes(row.grant, "$JS.API.STREAM.MSG.GET."+bus.Stream))
-		require.True(t, publishes(row.grant, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+row.name))
-	}
+	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "."
+	require.True(t, publishes(fixed, create+name+"."+cache))
+	require.True(t, publishes(fixed, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name))
+	require.True(t, publishes(fixed, "$JS.ACK."+bus.Stream+"."+name+".1.2.1.100.0"))
+	require.False(t, publishes(fixed, create+name))
+	require.False(t, publishes(fixed, create+name+".notifications.github.acme.widgets.push.branch.main"))
+	require.False(t, publishes(fixed, create+"legion-go-OTHER-repository-cache."+cache))
+	require.False(t, publishes(fixed, create+name+"~"+suffix+"."+cache))
+	require.False(t, publishes(fixed, "$JS.API.STREAM.MSG.GET."+bus.Stream))
+	_, err = natsgrant.DaemonGenerationGrant([]string{"ACME"}, "daemon-account", name+"/"+suffix)
+	require.Error(t, err)
 }
 
 func TestTheGithubRatePublishersReadClickHousesDurable(t *testing.T) {

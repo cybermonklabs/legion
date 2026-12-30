@@ -78,6 +78,8 @@ type repositoryCacheReceiver struct {
 	streamCreated   time.Time
 	consumerCreated time.Time
 	coveredThrough  uint64
+	coveredConsumer uint64
+	replayAcked     map[uint64]struct{}
 	coveredAt       time.Time
 	seen            repositoryCacheDeliveries
 	lastFailure     string
@@ -148,7 +150,7 @@ func (r *repositoryCacheReceiver) run(ctx context.Context, consumer jetstream.Co
 			continue
 		}
 		if err == nil {
-			err = r.record(message)
+			err = r.record(message, true)
 		}
 		if err != nil && ctx.Err() == nil {
 			r.unverified(generation, err)
@@ -201,18 +203,29 @@ func (r *repositoryCacheReceiver) catchUp(ctx context.Context, generation uint64
 	}
 	observed := stream.CachedInfo()
 	sameStream := observed.Created.Equal(r.streamCreated)
-	if !r.streamCreated.IsZero() && (!sameStream || !r.coveredAt.IsZero() &&
-		(observed.State.FirstSeq > r.coveredThrough+1 || observed.State.LastSeq < r.coveredThrough)) {
-		r.historyLost(observed)
+	previous := r.coveredThrough
+	hadCoverage := !r.coveredAt.IsZero()
+	lost := !r.streamCreated.IsZero() && (!sameStream || hadCoverage &&
+		(observed.State.LastSeq < previous ||
+			repositoryCacheHistoryGap(observed.State, previous, observed.State.LastSeq, r.replayAcked)))
+	if lost {
+		r.historyLost(observed, true)
 	}
 	r.streamCreated = observed.Created
 	consumer, err := stream.Consumer(ctx, r.name)
-	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+	missing := errors.Is(err, jetstream.ErrConsumerNotFound)
+	if missing {
 		start := jetstream.ConsumerConfig{Durable: r.name, FilterSubject: listenerwire.GitHubRepositoryCacheSubject,
 			AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Second, DeliverPolicy: jetstream.DeliverByStartTimePolicy, OptStartTime: &r.bootFrom}
 		if r.initialized {
 			start.DeliverPolicy, start.OptStartTime = jetstream.DeliverByStartSequencePolicy, nil
 			start.OptStartSeq = max(r.coveredThrough+1, observed.State.FirstSeq)
+			for {
+				if _, acked := r.replayAcked[start.OptStartSeq]; !acked {
+					break
+				}
+				start.OptStartSeq++
+			}
 		}
 		consumer, err = stream.CreateConsumer(ctx, start)
 	}
@@ -224,11 +237,15 @@ func (r *repositoryCacheReceiver) catchUp(ctx context.Context, generation uint64
 		return nil, fmt.Errorf("repository cache durable %s lacks its exact filter or explicit acknowledgements", r.name)
 	}
 	r.gate.set(generation, true)
-	if sameStream && !r.consumerCreated.IsZero() && !info.Created.Equal(r.consumerCreated) && info.Delivered.Stream > r.coveredThrough {
-		r.historyLost(observed)
+	if !missing && sameStream && !r.consumerCreated.IsZero() && !info.Created.Equal(r.consumerCreated) && info.Delivered.Stream > r.coveredThrough {
+		r.historyLost(observed, true)
+		lost = true
 	}
 	r.consumerCreated = info.Created
 	r.initialized = true
+	if r.replayAcked == nil {
+		r.replayAcked = make(map[uint64]struct{})
+	}
 	if err := r.drain(ctx, consumer); err != nil {
 		return nil, fmt.Errorf("drain repository cache durable: %w", err)
 	}
@@ -236,11 +253,49 @@ func (r *repositoryCacheReceiver) catchUp(ctx context.Context, generation uint64
 	if err != nil {
 		return nil, fmt.Errorf("confirm notification stream after catch-up: %w", err)
 	}
+	if hadCoverage && !lost && latest.State.NumDeleted != 0 {
+		latest, err = stream.Info(ctx, jetstream.WithDeletedDetails(true))
+		if err != nil {
+			return nil, fmt.Errorf("read deleted notification sequences: %w", err)
+		}
+	}
 	if !observed.Created.Equal(latest.Created) {
 		return nil, errors.New("notification stream changed during catch-up")
 	}
-	r.coveredThrough, r.coveredAt = max(observed.State.LastSeq, consumer.CachedInfo().AckFloor.Stream), time.Now()
+	info = consumer.CachedInfo()
+	through := max(observed.State.LastSeq, info.AckFloor.Stream)
+	if hadCoverage && !lost && through > previous {
+		if latest.State.NumDeleted > len(latest.State.Deleted) {
+			return nil, errors.New("notification stream omitted deleted sequences")
+		}
+		if repositoryCacheHistoryGap(latest.State, previous, through, r.replayAcked) {
+			r.historyLost(latest, false)
+		}
+	}
+	r.coveredThrough, r.coveredConsumer, r.coveredAt = through, info.Delivered.Consumer, time.Now()
+	r.replayAcked = nil
 	return consumer, nil
+}
+
+func repositoryCacheHistoryGap(state jetstream.StreamState, previous, through uint64, replayed map[uint64]struct{}) bool {
+	if state.FirstSeq > previous+1 {
+		end := min(state.FirstSeq-1, through)
+		missing := end - previous
+		for sequence := range replayed {
+			if previous < sequence && sequence <= end {
+				missing--
+			}
+		}
+		if missing != 0 {
+			return true
+		}
+	}
+	for _, sequence := range state.Deleted {
+		if _, ok := replayed[sequence]; !ok && previous < sequence && sequence <= through {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *repositoryCacheReceiver) drain(ctx context.Context, consumer jetstream.Consumer) error {
@@ -257,7 +312,7 @@ func (r *repositoryCacheReceiver) drain(ctx context.Context, consumer jetstream.
 		batch, err := consumer.Fetch(int(min(waiting, repositoryCachePullBatch)), jetstream.FetchContext(pull))
 		if err == nil {
 			for msg := range batch.Messages() {
-				if err = r.record(msg); err != nil {
+				if err = r.record(msg, false); err != nil {
 					break
 				}
 			}
@@ -273,31 +328,52 @@ func (r *repositoryCacheReceiver) drain(ctx context.Context, consumer jetstream.
 	return ctx.Err()
 }
 
-func (r *repositoryCacheReceiver) record(msg jetstream.Msg) error {
+func (r *repositoryCacheReceiver) record(msg jetstream.Msg, live bool) error {
 	metadata, err := msg.Metadata()
 	if err != nil {
 		return fmt.Errorf("read repository cache message position: %w", err)
 	}
-	if metadata.Sequence.Stream > r.coveredThrough {
+	position := metadata.Sequence
+	if live && position.Consumer != r.coveredConsumer+1 {
+		return fmt.Errorf("repository cache expected delivery %d after acknowledgement, got %d", r.coveredConsumer+1, position.Consumer)
+	}
+	if _, acked := r.replayAcked[position.Stream]; !acked && position.Stream > r.coveredThrough {
 		r.workflow.repositoryCacheEvent(msg.Subject(), msg.Data(), &r.seen)
 	}
-	return msg.Ack()
+	if err := msg.Ack(); err != nil {
+		return err
+	}
+	if live {
+		r.coveredThrough = max(r.coveredThrough, position.Stream)
+		r.coveredConsumer = position.Consumer
+	} else {
+		r.replayAcked[position.Stream] = struct{}{}
+	}
+	return nil
 }
 
-func (r *repositoryCacheReceiver) historyLost(info *jetstream.StreamInfo) {
+func (r *repositoryCacheReceiver) historyLost(info *jetstream.StreamInfo, discardNotices bool) {
 	r.log.Warn("repository cache retained history lost", "consumer", r.name, "covered_through", r.coveredThrough,
 		"stream_first", info.State.FirstSeq, "stream_created", info.Created)
-	r.coveredThrough, r.coveredAt, r.consumerCreated = 0, time.Time{}, time.Time{}
-	r.seen = repositoryCacheDeliveries{}
+	if discardNotices {
+		r.coveredThrough, r.coveredConsumer = 0, 0
+		r.coveredAt, r.consumerCreated = time.Time{}, time.Time{}
+		r.replayAcked = nil
+		r.seen = repositoryCacheDeliveries{}
+	}
 	if files := r.workflow.roleFiles; files != nil {
 		files.mu.Lock()
-		clear(files.pushes)
+		if discardNotices {
+			clear(files.pushes)
+		}
 		clear(files.heads)
 		files.mu.Unlock()
 	}
 	if branches := r.workflow.defaultBranches; branches != nil {
 		branches.mu.Lock()
-		clear(branches.events)
+		if discardNotices {
+			clear(branches.events)
+		}
 		clear(branches.pending)
 		for key, kept := range branches.read {
 			kept.at, kept.recheckAt = time.Time{}, time.Time{}

@@ -124,7 +124,7 @@ func TestTheScopedGrantKeepsAReachingDenyItCarries(t *testing.T) {
 
 // Grants lists each scoped daemon grant for the table's projects, so every test that walks the
 // table walks them too: WithinProjects of Daemon(), and DaemonGenerationGrant for each consumer
-// name of each project.
+// name that supports a generated name.
 func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 	t.Parallel()
 	grants := grantTable(t)
@@ -141,6 +141,10 @@ func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 		for _, row := range rows {
 			connection := row.Name + "/" + tableGeneration
 			grant, err := natsgrant.DaemonGenerationGrant(tableProjects, tableDaemonAccount, connection)
+			if row.FixedNameOnly {
+				require.Error(t, err)
+				continue
+			}
 			require.NoError(t, err)
 			want["DaemonGenerationGrant("+list+", "+tableDaemonAccount+", "+connection+")"] = grant
 		}

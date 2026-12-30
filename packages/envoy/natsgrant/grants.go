@@ -59,6 +59,9 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 			return nil, err
 		}
 		for _, row := range rows {
+			if row.FixedNameOnly {
+				continue
+			}
 			connection := row.Name + "/" + generation
 			grant, err := DaemonGenerationGrant(projects, daemonAccount, connection)
 			if err != nil {

@@ -201,7 +201,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"DaemonGenerationGrant(legion-go-FIXTURE-kept)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-private-project)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-wake)", "DaemonGenerationGrant(legion-go-FIXTURE-project)",
-		"DaemonGenerationGrant(legion-go-FIXTURE-project-access)", "DaemonGenerationGrant(legion-go-FIXTURE-repository-cache)",
+		"DaemonGenerationGrant(legion-go-FIXTURE-project-access)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-wake)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-wake-project)", "DaemonGenerationGrant(legion-go-fixture-answers)",
 		"Dispatch", "Edge",
