@@ -139,6 +139,7 @@ func (s *server) readsSessionContent(ctx context.Context, viewer model.Viewer, s
 	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionContentClause("$1::text", "$2"),
 		sessionID, access.VisibilityArgument(viewer)).Scan(&seen)
 	return seen, err
