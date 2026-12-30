@@ -111,6 +111,8 @@ referencesTest(
     }
     await expect(page.getByRole("button", { name: /make primary/i })).toHaveCount(0);
     await page.mouse.move(0, 0);
+    await page.getByRole("link", { name: "Design notes" }).focus();
+    await page.waitForTimeout(1_000);
     await page.getByRole("link", { name: "Design notes" }).press("Enter");
     await expect(page).toHaveURL("/projects/CORE/documents/design-notes");
     await expect(page.getByRole("region", { name: "Referenced by" })).toContainText(
@@ -120,6 +122,7 @@ referencesTest(
       "href",
       new RegExp(`^/issues/${scene.issue}/artifacts/source-doc#b-`)
     );
+    await page.waitForTimeout(3_000);
   }
 );
 

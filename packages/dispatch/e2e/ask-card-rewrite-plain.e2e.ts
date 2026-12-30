@@ -142,7 +142,7 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
       const tenths = (value: number) => Math.round(value * 10) / 10;
       const easeOneFrame = (card: Element | null) => {
         for (const ease of card?.getAnimations({ subtree: true }) ?? []) {
-          if (!(ease instanceof CSSTransition) || ease.transitionProperty !== "height") continue;
+          if (!(ease instanceof CSSTransition) || ease.transitionProperty !== "max-height") continue;
           const at = ease.playState === "paused" ? Number(ease.currentTime) + frameMs : 0;
           ease.pause();
           if (at < Number(ease.effect?.getComputedTiming().endTime)) ease.currentTime = at;
