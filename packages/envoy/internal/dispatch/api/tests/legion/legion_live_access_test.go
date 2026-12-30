@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,6 +65,14 @@ func (world liveLegionWorld) putCrew(t *testing.T, members ...string) {
 	t.Helper()
 	world.write(t, "write the group", func(tx pgx.Tx, by model.Actor) error {
 		_, _, err := access.PutGroup(t.Context(), tx, world.rig.Deps.Events, "crew", "alice", members, by)
+		return err
+	})
+}
+
+func (world liveLegionWorld) takeOffHide(t *testing.T) {
+	t.Helper()
+	world.write(t, "take the reader off HIDE", func(tx pgx.Tx, by model.Actor) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, world.rig.Deps.Events, "HIDE", access.PrincipalPerson, accessTurning, by)
 		return err
 	})
 }
@@ -248,11 +258,7 @@ func TestALegionViewShowsAgainWhatItsReaderGetsBack(t *testing.T) {
 			world.settleOpened(t)
 			page.drain(t)
 
-			epoch := world.epoch()
-			world.write(t, "take the reader off HIDE", func(tx pgx.Tx, by model.Actor) error {
-				_, _, err := access.RemovePrincipal(t.Context(), tx, world.rig.Deps.Events, "HIDE", access.PrincipalPerson, accessTurning, by)
-				return err
-			})
+			world.takeOffHide(t)
 			world.touch(t, 5)
 			for strings.Contains(page.body, world.blocker) {
 				page.take(t, "the page to lose "+world.blocker)
@@ -260,15 +266,105 @@ func TestALegionViewShowsAgainWhatItsReaderGetsBack(t *testing.T) {
 			if hidden != (page.refused == "NOT_FOUND") {
 				t.Fatalf("the page without HIDE is refused %q", page.refused)
 			}
+			epoch := world.epoch()
 			testserver.SeedMember(t, world.rig.Database, world.rig.Deps, accessTurning, "full", "HIDE")
 			select {
 			case <-epoch:
-				t.Fatal("the server heard of the loss before its reader was let in again")
+				t.Fatal("the server heard that the reader was let in again before the test ended the epoch")
 			default:
 			}
 			world.endEpoch()
 			for !strings.Contains(page.body, world.blocker) {
 				page.take(t, "the page to name "+world.blocker+" again")
+			}
+		})
+	}
+}
+
+func TestALossThatOnlyAReadFindsReachesTheOtherPageOfItsReader(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		view           string
+		joins, noBoard bool
+	}{
+		"a reader looked at after the read of an issue":    {view: "an issue"},
+		"a reader of a board that is lost whole":           {view: "a board", noBoard: true},
+		"a page that joined while the view was being read": {view: "an issue", joins: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			world := newLiveLegionWorld(t)
+			rig := world.rig
+			world.hide(t)
+			testserver.SeedMember(t, rig.Database, rig.Deps, accessTurning, "full", "HIDE")
+			pause := testserver.PauseNotes(rig.Hub)
+			client := world.served.DialBuild(t, "dev", apitest.AsUser(accessTurning))
+			read := openLegionViews(world)[row.view]
+			views := map[string]core.DeliveryLiveView{"first": read, "joined": read, "other": legionIssueSubscription(world.blocker)}
+			bodies, refused := map[string]string{}, map[string]string{}
+			take := func(what string) (marked bool) {
+				t.Helper()
+				switch frame := client.Next(t, what).(type) {
+				case dispatchwire.LiveError:
+					if frame.Sub == "" {
+						return true
+					}
+					bodies[frame.Sub], refused[frame.Sub] = "", frame.Code
+				case core.DeliveryLiveSnapshot:
+					bodies[frame.Sub] = string(frame.Body)
+				case core.DeliveryLiveDelta:
+					bodies[frame.Sub] = string(testserver.ApplyLiveDelta(t, views[frame.Sub].Kind, json.RawMessage(bodies[frame.Sub]), frame))
+				}
+				return false
+			}
+			for _, sub := range []string{"first", "other"} {
+				client.Send(t, testserver.DeliverySubscribe(sub, views[sub]))
+				for bodies[sub] == "" {
+					take("the first answer of the " + sub + " page")
+				}
+				world.settleOpened(t)
+			}
+
+			reading := pause.At(testserver.RecomputeBegin(core.DeliveryCauseChangeForTest))
+			testcleanup.Add(t, reading.Proceed)
+			apitest.SeedLegionObservation(t, rig.Database, "SEEN", world.held, legion.ClaimFieldPrefix+"architect", `"working 5"`, time.Date(2026, 12, 20, 9, 5, 0, 0, time.UTC))
+			from := rig.Mark()
+			announce(t, rig, "SEEN")
+			rig.WaitFor(t, from, "the notice of SEEN's change", notified(legion.StateChannel, "SEEN"))
+			rig.PassQuiet(t)
+			reading.Wait(t, "that the first page's view is being read")
+			page := "first"
+			if row.joins {
+				page = "joined"
+				client.Send(t, testserver.DeliverySubscribe(page, read))
+				client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: "first"})
+				client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
+				for !take("the marker behind the page that joins") {
+				}
+			}
+			epoch := world.epoch()
+			world.takeOffHide(t)
+			if row.noBoard {
+				apitest.MakeProjectPrivateTo(t, rig.Database, rig.Deps.Events, "SEEN", "alice")
+			}
+			select {
+			case <-epoch:
+				t.Fatal("the server heard of the loss, so this does not show what happens without a notice")
+			default:
+			}
+			reading.Proceed()
+
+			for refused["other"] == "" || refused[page] == "" && (bodies[page] == "" || strings.Contains(bodies[page], world.blocker)) {
+				take("both pages to follow the loss, with the clock standing still")
+				if strings.Contains(bodies[page], world.blocker) && strings.Contains(bodies[page], `"architect"`) {
+					t.Fatalf("the page is sent what was read for the access that its reader lost: %s", bodies[page])
+				}
+			}
+			if refused["other"] != "NOT_FOUND" {
+				t.Errorf("the page of %s is refused %q, want NOT_FOUND", world.blocker, refused["other"])
+			}
+			if row.noBoard != (refused[page] == "PROJECT_NOT_FOUND") || !row.noBoard && !strings.Contains(bodies[page], world.held) {
+				t.Errorf("the page whose view was read is refused %q and shows %s", refused[page], bodies[page])
 			}
 		})
 	}
@@ -336,7 +432,7 @@ func TestALegionReadOfAHiddenProjectIsToldToNoReaderWhoMissesIt(t *testing.T) {
 	batch(seen, []string{"SEEN"})
 	requireRead("after a batch about SEEN", "alice", seen, nil)
 	requireRead("after a batch about SEEN", accessTurning, seen, nil)
-	for minute, projects := range [][]string{{"HIDE"}, {"HIDE", "SEEN"}, nil} {
+	for minute, projects := range [][]string{{"HIDE"}, {"HIDE", "SEEN"}, nil, {}} {
 		at := seen.Add(time.Duration(minute+1) * time.Minute)
 		batch(at, projects)
 		requireRead("after a batch that tells of a hidden project or of none", "alice", at, nil)

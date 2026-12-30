@@ -129,7 +129,6 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 
 const (
 	epochBob         = "bob@example.com"
-	epochCarol       = "carol@example.com"
 	epochAliceView   = `"Person":"alice"`
 	accessCheckEvery = 5 * time.Second
 	accessBound      = 10 * time.Second
@@ -146,7 +145,6 @@ type deliveryEpochRig struct {
 	vault     string
 	clients   map[string]*testserver.SocketClient
 	held      map[string]json.RawMessage
-	frames    map[string][]string
 	snapshots map[string]int
 	atNote    atomic.Pointer[func(core.DeliveryHubNoteForTest)]
 }
@@ -154,7 +152,7 @@ type deliveryEpochRig struct {
 func newDeliveryEpochRig(t *testing.T, tracer pgx.QueryTracer, listen func(net.Listener) net.Listener) *deliveryEpochRig {
 	t.Helper()
 	database := storetest.Open(t)
-	apitest.SeedPeople(t, database, "alice", epochBob, epochCarol)
+	apitest.SeedPeople(t, database, "alice", epochBob)
 	if tracer != nil {
 		database = apitest.TracePublicSocketStore(t, database, tracer)
 	}
@@ -165,8 +163,7 @@ func newDeliveryEpochRig(t *testing.T, tracer pgx.QueryTracer, listen func(net.L
 	}, listen)
 	rig := &deliveryEpochRig{
 		LiveSocketRig: served, hub: served.HubOnClock(clock), clock: clock, noon: noon,
-		clients: map[string]*testserver.SocketClient{}, held: map[string]json.RawMessage{},
-		frames: map[string][]string{}, snapshots: map[string]int{},
+		clients: map[string]*testserver.SocketClient{}, held: map[string]json.RawMessage{}, snapshots: map[string]int{},
 	}
 	observe := core.DeliveryHubObserveForTest(rig.hub.Hub)
 	record := *observe
@@ -197,18 +194,10 @@ func newDeliveryEpochRig(t *testing.T, tracer pgx.QueryTracer, listen func(net.L
 func (rig *deliveryEpochRig) subscribe(t *testing.T, person string, subs ...string) {
 	t.Helper()
 	login, _, _ := strings.Cut(person, " ")
-	switch login {
-	case "bob":
+	if login == "bob" {
 		login = epochBob
-	case "carol":
-		login = epochCarol
 	}
 	rig.clients[person] = rig.DialBuild(t, "dev", apitest.AsUser(login))
-	rig.follow(t, person, subs...)
-}
-
-func (rig *deliveryEpochRig) follow(t *testing.T, person string, subs ...string) {
-	t.Helper()
 	for _, sub := range subs {
 		rig.clients[person].Send(t, testserver.DeliverySubscribe(sub, rig.view(sub)))
 	}
@@ -221,10 +210,6 @@ func (rig *deliveryEpochRig) view(sub string) core.DeliveryLiveView {
 		return testserver.LegionView("OPEN")
 	case "far":
 		from = from.Add(-24 * time.Hour)
-	case "measures":
-		return testserver.MeasuresRange(from, rig.noon, "")
-	case "pipeline":
-		return testserver.LivePipelineView(&rig.noon)
 	}
 	return testserver.TimelineRange(from, rig.noon, "")
 }
@@ -250,32 +235,20 @@ func prNaming(number int, merged time.Time, issue string) delivery.DeliveryPullR
 	return pr
 }
 
-func (rig *deliveryEpochRig) merge(t *testing.T, number int, issue string, sessions ...string) {
+func (rig *deliveryEpochRig) merge(t *testing.T, number int, issue string) {
 	t.Helper()
-	pr := prNaming(number, rig.noon.Add(-time.Duration(number)*time.Hour), issue)
-	pr.Sessions = sessions
-	apitest.UpsertPR(t, rig.Database, pr)
+	apitest.UpsertPR(t, rig.Database, prNaming(number, rig.noon.Add(-time.Duration(number)*time.Hour), issue))
 }
 
 func (rig *deliveryEpochRig) takeBobOff(t *testing.T, project string) {
 	t.Helper()
-	rig.takeOff(t, epochBob, project)
-}
-
-func (rig *deliveryEpochRig) takeOff(t *testing.T, person, project string) {
-	t.Helper()
-	apitest.AccessWrite(t, rig.Database, "take "+person+" off "+project, func(tx pgx.Tx) error {
-		_, _, err := access.RemovePrincipal(t.Context(), tx, api.ServerDepsForTest(rig.Served).Events, project, access.PrincipalPerson, person, model.BrowserActor("alice"))
+	apitest.AccessWrite(t, rig.Database, "take bob off "+project, func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, api.ServerDepsForTest(rig.Served).Events, project, access.PrincipalPerson, epochBob, model.BrowserActor("alice"))
 		return err
 	})
 }
 
 func (rig *deliveryEpochRig) changeAccess() { api.ServerSocketAccessForTest(rig.Served).Invalidate() }
-
-func (rig *deliveryEpochRig) passAccessCheck() {
-	rig.hub.Clock.Advance(accessCheckEvery)
-	rig.changeAccess()
-}
 
 func (rig *deliveryEpochRig) holdAt(t *testing.T, matches func(core.DeliveryHubNoteForTest) bool, then func()) (<-chan struct{}, func()) {
 	t.Helper()
@@ -336,15 +309,6 @@ func (rig *deliveryEpochRig) drain(t *testing.T) int {
 	frames := 0
 	for person, client := range rig.clients {
 		client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
-		note := func(sub string, frame any) string {
-			raw, err := json.Marshal(frame)
-			if err != nil {
-				t.Fatal(err)
-			}
-			page := person + " " + sub
-			rig.frames[page] = append(rig.frames[page], string(raw))
-			return page
-		}
 		for marked := false; !marked; {
 			switch frame := client.Next(t, person+"'s frames before the marker").(type) {
 			case dispatchwire.LiveError:
@@ -353,16 +317,13 @@ func (rig *deliveryEpochRig) drain(t *testing.T) int {
 				}
 				marked = true
 			case core.DeliveryLiveFreshness:
-				page := note("freshness", frame)
-				rig.held[page] = json.RawMessage(rig.frames[page][len(rig.frames[page])-1])
 			case core.DeliveryLiveSnapshot:
 				frames++
-				page := note(frame.Sub, frame)
-				rig.held[page] = frame.Body
-				rig.snapshots[page]++
+				rig.held[person+" "+frame.Sub] = frame.Body
+				rig.snapshots[person+" "+frame.Sub]++
 			case core.DeliveryLiveDelta:
 				frames++
-				page := note(frame.Sub, frame)
+				page := person + " " + frame.Sub
 				if rig.held[page] == nil {
 					t.Fatalf("%s got a delta before any snapshot: %+v", page, frame)
 				}
@@ -375,28 +336,23 @@ func (rig *deliveryEpochRig) drain(t *testing.T) int {
 	return frames
 }
 
-func (rig *deliveryEpochRig) titled(t *testing.T, page string) []int {
-	t.Helper()
-	var timeline struct {
-		PRs []delivery.DeliveryPRView `json:"prs"`
-	}
-	if err := json.Unmarshal(rig.held[page], &timeline); err != nil {
-		t.Fatalf("decode the page of %s: %v", page, err)
-	}
-	var titled []int
-	for _, pr := range timeline.PRs {
-		if pr.IssueTitle != nil {
-			titled = append(titled, pr.Number)
-		}
-	}
-	slices.Sort(titled)
-	return titled
-}
-
 func (rig *deliveryEpochRig) requireTitles(t *testing.T, when string, want map[string][]int) {
 	t.Helper()
 	for page, numbers := range want {
-		if titled := rig.titled(t, page); !slices.Equal(titled, numbers) {
+		var timeline struct {
+			PRs []delivery.DeliveryPRView `json:"prs"`
+		}
+		if err := json.Unmarshal(rig.held[page], &timeline); err != nil {
+			t.Fatalf("%s, decode the page of %s: %v", when, page, err)
+		}
+		var titled []int
+		for _, pr := range timeline.PRs {
+			if pr.IssueTitle != nil {
+				titled = append(titled, pr.Number)
+			}
+		}
+		slices.Sort(titled)
+		if !slices.Equal(titled, numbers) {
 			t.Errorf("%s, %s shows the titles of the issues of pull requests %v, want %v", when, page, titled, numbers)
 		}
 	}
@@ -439,21 +395,15 @@ func TestAnAccessChangeCostsEachScopedDeliveryViewOneRecompute(t *testing.T) {
 	}
 }
 
-func TestAnEndedEpochMakesNoDeliveryViewAgainForAnUnchangedReader(t *testing.T) {
+func TestAnEndedEpochReadsEachScopedDeliveryViewAgain(t *testing.T) {
 	t.Parallel()
 	rig := newDeliveryEpochRig(t, nil, nil)
 	ended := rig.hub.Mark()
-	for range 3 {
-		rig.changeAccess()
-		rig.settleAtMost(t, ended, 0, "")
-	}
-	rig.takeBobOff(t, "VAULT")
 	rig.changeAccess()
-	n, alices := rig.settleAtMost(t, ended, 2, ""), rig.hub.Count(ended, recomputeOf(epochAliceView))
-	if n != 2 || alices != 0 {
-		t.Errorf("bob's loss of VAULT cost %d recomputes, %d of them alice's; want his two views alone", n, alices)
+	if n := rig.settleAtMost(t, ended, 3, ""); n != 3 {
+		t.Fatalf("an ended epoch cost three scoped views %d recomputes, want each made again once", n)
 	}
-	rig.requireTitles(t, "after bob's loss", map[string][]int{"alice near": {1, 2}, "bob near": {1}, "bob far": {1}})
+	rig.requireTitles(t, "after the epoch", map[string][]int{"alice near": {1, 2}, "bob near": {1, 2}, "bob far": {1, 2}})
 }
 
 func (rig *deliveryEpochRig) queueDeliveryFrames(t *testing.T, held *testserver.HeldWrites) {
@@ -480,9 +430,9 @@ func TestADeliveryFrameDiscardedAfterItsViewWasMadeAgainCostsNoRecompute(t *test
 	rig.takeBobOff(t, "VAULT")
 	changed := rig.hub.Mark()
 	rig.changeAccess()
-	made := rig.awaitNothingOwed(t, changed, 2, "")
+	made := rig.awaitNothingOwed(t, changed, 3, "")
 	held.Release()
-	if n := rig.settleAtMost(t, changed, 2, ""); n != made {
+	if n := rig.settleAtMost(t, changed, 3, ""); n != made {
 		t.Errorf("the discarded frames cost %d recomputes, want none", n-made)
 	}
 	rig.requireTitles(t, "after the change", map[string][]int{"alice near": {1, 2, 3, 4, 5}, "bob near": {1, 3, 4, 5}, "bob far": {1, 3, 4, 5}})
@@ -573,7 +523,6 @@ func TestAScopedDeliveryViewIsMadeForTheReaderWhoStaysAcrossAnAccessChange(t *te
 
 type failedViewerReads struct {
 	person string
-	once   bool
 	armed  atomic.Bool
 	reads  atomic.Int32
 }
@@ -583,9 +532,6 @@ func (f *failedViewerReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, qu
 		return ctx
 	}
 	if person, ok := query.Args[0].(*string); !ok || person == nil || *person != f.person {
-		return ctx
-	}
-	if f.once && !f.armed.CompareAndSwap(true, false) {
 		return ctx
 	}
 	f.reads.Add(1)

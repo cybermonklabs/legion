@@ -296,7 +296,7 @@ func readDaemonRead(ctx context.Context, tx pgx.Tx, project string, reader model
 		with newest as (
 			select read_at, ok, error
 			from legion_reads
-			where project = $1 and (not $2::boolean or kind = 'read' or projects <@ $3::text[])
+			where project = $1 and (not $2::boolean or kind = 'read' or (projects <> '{}' and projects <@ $3::text[]))
 			order by recorded_at desc, id desc
 			limit 1
 		), owed as (

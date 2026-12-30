@@ -30,7 +30,6 @@ func (h *DeliveryHub) work(g *hubGeneration) {
 	for {
 		accessEpoch := h.Server.SocketAccess.Epoch()
 		h.refreshSocketReaders(g)
-		h.proveBodies(g)
 		for h.runDue(g) {
 		}
 		now := h.Clock.Now()
@@ -125,9 +124,6 @@ func (h *DeliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 			}
 		}
 	}
-	if !g.proveAt.IsZero() {
-		consider(g.proveAt)
-	}
 	if g.known && g.fresh.lastReconcileAt != nil {
 		if crossing := g.fresh.lastReconcileAt.Add(deliveryStaleAfter).Add(time.Nanosecond); crossing.After(now) {
 			consider(crossing)
@@ -138,7 +134,7 @@ func (h *DeliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 
 type deliveryViewRead struct {
 	viewer            *model.Viewer
-	seq, wireSeq      int64
+	seq               int64
 	changedAt         *time.Time
 	settings          delivery.DeliverySettings
 	pop               deliveryPopulation
@@ -195,9 +191,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	case missed:
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	case (err == nil || refused) && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
-		if spec.isScopedDelivery() && !epochEnded(spec.readerEpoch) {
-			h.Server.SocketAccess.Invalidate()
-		}
+		h.Server.SocketAccess.Invalidate()
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
@@ -222,19 +216,10 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.countMark(deliveryMarkRetry)
 	default:
 		if g.epoch != epoch {
-			read.seq, read.wireSeq, read.changedAt = 0, 0, nil
+			read.seq, read.changedAt = 0, nil
 		}
-		body := &read.body
-		if spec.isScopedDelivery() && view.body != nil && read.unfetchable == view.population().unfetchable &&
-			EqualStringPointers(read.settings.LastError, view.settings.LastError) {
-			if _, changed := diffDeliveryBody(read.body, view.body.revs); !changed {
-				body = view.body
-			}
-		}
-		g.reads++
 		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
-		view.body, view.bodyEpoch, view.readOrder = body, spec.readerEpoch, g.reads
-		view.seq, view.wireSeq, view.changedAt = read.seq, read.wireSeq, read.changedAt
+		view.body, view.bodyEpoch, view.seq, view.changedAt = &read.body, spec.readerEpoch, read.seq, read.changedAt
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
@@ -247,15 +232,11 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		if classes.Reads != viewReadsDelivery {
 			break
 		}
-		unfetchable := read.unfetchable
-		if spec.reader != nil {
-			unfetchable = g.fresh.unfetchable
-		}
 		if !g.known {
 			kept := g.fresh
 			g.fresh = deliveryFreshnessHeard{
 				lastEventAt: read.settings.LastEventAt, lastReconcileAt: read.settings.LastReconcileAt,
-				lastError: freshnessError(read.settings.LastError), unfetchable: unfetchable,
+				lastError: freshnessError(read.settings.LastError), unfetchable: read.unfetchable,
 			}
 			g.sent, g.known = g.verdictLocked(now), true
 			if g.heard != heard {
@@ -263,7 +244,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 				h.judgeLocked(g, now)
 			}
 		} else {
-			g.fresh.unfetchable = unfetchable
+			g.fresh.unfetchable = read.unfetchable
 			h.judgeLocked(g, now)
 		}
 	}
@@ -283,7 +264,7 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	if err != nil {
 		return read, err
 	}
-	read.seq, read.wireSeq, read.changedAt = head.Seq, head.Seq, head.At
+	read.seq, read.changedAt = head.Seq, head.At
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
@@ -303,20 +284,14 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 			return read, err
 		}
 	}
-	ctx = h.viewContext(ctx, spec)
-	started = time.Now()
-	if spec.isScopedDelivery() {
-		shown, err := delivery.ChangesHead(ctx, pool)
-		if err != nil {
-			return read, err
-		}
-		read.wireSeq, read.changedAt = shown.Seq, shown.At
+	if spec.reader != nil {
+		ctx = h.Server.RequestContext(socketReaderContext(ctx, *spec.reader))
+	} else {
+		ctx = AsServer(ctx)
 	}
 	now := h.Clock.Now()
+	started = time.Now()
 	body, err := classes.read(h, ctx, spec, now, &read)
-	if err == nil {
-		body, err = h.Server.projectLiveAnswer(ctx, body)
-	}
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {
 		return read, err
@@ -370,9 +345,6 @@ func (h *DeliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 	if read.pipe, err = h.Server.ReadPipelinePopulation(ctx, read.settings, read.at); err != nil {
 		return nil, err
 	}
-	if spec.reader != nil {
-		read.viewer = &read.pipe.leadTimes.readFor
-	}
 	computing := time.Now()
 	body := deliveryPipelineCompute(read.settings, read.pipe, read.at, now)
 	if spec.at == nil {
@@ -398,9 +370,6 @@ func (h *DeliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	if read.pop, err = h.Server.ReadDeliveryPopulation(ctx, read.settings, from, to, spec.query, spec.kind == deliveryLiveTimeline); err != nil {
 		return nil, err
 	}
-	if spec.reader != nil {
-		read.viewer = &read.pop.readFor
-	}
 	read.issues = map[string]struct{}{}
 	read.sessions = map[string]string{}
 	labeled := read.pop.labeled()
@@ -424,12 +393,8 @@ func (h *DeliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	if read.ancestors, err = delivery.IssueAncestors(ctx, pool, slices.Sorted(maps.Keys(read.issues)), ParentDepthCap); err != nil {
 		return nil, err
 	}
-	selected, err := h.Server.ProjectDeliverySelection(ctx, read.pop)
-	if err != nil {
-		return nil, err
-	}
 	computing := time.Now()
-	body := deliveryLiveCompute(spec.kind, read.settings, selected, from, to, now)
+	body := deliveryLiveCompute(spec.kind, read.settings, read.pop, from, to, now)
 	if spec.preset > 0 {
 		read.expiry = nextExpiry(read.pop, spec.days(), now)
 	}
@@ -448,11 +413,10 @@ func (h *DeliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
 
-	now, ctx := h.Clock.Now(), h.viewContext(g.readContext(), spec)
+	now := h.Clock.Now()
 	var times deliveryRecomputeTimes
 	computing := time.Now()
 	var body any
-	var err error
 	var from, at, expiry time.Time
 	var prs, runs int
 	if spec.kind == deliveryLivePipeline {
@@ -465,23 +429,14 @@ func (h *DeliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	} else {
 		from = now.Add(-spec.days())
 		narrowed := pop.narrowedTo(settings, from)
-		var selected deliveryPopulation
-		if selected, err = h.Server.ProjectDeliverySelection(ctx, narrowed); err == nil {
-			body = deliveryLiveCompute(spec.kind, settings, selected, from, now, now)
-		}
+		body = deliveryLiveCompute(spec.kind, settings, narrowed, from, now, now)
 		expiry = nextExpiry(narrowed, spec.days(), now)
 		prs, runs = len(narrowed.prs), len(narrowed.applyRuns)+len(narrowed.windowRuns)
 	}
-	if err == nil {
-		body, err = h.Server.projectLiveAnswer(ctx, body)
-	}
 	times.compute = time.Since(computing)
 	encoding := time.Now()
-	var encoded deliveryLiveEncoded
-	if err == nil {
-		encoded, times.revision, err = encodeDeliveryBody(spec.kind, body)
-	}
-	times.encode = time.Since(encoding) - times.revision
+	encoded, revision, err := encodeDeliveryBody(spec.kind, body)
+	times.encode, times.revision = time.Since(encoding)-revision, revision
 
 	h.mu.Lock()
 	view.computing = false
@@ -489,13 +444,8 @@ func (h *DeliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	switch {
 	case g.views[spec.key] != view:
 	case err != nil:
-		if g.ctx.Err() == nil {
-			slog.Warn("dispatch: delivery live expiry failed; reading the view again", "view", spec.kind, "error", err)
-		}
-		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
-		view.notBefore = now.Add(deliveryLiveRetry)
-	case view.staleEpoch():
-		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
+		slog.Error("dispatch: delivery live expiry could not encode its body", "view", spec.kind, "error", err)
+		view.expiry = time.Time{}
 	default:
 		view.body, view.from, view.at, view.expiry = &encoded, from, at, expiry
 		sending := time.Now()
@@ -587,9 +537,8 @@ func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	sent := h.answerBodyLocked(sub)
 	if sub.needsVerdict {
 		sub.needsVerdict = false
-		if g.known {
-			g.told[sub.conn] = nil
-			h.tellVerdictLocked(g, sub.conn, nil)
+		if g.known && !isLimited(sub.caller) {
+			sub.conn.Send(g.freshnessFrameLocked(g.sent))
 		}
 	}
 	return sent
@@ -599,7 +548,7 @@ func (h *DeliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
 	sub.told, sub.toldUnread = false, false
 	if sub.needsSnapshot {
-		h.sendBodyLocked(sub, view.body.snapshot(sub.id, view.wireSeq, view.changedAt))
+		h.sendBodyLocked(sub, view.body.snapshot(sub.id, view.seq, view.changedAt))
 		sub.revs, sub.needsSnapshot = view.body.revs, false
 		return true
 	}
@@ -607,7 +556,7 @@ func (h *DeliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	if !changed {
 		return false
 	}
-	delta.Sub, delta.Seq, delta.ChangedAt = sub.id, strconv.FormatInt(view.wireSeq, 10), view.changedAt
+	delta.Sub, delta.Seq, delta.ChangedAt = sub.id, strconv.FormatInt(view.seq, 10), view.changedAt
 	h.sendBodyLocked(sub, delta)
 	sub.revs = view.body.revs
 	return true

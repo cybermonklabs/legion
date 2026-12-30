@@ -5,15 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -37,13 +35,6 @@ func (view *deliveryView) staleEpoch() bool {
 	return view.spec.isScopedDelivery() && epochEnded(view.bodyEpoch)
 }
 
-func (view *deliveryView) population() *deliveryPopulation {
-	if view.spec.kind == deliveryLivePipeline {
-		return &view.pipe.leadTimes
-	}
-	return &view.pop
-}
-
 func (view *deliveryView) presentReader() *deliverySub {
 	for sub := range view.subs {
 		if !epochEnded(sub.readerEpoch) {
@@ -51,32 +42,6 @@ func (view *deliveryView) presentReader() *deliverySub {
 		}
 	}
 	return nil
-}
-
-var liveViewOwnerRules = []store.OwnerRule{
-	store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences, store.OwnerReadsIssueInheritance,
-	delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups, ownerComparesDeliveryInputs,
-}
-
-func (h *DeliveryHub) viewContext(ctx context.Context, spec deliveryLiveSpec) context.Context {
-	ctx = store.WithOwnerRules(ctx, "GET "+LiveSocketPattern, liveViewOwnerRules)
-	if spec.reader == nil {
-		return AsServer(ctx)
-	}
-	return h.Server.RequestContext(socketReaderContext(ctx, *spec.reader))
-}
-
-func (s *Server) projectLiveAnswer(ctx context.Context, answer any) (any, error) {
-	switch answer := answer.(type) {
-	case deliveryTimelineWithMeasures:
-		return s.ProjectDeliveryTimeline(ctx, answer)
-	case deliveryMeasuresResponse:
-		return s.ProjectDeliveryMeasures(ctx, answer)
-	case deliveryPipelineResponse:
-		return s.ProjectDeliveryPipeline(ctx, answer)
-	default:
-		return answer, nil
-	}
 }
 
 func (h *DeliveryHub) refreshSocketReaders(g *hubGeneration) {
@@ -138,7 +103,7 @@ func (h *DeliveryHub) renewReaderLocked(g *hubGeneration, sub *deliverySub, read
 		g.joinLocked(sub, spec)
 		sub.needsVerdict = true
 		h.answerOwedLocked(g, sub, now)
-	case sub.needsSnapshot && !sub.told:
+	case sub.view.staleEpoch() || sub.needsSnapshot && !sub.told:
 		h.answerOwedLocked(g, sub, now)
 	}
 }
@@ -146,65 +111,12 @@ func (h *DeliveryHub) renewReaderLocked(g *hubGeneration, sub *deliverySub, read
 func (h *DeliveryHub) answerOwedLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
 	view := sub.view
 	switch {
-	case view.computing || view.dirty || view.staleEpoch():
+	case view.computing || view.dirty:
 		Signal(g.wakeWork)
-	case view.body == nil:
+	case view.body == nil || view.staleEpoch():
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	default:
 		h.answerLocked(g, sub)
-	}
-}
-
-func (h *DeliveryHub) proveBodies(g *hubGeneration) {
-	h.mu.Lock()
-	if g.proveAt.After(h.Clock.Now()) {
-		h.mu.Unlock()
-		return
-	}
-	g.proveAt = time.Time{}
-	unproven := map[*deliveryView]<-chan struct{}{}
-	sessions, pulls, runs, readers := map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}
-	for _, view := range g.views {
-		reader := view.presentReader()
-		if view.body == nil || view.dirty || !view.staleEpoch() || reader == nil {
-			continue
-		}
-		unproven[view] = reader.readerEpoch
-		kept := view.population().inputs
-		maps.Copy(sessions, kept.sessions)
-		maps.Copy(pulls, kept.pulls)
-		maps.Copy(runs, kept.runs)
-		maps.Copy(readers, kept.repositories)
-	}
-	h.mu.Unlock()
-	if len(unproven) == 0 {
-		return
-	}
-	ctx, cancel := h.Server.socketReadContext(g.readContext())
-	defer cancel()
-	present, err := readDeliveryInputs(ctx, h.Server.Deps.Store.Pool, deliveryInputNames{
-		sessions: slices.Collect(maps.Keys(sessions)), pulls: slices.Collect(maps.Keys(pulls)),
-		runs: slices.Collect(maps.Keys(runs)), readers: slices.Collect(maps.Keys(readers)),
-	})
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	now := h.Clock.Now()
-	if err != nil {
-		if g.ctx.Err() == nil {
-			slog.Warn("dispatch: delivery live hub could not read what its views rest on; retrying", "views", len(unproven), "error", err)
-		}
-		g.proveAt = now.Add(deliveryLiveRetry)
-		return
-	}
-	for view, epoch := range unproven {
-		switch {
-		case view.dirty:
-		case !view.population().inputs.sameIn(present):
-			h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
-		default:
-			view.bodyEpoch = epoch
-			h.sendLocked(g, view)
-		}
 	}
 }
 
@@ -261,24 +173,22 @@ type queuedDeliveryFrame struct {
 	scoped bool
 }
 
-func (frame queuedDeliveryFrame) sendTo(conn deliveryLiveConn) {
-	if _, socket := conn.(*LiveSocket); !socket {
-		conn.Send(frame.wire)
+func (h *DeliveryHub) sendBodyLocked(sub *deliverySub, frame any) {
+	socket, ok := sub.conn.(*LiveSocket)
+	if !ok {
+		sub.conn.Send(frame)
 		return
 	}
-	conn.Send(frame)
-}
-
-func (h *DeliveryHub) sendBodyLocked(sub *deliverySub, frame any) {
-	spec := sub.view.spec
-	queued := queuedDeliveryFrame{wire: frame, hub: h, sub: sub.id, viewer: spec.readerKey(), epoch: sub.readerEpoch, scoped: spec.isScopedDelivery()}
+	view := sub.view
+	queued := queuedDeliveryFrame{wire: frame, hub: h, sub: sub.id, epoch: sub.readerEpoch, scoped: view.spec.isScopedDelivery()}
 	if queued.scoped {
-		queued.epoch = sub.view.bodyEpoch
+		queued.epoch = view.bodyEpoch
 	}
+	_, queued.viewer, _ = strings.Cut(view.spec.key, "\x00")
 	if _, snapshot := frame.(DeliveryLiveSnapshot); snapshot {
 		sub.snapshotEpoch = queued.epoch
 	}
-	queued.sendTo(sub.conn)
+	socket.Send(queued)
 }
 
 func (h *DeliveryHub) resendSnapshot(socket *LiveSocket, id string) {
@@ -300,23 +210,7 @@ func (h *DeliveryHub) resendSnapshot(socket *LiveSocket, id string) {
 	h.answerOwedLocked(g, sub, h.Clock.Now())
 }
 
-func (h *DeliveryHub) resendVerdict(socket *LiveSocket) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if g := h.generation; g != nil && g.conns[socket] != nil {
-		g.told[socket] = nil
-		Signal(g.wakeWork)
-	}
-}
-
 func (socket *LiveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) bool {
-	if _, freshness := frame.wire.(DeliveryLiveFreshness); freshness {
-		if socket.mayStillRead(ctx, frame) {
-			return socket.writeFrame(ctx, frame.wire)
-		}
-		frame.hub.resendVerdict(socket)
-		return true
-	}
 	_, snapshot := frame.wire.(DeliveryLiveSnapshot)
 	if (snapshot || !socket.discarding[frame.sub]) && socket.mayStillRead(ctx, frame) {
 		delete(socket.discarding, frame.sub)
