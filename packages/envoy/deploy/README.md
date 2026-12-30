@@ -677,9 +677,11 @@ includes each message the old durable had not acknowledged. Each session's own c
 delivers such a message to its session. But this listener's own decision on the message goes with
 the old durable. For a message on a session's agent subject, that decision is the wake report of
 a session with no record, which brings a released Legion pod back. Only another listener's
-durable can still decide the message. Another listener leaves a message to a session whose
-interest row names this listener (`session.AgentOwnedElsewhere`). With no other listener to
-decide the message, its wake is lost, and the released pod that it would wake stays released.
+durable can still decide the message. Each other listener whose user holds the session consumers'
+calls decides such a message, whichever listener the session's interest row names. While the
+session has a record, another listener leaves its messages to this one where the row names this one
+(`session.AgentOwnedElsewhere`). With no other listener to decide the message, its wake is lost,
+and the released pod that it would wake stays released.
 
 To keep the durable's cursor, recreate it from its own config at one past its ack floor. Do it
 while no listener runs for that machine. A listener that holds the machine's delivery lease, or runs without one, and

@@ -32,8 +32,8 @@ Every pod of a machine id, active or standby:
   — and says it is alive and reporting on the same topic at its start and every `listenerReadyInterval` after it (`wake.go`).
   Every pod reports, because every pod serves those routes and one request reaches one of them;
   the report an agent delivery raises when it gives up is the holder's, off the durable path.
-  Each report carries a fresh event id (`wake.go`), so the two pods share none;
-  each report says that this pod can report wakes, not that it holds the delivery lease.
+  An agent wake takes its id from the session and the message (`agentWakeID`), so the route, every shared listener and a pod that takes over store one wake of that message.
+  Each pod's liveness report carries a fresh event id and says that this pod can report wakes, not that it holds the delivery lease.
 
 Only the pod holding the machine's **delivery lease** receives the durable consumer, writes its policy, and runs the loops one deliverer runs (`holderLoops`, `holder_loops.go`):
 the interest reaper, the role-claim reaper, the session reaper, the interest marker collector, the sweep of the kept role lanes with the takeover passes it runs (`startKeptRoleSweep`), the session consumer sweep and, on a listener with the GitHub webhook route, the CI summary and merge-state loops.
@@ -504,7 +504,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   A pod whose cache has not seen a registration reads the bucket before `/v1/messages/send` or `/v1/roles/set` answers that the session is unknown.
 
 Some records are each pod's own:
-the delivery caches of what the pod delivered and attempted (`listenerDeliveryHandlerConfig`'s `dedupeCache` and `attemptCache`, `internal/dedupe`'s in-process caches), so a pod that takes over forwards again a role message the pod before it forwarded, which the stream stores once under its `Nats-Msg-Id`, and reports again, under a new event id, a refusal or give-up the pod before it reported;
+the delivery caches of what the pod delivered and attempted (`listenerDeliveryHandlerConfig`'s `dedupeCache` and `attemptCache`, `internal/dedupe`'s in-process caches), so a pod that takes over forwards again a role message the pod before it forwarded, which the stream stores once under its `Nats-Msg-Id`, and reports again, under a new event id, an exception the pod before it reported (`deliveryExceptionEnvelope`);
 a lapsed session's `last_seen`, which each pod answers from its own memory of the session's registrations (`session.SessionRegistry.LastSeen`), so two pods can answer one session differently;
 the renewals of a role's claim that failed on this pod (`store.Registry.RenewalFailedWithin`), so the guard that then refuses the role to a second process of its live holder's session (`roleOwnSessionVerdict`) knows of no renewal that failed on another pod;
 and, deliberately, the **publish route's confirmation record** (`listenerDeps.confirmed`, `internal/dedupe`'s in-process cache), which holds each (dedupe key, session) the stream stored a forward of through `/v1/messages/publish` on this pod, with the stream sequence of that stored copy, and each such forward under the request that made it (`forwardRequest`: the source, the source session, the role topic and the dedupe key).
@@ -515,6 +515,8 @@ A send retried against another pod of the machine forwards again, and the stream
 An echo that reaches the other pod, after a take-over say, finds no forward recorded there under its request:
 it forwards nothing, as an echo never does, and is answered 200 with its own envelope, whose event id no stored message carries, so it gives no session a second copy.
 The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward`, a holder's first publish to its own role, shows that answer.
+
+An agent wake's id is shared instead: it names the session and the message, so another pod's report stores no second wake of that message.
 
 ### When a session can see a message twice
 

@@ -1872,10 +1872,15 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
   `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
   operator's entry (`operator/<account>`) maps to `envoy-infra`, the plugin whose commands the hold
-  runs as the operator. An edge listener's entry
-  (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
-  replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
-  `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
+  runs as the operator.
+  A broker's entry (`broker-wake/<account>`, without an account's `google:` prefix) needs a
+  `--publisher` mapping to the pin key for the broker's own image, not an unrelated listener's.
+  The option accepts that key by hand, but `daemon-release-gate.sh --listeners` currently reads
+  no broker image pin.
+  An entry with no mapping, or a key for which the pin reader prints no `PASS`, is `UNKNOWN`.
+  An edge listener's entry (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment
+  names the edge listener's replicas as that stack's. No edge listener runs yet, so until that
+  stack runs one on a pin `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
   mapped and every key it maps to printed `PASS`; a key that printed `GATE SHUT` makes it false; a
   user no `--publisher` maps, a key with no `PASS`, a `--hub-server` (whose users cannot be read),
   an `auth.conf` of another shape, a callout with no `--broker`, whose Deployment cannot be read,

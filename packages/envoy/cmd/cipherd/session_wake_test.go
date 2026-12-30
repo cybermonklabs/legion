@@ -3,15 +3,20 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func wakingBrokerEnv(t *testing.T, databaseURL string) []string {
@@ -40,15 +46,20 @@ func wakingBrokerEnv(t *testing.T, databaseURL string) []string {
 
 func startWakeHub(t *testing.T, keys testnats.CalloutKeys, token string) (url string, js nats.JetStreamContext) {
 	t.Helper()
+	grant := natsgrant.BrokerWake()
+	permissions := testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	}.Config()
 	server, url := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
 authorization {
   users = [
     { user: "admin", password: "admin" }
     { nkey: %q }
-    { user: "service", password: %q, permissions: { publish: "notifications.envoy.brokerwake.*", subscribe: "_INBOX_envoy._broker_wake.>" } }
+    { user: "service", password: %q, permissions: %s }
   ]
 }
-`, keys.ServicePublic, token), []string{"-js"}, false)
+`, keys.ServicePublic, token, permissions), []string{"-js"}, false)
 	conn, err := nats.Connect(server.URL(), nats.UserInfo("admin", "admin"))
 	if err != nil {
 		t.Fatalf("connect as the hub's admin: %v", err)
@@ -160,14 +171,91 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 			t.Fatalf("the listener was sent the wake again: %q", <-sent)
 		}
 	})
-	t.Run("a lane whose token file is missing stops the start", func(t *testing.T) {
+	t.Run("a hub that never answers a login hears from the auth service while the lane's login waits", func(t *testing.T) {
 		t.Parallel()
+		hub, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { hub.Close() })
+		const authService, laneGaveUp = "the auth service's login", "the end of the lane's login"
+		heard, laneDialled := make(chan string, 16), make(chan time.Time, 1)
+		hear := func(conn net.Conn) {
+			defer conn.Close()
+			_, _ = io.WriteString(conn, `INFO {"server_id":"silent","version":"2.15.4","proto":1,"headers":true,"max_payload":1048576,"auth_required":true,"nonce":"example-nonce"}`+"\r\n")
+			line, _ := bufio.NewReader(conn).ReadString('\n')
+			var login struct {
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "CONNECT ")), &login); err != nil {
+				return
+			}
+			if strings.HasPrefix(login.Name, "envoy-broker-callout") {
+				heard <- authService
+				return
+			}
+			select {
+			case laneDialled <- time.Now():
+			default:
+			}
+			_, _ = io.Copy(io.Discard, conn)
+			heard <- laneGaveUp
+		}
+		go func() {
+			for {
+				conn, err := hub.Accept()
+				if err != nil {
+					return
+				}
+				go hear(conn)
+			}
+		}()
+		tokenFile := filepath.Join(t.TempDir(), "wake-token")
+		if err := os.WriteFile(tokenFile, []byte("example-platform-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		broker := startBroker(t, brokerOptions{NoWaitForListening: true, Env: append(append(wakingBrokerEnv(t, storetest.URL(t)), calloutSeedEnv(t, testnats.NewCalloutKeys(t))...),
+			"BROKER_NATS_URLS=nats://"+hub.Addr().String(), "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+tokenFile)})
+		if first := testwait.Receive(t, "the broker's logins at the hub", heard); first != authService {
+			t.Fatalf("the hub heard %s first; want %s, which can be the one that admits the wake lane", first, authService)
+		}
+		at := testwait.Receive(t, "the lane's login at the hub", laneDialled)
+		started := broker.AwaitRecord(t, "NATS auth service", map[string]any{"state": "on"})
+		if logged, err := time.Parse(time.RFC3339Nano, fmt.Sprint(started["time"])); err != nil || !logged.Before(at) {
+			t.Fatalf("the auth service's start is logged at %v (%v), want it before the lane's login at %s", started["time"], err, at)
+		}
+	})
+	t.Run("a lane whose token file is missing stops the start before the auth service asks the hub", func(t *testing.T) {
+		t.Parallel()
+		hub, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { hub.Close() })
+		var asked atomic.Int32
+		go func() {
+			for {
+				conn, err := hub.Accept()
+				if err != nil {
+					return
+				}
+				asked.Add(1)
+				conn.Close()
+			}
+		}()
 		missing := filepath.Join(t.TempDir(), "wake-token")
 		broker := startBroker(t, brokerOptions{NoWaitForListening: true, Env: append(append(wakingBrokerEnv(t, storetest.URL(t)), calloutSeedEnv(t, testnats.NewCalloutKeys(t))...),
-			"BROKER_NATS_URLS=nats://127.0.0.1:1", "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+missing)})
+			"BROKER_NATS_URLS=nats://"+hub.Addr().String(), "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+missing)})
 		testwait.Receive(t, "the broker to exit", broker.Exited)
-		if log := broker.Log(); !strings.Contains(log, "BROKER_ENVOY_WAKE_TOKEN_FILE") {
+		log := broker.Log()
+		if !strings.Contains(log, "BROKER_ENVOY_WAKE_TOKEN_FILE") {
 			t.Fatalf("the broker stopped without naming the setting:\n%s", log)
+		}
+		if started := recordsWith(log, "NATS auth service", map[string]any{"state": "on"}); len(started) != 0 {
+			t.Fatalf("the broker reached the auth service's start before it read the lane's token file: %v", started)
+		}
+		if got := asked.Load(); got != 0 {
+			t.Fatalf("the broker connected to the hub %d times before it stopped; want none, since the hub can hand a login to an auth service that is about to end", got)
 		}
 	})
 }

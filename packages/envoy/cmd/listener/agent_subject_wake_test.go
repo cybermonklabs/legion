@@ -319,10 +319,10 @@ func aloneListenerBinary(t *testing.T) string {
 	})
 }
 
-func startAloneListener(t *testing.T, binary, uri, name, machineID string) *aloneListener {
+func startAloneListener(t *testing.T, binary, uri, name, machineID string, env ...string) *aloneListener {
 	t.Helper()
 	return &aloneListener{
-		listenerProcess: startListenerProcess(t, binary, uri, machineID, "ENVOY_UNPLACEABLE_RETRY_WINDOW="+aloneProcessWindow.String()),
+		listenerProcess: startListenerProcess(t, binary, uri, machineID, append([]string{"ENVOY_UNPLACEABLE_RETRY_WINDOW=" + aloneProcessWindow.String()}, env...)...),
 		name:            name,
 		durable:         bus.ListenerDurable(machineID),
 	}
@@ -431,6 +431,20 @@ func (r *processRig) requireAcknowledged(t *testing.T, listener *aloneListener, 
 	}
 }
 
+func (r *processRig) requireEachWaited(t *testing.T, seq uint64, listeners ...*aloneListener) {
+	t.Helper()
+	for _, listener := range listeners {
+		r.requireWaited(t, listener, seq)
+	}
+}
+
+func (r *processRig) requireEachDecided(t *testing.T, seq uint64, listeners ...*aloneListener) {
+	t.Helper()
+	for _, listener := range listeners {
+		r.requireAcknowledged(t, listener, seq, 2)
+	}
+}
+
 func (r *processRig) requireHeld(t *testing.T, listener *aloneListener, seq, delivered uint64) {
 	t.Helper()
 	if answer := r.acks.answer(t, listener.durable, seq, delivered); !answer.waited(consumerCopyHold) {
@@ -528,11 +542,66 @@ func (r *aloneRig) stopCleanly(t *testing.T, listener *aloneListener, sessionID 
 func (r *aloneRig) awaitUnlisted(t *testing.T, sessionID string) {
 	t.Helper()
 	for _, listener := range r.listeners() {
-		testwait.Until(t, fmt.Sprintf("listener %s to list %s no more", listener.name, sessionID), func() (string, bool) {
-			status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", "")
-			return fmt.Sprintf("%d %s", status, body), status == http.StatusOK && !strings.Contains(body, `"`+sessionID+`"`)
+		listener.awaitUnlisted(t, sessionID)
+	}
+}
+
+func (l *aloneListener) awaitUnlisted(t *testing.T, sessionID string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("listener %s to list %s no more", l.name, sessionID), func() (string, bool) {
+		status, body := callListener(t, l.port, http.MethodGet, "/v1/sessions", "")
+		return fmt.Sprintf("%d %s", status, body), status == http.StatusOK && !strings.Contains(body, `"`+sessionID+`"`)
+	})
+}
+
+func (r *aloneRig) requireRouteWakeAlone(t *testing.T, sessionID string) (contracts.Envelope, uint64) {
+	t.Helper()
+	status, body := callListener(t, r.a.port, http.MethodPost, "/v1/messages/send",
+		`{"target_session":"`+sessionID+`","message":"a message while the session is stopped"}`)
+	var answer struct {
+		EventID string `json:"event_id"`
+		State   string `json:"state"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &answer) != nil || answer.State != "stopped" {
+		t.Fatalf("the send to the stopped %s answered %d %s, want 200 with state stopped", sessionID, status, body)
+	}
+	subject := contracts.LegacyAgentSubject(sessionID)
+	stored, err := r.publisher.JS().GetLastMsg(bus.Stream, subject)
+	if err != nil {
+		t.Fatalf("read the stored copy on %s: %v", subject, err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &item); err != nil || item.EventID != answer.EventID {
+		t.Fatalf("the stream holds %s on %s, want the sent event %s", stored.Data, subject, answer.EventID)
+	}
+	wakeLines := func(listener *aloneListener, line string) int {
+		return countRecords(listener.listenerProcess, line, func(record map[string]any) bool {
+			return record["kind"] == wakeKindAgent && record["session"] == sessionID
 		})
 	}
+	const published = "legion wake report published"
+	testwait.Until(t, "the send route's line that it published the wake report of "+sessionID, func() (int, bool) {
+		reports := wakeLines(r.a, published)
+		return reports, reports > 0
+	})
+
+	r.requireEachWaited(t, stored.Sequence, r.listeners()...)
+	requireWakes(t, r.storedWakes(t, sessionID), 1)
+	r.requireEachDecided(t, stored.Sequence, r.listeners()...)
+	requireWakes(t, r.storedWakes(t, sessionID), 1)
+	r.awaitOutput(t)
+	if got := wakeLines(r.a, published) + wakeLines(r.b, published); got != 1 {
+		t.Errorf("the listeners published the wake report of %s %d times, want once, from the send route", sessionID, got)
+	}
+	for _, listener := range r.listeners() {
+		if got := wakeLines(listener, "legion wake report was already stored"); got != 1 {
+			t.Errorf("listener %s logged the wake of %s already stored %d times, want once: its durable's report is the route's", listener.name, sessionID, got)
+		}
+		requireOneWakeLine(t, listener, item, sessionID)
+		requireWakeAfterOneWait(t, listener, item)
+	}
+	r.requireQuiet(t, item, "listener send")
+	return item, stored.Sequence
 }
 
 func putRecord(t *testing.T, client *bus.Client, sessionID string, entry session.SessionEntry) {
@@ -746,33 +815,39 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 	t.Parallel()
 	rig := startAloneRig(t)
 
+	woken := func(t *testing.T, sessionID string) (contracts.Envelope, uint64) {
+		t.Helper()
+		item, seq := rig.store(t, sessionID)
+		rig.requireEachWaited(t, seq, rig.listeners()...)
+		requireWakes(t, rig.storedWakes(t, sessionID), 0)
+		rig.requireEachDecided(t, seq, rig.listeners()...)
+		requireWakes(t, rig.storedWakes(t, sessionID), 1)
+		rig.awaitOutput(t)
+		for _, listener := range rig.listeners() {
+			requireOneWakeLine(t, listener, item, sessionID)
+			requireWakeAfterOneWait(t, listener, item)
+		}
+		rig.requireQuiet(t, item)
+		return item, seq
+	}
+
+	resumes := func(t *testing.T, sessionID string, item contracts.Envelope, seq uint64) {
+		t.Helper()
+		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
+		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
+		requireFrames(t, standIn.receive(t, 1), item)
+		rig.noneThroughMarkerOnceAcked(t, standIn, sessionID, seq, "a marker after "+item.EventID)
+	}
+
 	stopped := func(t *testing.T, sessionID string, stop func(t *testing.T)) {
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 		rig.b.awaitSessionMachine(t, sessionID, aloneMachineA)
 		stop(t)
 		rig.b.awaitInterest(t, sessionID, aloneMachineA)
-		item, seq := rig.store(t, sessionID)
-
-		rig.requireAcknowledged(t, rig.b, seq, 1)
-		rig.requireWaited(t, rig.a, seq)
-		requireWakes(t, rig.storedWakes(t, sessionID), 0)
-		rig.requireAcknowledged(t, rig.a, seq, 2)
-		requireWakes(t, rig.storedWakes(t, sessionID), 1)
-		rig.awaitOutput(t)
-		requireOneWakeLine(t, rig.a, item, sessionID)
-		requireWakeAfterOneWait(t, rig.a, item)
-		if got := aloneLines(rig.b.listenerProcess, "listener agent wake reported", sessionID, ""); got != 0 {
-			t.Errorf("listener B, whose row names A, reported the wake of %s %d times, want never", sessionID, got)
+		item, seq := woken(t, sessionID)
+		if !t.Failed() {
+			resumes(t, sessionID, item, seq)
 		}
-		rig.requireQuiet(t, item)
-		if t.Failed() {
-			return
-		}
-
-		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
-		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
-		requireFrames(t, standIn.receive(t, 1), item)
-		rig.noneThroughMarkerOnceAcked(t, standIn, sessionID, seq, "a marker after "+item.EventID)
 	}
 
 	t.Run("a: a session that stopped cleanly wakes once after the wait", func(t *testing.T) {
@@ -796,27 +871,9 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		})
 	})
 
-	unowned := func(t *testing.T, sessionID string) {
-		item, seq := rig.store(t, sessionID)
-		for _, listener := range rig.listeners() {
-			rig.requireWaited(t, listener, seq)
-		}
-		requireWakes(t, rig.storedWakes(t, sessionID), 0)
-		for _, listener := range rig.listeners() {
-			rig.requireAcknowledged(t, listener, seq, 2)
-		}
-		requireWakes(t, rig.storedWakes(t, sessionID), 1)
-		rig.awaitOutput(t)
-		for _, listener := range rig.listeners() {
-			requireOneWakeLine(t, listener, item, sessionID)
-			requireWakeAfterOneWait(t, listener, item)
-		}
-		rig.requireQuiet(t, item)
-	}
-
 	t.Run("c: a session with no record and no row is woken through each listener and stores one wake", func(t *testing.T) {
 		t.Parallel()
-		unowned(t, "ses_l1_c_"+id.New())
+		woken(t, "ses_l1_c_"+id.New())
 	})
 
 	t.Run("d: a session whose record is past the gone horizon wakes as one with no record", func(t *testing.T) {
@@ -830,7 +887,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		putRecord(t, rig.publisher, fence, session.SessionEntry{MachineID: aloneNoListener, UpdatedAt: time.Now().UnixMilli()})
 		rig.a.awaitSessionMachine(t, fence, aloneNoListener)
 		rig.b.awaitSessionMachine(t, fence, aloneNoListener)
-		unowned(t, sessionID)
+		woken(t, sessionID)
 	})
 
 	t.Run("e: a session that registers again during the wait raises no wake", func(t *testing.T) {
@@ -934,71 +991,17 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		}
 	})
 
-	t.Run("i: a send to a stopped session wakes it from the route and its durable stores no second wake", func(t *testing.T) {
+	t.Run("i: a send to a stopped session wakes it from the route and no durable stores a second wake", func(t *testing.T) {
 		t.Parallel()
 		sessionID := "ses_l1_i_" + id.New()
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 		rig.b.awaitSessionMachine(t, sessionID, aloneMachineA)
 		rig.stopCleanly(t, rig.a, sessionID)
 		rig.b.awaitInterest(t, sessionID, aloneMachineA)
-
-		status, body := callListener(t, rig.a.port, http.MethodPost, "/v1/messages/send",
-			`{"target_session":"`+sessionID+`","message":"a message while the session is stopped"}`)
-		var answer struct {
-			EventID string `json:"event_id"`
-			State   string `json:"state"`
+		item, seq := rig.requireRouteWakeAlone(t, sessionID)
+		if !t.Failed() {
+			resumes(t, sessionID, item, seq)
 		}
-		if status != http.StatusOK || json.Unmarshal([]byte(body), &answer) != nil || answer.State != "stopped" {
-			t.Fatalf("the send to the stopped %s answered %d %s, want 200 with state stopped", sessionID, status, body)
-		}
-		subject := contracts.LegacyAgentSubject(sessionID)
-		storedMsg, err := rig.publisher.JS().GetLastMsg(bus.Stream, subject)
-		if err != nil {
-			t.Fatalf("read the stored copy on %s: %v", subject, err)
-		}
-		var item contracts.Envelope
-		if err := json.Unmarshal(storedMsg.Data, &item); err != nil || item.EventID != answer.EventID {
-			t.Fatalf("the stream holds %s on %s, want the sent event %s", storedMsg.Data, subject, answer.EventID)
-		}
-		seq := storedMsg.Sequence
-		routeReports := func() int {
-			return countRecords(rig.a.listenerProcess, "legion wake report published", func(record map[string]any) bool {
-				return record["kind"] == wakeKindAgent && record["session"] == sessionID
-			})
-		}
-		testwait.Until(t, "the send route's line that it published the wake report of "+sessionID, func() (int, bool) {
-			reports := routeReports()
-			return reports, reports > 0
-		})
-
-		rig.requireAcknowledged(t, rig.b, seq, 1)
-		rig.requireWaited(t, rig.a, seq)
-		requireWakes(t, rig.storedWakes(t, sessionID), 1)
-		rig.requireAcknowledged(t, rig.a, seq, 2)
-		requireWakes(t, rig.storedWakes(t, sessionID), 1)
-		rig.awaitOutput(t)
-		if got := routeReports(); got != 1 {
-			t.Errorf("the send route reported the wake of %s %d times, want once", sessionID, got)
-		}
-		if got := countRecords(rig.a.listenerProcess, "legion wake report was already stored", func(record map[string]any) bool {
-			return record["kind"] == wakeKindAgent && record["session"] == sessionID
-		}); got != 1 {
-			t.Errorf("listener A logged the wake of %s already stored %d times, want once: its durable's report is the route's", sessionID, got)
-		}
-		requireOneWakeLine(t, rig.a, item, sessionID)
-		requireWakeAfterOneWait(t, rig.a, item)
-		if got := aloneLines(rig.b.listenerProcess, "listener agent wake reported", sessionID, ""); got != 0 {
-			t.Errorf("listener B, whose row names A, reported the wake of %s %d times, want never", sessionID, got)
-		}
-		rig.requireQuiet(t, item, "listener send")
-		if t.Failed() {
-			return
-		}
-
-		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
-		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
-		requireFrames(t, standIn.receive(t, 1), item)
-		rig.noneThroughMarkerOnceAcked(t, standIn, sessionID, seq, "a marker after "+item.EventID)
 	})
 
 	t.Run("g: a wake report the stream did not store is tried again after the wait", func(t *testing.T) {
