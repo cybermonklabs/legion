@@ -117,6 +117,7 @@ type Session struct {
 	work   sync.WaitGroup
 	turn   chan struct{}
 	beaten chan struct{}
+	linked chan struct{}
 	said   chan struct{}
 	words  []Word
 	mail   *ownMail
@@ -132,6 +133,7 @@ type Session struct {
 	finished    map[*holder]bool
 	allDone     chan struct{}
 	shown       bool
+	leaving     bool
 	saidEnd     bool
 	forGood     bool
 	openBeat    chan struct{}
@@ -168,7 +170,7 @@ func Start(cfg Config) (*Session, error) {
 		}
 	}
 	s := &Session{
-		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1), said: make(chan struct{}, 1),
+		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1), linked: make(chan struct{}, 1), said: make(chan struct{}, 1),
 		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}),
 		repairs: map[string]bool{},
 	}
@@ -500,6 +502,10 @@ func (s *Session) up(l *link, changed bool) {
 		holders = append(holders, h)
 	}
 	s.mu.Unlock()
+	select {
+	case s.linked <- struct{}{}:
+	default:
+	}
 	for _, h := range holders {
 		h.post(func() { h.connected(l, changed) })
 	}
@@ -609,10 +615,12 @@ func (s *Session) ends(ctx context.Context, forGood bool) {
 		s.within(ctx, wait, s.allDone)
 	}
 	if s.mail == nil {
+		s.leaves()
 		s.farewell(ctx, farewell, endPause(2*farewell))
 		return
 	}
 	s.within(ctx, until.Sub(s.clock.Now()), s.mail.ready)
+	s.leaves()
 	if by, ok := ctx.Deadline(); ok {
 		farewell = by.Sub(s.clock.Now())
 	}
@@ -625,6 +633,14 @@ func (s *Session) ends(ctx context.Context, forGood bool) {
 	if forGood {
 		s.within(ctx, until.Sub(s.clock.Now()), s.mail.over)
 	}
+}
+
+func (s *Session) leaves() {
+	s.sending.Lock()
+	defer s.sending.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leaving, s.saidEnd = true, !s.shown || len(s.finished) == len(s.roles)
 }
 
 func (s *Session) within(ctx context.Context, d time.Duration, done <-chan struct{}) {

@@ -75,6 +75,7 @@ type readService struct {
 	path      string
 	names     bool
 	answerGap *native.SessionMailPageGap
+	added     []string
 	presence  map[string]bool
 	requests  []mailRequest
 	treat     func(q mailRequest, n int) *mailTreatment
@@ -86,6 +87,7 @@ func newReadService(t testing.TB, roles *service) *readService {
 }
 
 type mailConnection struct {
+	at time.Time
 	*connection
 	s      *readService
 	rights nativeclient.Rights
@@ -103,7 +105,7 @@ func (s *readService) dial(ctx context.Context, rights nativeclient.Rights, even
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.conn = &mailConnection{connection: c.(*connection), s: s, rights: rights, events: events, number: s.roles.conns}
+	s.conn = &mailConnection{at: time.Now(), connection: c.(*connection), s: s, rights: rights, events: events, number: s.roles.conns}
 	return s.conn, nil
 }
 
@@ -343,8 +345,8 @@ func (s *readService) states(r native.SessionListRequest, rights nativeclient.Ri
 	next.SessionListBase = native.SessionListBase{LogID: s.log, ListSeq: s.lists, Write: fmt.Sprintf("%032x", s.lists)}
 	if r.Start {
 		next.ListID = fmt.Sprint("sign-in-", s.lists)
-		result.PathChangeSaved, result.Gap = s.path, s.answerGap
-		s.names = false
+		result.PathChangeSaved, result.Gap, result.Added = s.path, s.answerGap, s.added
+		s.names, s.added = false, nil
 	}
 	s.list, s.under, s.lastWrite = &next, rights.Context, next.Write
 	l := next

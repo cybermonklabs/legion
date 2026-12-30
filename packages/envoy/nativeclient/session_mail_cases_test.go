@@ -394,3 +394,48 @@ func TestSessionMail_AStartNeedsAHostAndATime(t *testing.T) {
 		s.Close()
 	})
 }
+
+func TestSessionMail_MV2_WhatCameWithoutAWordIsKnownAfterARestart(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		forgets bool
+		want    []nativeclient.TopicNotice
+	}{
+		"the host has stored it":           {false, []nativeclient.TopicNotice{{Topic: topicTwo, Reason: "move"}}},
+		"the host's record lacks the word": {true, nil},
+	} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			r.hasList(topicOne)
+			saved := r.host.disk.List
+			r.hasList(topicOne, topicTwo)
+			r.svc.with(func() { r.svc.list.CameBy = 7 })
+			r.host.disk.List = saved
+			r.svc.treats(func(q mailRequest, n int) *mailTreatment {
+				return &mailTreatment{loseRequest: q.Verb == native.SessionCallVerbList && n > 1}
+			})
+			r.start()
+			after(time.Second)
+			disk, news := r.host.stored()
+			if len(news) != 1 || len(news[0].TakenOn) != 0 || !slices.Equal(disk.List.Topics, []string{topicOne, topicTwo}) ||
+				!slices.Equal(disk.List.Untold, []string{topicTwo}) {
+				t.Fatalf("the host has stored %+v in %d writes, want both topics, and the second as one that nobody has told", disk.List, len(news))
+			}
+			r.Session.Close()
+			if run.forgets {
+				disk.List.Untold = nil
+			}
+			r.svc.treats(nil)
+			r.svc.with(func() { r.svc.added = []string{topicOne, topicTwo} })
+			r.start()
+			after(time.Second)
+			disk, news = r.host.stored()
+			var told []nativeclient.TopicNotice
+			for _, n := range news[1:] {
+				told = append(told, n.TakenOn...)
+			}
+			if !slices.Equal(told, run.want) || len(disk.List.Untold) != 0 || !slices.Equal(disk.List.Topics, []string{topicOne, topicTwo}) {
+				t.Errorf("after the restart the host hears of %+v and has stored %+v, want %+v told once and no topic untold", told, disk.List, run.want)
+			}
+		})
+	}
+}
