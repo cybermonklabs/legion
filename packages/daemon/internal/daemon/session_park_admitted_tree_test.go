@@ -1770,6 +1770,11 @@ func (p *admittedParkRig) tasksRun(t *testing.T) {
 			root, team = p.taskClaimOf(tree.root), p.taskClaimOf(tree.outside)
 			return idleRigWorking(root) && root.Locator != nil && team.UpdateRound != ""
 		}) {
+			for _, line := range strings.Split(p.logs.String(), "\n") {
+				if strings.Contains(line, "-task-") || strings.Contains(line, "\""+tree.root+"\"") && (strings.Contains(line, "round") || strings.Contains(line, "pod")) {
+					t.Log(line)
+				}
+			}
 			t.Fatalf("%s's task claim %s is %s at generation %d (last start failure %q, round %q) and runs no process after its pod's update round, or the outside team %s's own task claim %s waits for no round of its pod",
 				tree.root, root.Token, root.State, root.Generation, root.LastStartFailure, root.UpdateRound, tree.outside, team.Token)
 		}
