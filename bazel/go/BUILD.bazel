@@ -1,7 +1,7 @@
 load("@rules_go//go:def.bzl", "nogo")
 load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files", "go_test")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
@@ -138,6 +138,14 @@ harness_test(
         "//bazel/tools:go-module-pinned.sh",
     ],
     tags = ["block-network"],
+)
+
+with_tools_test(
+    name = "stdlib_cache_test",
+    size = "small",
+    tags = ["block-network"],
+    test = "stdlib-cache.test.sh",
+    tools = ["go_stdlib"],
 )
 
 deadline_test(
