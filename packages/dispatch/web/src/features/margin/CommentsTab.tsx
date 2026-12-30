@@ -47,7 +47,7 @@ export interface MarginComposer {
 }
 
 interface CommentsTabProps {
-  actionFailure: CommentActionFailure | undefined;
+  actionFailures: ReadonlyMap<string, CommentActionFailure>;
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
@@ -229,7 +229,7 @@ export const MarginAskCard = memo(function MarginAskCard({
 });
 
 export function CommentsTab({
-  actionFailure,
+  actionFailures,
   answeredAsksPending,
   arriving,
   artifactSlug,
@@ -325,7 +325,7 @@ export function CommentsTab({
         ) : (
           <CardPlacesHeld.Provider value={held}>
             <ThreadList
-              actionFailure={actionFailure}
+              actionFailures={actionFailures}
               artifactSlug={artifactSlug}
               expandedThreadKey={expandedThreadKey}
               editingCommentId={editingCommentId}
