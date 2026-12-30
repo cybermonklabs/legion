@@ -7,6 +7,8 @@ import (
 
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -207,9 +209,21 @@ var ProjectOwnerForTest = ProjectOwner
 
 var ProvesServiceAloneForTest = provesServiceAlone
 
+func RankOrdersOwnersForTest(orders rankOrders, actor model.Actor) []model.Event {
+	return rankOrderOwners(orders.projects, actor)
+}
+
+var RankOrdersReadBeforeForTest = (*rankOrders).readBefore
+
 func RuleCallerActorForTest(v *RuleCaller) model.Actor { return v.Actor }
 
 func RuleCallerBrokerForTest(v *RuleCaller) bool { return v.Broker }
+
+func SelectRankOrdersForTest(ctx context.Context, tx pgx.Tx, project string, issues []string) (rankOrders, error) {
+	return selectRankOrders(ctx, tx, rankOrderInputs{project: project, issues: issues})
+}
+
+var ServerQueueMovedRankOrdersForTest = (*Server).queueMovedRankOrders
 
 type UndeliveredDocumentFieldsForTest struct {
 	Id       *string

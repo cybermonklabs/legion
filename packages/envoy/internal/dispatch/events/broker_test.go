@@ -150,7 +150,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			name: "the committed project rank order",
 			event: model.Event{Type: "project.updated", Actor: person, Payload: model.ProjectRankOrderEventPayload{
 				Changed:   []string{model.ProjectRankOrderField},
-				RankOrder: model.ProjectRankOrder{Revision: 17, Keys: []string{"T-2", "T-1"}},
+				RankOrder: &model.ProjectRankOrder{Revision: 17, Keys: []string{"T-2", "T-1"}},
 			}},
 			quiet: true,
 		},

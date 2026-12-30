@@ -126,9 +126,7 @@ func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized [
 func queueJoinedDeliveryRankWakes(batch *store.WriteBatch, joined []string) {
 	if len(joined) != 0 {
 		batch.Queue("stage the joined delivery rank wakes", `
-			insert into delivery_rank_order_wakes (project_key)
-			select delivery_rank_order_projects($1::text[]) where issue_planned_blocker_delivery_enabled()
-			on conflict do nothing`, joined)
+			select delivery_rank_stage_inputs($1::text[]) where issue_planned_blocker_delivery_enabled()`, joined)
 	}
 }
 

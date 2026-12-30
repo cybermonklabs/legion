@@ -4,7 +4,7 @@ import (
 	"context"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type rankExplanation struct {
@@ -12,7 +12,7 @@ type rankExplanation struct {
 	done   map[string][]string
 }
 
-func (explanation *rankExplanation) readDone(ctx context.Context, tx pgx.Tx, readable Readable) error {
+func (explanation *rankExplanation) readDone(ctx context.Context, tx store.Queryer, readable Readable) error {
 	keys := make([]string, 0, len(explanation.inputs))
 	for key := range explanation.inputs {
 		keys = append(keys, key)

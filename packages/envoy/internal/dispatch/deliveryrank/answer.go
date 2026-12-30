@@ -4,8 +4,6 @@ import (
 	"context"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -101,28 +99,28 @@ func (data Loaded) admission(key string) Admission {
 var UnorderedStatuses = []string{"done", "triage", "icebox", "backlog"}
 
 // ProjectOrder is a project's committed delivery-rank order: Keys, its issues of no status of
-// UnorderedStatuses, in the order CompareAdmission gives them (each rank the highest of its own
-// and of each issue of any project it blocks through unfinished blocked_by links, and at one rank
-// an eligible active issue before one in todo, as R48 asks), and Revision, the project's
-// delivery-rank revision. Unread says why the order cannot be read, as Load says it, and then Keys
-// is nil.
+// UnorderedStatuses, in the order CompareAdmission gives them, and Revision, the project's
+// delivery-rank revision. The issues of the project and of each public project alone count, both as
+// lenders of a rank and as blockers, so the order says nothing of another private project. Unread
+// says why the order cannot be read, as Load says it, and then Keys is nil.
 type ProjectOrder struct {
 	Revision int64
 	Keys     []string
 	Unread   *Unread
 }
 
-// ReadProjectOrder reads project's ProjectOrder from tx, with every project's issues as the
-// inputs of its ranks.
-func ReadProjectOrder(ctx context.Context, tx pgx.Tx, project string) (ProjectOrder, error) {
-	var keys []string
+// ReadProjectOrder reads project's ProjectOrder from tx. A caller whose role hides rows gets the
+// order of the counted issues that it sees.
+func ReadProjectOrder(ctx context.Context, tx store.Queryer, project string) (ProjectOrder, error) {
+	var keys, counted []string
 	var revision int64
 	if err := tx.QueryRow(ctx, `
 		select array(select key from issues where project_key = $1 and status <> all($2::text[]) order by key),
-		       `+store.ProjectRankRevisionOf("$1"), project, UnorderedStatuses).Scan(&keys, &revision); err != nil {
+		       array(select key from projects where key = $1 or visibility = 'public'),
+		       `+store.ProjectRankRevisionOf("$1"), project, UnorderedStatuses).Scan(&keys, &counted, &revision); err != nil {
 		return ProjectOrder{}, readFailure(ctx, "read the issues of the project's committed delivery-rank order", err)
 	}
-	data, err := newLoaded().rank(ctx, tx, keys, everyProject, MaxClosure)
+	data, err := newLoaded().rank(ctx, tx, keys, ReadableBy(counted), MaxClosure)
 	if err != nil {
 		return ProjectOrder{}, err
 	}

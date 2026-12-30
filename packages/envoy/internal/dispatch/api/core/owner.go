@@ -92,7 +92,7 @@ func RefuseNoProjectDocument(version ApiVersion, artifact model.Artifact) error 
 	return nil
 }
 
-func (s *Server) LoadProject(ctx context.Context, q Queryer, key string) (model.Project, error) {
+func (s *Server) LoadProject(ctx context.Context, q store.Queryer, key string) (model.Project, error) {
 	var project model.Project
 	if err := q.QueryRow(ctx, `
 		select key, name, gated_steps, default_repo, proven_sessions, created_at from projects where key = $1

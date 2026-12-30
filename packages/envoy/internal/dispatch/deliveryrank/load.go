@@ -44,11 +44,11 @@ type Loaded struct {
 	stackLending []StackLending
 }
 
-func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, readable Readable) (Loaded, error) {
+func Load(ctx context.Context, tx store.Queryer, project string, returned, starting, holding []string, readable Readable) (Loaded, error) {
 	return load(ctx, tx, project, returned, starting, holding, readable, MaxClosure)
 }
 
-func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, readable Readable, closureLimit int) (Loaded, error) {
+func load(ctx context.Context, tx store.Queryer, project string, returned, starting, holding []string, readable Readable, closureLimit int) (Loaded, error) {
 	if len(returned)+len(starting)+len(holding) > MaxCandidates {
 		return Loaded{}, ErrTooManyCandidates
 	}
@@ -84,11 +84,11 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	return data.rank(ctx, tx, keys, readable, closureLimit)
 }
 
-func LoadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (Loaded, error) {
+func LoadAcross(ctx context.Context, tx store.Queryer, keys []string, readable Readable) (Loaded, error) {
 	return loadAcross(ctx, tx, keys, readable, MaxClosure)
 }
 
-func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (Loaded, error) {
+func loadAcross(ctx context.Context, tx store.Queryer, keys []string, readable Readable, closureLimit int) (Loaded, error) {
 	if len(keys) > MaxCandidates {
 		return Loaded{}, ErrTooManyCandidates
 	}
@@ -159,11 +159,11 @@ func IssueProjects(ctx context.Context, q store.Queryer, keys []string) (map[str
 	return projects, nil
 }
 
-func LoadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(project string, private bool) bool) (Each, error) {
+func LoadEach(ctx context.Context, tx store.Queryer, keys []string, visible func(project string, private bool) bool) (Each, error) {
 	return loadEach(ctx, tx, keys, visible, MaxClosure)
 }
 
-func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (Each, error) {
+func loadEach(ctx context.Context, tx store.Queryer, keys []string, visible func(string, bool) bool, closureLimit int) (Each, error) {
 	if len(keys) > MaxCandidates {
 		return Each{}, ErrTooManyCandidates
 	}
@@ -228,7 +228,7 @@ func unread(code, reason string) Loaded {
 	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
 }
 
-func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (Loaded, error) {
+func (data Loaded) rank(ctx context.Context, tx store.Queryer, keys []string, readable Readable, closureLimit int) (Loaded, error) {
 	if len(keys) == 0 {
 		return data, nil
 	}
@@ -248,7 +248,7 @@ func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable 
 	return data, nil
 }
 
-func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (map[string]Ranked, *Unread, error) {
+func (data *Loaded) resolveRanks(ctx context.Context, tx store.Queryer, keys []string, readable Readable, closureLimit int) (map[string]Ranked, *Unread, error) {
 	closure, refusal, err := readClosure(ctx, tx, keys, readable, closureLimit)
 	if err != nil || refusal != nil {
 		return nil, refusal, err
@@ -272,7 +272,7 @@ func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, 
 	return ranked, nil, nil
 }
 
-func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable Readable, limit int) ([]string, *Unread, error) {
+func readClosure(ctx context.Context, tx store.Queryer, candidates []string, readable Readable, limit int) ([]string, *Unread, error) {
 	var closure []string
 	if err := tx.QueryRow(ctx, `
 		with recursive `+readableProjects+`, unfinished_links as not materialized (
@@ -321,7 +321,8 @@ var rankInputs = `
 		select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, ` +
 	store.IssueBlockerFact("t", "t_delivery", "l.issue_key") + `)) as unmet
 		from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'
-		join issues t on t.key = l.target_key` + store.IssueBlockerDecisionJoin("t") + `
+		join issues t on t.key = l.target_key
+		join readable_projects blocking on blocking.key = t.project_key` + store.IssueBlockerDecisionJoin("t") + `
 		group by l.issue_key
 	),
 	prerequisites as (
@@ -336,7 +337,7 @@ var rankInputs = `
 	left join blockers on blockers.issue_key = s.key
 	left join prerequisites on prerequisites.issue_key = s.key and s.status <> 'done'`
 
-func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (map[string]*rankInput, error) {
+func (data *Loaded) readInputs(ctx context.Context, tx store.Queryer, keys []string, readable Readable) (map[string]*rankInput, error) {
 	rows, err := tx.Query(ctx, rankInputs, readable.args(keys)...)
 	if err != nil {
 		return nil, readFailure(ctx, "read delivery rank inputs", err)

@@ -24,5 +24,13 @@ const OwnerPlacesIssueRanks OwnerRule = "place issue ranks in the global order"
 // OwnerComputesAdmittedDeliveryRank preserves the existing decision for one admitted listed project and its existing ranking inputs.
 const OwnerComputesAdmittedDeliveryRank OwnerRule = "compute an admitted project's delivery rank"
 
+// OwnerReadsProjectOrderInputs reads the issues of a project and of every public project for its
+// stored order, without returning protected inputs to the caller.
+const OwnerReadsProjectOrderInputs OwnerRule = "read the inputs of a project's stored order"
+
+// OwnerRecordsProjectOrder locks and advances the revision of an order that an admitted write
+// moves, and appends its matching project.updated event on that project's own lane.
+const OwnerRecordsProjectOrder OwnerRule = "record a project's moved stored order"
+
 // OwnerReadsIssueInheritance permits scalar inheritance from hidden ancestors of a visible issue without disclosing their identities.
 const OwnerReadsIssueInheritance OwnerRule = "read inherited values of a visible issue"

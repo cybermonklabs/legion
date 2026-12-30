@@ -66,10 +66,12 @@ type ProjectRankOrder struct {
 	Keys     []string `json:"keys" nullable:"false"`
 }
 
+// ProjectRankOrderEventPayload announces a new revision of a project's committed order. RankOrder is nil where that order
+// could not be read: what a reader holds of the order is then older than the revision.
 type ProjectRankOrderEventPayload struct {
 	Project
-	Changed   []string         `json:"changed"`
-	RankOrder ProjectRankOrder `json:"rank_order"`
+	Changed   []string          `json:"changed"`
+	RankOrder *ProjectRankOrder `json:"rank_order,omitempty"`
 }
 
 func (p ProjectRankOrderEventPayload) WithRankRevision(revision *int64) any {

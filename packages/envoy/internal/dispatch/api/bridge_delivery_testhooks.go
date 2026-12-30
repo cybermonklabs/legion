@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -144,11 +145,20 @@ var RoleOfAnotherProjectForTest = roleOfAnotherProject
 
 var RunDeliveryResumeOnForTest = runDeliveryResumeOn
 
+func SendEventsPageForTest(srv *server, stream core.LiveStreamer, reader context.Context, after int64, page []core.RelayedEvent) bool {
+	delivery := socketEventDelivery{server: srv, stream: stream, sub: "events", ctx: reader}
+	return delivery.sendPage(reader, after, page)
+}
+
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 
 func ServerDeploysRefusalForTest(v *server) string { return v.DeploysRefusal }
 
 var ServerFetchHolderLivenessForTest = (*server).FetchHolderLiveness
+
+var ServerGetProjectRankOrderForTest = (*server).getProjectRankOrder
+
+var ServerPublishPendingRankOrderForTest = (*server).publishPendingRankOrder
 
 var ServerQueueUndeliveredForTest = (*server).queueUndelivered
 

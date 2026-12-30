@@ -17,10 +17,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  core.ReadNoHistory,
 		Description: "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its " +
 			"issues whose status is not done, triage, icebox or backlog, in delivery-rank order, and revision, the " +
-			"project's delivery-rank revision. " + core.DeliveryRankRule + " Each write that changes the order appends, in its " +
-			"own transaction, one quiet project.updated on the project whose changed is [rank_order] and whose rank_order " +
-			"is {revision, keys} after the write, with the revision advanced, so a reader that missed an event reads the " +
-			"order here. An order that cannot be read, a dependency closure past the delivery-rank bound or a cycle, " +
+			"project's delivery-rank revision. " + core.DeliveryRankRule + " Of those links, the ones between issues of this " +
+			"project and of public projects count here, less those that row security hides from the caller. An issue write " +
+			"that changes the order appends, " +
+			"in its own transaction, one quiet project.updated on the project whose changed is [rank_order] and whose " +
+			"rank_order is {revision, keys} after the write, with the revision advanced. A change of a blocker's delivery or " +
+			"of a project's visibility advances the revision in its own transaction, and that event follows with the newest " +
+			"order, whose keys can be the same. A person limited to their projects gets the event without rank_order, and " +
+			"withheld names it. A reader that missed an event reads the order here. An order that cannot be read, a " +
+			"dependency closure past the delivery-rank bound or a cycle, " +
 			"answers 200 {project, revision, unread: {code, reason}}. 404 PROJECT_NOT_FOUND for a project that does not " +
 			"exist or that the caller does not see.",
 		Handler:  (&server{Server: s}).getProjectRankOrder,

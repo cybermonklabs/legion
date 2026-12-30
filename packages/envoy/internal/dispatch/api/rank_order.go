@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,16 +62,22 @@ func (s *server) publishPendingRankOrder(ctx context.Context) (bool, error) {
 			return err
 		}
 		order, err := deliveryrank.ReadProjectOrder(ctx, tx, project)
-		if err != nil || order.Unread != nil {
+		if err != nil {
 			return err
 		}
-		var previous []string
-		if err := tx.QueryRow(ctx, `select coalesce((select payload #> '{rank_order,keys}' from events
+		if order.Unread != nil {
+			var private bool
+			if err := tx.QueryRow(ctx, `select exists (select from projects where visibility = $1)`, model.ProjectPrivate).Scan(&private); err != nil || !private {
+				return err
+			}
+		}
+		var previous int64
+		if err := tx.QueryRow(ctx, `select coalesce((select (payload #>> '{rank_order,revision}')::bigint from events
 			where project_key = $1 and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object'
-			order by seq desc limit 1), '[]'::jsonb)`, project).Scan(&previous); err != nil {
+			order by seq desc limit 1), 0)`, project).Scan(&previous); err != nil {
 			return err
 		}
-		if slices.Equal(previous, order.Keys) {
+		if previous >= order.Revision {
 			return nil
 		}
 		event, err := s.RankOrderEvent(ctx, tx, project, model.Actor{Kind: "system", ID: "dispatch"}, order)

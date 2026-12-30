@@ -557,8 +557,8 @@ func TestADecisionKeysRevisionsByIssueAndProject(t *testing.T) {
 		}
 	}
 	seed(t, db, `update projects set visibility = 'private' where key = 'OTH'`)
-	if after := read(); after.Projects["OTH"] <= before.Projects["OTH"] || after.Projects["INF"] != before.Projects["INF"] {
-		t.Fatalf("OTH's visibility change: project revisions %+v, were %+v; want OTH's alone advanced", after.Projects, before.Projects)
+	if after := read(); after.Projects["OTH"] <= before.Projects["OTH"] || after.Projects["INF"] <= before.Projects["INF"] {
+		t.Fatalf("OTH's visibility change: project revisions %+v, were %+v; want both connected projects advanced", after.Projects, before.Projects)
 	}
 }
 
@@ -607,5 +607,69 @@ func TestAnInputWithNoRevisionRowReadsRevisionZero(t *testing.T) {
 	}
 	if revision, present := answer.Revisions.Projects["NOR"]; !present || revision != 0 {
 		t.Errorf("revision of NOR = %d, present %t; want 0, present", revision, present)
+	}
+}
+
+func seedStoredOrders(t *testing.T, db *store.Store) {
+	t.Helper()
+	seed(t, db, `
+		insert into projects (key, name, default_assignee, visibility) values
+		  ('PUBQ', 'Public', 'alice', 'public'), ('PRIVQ', 'Private', 'alice', 'private'),
+		  ('OPEN', 'Open', 'alice', 'public'), ('HIDE', 'Hidden', 'alice', 'private');
+		insert into issues (key, project_key, number, title, created_by, rank, status) values
+		  ('PUBQ-1', 'PUBQ', 1, 'first', '{"kind":"user","id":"alice"}', 'm', 'todo'),
+		  ('PUBQ-2', 'PUBQ', 2, 'second', '{"kind":"user","id":"alice"}', 'n', 'todo'),
+		  ('PUBQ-3', 'PUBQ', 3, 'third', '{"kind":"user","id":"alice"}', 'o', 'todo'),
+		  ('PRIVQ-1', 'PRIVQ', 1, 'first', '{"kind":"user","id":"alice"}', 'm', 'todo'),
+		  ('PRIVQ-2', 'PRIVQ', 2, 'second', '{"kind":"user","id":"alice"}', 'n', 'todo'),
+		  ('PRIVQ-3', 'PRIVQ', 3, 'third', '{"kind":"user","id":"alice"}', 'o', 'todo'),
+		  ('PRIVQ-4', 'PRIVQ', 4, 'lifts the first', '{"kind":"user","id":"alice"}', 'c', 'todo'),
+		  ('OPEN-1', 'OPEN', 1, 'public dependent', '{"kind":"user","id":"alice"}', 'd', 'todo'),
+		  ('HIDE-1', 'HIDE', 1, 'hidden dependent', '{"kind":"user","id":"alice"}', 'a', 'todo');
+		insert into issue_links (issue_key, kind, target_key) values
+		  ('OPEN-1', 'blocked_by', 'PUBQ-3'), ('HIDE-1', 'blocked_by', 'PUBQ-2'),
+		  ('OPEN-1', 'blocked_by', 'PRIVQ-3'), ('HIDE-1', 'blocked_by', 'PRIVQ-2'),
+		  ('PRIVQ-4', 'blocked_by', 'PRIVQ-1')`)
+}
+
+func TestAStoredOrderCountsItsProjectAndPublicProjectsAlone(t *testing.T) {
+	db := storetest.Open(t)
+	seedStoredOrders(t, db)
+	for project, want := range map[string][]string{
+		"PUBQ":  {"PUBQ-3", "PUBQ-1", "PUBQ-2"},
+		"PRIVQ": {"PRIVQ-4", "PRIVQ-1", "PRIVQ-3", "PRIVQ-2"},
+	} {
+		order, err := ReadProjectOrder(t.Context(), snapshot(t, db), project)
+		if err != nil || order.Unread != nil || !slices.Equal(order.Keys, want) {
+			t.Errorf("%s's order = %+v, %v; want %v", project, order, err, want)
+		}
+	}
+}
+
+func TestAHiddenBlockerBreaksNoTieOfAStoredOrder(t *testing.T) {
+	db := storetest.Open(t)
+	seed(t, db, `
+		insert into projects (key, name, default_assignee, visibility) values
+		  ('TIE', 'Tie', 'alice', 'public'), ('OPEN', 'Open', 'alice', 'public'), ('HIDE', 'Hidden', 'alice', 'private');
+		insert into issues (key, project_key, number, title, created_by, rank, status) values
+		  ('TIE-1', 'TIE', 1, 'waiting', '{"kind":"user","id":"alice"}', 'm', 'todo'),
+		  ('TIE-2', 'TIE', 2, 'active', '{"kind":"user","id":"alice"}', 'm', 'in_progress'),
+		  ('OPEN-1', 'OPEN', 1, 'public blocker', '{"kind":"user","id":"alice"}', 'x', 'todo'),
+		  ('HIDE-1', 'HIDE', 1, 'open hidden blocker', '{"kind":"user","id":"alice"}', 'y', 'todo'),
+		  ('HIDE-2', 'HIDE', 2, 'done hidden blocker', '{"kind":"user","id":"alice"}', 'z', 'done')`)
+	for _, test := range []struct{ name, blocker, first string }{
+		{"no blocker", "", "TIE-2"},
+		{"an open hidden blocker", "HIDE-1", "TIE-2"},
+		{"a done hidden blocker", "HIDE-2", "TIE-2"},
+		{"an open public blocker", "OPEN-1", "TIE-1"},
+	} {
+		seed(t, db, `delete from issue_links`)
+		if test.blocker != "" {
+			seed(t, db, `insert into issue_links (issue_key, kind, target_key) values ('TIE-2', 'blocked_by', $1)`, test.blocker)
+		}
+		order, err := ReadProjectOrder(t.Context(), snapshot(t, db), "TIE")
+		if err != nil || order.Unread != nil || len(order.Keys) != 2 || order.Keys[0] != test.first {
+			t.Errorf("%s of the active TIE-2: order = %+v, %v; want %s first", test.name, order, err, test.first)
+		}
 	}
 }
