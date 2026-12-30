@@ -1453,6 +1453,7 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
+Both search fills, the keyword fill and the BM25 counts fill, run in processes with `worker` alone: `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` act only there, and only their logs hold the lines of a pause.
 The `search counts` job runs the BM25 counts fill and then the search word counts' walk, on one lease caller; the walk holds the lease `search-word-counts-fill`.
 The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
 While a process pauses in the BM25 counts fill, its walk of the search word counts waits too, so those counts can stand still on a busy database.
@@ -2026,6 +2027,12 @@ releases depend on no older server running at all: the one that adds each issue'
 until you clear parents from the top down, each time of an ancestor that still loads, and the last at most 32 links above it. That release was deployed with the
 running server stopped first, and no server older than it has run against the database since.
 
+The first release that runs both search fills in `worker` alone needs steps of its own when you deploy it and when you roll back past it.
+Before you deploy it, take `DISPATCH_POOL_SIZE_LEASES`, or `poolSizes.leases` in an entry of `roles`, out of every process: it stops the boot above 0 in a process without `worker`, and below 51 in a process with it.
+Before you roll back past it, raise each `DISPATCH_CONNECTION_BUDGET` to what the earlier release needs, 81 for each process with `api` and without `worker` and 144 for each process with both, and leave `DISPATCH_POOL_SIZE_LEASES` out: an earlier process with `api` holds lease connections of its own, and refuses to start without room for them.
+With `roles`, then take the Deployments that run `api` back first, by hand, and then the others: an earlier release runs the fills in `api`, and `gcp:Dispatch` updates the Deployments that run `api` last.
+In the component's order, no process runs the fills until the earlier `api` processes serve, and a search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED` meanwhile.
+
 The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
 is one of those changes: deploy it with no server of the earlier version running. An earlier
 server ignores a write's `Idempotency-Key`, so while both run a write whose answer was lost can be
@@ -2101,11 +2108,6 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 ```
 
 The next announcer pass then makes the cutover.
-
-The first release that runs both search fills in `worker` alone needs an order of its own when you roll back past it with `roles`: take the Deployments that run `api` back first, by hand, and then the others.
-An earlier release runs those fills in `api`, and `gcp:Dispatch` updates the Deployments that run `api` last.
-In the component's order, no process runs the fills until the earlier `api` processes serve, and a search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED` meanwhile.
-Where every process runs every role, there is no such gap.
 
 ## The HTTP API
 
