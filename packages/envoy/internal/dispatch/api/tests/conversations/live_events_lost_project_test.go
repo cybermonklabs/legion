@@ -26,6 +26,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+const (
+	bob   = "bob@example.com"
+	carol = "carol@example.com"
+	dave  = "dave@example.com"
+)
+
 // feedPage follows the events feed as the web app does: it keeps the id of the last event that it got, and subscribes
 // again from there when its subscription ends.
 type feedPage struct {
@@ -119,7 +125,7 @@ type lostProjectRig struct {
 func newLostProjectRig(t *testing.T, noticeLost bool) *lostProjectRig {
 	t.Helper()
 	database := storetest.Open(t)
-	apitest.SeedPeople(t, database, "alice", "bob", "carol", "dave")
+	apitest.SeedPeople(t, database, "alice", bob, carol, dave)
 	fake := clocktest.New(time.Now())
 	options := testserver.TestServerOptions{
 		Store: database, Clock: fake, LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held(),
@@ -205,24 +211,24 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		everyone bool
 		names    bool
 	}{
-		{name: "a person taken off the list", seen: []func(*testing.T, *lostProjectRig){hidden, listed(access.PrincipalPerson, "bob")},
-			lost: unlisted(access.PrincipalPerson, "bob"), names: true},
-		{name: "a group taken off the list", seen: []func(*testing.T, *lostProjectRig){hidden, crew("bob"), listed(access.PrincipalGroup, "crew")},
+		{name: "a person taken off the list", seen: []func(*testing.T, *lostProjectRig){hidden, listed(access.PrincipalPerson, bob)},
+			lost: unlisted(access.PrincipalPerson, bob), names: true},
+		{name: "a group taken off the list", seen: []func(*testing.T, *lostProjectRig){hidden, crew(bob), listed(access.PrincipalGroup, "crew")},
 			lost: unlisted(access.PrincipalGroup, "crew"), names: true},
-		{name: "a member taken out of the group", seen: []func(*testing.T, *lostProjectRig){hidden, crew("bob"), listed(access.PrincipalGroup, "crew")},
+		{name: "a member taken out of the group", seen: []func(*testing.T, *lostProjectRig){hidden, crew(bob), listed(access.PrincipalGroup, "crew")},
 			lost: crew(), group: true},
-		{name: "the group deleted", seen: []func(*testing.T, *lostProjectRig){hidden, crew("bob"), listed(access.PrincipalGroup, "crew")},
+		{name: "the group deleted", seen: []func(*testing.T, *lostProjectRig){hidden, crew(bob), listed(access.PrincipalGroup, "crew")},
 			lost: func(t *testing.T, rig *lostProjectRig) {
 				rig.write(t, "delete the group crew", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
 					_, err := access.DeleteGroup(t.Context(), tx, broker, "crew", by)
 					return err
 				})
 			}, group: true, names: true},
-		{name: "a new owner", seen: []func(*testing.T, *lostProjectRig){owner("bob"), hidden}, lost: owner("alice"), names: true},
+		{name: "a new owner", seen: []func(*testing.T, *lostProjectRig){owner(bob), hidden}, lost: owner("alice"), names: true},
 		{name: "the project made private", lost: hidden, everyone: true, names: true},
 		{name: "the person made a limited member", lost: func(t *testing.T, rig *lostProjectRig) {
 			rig.write(t, "make bob a limited member", func(tx pgx.Tx, _ *events.Broker, _ model.Actor) error {
-				_, err := access.SetMemberKind(t.Context(), tx, "bob", model.MemberRestricted)
+				_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted)
 				return err
 			})
 		}},
@@ -230,9 +236,9 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		prepared := func(t *testing.T, noticeLost bool) *lostProjectRig {
 			t.Helper()
 			rig := newLostProjectRig(t, noticeLost)
-			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), "bob", "full", "OPEN")
-			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), "carol", "restricted", "OPEN")
-			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), "dave", "full", "OPEN")
+			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), bob, "full", "OPEN")
+			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), carol, "restricted", "OPEN")
+			testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), dave, "full", "OPEN")
 			for _, prepare := range tc.seen {
 				prepare(t, rig)
 			}
@@ -253,7 +259,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 					}
 					return nil
 				}
-				reader, outsider := rig.open(t, "bob"), rig.open(t, "carol")
+				reader, outsider := rig.open(t, bob), rig.open(t, carol)
 				first := apitest.EventHead(t, rig.Database)
 				for _, page := range []*feedPage{reader, outsider} {
 					page.subscribe(t, nil)
@@ -285,7 +291,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 				if outsider.ends != 0 || len(outsider.frames) != len(outsider.events) {
 					t.Errorf("the subscription of carol, who never saw VAULT, ended %d times, want it kept", outsider.ends)
 				}
-				for login, page := range map[string]*feedPage{"bob": reader, "carol": outsider} {
+				for login, page := range map[string]*feedPage{bob: reader, carol: outsider} {
 					if page.names("VAULT") {
 						t.Errorf("a frame that %s got after the loss names VAULT: %s", login, page.frames)
 					}
@@ -298,7 +304,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			since := apitest.EventHead(t, rig.Database)
 			tc.lost(t, rig)
 			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
-			for login, readsAgain := range map[string]bool{"bob": true, "carol": true, "dave": tc.group || tc.everyone, "alice": tc.group} {
+			for login, readsAgain := range map[string]bool{bob: true, carol: true, dave: tc.group || tc.everyone, "alice": tc.group} {
 				page := rig.open(t, login)
 				page.subscribe(t, &since)
 				page.through(t, last)
@@ -319,7 +325,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			if hidden {
 				rig.hideVault(t)
 			}
-			page := rig.open(t, "bob")
+			page := rig.open(t, bob)
 			page.subscribe(t, nil)
 			later := testserver.CreatePlainIssue(t, rig.Handler, "LATER")
 			page.through(t, apitest.SeedEvents(t, rig.Database, later, 1, 0))
@@ -344,7 +350,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			_, _, err := access.SetVisibility(t.Context(), tx, broker, "LATER", model.ProjectPrivate, by)
 			return err
 		})
-		page := rig.open(t, "bob")
+		page := rig.open(t, bob)
 		page.subscribe(t, &since)
 		page.through(t, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
 		if page.ends != 0 || page.rereads != 1 {

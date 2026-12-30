@@ -96,9 +96,9 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 	var privateNow *string
 	switch event.Type {
 	case projectAccessChanged:
-		if madePrivate(event) {
+		if change := accessChangeOf(event); change.Change == model.AccessVisibilityChanged && change.Visibility == model.ProjectPrivate {
 			if !d.readsAgain {
-				privateNow = event.ProjectKey
+				privateNow = &change.Project
 			}
 		} else if access.SeesEveryRow(viewer) {
 			return false, true
@@ -120,14 +120,16 @@ func (d *socketEventDelivery) followAccessEvent(ctx context.Context, event model
 	return true, d.follow(ctx, after, privateNow)
 }
 
-func madePrivate(event model.Event) bool {
-	var payload model.ProjectAccessEventPayload
+// accessChangeOf is the zero change where the payload cannot be read, so its event is of no project that anyone reads.
+func accessChangeOf(event model.Event) (change model.ProjectAccessEventPayload) {
 	stored, ok := event.Payload.(json.RawMessage)
-	return ok && json.Unmarshal(stored, &payload) == nil &&
-		payload.Change == model.AccessVisibilityChanged && payload.Visibility == model.ProjectPrivate
+	if !ok || json.Unmarshal(stored, &change) != nil {
+		return model.ProjectAccessEventPayload{}
+	}
+	return change
 }
 
 func (d *socketEventDelivery) accessEventVisible(event model.Event) bool {
 	viewer, held := socketViewer(d.ctx)
-	return event.Type != projectAccessChanged || event.ProjectKey == nil || !held || access.SeesEveryRow(viewer) || viewer.Reads(*event.ProjectKey)
+	return event.Type != projectAccessChanged || !held || access.SeesEveryRow(viewer) || viewer.Reads(accessChangeOf(event).Project)
 }
