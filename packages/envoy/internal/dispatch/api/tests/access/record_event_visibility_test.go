@@ -42,7 +42,7 @@ func TestStepAndPlanRecordedEventsFollowTheirIssue(t *testing.T) {
 				return strings.Contains(edge.On, "step.recorded")
 			})
 			classes["events"] = eventsTable
-			rendered, err := store.RowSecuritySQL(classes, []string{"events"})
+			rendered, err := store.RowSecurityStampsForTest(classes, []string{"events"})
 			if err != nil {
 				t.Fatalf("render control events stamp: %v", err)
 			}
