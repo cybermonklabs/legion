@@ -1576,6 +1576,18 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 		}()
 		return stream
 	}
+	cutUnverified := func(path string, got streamed) bool {
+		if got.err == nil && got.body == "first\nlast\n" {
+			return false
+		}
+		cut := map[string]any{"path": path, "status": http.StatusForbidden, "reason": podperson.ErrManagedPodUnverified.Error()}
+		for logged := time.Now().Add(5 * time.Second); len(recordsWith(b.process.Log(), "airlock proxy: a carried call its grant no longer carries", cut)) == 0; time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(logged) {
+				return false
+			}
+		}
+		return true
+	}
 	const stalledSession = "5d0b8f3e-2c47-4a91-b6e8-7f1a9c3d2e60"
 	stalled := replacement
 	stalled.podUID, stalled.recorded = "stalled-pod-uid", stalledSession
@@ -1593,6 +1605,7 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 		unreadableEnrollment.enrollmentID); err != nil {
 		t.Fatal(err)
 	}
+	refusedCONNECT(stalledGrant, stalledToken, http.StatusServiceUnavailable, "GRANT_UNREADABLE")
 	b.state.Store(&replacement)
 	expires := time.Now().Add(10 * time.Second)
 	expiring := b.expiringToken(replacement.podUID, expires)
@@ -1645,13 +1658,13 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 		t.Errorf("the stream opened before the Pod token expired answered %d, forwarded %q, body %q, error %v; want a forwarded 200 that ran to its end",
 			got.status, got.forwarded, got.body, got.err)
 	}
-	if got := <-outageStream; got.err == nil && got.body == "first\nlast\n" {
-		t.Errorf("the stream whose roster could not be read after the Pod token expired answered %d, forwarded %q, body %q; want it cut",
-			got.status, got.forwarded, got.body)
+	if got := <-outageStream; !cutUnverified(outagePath, got) {
+		t.Errorf("the stream whose roster could not be read after the Pod token expired answered %d, forwarded %q, body %q, error %v; want it cut 403 %s",
+			got.status, got.forwarded, got.body, got.err, unverified)
 	}
-	if got := <-stalledStream; got.err == nil && got.body == "first\nlast\n" {
-		t.Errorf("the stream whose enrollment could not be read after the Pod token expired answered %d, forwarded %q, body %q; want it cut",
-			got.status, got.forwarded, got.body)
+	if got := <-stalledStream; !cutUnverified(stalledPath, got) {
+		t.Errorf("the stream whose enrollment read answered 503 after the Pod token expired answered %d, forwarded %q, body %q, error %v; want it cut 403 %s",
+			got.status, got.forwarded, got.body, got.err, unverified)
 	}
 	if _, err := reread.db.Exec(t.Context(), `update enrollments set managed_recipient = managed_recipient || jsonb_build_object('pod_uid', runtime_id) where id=$1`,
 		unreadableEnrollment.enrollmentID); err != nil {
@@ -1689,6 +1702,19 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	if err != nil || devBox.RowsAffected() != 1 {
 		t.Fatalf("make the holder the owner's dev-box session on %s: %d rows, error %v", adoptedSession, devBox.RowsAffected(), err)
 	}
+	proofsMinted := time.Now()
+	provedFirstToken := b.expiringToken("adopting-pod-uid", proofsMinted.Add(10*time.Second))
+	devBoxFirstToken := b.expiringToken("adopting-pod-uid", proofsMinted.Add(11*time.Second))
+	connected := func(token, path string) proxied {
+		t.Helper()
+		client := proxyClient(adopted, token)
+		if !forwarded(client, path, false) {
+			t.FailNow()
+		}
+		return client
+	}
+	devBoxJoinsSecond := connected(provedFirstToken, "/v1/dev-box-before-adoption")
+	devBoxJoinsFirst := connected(devBoxFirstToken, "/v1/dev-box-first-before-adoption")
 	adopting := replacement
 	adopting.podUID, adopting.recorded = "adopting-pod-uid", adoptedSession
 	b.state.Store(&adopting)
@@ -1697,8 +1723,68 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	if err := reread.db.QueryRow(t.Context(), `select enrollment_id::text from grants where id=$1`, adopted.id).Scan(&heldBy); err != nil || heldBy != adopter.enrollmentID {
 		t.Fatalf("the adopted grant is held by %s (read error %v); want the adopting Pod's enrollment %s", heldBy, err, adopter.enrollmentID)
 	}
+	provedJoinsFirst := connected(provedFirstToken, "/v1/proved-after-adoption")
+	provedJoinsSecond := connected(devBoxFirstToken, "/v1/proved-second-after-adoption")
+	const provedFirstPath, devBoxSecondPath = "/v1/stream-proved-joins-first", "/v1/stream-dev-box-joins-second"
+	const devBoxFirstPath, provedSecondPath = "/v1/stream-dev-box-joins-first", "/v1/stream-proved-joins-second"
+	proofRelease := make(chan struct{})
+	proofStarted := map[string]chan struct{}{
+		provedFirstPath: make(chan struct{}, 1), devBoxSecondPath: make(chan struct{}, 1),
+		devBoxFirstPath: make(chan struct{}, 1), provedSecondPath: make(chan struct{}, 1),
+	}
+	upstream.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+		started, ok := proofStarted[seen.Path]
+		if !ok {
+			return false
+		}
+		_, _ = w.Write([]byte("first\n"))
+		_ = http.NewResponseController(w).Flush()
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-proofRelease:
+			_, _ = w.Write([]byte("last\n"))
+		case <-r.Context().Done():
+		}
+		return true
+	})
+	joined := func(client proxied, path string) <-chan streamed {
+		t.Helper()
+		stream := carry(client, path)
+		select {
+		case <-proofStarted[path]:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the stream %s did not reach the origin", path)
+		}
+		return stream
+	}
+	provedFirst := joined(provedJoinsFirst, provedFirstPath)
+	devBoxSecond := joined(devBoxJoinsSecond, devBoxSecondPath)
+	devBoxFirst := joined(devBoxJoinsFirst, devBoxFirstPath)
+	provedSecond := joined(provedJoinsSecond, provedSecondPath)
+	allJoined := time.Now()
 	time.Sleep(time.Until(holderExpires.Add(2 * time.Second)))
 	refused(heldOpen, "/v1/holder-after-adoption", http.StatusForbidden, unverified)
+	time.Sleep(time.Until(allJoined.Add(16 * time.Second)))
+	close(proofRelease)
+	if got := <-provedFirst; got.err != nil || got.status != http.StatusOK || got.forwarded != "true" || got.body != "first\nlast\n" {
+		t.Errorf("the stream of the proved CONNECT that joined before a dev-box CONNECT's stream answered %d, forwarded %q, body %q, error %v; want it kept past its Pod token's expiry",
+			got.status, got.forwarded, got.body, got.err)
+	}
+	if got := <-devBoxSecond; !cutUnverified(devBoxSecondPath, got) {
+		t.Errorf("the stream of the dev-box CONNECT that joined after a proved CONNECT's stream answered %d, forwarded %q, body %q, error %v; want it cut 403 %s once its Pod token expired",
+			got.status, got.forwarded, got.body, got.err, unverified)
+	}
+	if got := <-devBoxFirst; !cutUnverified(devBoxFirstPath, got) {
+		t.Errorf("the stream of the dev-box CONNECT that joined before a proved CONNECT's stream answered %d, forwarded %q, body %q, error %v; want it cut 403 %s once its Pod token expired",
+			got.status, got.forwarded, got.body, got.err, unverified)
+	}
+	if got := <-provedSecond; got.err != nil || got.status != http.StatusOK || got.forwarded != "true" || got.body != "first\nlast\n" {
+		t.Errorf("the stream of the proved CONNECT that joined after a dev-box CONNECT's stream answered %d, forwarded %q, body %q, error %v; want it kept past its Pod token's expiry",
+			got.status, got.forwarded, got.body, got.err)
+	}
 }
 
 func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
