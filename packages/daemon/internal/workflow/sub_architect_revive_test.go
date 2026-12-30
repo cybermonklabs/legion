@@ -238,7 +238,9 @@ func TestAChildsPhaseStartDoesNotDuplicateItsFailedArchitectRetry(t *testing.T) 
 		seedReviveTree(t, pool, phase.Implementing)
 		cwSeedParent(t, pool, reviveChild, phase.AwaitingChildren, 42, func(issue *record.Issue) {
 			issue.Tree, issue.Parent, issue.Status = reviveRoot, new(reviveRoot), "in_progress"
-			issue.ChildrenWait = &record.ChildrenWait{Start: phase.Accepting, Task: "Review the implementation.", Since: cwAt}
+			issue.ChildrenWait = &record.ChildrenWait{
+				Start: phase.Accepting, Task: "Review the implementation.", Reason: "a child is open", Since: cwAt,
+			}
 			issue.ChildrenWaitedAt = new(cwAt)
 		})
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: reviveChild, Repo: "sjawhar/legion", Number: 42,

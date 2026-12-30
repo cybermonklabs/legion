@@ -38,12 +38,9 @@ import (
 )
 
 const (
-	subArchitectCap       = 6
-	subArchitectClockLag  = time.Hour
-	subArchitectGate      = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
-	subArchitectOwnership = "Its own architect is queued and owns its decomposition, children and acceptance while holding the role. " +
-		"You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, " +
-		"and its other notices while its architect does not hold the role"
+	subArchitectCap      = 6
+	subArchitectClockLag = time.Hour
+	subArchitectGate     = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
 	subArchitectPlanTask = "plan"
 	subArchitectPlanKey  = "b239b31c-0026-4fd6-8816-c58b7eda3574"
 	subArchitectPlanRun  = "93f067a9-c001-43cd-ac0d-7afc390e661f"
@@ -165,12 +162,18 @@ func (r *subArchitectLive) releaseStep() {
 		t.Fatalf("the daemon's line for %s's catch-up names %s, want %s", c, got, want)
 	}
 	started := r.waitTold(r.tree, "the child-status notice that "+c+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, c+" was admitted under "+r.tree)
+		return subArchitectAdmissionNotice(n, c, r.tree)
 	})
-	if !strings.HasSuffix(started.Reason, ". "+subArchitectOwnership) {
-		t.Fatalf("%s's architect was told that %s started as %q, want it to end %q", r.tree, c, started.Reason, subArchitectOwnership)
+	reason := strings.ToLower(started.Reason)
+	if !strings.Contains(reason, "own architect") || !strings.Contains(reason, "acceptance") {
+		t.Fatalf("%s's architect was told that %s started as %q, want it told the child's own architect handles acceptance", r.tree, c, started.Reason)
 	}
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, started.Reason)
+}
+
+func subArchitectAdmissionNotice(n record.Notice, child, tree string) bool {
+	return n.Kind == "child-status" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, child) &&
+		strings.Contains(n.Reason, tree) && strings.Contains(strings.ToLower(n.Reason), "admitted")
 }
 
 func (r *subArchitectLive) grandchildStep() {
@@ -186,7 +189,7 @@ func (r *subArchitectLive) grandchildStep() {
 	}
 	r.note("read back: the daemon records %s under %s in the tree of %s", g, c, r.tree)
 	startsG := func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, g+" was admitted under "+r.tree)
+		return subArchitectAdmissionNotice(n, g, r.tree)
 	}
 	told := r.waitTold(c, "the child-status notice that "+g+" started", startsG)
 	r.note("read back: a child-status notice on %s's architect topic — %s", c, told.Reason)
@@ -279,7 +282,7 @@ func (r *subArchitectLive) blockerStep() {
 		t.Fatalf("after %s closed, the daemon lists %s as holding a slot and still shows it blocked: %+v", b, e, admission.Blocked)
 	}
 	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" was admitted under "+r.tree)
+		return subArchitectAdmissionNotice(n, e, r.tree)
 	})
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
 }
@@ -296,7 +299,8 @@ func (r *subArchitectLive) failureStep() {
 	if !(claimHeldIn(booted, supervise.StateReady, nil) || claimHeldIn(booted, supervise.StateIdle, nil)) || booted.Locator == nil {
 		t.Fatalf("%s is %s (inTurn %t) with locator %v before the failure, want ready on a process", architect, booted.State, booted.InTurn, booted.Locator)
 	}
-	r.rt.refuseResumes(architect, errors.New("the pod did not start"))
+	refusal := errors.New("the pod did not start")
+	r.rt.refuseResumes(architect, refusal)
 	r.childArchitect.end()
 	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
 	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with every relaunch of it refused", architect)
@@ -308,10 +312,14 @@ func (r *subArchitectLive) failureStep() {
 	r.rt.allowResumes(architect)
 	r.note("read back: %s is failed after %d refused relaunches, %d launch failures of %d, session %s kept",
 		architect, r.rt.refused(architect), failed.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit, failed.Session)
-	diedReason := c + "'s own architect failed"
 	died := r.waitTold(r.tree, "the worker-died of "+c+"'s architect", func(n record.Notice) bool {
-		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.HasPrefix(n.Reason, diedReason)
+		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, c)
 	})
+	retryReason := strings.ToLower(died.Reason)
+	if died.Failure == nil || !strings.Contains(died.Failure.StartFailure, refusal.Error()) ||
+		!strings.Contains(retryReason, "daemon") || !strings.Contains(retryReason, "retry") {
+		t.Fatalf("the parent heard %+v, want the original failure and that the daemon will retry", died)
+	}
 	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "worker-died" && n.Role == claim.RoleArchitect }) {
 		t.Fatalf("%s's own topic was told its architect's worker-died, want it told to the architect above", c)
 	}
@@ -333,9 +341,8 @@ func (r *subArchitectLive) failureStep() {
 			plannerToken, fresh.ResumeSessionID, fresh.ResumeSessionFile)
 	}
 	r.rt.allowResumes(plannerToken)
-	lostReason := fmt.Sprintf("The %s of %s lost the session it recorded", claim.RolePlanner, c)
 	lost := r.waitTold(r.tree, "the session-lost notice of "+c+"'s planner", func(n record.Notice) bool {
-		return n.Kind == "session-lost" && n.Role == claim.RolePlanner && strings.HasPrefix(n.Reason, lostReason)
+		return n.Kind == "session-lost" && n.Role == claim.RolePlanner && strings.Contains(n.Reason, held.Session)
 	})
 	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "session-lost" }) {
 		t.Fatalf("%s's own failed architect was told its planner's session-lost, want it told to the architect above", c)
@@ -345,6 +352,9 @@ func (r *subArchitectLive) failureStep() {
 
 	planner = r.register(c, claim.RolePlanner, "ses_c_planner_fresh", mark)
 	task = planner.awaitPlanningTask()
+	r.waitClaim(plannerToken, "in its task turn", func(held api.OperatorClaim) bool {
+		return held.InTurn && held.Generation == fresh.Generation && held.Session == planner.session
+	})
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
 	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 0 {
 		t.Fatalf("%s's architect was launched %v before its retry window allowed it, want nothing", c, launches)
@@ -380,6 +390,10 @@ func (r *subArchitectLive) failureStep() {
 	r.childArchitect = r.register(c, claim.RoleArchitect, booted.Session, mark)
 	r.note("registered and readied the relaunched %s's architect as its session %s", c, booted.Session)
 	r.catchUpNames(c, r.waitCatchUp(c, r.childArchitect.launch), c, r.grandchild)
+	stillPlanning := r.d.claim(plannerToken)
+	if !stillPlanning.InTurn || stillPlanning.Generation != fresh.Generation || stillPlanning.Session != planner.session {
+		t.Fatalf("%s after its architect's retry = %+v, want the same planner still in its turn", plannerToken, stillPlanning)
+	}
 	r.catchUpOnItsOwnTopicAlone(c)
 }
 
