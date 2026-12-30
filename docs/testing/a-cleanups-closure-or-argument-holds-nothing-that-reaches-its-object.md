@@ -32,7 +32,11 @@ The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_norace_placement_test` and `docs_norace_conditional_placement_test` check insert placement past the decode cap.
 
+- `docs_norace_settlement_item_limit_test` checks the settlement of a document just below the decode cap.
+
 - `docs_norace_render_test` runs the full-size render storms.
+
+- `docs_history_words_test`, `docs_history_paragraphs_test` and `docs_history_pages_test` check stored-history size and page edits across fifty rewrites.
 
 - `docs_edit_rebuild_test` checks edit rebuilds past the decode cap, and `docs_edit_rebuild_refusal_test` their refusals.
 
