@@ -128,6 +128,7 @@ go_test(
         "task_suffix_test.go",
         "taskdir_fixture_test.go",
         "testhelpers_test.go",
+        "update_stale_test.go",
         "verified_history_test.go",
         "virtual_gitcache_test.go",
         "virtual_gitworktree_test.go",
