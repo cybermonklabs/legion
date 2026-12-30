@@ -387,8 +387,8 @@ func (e pointerEnds) check(tuples []Tuple, ruled []int) error {
 			emptied = append(emptied, tuple.FromID)
 			continue
 		}
-		if !e.allows(rule.from, tuple.FromKind, tuple.FromID) || !e.allows(rule.to, tuple.ToKind, tuple.ToID) {
-			return e.breach(rule, tuple, e.named(rule.to, tuple.ToKind, tuple.ToID))
+		if err := e.checkEndKinds(rule, tuple); err != nil {
+			return err
 		}
 		if rule.earlier && !e.invoked[tuple.ToID].before(e.invoked[tuple.FromID]) {
 			return notInvokedBefore(rule, tuple)
@@ -454,6 +454,23 @@ func (e pointerEnds) breach(rule *pointerRule, tuple *Tuple, far string) error {
 	return &InvalidPointerError{
 		Kind: tuple.Kind, From: e.named(rule.from, tuple.FromKind, tuple.FromID), To: far, Rule: rule.allowed(),
 	}
+}
+
+func (e pointerEnds) checkEndKinds(rule *pointerRule, tuple *Tuple) error {
+	if !e.allows(rule.from, tuple.FromKind, tuple.FromID) || !e.allows(rule.to, tuple.ToKind, tuple.ToID) {
+		return e.breach(rule, tuple, e.named(rule.to, tuple.ToKind, tuple.ToID))
+	}
+	return nil
+}
+
+// CheckTupleEnds checks a pointer tuple's endpoint kinds against pointerRules without reading the
+// database; rules that require a stored block type are skipped.
+func CheckTupleEnds(tuple Tuple) error {
+	rule := pointerRuleOf(tuple.Kind, tuple.FromKind)
+	if rule == nil || typesBlocks(rule.from) || typesBlocks(rule.to) {
+		return nil
+	}
+	return pointerEnds{}.checkEndKinds(rule, &tuple)
 }
 
 func (e pointerEnds) acrossProjects(rule *pointerRule, tuple *Tuple, near, far string) error {

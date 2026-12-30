@@ -158,7 +158,7 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 		rig.RefusedAsMissing(t, []string{private.Key}, http.StatusForbidden, apicode.ProjectScope.Name(), requested["v2"], missing,
 			retract(requested["v2"]), retract(missing))
 		for version, askID := range requested {
-			requireAskState(t, rig.Database, "the "+version+" request after the other project's close", askID, "open")
+			apitest.RequireAskState(t, rig.Database, "the "+version+" request after the other project's close", askID, "open")
 		}
 	})
 
@@ -185,7 +185,7 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 			document := testserver.CreateIssueDocument(t, rig.Handler, public.Key, fmt.Sprintf("request-%d.md", index), "# Request\n\nA passage the person approves.\n")
 			askID := apitest.RequestApproval(t, rig.Handler, document.ID).ID
 			apitest.RequireRefused(t, attempt.send(askID), http.StatusForbidden, apicode.NotAuthor.Name())
-			requireAskState(t, rig.Database, "the request after the other project's "+attempt.name, askID, "open")
+			apitest.RequireAskState(t, rig.Database, "the request after the other project's "+attempt.name, askID, "open")
 		}
 	})
 

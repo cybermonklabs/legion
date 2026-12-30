@@ -1198,7 +1198,7 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	if _, err := service.NamedVersion(joinedCtx, artifactID, "A second version of the same document", agent); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the second version of the document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
-	if err := CarryUploadedApproval(joinedCtx, tx, service.events, formKept, artifactID, restored.Version.Number, "Context\n", nil, service.origins); !errors.Is(err, errApprovalCarriedTwice) {
+	if err := CarryUploadedApproval(joinedCtx, tx, service.events, formKept, artifactID, restored.Version.Number, "Context\n", nil); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the upload route's carry over the same document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
 }

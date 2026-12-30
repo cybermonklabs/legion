@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -76,7 +77,7 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 			return err
 		}
 		for _, id := range withdrawn {
-			if _, err := WriteAskResolution(ctx, tx, model.Ask{ID: id}, model.AskResolutionWithdrawn, "Withdrawn by the close of DOC-1.", closer, nil); err != nil {
+			if _, err := settleAsk(ctx, tx, service.events, artifactID, id, asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Withdrawn by the close of DOC-1.", closer, time.Now()))); err != nil {
 				return err
 			}
 		}
@@ -120,7 +121,7 @@ func (f keptEditorSweep) reopen(t *testing.T) {
 		if _, err := f.service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{f.decision}, reopener, false); err != nil {
 			return err
 		}
-		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1"); err != nil {
+		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
 			return err
 		}
 		versions, err := f.service.ClosedIssueVersions(ctx, "DOC-1")

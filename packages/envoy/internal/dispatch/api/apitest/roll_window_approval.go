@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -34,5 +35,16 @@ func WhileTheReleaseBeforeServes(t *testing.T, database *store.Store, write func
 	write()
 	if _, err := database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, instance); err != nil {
 		t.Fatalf("remove the release before's process: %v", err)
+	}
+}
+
+func RequireCarriedTo(t *testing.T, handler http.Handler, artifactID string, from, number int, what string) {
+	t.Helper()
+	read := ReadApproval(t, handler, artifactID)
+	if read.Approval == nil || read.Approval.State != "approved" || read.Approval.LatestVersion != number ||
+		read.Approval.Version == nil || *read.Approval.Version != number || read.Approval.By == nil || read.Approval.By.ID != "alice" ||
+		read.Approval.CarriesVersion == nil || *read.Approval.CarriesVersion != from {
+		t.Fatalf("%s: the spec's approval = %s, want approved by alice at version %d, carrying version %d",
+			what, DescribeApproval(read), number, from)
 	}
 }
