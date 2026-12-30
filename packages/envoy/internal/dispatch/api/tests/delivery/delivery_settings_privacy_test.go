@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -156,7 +157,7 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 		{name: "live pipeline", kind: core.DeliveryLivePipelineForTest, view: testserver.LivePipelineView(&at)},
 	}
 	mounted := map[string]bool{}
-	for _, route := range (&core.Server{Deps: f.Deps}).Routes() {
+	for _, route := range api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: f.Deps})) {
 		if route.Method != http.MethodGet || !slices.Contains(route.OwnerRules, delivery.OwnerReadsDeliverySettings) {
 			continue
 		}
