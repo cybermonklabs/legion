@@ -188,14 +188,17 @@ func TestWindowRulesetEventIsInEffectWithNoRead(t *testing.T) {
 		!slices.Equal(repository.Rules.MergeMethods, []string{"squash"}) || !repository.Rules.Read {
 		t.Fatalf("after the event the repository's rules = %+v, want merge-bot of App 99, one approval and squash added", repository)
 	}
+	// Each later edit has a later revision, as GitHub gives it: two edits with other rules at one
+	// revision cannot be ordered (TestTwoEditsAtOneRevisionLeaveTheRulesUnread).
+	merge := []map[string]any{windowCheckRule("merge-bot", 99)}
 	for _, tc := range []struct {
-		name  string
-		event *contracts.Envelope
+		name, edited string
+		event        *contracts.Envelope
 	}{
-		{"disabled", windowRulesetEvent(t, "edited", 71, "disabled", windowCheckRule("merge-bot", 99))},
-		{"deleted", windowRulesetEvent(t, "deleted", 71, "active", windowCheckRule("merge-bot", 99))},
+		{"disabled", "2026-09-03T12:04:00Z", windowRulesetEventAt(t, "edited", 71, "disabled", "2026-09-03T12:05:00Z", merge)},
+		{"deleted", "2026-09-03T12:06:00Z", windowRulesetEventAt(t, "deleted", 71, "active", "2026-09-03T12:07:00Z", merge)},
 	} {
-		if _, err := in.route(ctx, nil, windowRulesetEvent(t, "edited", 71, "active", windowCheckRule("merge-bot", 99))); err != nil {
+		if _, err := in.route(ctx, nil, windowRulesetEventAt(t, "edited", 71, "active", tc.edited, merge)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := in.route(ctx, nil, tc.event); err != nil {
@@ -206,7 +209,7 @@ func TestWindowRulesetEventIsInEffectWithNoRead(t *testing.T) {
 			t.Fatalf("%s: the repository's rules = %+v, %v; want the rules without ruleset 71", tc.name, repository, err)
 		}
 	}
-	if _, err := in.route(ctx, nil, windowRulesetEvent(t, "edited", 71, "active", windowCheckRule("merge-bot", 99))); err != nil {
+	if _, err := in.route(ctx, nil, windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:07:00Z", merge)); err != nil {
 		t.Fatal(err)
 	}
 	if repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets"); err != nil || repository == nil ||

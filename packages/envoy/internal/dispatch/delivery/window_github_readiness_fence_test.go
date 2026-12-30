@@ -147,6 +147,55 @@ func TestReadinessOmittedRulesetAtAnOlderRevisionIsUnread(t *testing.T) {
 	}
 }
 
+// A repository_ruleset event whose delivery left out a ruleset that the start's list did not give,
+// and whose one read of it gives an older revision, leaves the ruleset's id alone in the copy,
+// marked as one the copy could not order against the list. An event that carries that ruleset at a
+// revision older than the list does not bring it back: the list came after the edit and did not
+// give the ruleset. The next sweep lists the rulesets again, and the ruleset stays out.
+//
+// Fails where the id alone counts as a ruleset the copy holds, so that the older event brings the
+// ruleset back.
+func TestReadinessOmittedRulesetTheStartDidNotListStaysOut(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	listed := readinessBranchRule("ci-current")
+	listed["ruleset_id"] = 1 // the start's list gives ruleset 1, and not ruleset 71
+	fake.readinessBranchRules = []any{listed}
+	primeReadiness(t, r)
+	fake.app.handle("GET /repos/"+repo+"/rulesets/71", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"id": 71, "target": "branch", "enforcement": "active", "updated_at": "2026-09-03T12:02:00Z",
+			"conditions": map[string]any{"ref_name": map[string]any{"include": []string{"~DEFAULT_BRANCH"}}},
+			"rules":      []any{readinessBranchRule("ci-new")},
+		})
+	})
+	full := readinessPolicy(t, "ci-new")
+	var body map[string]any
+	if err := json.Unmarshal([]byte(full.GithubBody), &body); err != nil {
+		t.Fatal(err)
+	}
+	e := contracts.GithubBodyMarker(*full, contracts.GithubEnvelopeInput{
+		Event: "repository_ruleset", Delivery: "repository_ruleset", Body: body,
+	}, len(full.GithubBody), "body exceeds the hub limit")
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{repo},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(ctx, nil, &e); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.route(ctx, nil, windowRulesetEnvelope(t, body)); err != nil { // older than the list
+		t.Fatal(err)
+	}
+	err := r.sweepGitHubReadiness(ctx)
+	rules, _ := readGitHubReadinessTest(t, r)["rules"].(map[string]any)
+	if required := fmt.Sprint(rules["required"]); err != nil || required != "[ci-current]" {
+		t.Fatalf("after an event older than the list, of a ruleset the list did not give, the readiness requires %s (%v); want [ci-current]",
+			required, err)
+	}
+}
+
 // A repository_ruleset event's ref_name condition decides whether its rules, with the Apps they pin,
 // apply to the default branch: the readiness takes them where it matches main, and none of the
 // ruleset where it does not.
