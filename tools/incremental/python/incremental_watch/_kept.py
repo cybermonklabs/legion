@@ -27,6 +27,8 @@ from incremental_watch._hooks import IMPORTS, behind
 from incremental_watch._places import whole
 
 type _Space = Mapping[Any, Any]
+# Of each call on the way: the names of its module, the line, and the instruction.
+type _Place = tuple[tuple[int, int, int], ...]
 
 # From so many objects on, or for so many bytes in one, nobody compares: it counts as changed.
 _MOST = 200_000
@@ -64,6 +66,8 @@ class Kept:
         self._libraries: dict[int, tuple[_Space, list[int] | None]] = {}
         self._others: dict[int, bool] = {}
         self._askers: dict[str, frozenset[int]] = {}
+        # From where in the code each path was asked for; nothing where that is more than one place.
+        self._places: dict[str, set[_Place]] = {}
         self._kinds: dict[int, tuple[int, _Space]] = {}
         # Of each module of the project that this stage imported: what it held at the end of that.
         self._new: dict[int, tuple[_Space, list[int]]] = {}
@@ -80,6 +84,7 @@ class Kept:
         self._libraries.clear()
         self._others.clear()
         self._askers.clear()
+        self._places.clear()
         self._kinds.clear()
         self._new.clear()
         self._for_imports.clear()
@@ -99,7 +104,7 @@ class Kept:
         """A library that looks at a file can keep it too: those on the way to the look count.
         `linecache` does not: who takes a line from there looks first whether the file changed. And
         what the import system gives is in the modules."""
-        kinds, askers = self._kinds, set[int]()
+        kinds, askers, way = self._kinds, set[int](), list[types.FrameType]()
         # Who started another thread is not to be seen from there.
         is_for_import = threading.get_ident() != self._thread and self._is_importing()
         while frame is not None:
@@ -111,6 +116,8 @@ class Kept:
             if kind == _HOST:
                 frame = behind(frame)
                 continue
+            if kind != _OTHER:
+                way.append(frame)
             if kind == _LIBRARY:
                 askers.add(at)
                 if at not in self._libraries:
@@ -121,6 +128,17 @@ class Kept:
         if is_for_import:
             self._for_imports.add(path)
         self._askers[path] = self._askers.get(path, _NOBODY) | askers
+        place = tuple((_address(one.f_globals), one.f_lineno or 0, one.f_lasti) for one in way)
+        known = self._places.setdefault(path, {place})
+        if place not in known:
+            if known and _is_one_place(next(iter(known)), place, way):
+                known.add(place)
+            else:
+                known.clear()
+
+    def is_of_one_place(self, path: str) -> bool:
+        """Whether one place in the code asked for it each time, as `while not path.exists()`."""
+        return bool(self._places.get(path))
 
     def _kind_of(self, frame: types.FrameType, own: tuple[str, ...]) -> int:
         """Of the module, also for code that it made itself (`<string>`). Python tells each hook
@@ -224,6 +242,19 @@ class Kept:
                 if isinstance(file := space.get("__file__"), str) and self._is_of_project(file)
             }
         return self._modules
+
+
+def _is_one_place(one: _Place, other: _Place, way: list[types.FrameType]) -> bool:
+    """Python has the condition of a `while` twice, for its first turn and for all others. `way` has
+    the calls of `other`."""
+    if [at[:2] for at in one] != [at[:2] for at in other]:
+        return False
+    for (*_, first), (*_, second), frame in zip(one, other, way, strict=True):
+        if first != second:
+            where = list(frame.f_code.co_positions())
+            if where[first // 2 :][:1] != [where[second // 2]] or None in where[second // 2]:
+                return False
+    return True
 
 
 def _is_being_imported(space: _Space) -> bool:
