@@ -45,6 +45,7 @@ depends_on:
   dispatch-usecases: build
   dispatch-versions: build
   dispatch-web: runtime
+  envoy: build
   envoy-ci-evidence: build
   envoy-client: runtime
   envoy-listener: build
