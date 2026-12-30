@@ -128,12 +128,37 @@ func TestCampaignLeavesANamedRunsInstance(t *testing.T) {
 	}
 }
 
-// A dry run judges a run as soon as its mark is fetched.
 func TestCampaignJudgesARunOnceItsJudgesInputIsFetched(t *testing.T) {
 	t.Parallel()
-	tc := newTestCampaign(t, map[string][]string{"prod-32/first": {"input-after-mark"}})
-	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
-		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+	for _, late := range []string{"input-after-mark", "copy-after-mark", "copy-at-end"} {
+		t.Run(late, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, map[string][]string{"prod-32/first": {late}})
+			start := testDryRunStart(tc.start)
+			if late == "copy-at-end" {
+				start = tc.start
+			}
+			if err := tc.run(start...); err != nil {
+				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+			}
+			for i, dir := range tc.stateNow().Reports {
+				sum, _, err := readStepFile[shapesSummary](filepath.Join(dir, shapesReportFile), "report", "a shapes report", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, s := range sum.Shapes {
+					if i == 0 && late == "copy-at-end" && s.Name == "prod-32" {
+						if len(s.Runs) != 1 || s.Runs[0].Void || !strings.Contains(s.Runs[0].Pending, "copy.json") {
+							t.Errorf("%s: prod-32's runs are %+v, want one that waits for its copy.json, which its log does not hold yet", dir, s.Runs)
+						}
+						continue
+					}
+					if s.Name == "prod-32" && len(s.Runs) > 0 && (s.Runs[0].Void || !strings.Contains(s.Runs[0].WindowFrom, "copy.json's ready_at")) {
+						t.Errorf("%s: prod-32's run is void %q, its start judged from %q; want it judged once its copy.json was read", dir, s.Runs[0].VoidReasons, s.Runs[0].WindowFrom)
+					}
+				}
+			}
+		})
 	}
 }
 

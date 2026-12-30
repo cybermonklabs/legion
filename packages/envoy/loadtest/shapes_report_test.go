@@ -502,6 +502,47 @@ func TestShapesReportKeepsTheVerdictOfARunWhoseJobEndedAfterIt(t *testing.T) {
 	}
 }
 
+func TestShapesReportOfADryRunNamesEachPlannedStepWithNoRecord(t *testing.T) {
+	restarts := []string{"prewarm-stop.json", "prewarm-restart.json", "prewarm-restart-2.json"}
+	for name, c := range map[string]struct {
+		held, lacks []string
+		noTable     bool
+		running     bool
+		says        string
+	}{
+		"every step has its record": {held: restarts},
+		"two restarts never ran":    {held: restarts[:1], lacks: restarts[1:], says: "prewarm-restart.json, prewarm-restart-2.json"},
+		"its restarts are to come":  {held: restarts[:1], lacks: restarts[1:], running: true, says: "restarts not run yet"},
+		"nothing names its steps":   {held: restarts, noTable: true, says: "nothing names its planned steps"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			var table []string
+			if !c.noTable {
+				table = []string{"-table", lostTable(t, root)}
+			}
+			run := shipping(specRun(t, "prod-32", 7176.50, passingLines()), c.held...)
+			flags := append(slices.Clone(table), "-recall-not-gating")
+			if c.running {
+				flags = append(flags, "-running", filepath.Join(root, "prod-32-0"))
+			}
+			sum, _ := runShapesReportIn(t, root, flags, run)
+			r := shapeNamed(t, sum, "prod-32").Runs[0]
+			decision := reportDecision(t, filepath.Join(root, "out"))
+			if !r.Counted || !slices.Equal(r.Lacks, c.lacks) {
+				t.Errorf("counted=%v lacks %v, want the run's verdict as it was and %v named", r.Counted, r.Lacks, c.lacks)
+			}
+			if (c.says != "") != strings.Contains(decision, "not complete") || !strings.Contains(decision, c.says) || c.running != strings.Contains(decision, "not run yet") {
+				t.Errorf("the dry run's decision is %q, want this half called not complete: %t, with %q", decision, c.says != "", c.says)
+			}
+			runShapesReportIn(t, root, table, run)
+			if decision := reportDecision(t, filepath.Join(root, "out")); strings.Contains(decision, "not complete") {
+				t.Errorf("a campaign's decision is %q, want no word of the steps still to come: its run counts before they have run", decision)
+			}
+		})
+	}
+}
+
 func TestShapesReportTakesTheVerdictOfARunWhoseJobEndedBeforeItsCopysCheckOnceTheCheckIsIn(t *testing.T) {
 	runs := []testRun{withRecall(specRun(t, "prod-32", 7176.50, passingLines()), recallNone), specRun(t, "large-48", 9204.14, passingLines())}
 	report := func(recall bool) shapeResult {
@@ -1920,7 +1961,36 @@ func TestShapesReportHoldsASeedRunToItsOwnWindowAlone(t *testing.T) {
 			"copy_ready_at": built.Add(4 * time.Hour).Format(time.RFC3339), "run_started_at": built.Add(4*time.Hour + start).Format(time.RFC3339)}}
 		return r
 	}
-	sum, _ := runShapesReportOn(t, seed("in-time", 3*time.Hour), seed("started-late", 25*time.Hour))
+	noShapeJSON := func(name string, start time.Duration, copied any) testRun {
+		r := seed(name, start)
+		ready := at(t, "2026-12-01T10:00:00Z")
+		r.replayAfter = ready.Add(start).Sub(at(t, manifestEnd))
+		r.files = map[string]any{shapeRecordFile: nil}
+		if copied != nil {
+			r.files[copyRecordFile] = copied
+		}
+		return r
+	}
+	copied := map[string]any{"ready_at": "2026-12-01T10:00:00Z", "source": map[string]any{"kind": copySourceSeed}}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, []string{"-running", filepath.Join(root, "not-whole-4")}, seed("in-time", 3*time.Hour), seed("started-late", 25*time.Hour),
+		noShapeJSON("no-record-in-time", 3*time.Hour, copied), noShapeJSON("no-record-late", 25*time.Hour, copied), noShapeJSON("not-whole", 3*time.Hour, nil), noShapeJSON("ended", 3*time.Hour, nil),
+		noShapeJSON("no-ready-time", 3*time.Hour, map[string]any{"source": map[string]any{"kind": copySourceSeed}}))
+	if r := shapeNamed(t, sum, "no-record-in-time").Runs[0]; !r.Counted || !strings.Contains(r.WindowFrom, "copy.json's ready_at") || !strings.Contains(r.WindowFrom, "run.json's replay_start") ||
+		strings.Contains(r.WindowFrom, "shape.json's times") || !strings.Contains(r.WindowFrom, shapeSeedCopyBound) {
+		t.Errorf("no-record-in-time: counted=%v void %q window_from=%q, want a run with no shape.json yet counted by its copy.json's and its run.json's times, both named", r.Counted, r.VoidReasons, r.WindowFrom)
+	}
+	if r := shapeNamed(t, sum, "no-record-late").Runs[0]; !r.Void || r.VoidClass != voidRunStart {
+		t.Errorf("no-record-late: void=%v class=%q window_from=%q, want void for its start 25 h after its copy was ready, though it holds no shape.json", r.Void, r.VoidClass, r.WindowFrom)
+	}
+	if r := shapeNamed(t, sum, "not-whole").Runs[0]; r.Void || r.Counted || !strings.Contains(r.Pending, "copy.json") || strings.Contains(r.WindowFrom, "shape.json's times") {
+		t.Errorf("not-whole: void=%v counted=%v pending=%q window_from=%q, want a run whose copy.json has not come pending, not void", r.Void, r.Counted, r.Pending, r.WindowFrom)
+	}
+	for _, name := range []string{"ended", "no-ready-time"} {
+		if r := shapeNamed(t, sum, name).Runs[0]; !r.Void || r.Pending != "" || r.VoidClass != voidNoReading || !strings.Contains(strings.Join(r.VoidReasons, "; "), "ready_at") {
+			t.Errorf("%s: void=%v pending=%q class=%q reasons %q, want void: its record is whole and gives no ready time", name, r.Void, r.Pending, r.VoidClass, r.VoidReasons)
+		}
+	}
 	if s := shapeNamed(t, sum, "in-time"); s.Runs[0].Void || s.Runs[0].NextDump || s.CountedPasses != 1 || !strings.Contains(s.Runs[0].WindowFrom, shapeSeedCopyBound) {
 		t.Errorf("in-time: void=%v %q next_dump=%v %q counted_passes=%d window_from=%q, want a counted pass, posted as a seed's run with no copy-build bound: its copy was built two months after the manifest's window end, which bounds no seed",
 			s.Runs[0].Void, s.Runs[0].VoidReasons, s.Runs[0].NextDump, s.Runs[0].LateRule, s.CountedPasses, s.Runs[0].WindowFrom)

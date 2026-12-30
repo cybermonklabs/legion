@@ -28,6 +28,24 @@ func restartReports(j *campaignJob) (names []string) {
 	return names
 }
 
+// plannedRecords names the file that each step after a run's measured hour leaves, by the run's own
+// arguments, and shape.json, which it writes at its end.
+func plannedRecords(j *campaignJob) []string {
+	names := []string{shapeRecordFile}
+	if argAfterFlag(j.Args, "--after-hour-bound") != "" {
+		names = append(names, afterHourFile)
+	}
+	if factors := argAfterFlag(j.Args, "--headroom"); factors != "" {
+		for factor := range strings.SplitSeq(factors, ",") {
+			names = append(names, shapeStepFile(summaryFileName, "headroom-"+factor))
+		}
+	}
+	if slices.Contains(j.Args, "--connection-memory-split") {
+		names = append(names, connectionMemorySplitStatesFile)
+	}
+	return append(names, restartReports(j)...)
+}
+
 func runHoldsFile(j *campaignJob, name string) bool {
 	_, err := os.Stat(filepath.Join(j.Dir, name))
 	return !errors.Is(err, os.ErrNotExist)
