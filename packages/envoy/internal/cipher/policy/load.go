@@ -901,8 +901,9 @@ func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing,
 // (kindMaxGrant, ReasonProxyMaxGrant). A secret behind a kind takes that kind, its way, and the
 // fingerprint of its proxy tags, its kind's allow and its scopes tag (proxyDigest), which ends the
 // grants of its name when either tag, that allow or its scopes change, and is then held to the
-// kind rule (nameKindFault); a secret behind no kind takes the fingerprint of its scopes tag alone
-// (scopesDigest), "" for none, and no kind rule. It answers the reason and detail of the first
+// kind rule (nameKindFault); a secret behind no kind takes the fingerprint of its scopes tag
+// (scopesDigest) and no kind rule. Either fingerprint also holds the secret's requester role
+// where it has one (requesterRoleDigest). It answers the reason and detail of the first
 // refusal, or "" for a secret its tags serve. A secret that carries a proxy tag and no kinds
 // rollback guard in its requesters tag (KindsRollbackGuard) is served all the same, as one that
 // carries a project tag without the project tags' guard is: the guard keeps an older broker from

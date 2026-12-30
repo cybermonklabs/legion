@@ -1029,9 +1029,9 @@ func (s *Set) ProxyRules() proxyrules.Rules { return s.rules }
 
 // Kinds is the kinds the profiles file declares, in the file's order (Profiles.Kinds), which GET
 // /v1/settings lists: the kinds a secret's proxy tag or a profile's proxy string may name. It is
-// built once with the set, as ProxyRules is, so a set of a file that holds kinds and no profile,
-// which the profiles' apply answers as it was, names them too; a set NewSet builds, outside a
-// load, has none. The answer is the set's own and is never changed.
+// built once with the set, as ProxyRules is, so a set of a file that holds kinds and no profile
+// names them too; a set NewSet builds, outside a load, has none. The answer is the set's own and
+// is never changed.
 func (s *Set) Kinds() []proxyrules.Kind { return s.kinds }
 
 // ValueVersion is the version of the type secret name's value as s lists it, and "" for a name s
