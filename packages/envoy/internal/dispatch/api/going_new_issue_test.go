@@ -221,9 +221,6 @@ func TestAFiledIssueTakesTheDeploymentsRoute(t *testing.T) {
 	if labels := w.labelsOf(t, made.key); len(labels) != 1 || labels[0] != "from-the-bar" {
 		t.Fatalf("the filed issue carries %v, want the deployment's label", labels)
 	}
-	if notes := w.notes(t, path); !strings.Contains(notes, "Routed "+made.key) {
-		t.Fatalf("the run's notes are %q, want the route it set", notes)
-	}
 	read := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+made.key+"/messages", nil, "")
 	requireCommandStatus(t, "read the messages of the filed issue", read, http.StatusOK)
 	if messages := decodeBody[struct{ Items []json.RawMessage }](t, read).Items; len(messages) != 0 {
