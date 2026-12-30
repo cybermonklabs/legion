@@ -128,6 +128,25 @@ func TestAPassThatLeavesAnIssueOwesTheNextPass(t *testing.T) {
 			},
 			done: func(t *testing.T, pool *pgxpool.Pool, key string) bool { return issue(t, pool, key).Tree == tree },
 		},
+		{
+			name: "a quiet tree that the controller hears of", issue: stands,
+			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				registerController(t, pool)
+				seedSlottedInPhase(t, pool, testProject, stands, "A", phase.Implementing, nil)
+			},
+			pass: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				admission.now = func() time.Time { return time.Now().Add(7 * time.Hour) }
+				runPass(t, pool, admission, aTick)
+			},
+			done: func(t *testing.T, pool *pgxpool.Pool, key string) bool {
+				var told int
+				if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'controller_notice'
+					and payload->>'kind' = 'tree-stalled' and issue = $1`, key).Scan(&told); err != nil {
+					t.Fatalf("read the notices of %s: %v", key, err)
+				}
+				return told == 1
+			},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
