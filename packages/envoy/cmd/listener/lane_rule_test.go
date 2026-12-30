@@ -603,7 +603,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			if woken != own {
 				t.Fatalf("%d wake reports named %s, want %d, one for each writer's message", woken, session, own)
 			}
-			requireNoWake(t, newWakeReporter(t.Context(), client), wakes, wakeKindAgent, session)
+			requireNoWake(t, newTestWakeReporter(t, client), wakes, wakeKindAgent, session)
 			requireLaneRefusals(t, harness.metrics, laneRefusedDurable, stored, false)
 		})
 
