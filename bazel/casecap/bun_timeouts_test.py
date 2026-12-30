@@ -25,11 +25,10 @@ from casecap.bun_timeouts import (
     inherited_default,
     literal_rows,
     parse_sources,
-    phase_limits,
     preload_paths,
     registration_scope,
     runtime_findings,
-    source_evidence,
+    fixture_hook_grants,
     stale_source_rows,
     syntax_inputs,
 )
@@ -991,7 +990,8 @@ class BunTimeoutTest(TestCase):
             for argument, operand, timeout, expected in (
                 ("", None, 300_000, []),
                 (", 300_001", 300_001, 300_001,
-                 [f"{path}:3: Bun case new replay in {target}: timeout rose from 300000 to 300001 ms"]),
+                 [f"{target}: Bun case budget 1 is 300001 ms, above the base allowance of "
+                  "300000 ms (1 head and 0 base above 300000 ms)"]),
             ):
                 with self.subTest(operand=operand):
                     Path(path).write_text(original + f'test("new replay", () => {{}}{argument});\n')
@@ -1009,7 +1009,7 @@ class BunTimeoutTest(TestCase):
                     self.assertIn("compared 1 base and 1 head receipts", output.getvalue(), problems)
                     self.assertEqual(problems, expected)
 
-    def test_default_changes_bind_source_phase_and_new_rows_use_its_prior_limit(self):
+    def test_action_uses_the_proved_preload_default_and_validates_registration_order(self):
         entries = ["pkg/first.test.ts", "pkg/second.test.ts"]
         preload = "pkg/prepare.ts"
         target = "//pkg:test"
@@ -1057,11 +1057,13 @@ class BunTimeoutTest(TestCase):
             self.assertTrue(valid_receipt(receipt, target))
             return action_defaults(receipt, ("pkg", arguments), [preload], ids, scanned)
 
-        prior = timeline(before, before_ids)
-        current = timeline(head, after_ids)
-        limits = phase_limits(prior, current, head)
-        findings = compare_target(before, head, 300000, 300000, {}, {}, fallback_limits=limits)
-        self.assertEqual(findings, [f"{preload}:3: Bun hook afterEach in {target}: timeout rose from 5000 to 20000 ms"])
+        timeline(before, before_ids)
+        timeline(head, after_ids)
+        launch = {target: (("pkg", arguments), [preload])}
+        self.assertEqual(list(runtime_findings(
+            ({target: before}, {target: head}),
+            (before_ids, launch), (after_ids, launch), scanned,
+        )), [])
 
         for location in (None, [preload, 6, 1]):
             with self.subTest(location=location):
@@ -1161,7 +1163,7 @@ class BunTimeoutTest(TestCase):
             inputs, old_ids, new_ids = syntax_inputs(before.keys(), before, current,
                                                      positions=source_positions(prior, head))
             launch = {target: (("pkg", args), ())}
-            return list(runtime_findings((prior, head), {target: (5000, 5000)}, (old_ids, launch), (new_ids, launch),
+            return list(runtime_findings((prior, head), (old_ids, launch), (new_ids, launch),
                                          self.parse(inputs), graphs=(phase_graph(True), phase_graph(include_helper))))
 
         self.assertEqual(compare(test_source, helper_source, deepcopy(observed)), [])
@@ -1196,100 +1198,7 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(len(findings), 1, findings)
         self.assertTrue(findings[0].startswith(f"UNKNOWN: head {target}:"))
 
-    def test_committed_source_preserves_only_proved_prior_registrations(self):
-        target, entry = "//pkg:control", "pkg/phase.test.ts"
-        args = ["./phase.test.ts"]
-        graph = phase_fixture_graph(target, entry, args)
-        launch = {target: (("pkg", args), ())}
-        imports = 'import { describe, setDefaultTimeout, test } from "bun:test";\n'
-        helper = 'let helper = "a";\n'
-        statement = 'test("opaque", () => console.log(helper, "x"), 20000);\n'
-        independent = 'test("new", () => {});\n'
-
-        def row(line, name, *, default=5000, operand=None):
-            return {"entry": entry, "site": [entry, line, 1], "kind": "row", "name": name, "caller": None,
-                    "suite": [], "occurrence": 1, "preload": False, "default": default, "operand": operand,
-                    "timeout": default if operand is None else operand}
-
-        def receipt(rows, setters=()):
-            return {target: {"format": 2, "target": target, "bun": "1.4.4", "directory": "pkg", "arguments": args,
-                             "entries": [entry], "scopes": [], "rows": rows,
-                             "defaults": [{"entry": entry, "worker": False, "setters": list(setters)}]}}
-
-        def compare(before, after, prior, head):
-            inputs, old_ids, new_ids = syntax_inputs({entry}, {entry: before}, {entry: after},
-                                                     positions=source_positions(prior, head))
-            return list(runtime_findings((prior, head), {}, (old_ids, launch), (new_ids, launch), self.parse(inputs),
-                                         graphs=(graph, graph)))
-
-        source = imports + helper + statement
-        prior = receipt([row(3, "opaque", operand=20000)])
-        current = receipt([row(3, "new"), row(4, "opaque", operand=20000)])
-        for case, head_source, observed, refused in (
-            ("identical file", source, deepcopy(prior), None),
-            ("one callback byte", source.replace('"x"', '"y"'), deepcopy(prior), 3),
-            ("insert a registration", imports + helper + independent + statement, current, None),
-            ("edit a helper", imports + helper.replace('"a"', '"b"') + independent + statement, current, 4),
-            ("write in an eager argument",
-             imports + helper + 'test((helper = "b", "new"), () => {});\n' + statement, current, 4),
-            ("write in an each argument",
-             imports + helper + 'test.each([helper = "b"])("new", () => {});\n' + statement, current, 4),
-            ("write in an eager suite callback",
-             imports + helper + 'describe.each(["x"])("suite %s", () => { helper = "b"; });\n' + statement,
-             receipt([row(4, "opaque", operand=20000)]), 4),
-        ):
-            with self.subTest(case=case):
-                findings = compare(source, head_source, prior, observed)
-                if refused is None:
-                    self.assertEqual(findings, [])
-                else:
-                    self.assertEqual(len(findings), 1, findings)
-                    self.assertIn(f"{entry}:{refused}:1: cannot prove prior budget for Bun case 'opaque'", findings[0])
-
-        unbounded = statement.replace(", 20000", "")
-        setter = "setDefaultTimeout(30000);\n"
-        before = receipt([row(3, "opaque")],
-                         [{"site": [entry, 4, 1], "position": 1, "preload": False, "timeout": 30000}])
-        after = receipt([row(4, "opaque", default=30000)],
-                        [{"site": [entry, 3, 1], "position": 0, "preload": False, "timeout": 30000}])
-        self.assertEqual(compare(imports + helper + unbounded + setter, imports + helper + setter + unbounded,
-                                 before, after),
-                         [f"{entry}:4: Bun case opaque in {target}: timeout rose from 5000 to 30000 ms"])
-
-        hoisted = 'function shared() { return "x"; }\n'
-        self.assertEqual(compare(imports + helper + statement + hoisted + independent,
-                                 imports + helper + independent + hoisted + statement,
-                                 receipt([row(3, "opaque", operand=20000), row(5, "new")]),
-                                 receipt([row(3, "new"), row(5, "opaque", operand=20000)])), [])
-
-        shadowed = imports.replace(", test }", ", test as bunTest }")
-        local = "const test = (..._args: unknown[]) => {};\n"
-        genuine = statement.replace('test(', 'bunTest(')
-        findings = compare(shadowed + helper + local + genuine,
-                           shadowed + helper + local + independent + genuine,
-                           receipt([row(4, "opaque", operand=20000)]),
-                           receipt([row(5, "opaque", operand=20000)]))
-        self.assertEqual(len(findings), 1, findings)
-        self.assertIn("cannot prove prior budget for Bun case 'opaque'", findings[0])
-
-        repeated = imports + 'import { repeats } from "./repeat";\nfor (const unused of repeats)\n' + statement.replace(
-            'console.log(helper, "x")', 'console.log("x")',
-        )
-        one = row(4, "opaque", operand=20000)
-        findings = compare(repeated, repeated, receipt([one]), receipt([one, {**one, "occurrence": 2}]))
-        self.assertEqual(len(findings), 2, findings)
-        self.assertTrue(all("cannot prove prior budget for Bun case 'opaque'" in item for item in findings), findings)
-
-        admitted = 'test("proof", () => { void "proof"; }, 20000);\n'
-        barrier = 'const stable = "same";\n'
-        original = imports + admitted + barrier
-        self.assertEqual(compare(original, original + admitted,
-                                 receipt([row(2, "proof", operand=20000)]),
-                                 receipt([row(2, "proof", operand=20000),
-                                          {**row(4, "proof", operand=20000), "occurrence": 2}])),
-                         [f"{entry}:4: Bun case proof in {target}: timeout rose from 5000 to 20000 ms"])
-
-    def test_committed_source_survives_valid_argument_changes_without_callback_carryover(self):
+    def test_resolved_launch_and_equal_budgets_allow_an_argument_edit(self):
         target, entry = "//pkg:test", "pkg/phase.test.ts"
         old_args = ["-t", "kept", "./phase.test.ts"]
         new_args = ["-t", "^kept$", "./phase.test.ts"]
@@ -1316,24 +1225,17 @@ class BunTimeoutTest(TestCase):
                           "default": 5000, "operand": 20000, "timeout": 20000}],
             }}
 
-        for label, before, after, line, expected in (
-            ("source correspondence", imports + 'test("kept", console.log, 20000);\n',
-             imports + 'test("kept", console.log, 20000);\n', 2, []),
-            ("callback correspondence only", imports + 'const unrelated = "a";\ntest("kept", () => {}, 20000);\n',
-             imports + 'const unrelated = "b";\ntest("kept", () => {}, 20000);\n', 3,
-             [f"UNKNOWN: head {target}: {entry}:3:1: cannot prove prior budget for Bun case 'kept' "
-              f"in {entry} (suite (), occurrence 1)"]),
-        ):
-            with self.subTest(case=label):
-                base, head = receipt(old_args, line), receipt(new_args, line)
-                inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: before}, {entry: after},
-                                                              positions=source_positions(base, head))
-                scanned = self.parse(inputs)
-                findings = runtime_findings((base, head), {}, (before_ids, old_launch), (after_ids, new_launch),
-                                            scanned, graphs=(old_graph, new_graph))
-                self.assertEqual(list(findings), expected)
+        before = imports + 'test("kept", console.log, 20000);\n'
+        after = imports + 'test("kept", () => {}, 20000);\n'
+        base, head = receipt(old_args, 2), receipt(new_args, 2)
+        inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: before}, {entry: after},
+                                                      positions=source_positions(base, head))
+        scanned = self.parse(inputs)
+        findings = runtime_findings((base, head), (before_ids, old_launch), (after_ids, new_launch),
+                                    scanned, graphs=(old_graph, new_graph))
+        self.assertEqual(list(findings), [])
 
-    def test_a_hook_cannot_borrow_a_later_default_phases_registration(self):
+    def test_an_entry_setter_does_not_raise_the_action_threshold(self):
         entry = "pkg/phase.test.ts"
         target = "//pkg:test"
         args = ["./phase.test.ts"]
@@ -1366,36 +1268,63 @@ class BunTimeoutTest(TestCase):
                                                                positions=source_positions(*sides))
                 launches = {target: (("pkg", args), ())}
                 graph = phase_fixture_graph(target, entry, args)
-                findings = list(runtime_findings(sides, {target: (5000, 5000)}, (before_ids, launches),
+                findings = list(runtime_findings(sides, (before_ids, launches),
                                                  (current_ids, launches), self.parse(inputs), graphs=(graph, graph)))
-                self.assertEqual(findings, [f"{entry}:2: Bun hook beforeAll in {target}: "
-                                            "timeout rose from 5000 to 20000 ms"])
+                self.assertEqual(findings, [f"{target}: Bun hook budget 2 is 20000 ms, above the base allowance of "
+                                            "5000 ms (2 head and 1 base above 5000 ms)"])
 
-    def test_callback_carryover_requires_closed_source_and_exact_registration(self):
-        file = "pkg/phase.test.ts"
-        imports = 'import { test } from "bun:test";\n'
-        unchanged = 'test("row", () => { void marker; }, 40000);'
-        sources = {
-            "literal": ['const marker = "one";', unchanged],
-            "other_literal": ['const marker = "two";', unchanged],
-            "quoted_regex": ['const marker = 1;', 'test("row", () => { void /a +/; }, 40000);'],
-            "other_regex": ['const marker = 1;', 'test("row", () => { void /a+/; }, 40000);'],
-            "call_spacing": ['const marker = "one";', unchanged.replace('test("row"', 'test( "row"')],
-            "changed_timeout": ['const marker = "one";', unchanged.replace("40000", "30000")],
-            "mutable": ['let marker = "one";', unchanged],
-            "evaluated": ['const marker = "one";', unchanged.replace("void marker", 'void eval("marker")')],
-            "local_capture": ["if (true) { const marker = 1;", unchanged, "}"],
-        }
-        evidence = self.parse({key: [file, imports + "\n".join(lines), [(3, 1)]] for key, lines in sources.items()})
-        proofs = {key: result["phaseAnchors"].get("3:1") for key, result in evidence.items()}
-        self.assertTrue(all(proofs[key] for key in ("literal", "other_literal", "quoted_regex", "other_regex")))
-        self.assertNotEqual(proofs["literal"], proofs["other_literal"])
-        self.assertNotEqual(proofs["quoted_regex"], proofs["other_regex"])
-        self.assertNotEqual(proofs["literal"], proofs["call_spacing"])
-        self.assertNotEqual(proofs["literal"], proofs["changed_timeout"])
-        self.assertTrue(all(proofs[key] is None for key in ("mutable", "evaluated", "local_capture")), proofs)
+    def test_suite_setter_counts_later_registrations_without_changing_the_threshold(self):
+        target, entry = "//pkg:test", "pkg/phase.test.ts"
+        launch = ("pkg", ["./phase.test.ts"])
+        source = dedent("""\
+            import { describe, setDefaultTimeout, test } from "bun:test";
+            describe("first", () => {
+              test("early", () => {});
+              setDefaultTimeout(20000);
+              test("late", () => {});
+            });
+            describe("second", () => {
+              test("sibling", () => {});
+            });
+            test("root", () => {});
+            """)
+        first, second = [
+            {"title": title, "occurrence": 1, "site": [entry, line, 1], "caller": None}
+            for title, line in (("first", 2), ("second", 7))
+        ]
+        rows = [
+            {"entry": entry, "kind": "row", "name": name, "site": [entry, line, column], "caller": None,
+             "suite": suite, "occurrence": 1, "default": value, "timeout": value, "operand": None, "preload": False}
+            for name, line, column, suite, value in (
+                ("root", 10, 1, [], 5000),
+                ("early", 3, 3, [first], 5000),
+                ("late", 5, 3, [first], 20000),
+                ("sibling", 8, 3, [second], 20000),
+            )
+        ]
+        recorded = {"format": 2, "target": target, "directory": launch[0], "arguments": launch[1],
+                    "bun": "1.4.4", "entries": [entry], "rows": rows,
+                    "scopes": [{"entry": entry, "suite": [suite]} for suite in (first, second)],
+                    "defaults": [{"entry": entry, "worker": False, "setters": [
+                        {"site": [entry, 4, 3], "timeout": 20000, "preload": False, "position": 2},
+                    ]}]}
+        inputs, ids, _ = syntax_inputs({entry}, {entry: source}, {entry: source})
+        scanned = self.parse(inputs)
+        self.assertTrue(valid_receipt(recorded, target))
+        self.assertEqual(action_defaults(recorded, launch, (), ids, scanned), 5000)
 
-    def test_retained_cases_keep_their_prior_budget_when_they_cross_a_setter(self):
+        for position in (0, 1, 3, 4):
+            with self.subTest(position=position):
+                forged = deepcopy(recorded)
+                forged["defaults"][0]["setters"][0]["position"] = position
+                with self.assertRaisesRegex(ValueError, "different phase or order"):
+                    action_defaults(forged, launch, (), ids, scanned)
+        forged = deepcopy(recorded)
+        forged["rows"][-1].update(default=5000, timeout=5000)
+        with self.assertRaisesRegex(ValueError, "recorded Bun default"):
+            action_defaults(forged, launch, (), ids, scanned)
+
+    def test_later_setter_changes_only_subsequent_registration_budgets(self):
         entry = "pkg/phase.test.ts"
         target = "//pkg:test"
         args = ["./phase.test.ts"]
@@ -1425,12 +1354,8 @@ class BunTimeoutTest(TestCase):
             inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: before}, {entry: after}, positions=positions)
             launches = {target: (("pkg", args), ())}
             graph = phase_fixture_graph(target, entry, args)
-            return list(runtime_findings(receipts, {target: (5000, 5000)}, (before_ids, launches),
+            return list(runtime_findings(receipts, (before_ids, launches),
                                          (after_ids, launches), self.parse(inputs), graphs=(graph, graph)))
-
-        def unknown(line, occurrence=1, *, kind="case", name="retained"):
-            return (f"UNKNOWN: head {target}: {entry}:{line}:1: cannot prove prior budget for "
-                    f"Bun {kind} {name!r} in {entry} (suite (), occurrence {occurrence})")
 
         for operand, other, occurrence in ((None, "later", 1), (40000, "later", 1), (None, "retained", 2)):
             with self.subTest(operand=operand, other=other):
@@ -1440,16 +1365,13 @@ class BunTimeoutTest(TestCase):
                 findings = compare(imports + first + setter + last, imports + setter + first + last, old, current)
                 if operand is None:
                     self.assertEqual(len(findings), 1, findings)
-                    self.assertIn("Bun case retained", findings[0])
-                    self.assertIn("timeout rose from 5000 to 30000 ms", findings[0])
+                    self.assertIn("Bun case budget 2 is 30000 ms", findings[0])
                 else:
                     self.assertEqual(findings, [])
 
         early = declaration("retained", None, "early")
         late = declaration("retained", None, "late")
         lowered = declaration("retained", 5000, "late")
-        explicit = declaration("retained", 40000, "early")
-        normal = declaration("ordinary", None)
         prior = receipt(3, 1, [row(2, "retained", 5000), row(4, "retained", 30000, occurrence=2)])
         for label, moved, head in (
             ("swap", late + setter + early,
@@ -1460,146 +1382,10 @@ class BunTimeoutTest(TestCase):
         ):
             with self.subTest(shape=label):
                 findings = compare(imports + early + setter + late, imports + moved, prior, head)
-                self.assertEqual(len(findings), 1, findings)
-                self.assertIn("timeout rose from 5000 to 30000 ms", findings[0])
+                self.assertEqual(findings, [])
         self.assertEqual(compare(imports + early + setter + late, imports + setter + late,
                                  prior, receipt(2, 0, [row(3, "retained", 30000)])), [])
 
-        callbacks = ('const short = () => { void "short"; };\n'
-                     'const long = () => { void "long"; };\n')
-        register = 'test("retained", selected);\n'
-        prior_source = imports + callbacks + 'let selected = short;\n' + register + setter + 'selected = long;\n' + register
-        prior_bound = receipt(6, 1, [row(5, "retained", 5000), row(8, "retained", 30000, occurrence=2)])
-        rebound = receipt(5, 0, [row(7, "retained", 30000)])
-        for survivor in ("short", "long"):
-            with self.subTest(surviving_callback=survivor):
-                after = imports + callbacks + 'let selected = short;\n' + setter + f"selected = {survivor};\n" + register
-                findings = compare(prior_source, after, prior_bound, rebound)
-                self.assertEqual(findings, [unknown(7)])
-
-        with self.subTest(binding="conditional"):
-            uncertain = (imports + callbacks + 'let selected = short;\n' + setter +
-                         'if (Boolean(process.env.KEEP_LATE)) selected = long;\n' + register)
-            findings = compare(prior_source, uncertain, prior_bound, rebound)
-            self.assertEqual(len(findings), 1, findings)
-            self.assertTrue(findings[0].startswith("UNKNOWN:"), findings)
-
-        def module_callbacks(first, second):
-            return (imports + callbacks + f"const one = {first};\nconst two = {second};\n" +
-                    'test("retained", () => one());\n' + setter + 'test("retained", () => two());\n')
-
-        with self.subTest(binding="module closure aliases"):
-            observed = receipt(7, 1, [row(6, "retained", 5000), row(8, "retained", 30000, occurrence=2)])
-            before = module_callbacks("short", "long")
-            self.assertEqual(compare(before, before, observed, deepcopy(observed)), [])
-            findings = compare(before, module_callbacks("long", "short"), observed, deepcopy(observed))
-            self.assertEqual(len(findings), 1, findings)
-            self.assertTrue(findings[0].startswith("UNKNOWN:") or "timeout rose from 5000 to 30000 ms" in findings[0],
-                            findings)
-
-        direct = 'test("retained", short);\n'
-        identity = "const identity = (value: () => void) => value;\n"
-        binds = imports + callbacks + identity
-        repeated_prior = receipt(7, 1, [row(6, "retained", 5000), row(8, "retained", 30000, occurrence=2)])
-        repeated_late = receipt(6, 0, [row(7, "retained", 30000), row(8, "retained", 30000, occurrence=2)])
-        for move in (False, True):
-            with self.subTest(binding="identity helper", move=move):
-                before = binds + "const selected = identity(short);\n" + register + setter + direct
-                after = binds + "const selected = short;\n" + (setter + register if move else register + setter) + direct
-                findings = compare(before, after, repeated_prior, repeated_late if move else deepcopy(repeated_prior))
-                if move:
-                    self.assertEqual(findings, [unknown(7), unknown(8, 2)])
-                else:
-                    self.assertEqual(findings, [])
-
-        binds = imports + callbacks + "const choices = { short, long };\n"
-        before = (binds + 'const selected = Reflect.get(choices, process.env.CALLBACK ?? "long");\n' +
-                  register + setter + 'test("retained", long);\n')
-        for cap in (None, 5000):
-            with self.subTest(binding="opaque prior", cap=cap):
-                operand = "" if cap is None else ", 5000"
-                after = (binds + "const selected = long;\n" + setter + f'test("retained", selected{operand});\n' +
-                         f'test("retained", long{operand});\n')
-                current = receipt(6, 0, [row(7, "retained", 30000, cap), row(8, "retained", 30000, cap, 2)])
-                findings = compare(before, after, repeated_prior, current)
-                if cap is None:
-                    self.assertEqual(findings, [unknown(7), unknown(8, 2)])
-                else:
-                    self.assertEqual(findings, [])
-
-        with self.subTest(binding="regex literal spacing"):
-            first = 'test("retained", () => { void /a +/.test("a"); });\n'
-            second = 'test("retained", () => { void /a+/.test("a"); });\n'
-            observed = receipt(3, 1, [row(2, "retained", 5000), row(4, "retained", 30000, occurrence=2)])
-            before = imports + first + setter + second
-            self.assertEqual(compare(before, before, observed, deepcopy(observed)), [])
-            findings = compare(before, imports + second + setter + first, observed, deepcopy(observed))
-            self.assertEqual(findings, [f"{entry}:4: Bun case retained in {target}: timeout rose from 5000 to 30000 ms"])
-
-        def scoped(marker, operand=None):
-            timeout = "" if operand is None else f", {operand}"
-            return (f'if (true) {{\nconst marker = "{marker}";\n'
-                    f'test("retained", () => {{ void marker; }}{timeout});\n}}\n')
-
-        early_scope, late_scope = scoped("short"), scoped("long")
-        with self.subTest(binding="distinct lexical scopes"):
-            observed = receipt(6, 1, [row(4, "retained", 5000), row(9, "retained", 30000, occurrence=2)])
-            findings = compare(imports + early_scope + setter + late_scope,
-                               imports + late_scope + setter + early_scope, observed, deepcopy(observed))
-            self.assertEqual(findings, [unknown(9, 2)])
-
-        with self.subTest(binding="evaluation hides a lexical capture"):
-            first = early_scope.replace("void marker", 'void eval("marker")')
-            second = late_scope.replace("void marker", 'void eval("marker")')
-            observed = receipt(6, 1, [row(4, "retained", 5000), row(9, "retained", 30000, occurrence=2)])
-            before = imports + first + setter + second
-            after = imports + second + setter + first
-            findings = compare(before, after, observed, deepcopy(observed))
-            self.assertEqual(len(findings), 1, findings)
-            self.assertTrue(findings[0].startswith("UNKNOWN:"), findings)
-            capped = after.replace('eval("marker"); });', 'eval("marker"); }, 5000);')
-            bounded = receipt(6, 1, [row(4, "retained", 5000, 5000), row(9, "retained", 30000, 5000, 2)])
-            self.assertEqual(compare(before, capped, observed, bounded), [])
-
-        with self.subTest(binding="unchanged explicit closure"):
-            explicit_scope = scoped("short", 40000)
-            before = receipt(10, 2, [row(4, "retained", 5000, 40000), row(8, "retained", 5000, occurrence=2),
-                                     row(11, "ordinary", 30000)])
-            after = receipt(6, 1, [row(4, "retained", 5000), row(9, "retained", 30000, 40000, occurrence=2),
-                                   row(11, "ordinary", 30000)])
-            self.assertEqual(compare(imports + explicit_scope + late_scope + setter + normal,
-                                     imports + late_scope + setter + explicit_scope + normal, before, after),
-                             [unknown(9, 2)])
-
-        def as_hooks(source, recorded):
-            converted = deepcopy(recorded)
-            for item in converted["rows"]:
-                item.update(kind="hook", name="beforeAll")
-            converted["rows"].append(row(len(source.splitlines()) + 1, "ordinary", 30000))
-            return source.replace("{ setDefaultTimeout, test", "{ beforeAll, setDefaultTimeout, test").replace(
-                register, "beforeAll(selected);\n",
-            ) + normal, converted
-
-        hook_before, hook_base = as_hooks(prior_source, prior_bound)
-        for survivor in ("short", "long"):
-            with self.subTest(surviving_hook=survivor):
-                source = imports + callbacks + 'let selected = short;\n' + setter + f"selected = {survivor};\n" + register
-                hook_after, hook_head = as_hooks(source, rebound)
-                findings = compare(hook_before, hook_after, hook_base, hook_head)
-                self.assertEqual(findings, [unknown(7, kind="hook", name="beforeAll")])
-
-        renamed_early = declaration("retained", None, "unmatched early callback")
-        renamed_late = declaration("retained", None, "unmatched late callback")
-        findings = compare(imports + early + setter + late, imports + renamed_early + setter + renamed_late,
-                           prior, deepcopy(prior))
-        self.assertEqual(findings, [unknown(4, 2)])
-
-        before = receipt(4, 2, [row(2, "retained", 5000, 40000), row(3, "retained", 5000, occurrence=2),
-                                row(5, "ordinary", 30000)])
-        current = receipt(3, 1, [row(2, "retained", 5000), row(4, "retained", 30000, 40000, occurrence=2),
-                                 row(5, "ordinary", 30000)])
-        self.assertEqual(compare(imports + explicit + late + setter + normal,
-                                 imports + late + setter + explicit + normal, before, current), [])
 
     def test_default_phase_requires_all_eager_table_rows(self):
         entry = "pkg/phase.test.ts"
@@ -1632,12 +1418,12 @@ class BunTimeoutTest(TestCase):
             with self.subTest(observed_expansions=count):
                 head = receipt(3, count, [*expansions[:count], late])
                 self.assertTrue(valid_receipt(head, target))
-                findings = list(runtime_findings(({target: prior}, {target: head}), {target: (5000, 5000)},
+                findings = list(runtime_findings(({target: prior}, {target: head}),
                                                  (before_ids, launches), (after_ids, launches), parsed))
                 if count == 2:
                     self.assertEqual(findings, [
-                        f"{entry}:2: Bun case early 1 in {target}: timeout rose from 5000 to 20000 ms",
-                        f"{entry}:2: Bun case early 2 in {target}: timeout rose from 5000 to 20000 ms",
+                        f"{target}: Bun case budget 2 is 20000 ms, above the base allowance of "
+                        "5000 ms (3 head and 1 base above 5000 ms)",
                     ])
                 else:
                     self.assertEqual(len(findings), 1, findings)
@@ -1675,7 +1461,7 @@ class BunTimeoutTest(TestCase):
                 head = omitted(setter_line, late_line)
                 self.assertTrue(valid_receipt(head, target))
                 inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: imports + common}, {entry: imports + changed})
-                findings = list(runtime_findings(({target: clean}, {target: head}), {target: (5000, 5000)},
+                findings = list(runtime_findings(({target: clean}, {target: head}),
                                                  (before_ids, launches), (after_ids, launches), self.parse(inputs)))
                 if refuse:
                     self.assertEqual(len(findings), 1, findings)
@@ -1749,38 +1535,9 @@ class BunTimeoutTest(TestCase):
 
         before, after = receipt(before_hooks), receipt(after_hooks)
         positions = source_positions({target: before}, {target: after})
-        inputs, old_ids, new_ids = syntax_inputs({path}, {path: base}, {path: head}, positions=positions)
+        inputs, _, new_ids = syntax_inputs({path}, {path: base}, {path: head}, positions=positions)
         scanned = self.parse(inputs)
-        prior_anchors, prior_grants, prior_hooks, _ = source_evidence(old_ids, scanned)
-        head_anchors, head_grants, head_hooks, _ = source_evidence(new_ids, scanned)
-        return compare_target(before, after, 5000, 5000, prior_anchors, head_anchors, prior_grants, head_grants,
-                              before_hooks=prior_hooks, head_hooks=head_hooks)
-
-    def test_runtime_named_hook_budgets_follow_callbacks_across_reorder(self):
-        path = "pkg/entry.test.ts"
-        imports = 'import { beforeAll } from "bun:test";\n'
-        base = imports + "beforeAll(prepare, 20_000);\nbeforeAll(warm, 5_000);\n"
-        moved = imports + "beforeAll(warm, 5_000);\nbeforeAll(prepare, 20_000);\n"
-        raised = imports + "beforeAll(warm, 20_000);\nbeforeAll(prepare, 5_000);\n"
-        self.assertEqual(self.compare_runtime_hooks(path, base, moved, [(2, 20000), (3, 5000)],
-                                                    [(2, 5000), (3, 20000)]), [])
-        problems = self.compare_runtime_hooks(path, base, raised, [(2, 20000), (3, 5000)],
-                                              [(2, 20000), (3, 5000)])
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn(f"{path}:2: Bun hook beforeAll", problems[0])
-        self.assertIn("5000 to 20000", problems[0])
-
-    def test_runtime_visible_hook_keeps_its_limit_with_a_frameless_tail(self):
-        path = "pkg/entry.test.ts"
-        base = 'import { beforeAll } from "bun:test";\nbeforeAll(prepare, 20_000);\nbeforeAll(warm, 5_000);\n'
-        retained = base.replace("beforeAll(prepare, 20_000);\n", "")
-        raised = retained.replace("5_000", "20_000")
-        prior_hooks = [(2, 20000), (3, 5000), (None, 5000)]
-        self.assertEqual(self.compare_runtime_hooks(path, base, retained, prior_hooks, [(2, 5000), (None, 5000)]), [])
-        problems = self.compare_runtime_hooks(path, base, raised, prior_hooks, [(2, 20000), (None, 5000)])
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn(f"{path}:2: Bun hook beforeAll", problems[0])
-        self.assertIn("5000 to 20000", problems[0])
+        return compare_target(before, after, 5000, hook_grants=fixture_hook_grants(new_ids, scanned))
 
     def test_runtime_fixture_grant_requires_a_literal_at_the_observed_site(self):
         imports = 'import { beforeAll } from "bun:test";\nconst setupMs = 20_000;\n'
@@ -1789,28 +1546,26 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, literal, literal, [], [(3, 20000)]), [])
         problems = self.compare_runtime_hooks(_DEPLOYS_PATH, provider, provider, [], [(3, 20000)])
         self.assertEqual(len(problems), 1, problems)
-        self.assertIn("5000 to 20000", problems[0])
+        self.assertIn("budget 1 is 20000 ms", problems[0])
         mismatched = self.compare_runtime_hooks(_DEPLOYS_PATH, literal, literal, [], [(3, 19999)])
         self.assertEqual(len(mismatched), 1, mismatched)
-        self.assertIn("5000 to 19999", mismatched[0])
+        self.assertIn("budget 1 is 19999 ms", mismatched[0])
 
-    def test_runtime_fixture_grant_keeps_the_lower_prior_literal_at_the_same_site(self):
+    def test_runtime_fixture_grant_covers_a_larger_literal_within_the_approved_cap(self):
         imports = 'import { beforeAll } from "bun:test";\n'
         reduced = imports + "beforeAll(setup, 19_999);\n"
         relocated = imports + "\nbeforeAll(setup, 19_999);\n"
         raised = relocated.replace("19_999", "20_000")
         self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, reduced, relocated, [(2, 19999)], [(3, 19999)]), [])
-        problems = self.compare_runtime_hooks(_DEPLOYS_PATH, reduced, raised, [(2, 19999)], [(3, 20000)])
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("19999 to 20000", problems[0])
+        self.assertEqual(self.compare_runtime_hooks(_DEPLOYS_PATH, reduced, raised, [(2, 19999)], [(3, 20000)]), [])
 
     def test_runtime_fixture_grant_cannot_follow_a_hook_into_a_block(self):
         imports = 'import { beforeAll } from "bun:test";\n'
         direct = imports + "beforeAll(setup, 20_000);\n"
         displaced = imports + "{\nbeforeAll(setup, 20_000);\n}\n"
-        problems = self.compare_runtime_hooks(_DEPLOYS_PATH, direct, displaced, [(2, 20000)], [(3, 20000)])
+        problems = self.compare_runtime_hooks(_DEPLOYS_PATH, direct, displaced, [], [(3, 20000)])
         self.assertEqual(len(problems), 1, problems)
-        self.assertIn("5000 to 20000", problems[0])
+        self.assertIn("budget 1 is 20000 ms", problems[0])
 
 
 if __name__ == "__main__":

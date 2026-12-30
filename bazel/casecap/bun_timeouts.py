@@ -76,7 +76,7 @@ def command_words(command, manifest):
     return shlex.split(script)[2:] + command[3:]
 
 
-def command_timeout(words, *, enforce=True):
+def command_timeout(words, *, enforce=True, runtime=False):
     timeout = DEFAULT_MS
     args = iter(words)
     for arg in args:
@@ -88,7 +88,7 @@ def command_timeout(words, *, enforce=True):
         if flag == "--timeout":
             if not re.fullmatch(r"[1-9][0-9]{0,9}", value) or int(value) >= 2**32:
                 raise ValueError(f"--timeout must be a positive integer literal, got {value!r}")
-            if enforce and int(value) > MAX_MS:
+            if enforce and not runtime and int(value) > MAX_MS:
                 raise ValueError(f"--timeout exceeds {MAX_MS} ms: {value}")
             timeout = int(value)
     return timeout
@@ -340,7 +340,7 @@ def syntax_inputs(old_files, old, head, *, positions=None):
                                      or "setDefaultTimeout" in text or "jest.setTimeout" in text):
                 unique = path if prior == current else f"{rev}:{path}"
                 previous = result.get(unique, [path, text, ()])
-                result[unique] = [path, text, sorted(set(previous[2]) | set(requested)), prior != current]
+                result[unique] = [path, text, sorted(set(previous[2]) | set(requested))]
                 ids[path] = unique
     return result, before, after
 
@@ -415,18 +415,6 @@ def runner_command(graph, runner, files):
     directory, command, _ = runner_argv(graph, runner)
     manifest = str(PurePosixPath(directory) / "package.json")
     return directory, command_words(command, files.get(manifest, "{}"))
-
-
-def launch_proof(graph, target, command, preloads):
-    """Include wrapper words alongside the native command and its resolved preloads."""
-    if graph is None:
-        return None
-    try:
-        _, _, wrapper = runner_argv(graph, target)
-        environment = runner_env(graph, expanded_bun_runner(graph, target))
-    except (ValueError, KeyError, IndexError):
-        return None
-    return wrapper, environment, command, preloads
 
 
 def runner_env(graph, runner):
@@ -543,35 +531,19 @@ def fixture_placements(path, calls):
     return grants
 
 
-def source_evidence(ids, scanned):
-    anchors, grants, hooks, phase_anchors = {}, {}, {}, {}
-    for path, key in ids.items():
-        answer = scanned[key]
-        for address, anchor in answer["anchors"].items():
-            line, column = map(int, address.split(":"))
-            anchors[path, line, column] = anchor
-        for address, anchor in answer["phaseAnchors"].items():
-            line, column = map(int, address.split(":"))
-            phase_anchors[path, line, column] = anchor
-        placements = fixture_placements(path, answer["calls"]) if any(
-            fixture[0] == path for fixture in _FIXTURE_HOOK_BOUNDS
-        ) else {}
-        declarations = Counter()
-        for call in answer["calls"]:
-            if call["kind"] != "hook":
-                continue
-            callback = tuple(call["hookCallback"]) if call["hookCallback"] is not None else None
-            declaration = (path, call["registrationContext"], tuple(json.loads(call["key"])[:-1]),
-                           call["directStatement"], callback)
-            declarations[declaration] += 1
+def fixture_hook_grants(ids, scanned):
+    grants = {}
+    for path in {key[0] for key in _FIXTURE_HOOK_BOUNDS} & ids.keys():
+        calls = scanned[ids[path]]["calls"]
+        placements = fixture_placements(path, calls)
+        for call in calls:
             address = path, call["line"], call["column"]
-            hooks[address] = declaration, declarations[declaration]
             if address in placements and milliseconds(call["literal"]):
                 family, bound = placements[address]
                 scope = call.get("scopeSite")
                 if scope is not None or len(family[2]) == 1:
                     grants[address] = family, bound, call["literal"], (path, *scope) if scope else None
-    return anchors, grants, hooks, phase_anchors
+    return grants
 
 
 def receipt_tree(ref):
@@ -603,17 +575,21 @@ def worker_count(words):
     return width
 
 
-def committed_setters(path, preload, worker, ids, scanned):
-    for call in scanned.get(ids.get(path), {}).get("calls", ()):
-        if call["kind"] != "default":
-            continue
+def committed_setters(path, preload, worker, ids, scanned, *, suite_scopes=None):
+    calls = [call for call in scanned.get(ids.get(path), {}).get("calls", ()) if call["kind"] == "default"]
+    for call in sorted(calls, key=lambda item: item["phaseRegistration"]["scopes"]):
         mode = call.get("preloadMode")
         if mode == "parallel" and not worker:
             continue
         bound = call["resolved"]
-        if mode not in {"always", "parallel"} or not milliseconds(bound):
+        site = path, call["line"], call["column"]
+        if mode == "suite" and suite_scopes is not None:
+            suite_scopes[site] = call["phaseRegistration"]["scopes"]
+        elif mode not in {"always", "parallel"}:
             raise ValueError(f"{path}:{call['line']}: unsupported dynamic Bun default")
-        yield (path, call["line"], call["column"]), preload, bound
+        if not milliseconds(bound):
+            raise ValueError(f"{path}:{call['line']}: unsupported dynamic Bun default")
+        yield site, preload, bound
 
 
 def leading_imported_default(graph, target, entry, record, rows, ids, scanned):
@@ -655,7 +631,7 @@ def leading_imported_default(graph, target, entry, record, rows, ids, scanned):
     return [((helper, *function["setter"]), False, bound)], origins - {entry}
 
 
-def committed_registrations(paths, ids, scanned, setters, *, later_sources=None):
+def committed_registrations(paths, ids, scanned, setters, *, later_sources=None, suite_order=False):
     calls, required = {}, {}
     for path in (*paths, *sorted(later_sources or ())):
         preload = path in paths[:-1]
@@ -676,9 +652,10 @@ def committed_registrations(paths, ids, scanned, setters, *, later_sources=None)
                     required[site] = 0
                     continue
                 # Bun can evaluate a suite callback after the surrounding module statements.
-                deferred = execution["scopes"] and (
-                    preload or any(setter[0] == path and declaration < setter for setter in setters_in_phase)
-                )
+                deferred = (len(execution["scopes"]) > 1 if suite_order and not preload else
+                            execution["scopes"] and (
+                                preload or any(setter[0] == path and declaration < setter for setter in setters_in_phase)
+                            ))
                 if count is None or deferred or (call["table"] and table is None):
                     if later_sources is not None and not preload:
                         continue
@@ -710,7 +687,7 @@ def registration_origin(row, calls, required, setters, *, single_phase=False):
     return origin
 
 
-def position_before(row, origin, setter, files_by_phase):
+def position_before(row, origin, setter, files_by_phase, suite_scopes):
     site, preload, _ = setter
     origin_is_preload = origin[0] in files_by_phase[True]
     if row["preload"] != origin_is_preload:
@@ -720,6 +697,8 @@ def position_before(row, origin, setter, files_by_phase):
     order = files_by_phase[preload]
     if origin[0] != site[0]:
         return order[origin[0]] < order[site[0]]
+    if not preload and suite_scopes:
+        return (suite_scopes.get(origin, []), origin[1:]) < (suite_scopes.get(site, []), site[1:])
     return tuple(origin[1:]) < site[1:]
 
 
@@ -739,14 +718,15 @@ def action_defaults(receipt, command, preloads, ids, scanned, *, graph=None):
     rows_by_entry = defaultdict(list)
     for row in receipt["rows"]:
         rows_by_entry[row["entry"]].append(row)
-    schedules, phases = {}, {}
     for record in receipt["defaults"]:
         entry = record["entry"]
         if record["worker"] != worker:
             raise ValueError(f"{entry}: observed Bun worker mode differs from the command and selection")
         if entry in preloads:
             raise ValueError(f"{entry}: selected Bun entry also runs as a preload")
-        expected = preload_events + list(committed_setters(entry, False, worker, ids, scanned))
+        suite_scopes = {}
+        expected = preload_events + list(committed_setters(entry, False, worker, ids, scanned,
+                                                           suite_scopes=suite_scopes))
         actual = [(tuple(item["site"]), item["preload"], item["timeout"]) for item in record["setters"]]
         rows = rows_by_entry[entry]
         later_sources = None
@@ -756,15 +736,13 @@ def action_defaults(receipt, command, preloads, ids, scanned, *, graph=None):
                 expected, later_sources = proof
         if actual != expected:
             raise ValueError(f"{entry}: Bun default setters differ from the committed source and preload order")
-        schedules[entry] = expected
-        setter_files = {
-            preload: tuple(site[0] for site, phase, _ in expected if phase == preload)
-            for preload in (False, True)
-        }
         if expected:
             paths = (*preloads, entry)
             extra = None if later_sources is None else later_sources - set(paths)
-            calls, required = committed_registrations(paths, ids, scanned, expected, later_sources=extra)
+            calls, required = committed_registrations(paths, ids, scanned, expected, later_sources=extra,
+                                                       suite_order=bool(suite_scopes))
+            if suite_scopes:
+                suite_scopes.update((site, call["phaseRegistration"]["scopes"]) for site, call in calls.items())
             files_by_phase = {True: {path: index for index, path in enumerate(preloads)}, False: {entry: 0}}
             origins = [registration_origin(row, calls, required, expected, single_phase=later_sources is not None)
                        for row in rows]
@@ -777,7 +755,7 @@ def action_defaults(receipt, command, preloads, ids, scanned, *, graph=None):
             seen = 1 if later_sources is not None else 0
             if not seen:
                 for event, item in zip(expected, record["setters"], strict=True):
-                    precedes = not position_before(row, origins[index], event, files_by_phase)
+                    precedes = not position_before(row, origins[index], event, files_by_phase, suite_scopes)
                     if precedes != (item["position"] <= index):
                         raise ValueError(f"{entry}: recorded registration has a different phase or order from its "
                                          "committed Bun default setter")
@@ -786,168 +764,29 @@ def action_defaults(receipt, command, preloads, ids, scanned, *, graph=None):
             if row["default"] != limit:
                 raise ValueError(f"{entry}: recorded Bun default {row['default']} ms differs from {limit} ms "
                                  "at the registration")
-            preload = row["preload"]
-            if setter_files[preload]:
-                phases[id(row)] = setter_files[preload], sum(event[1] == preload for event in expected[:seen])
-    return initial, preload_events, schedules, phases
+    return preload_events[-1][2] if preload_events else initial
 
 
-def phase_limits(prior, current, head):
-    initial, preloads, before_schedules, _ = prior or current
-    _, _, head_schedules, head_phases = current
-    limits = {}
-    for row in head["rows"]:
-        preload = row["preload"]
-        old = before_schedules.get(row["entry"], preloads)
-        new = head_schedules[row["entry"]]
-        start = initial if preload or not preloads else preloads[-1][2]
-        before = [event for event in old if event[1] == preload]
-        after = [event for event in new if event[1] == preload]
-        if [event[0][0] for event in before] == [event[0][0] for event in after]:
-            phase = head_phases.get(id(row))
-            seen = phase[1] if phase is not None else 0
-            limits[id(row)] = before[seen - 1][2] if seen else start
-        else:
-            # A newly added or removed transition has no prior positional
-            # match. Only bounds that hold in every plausible phase can apply.
-            limits[id(row)] = min([start, *(event[2] for event in before)])
-    return limits
-
-
-def phase_evidence(receipt, phases, hooks):
-    evidence = {}
-    same_declaration = defaultdict(lambda: defaultdict(list))
-    for row in receipt["rows"]:
-        identity = id(row)
-        phase = phases.get(identity)
-        if phase is None:
-            continue
-        site = source_site(row) if row["kind"] == "hook" else None
-        declaration = hooks.get(site)
-        if declaration is None:
-            evidence[identity] = phase, site
-        else:
-            key, ordinal = declaration
-            same_declaration[row["entry"], phase, key][ordinal].append(identity)
-    # A newly inserted hook in another phase must not change the ordinal of
-    # a retained declaration. Use the committed declaration order within its phase.
-    for (_, phase, key), ordinals in same_declaration.items():
-        for occurrence, ordinal in enumerate(sorted(ordinals), start=1):
-            for identity in ordinals[ordinal]:
-                evidence[identity] = phase, (key, occurrence)
-    return evidence
-
-
-def statement_positions(path, evidence):
-    contexts, statements = [], []
-    executable_context = 0
-    for text, registration, hoisted in evidence["statements"]:
-        statements.append((path, executable_context, text))
-        if not registration:
-            contexts.append(text)
-            if not hoisted:
-                executable_context += 1
-    sites = {}
-    for address, (statement, offset) in evidence["sites"].items():
-        line, column = map(int, address.split(":"))
-        sites[path, line, column] = (*statements[statement], offset)
-    return contexts, sites
-
-
-def source_rule_positions(before_ids, after_ids, scanned):
-    identical = set()
-    prior, current = {}, {}
-    for path in before_ids.keys() & after_ids.keys():
-        before, after = before_ids[path], after_ids[path]
-        if before == after:
-            identical.add(path)
-            continue
-        left, right = scanned[before]["topLevel"], scanned[after]["topLevel"]
-        if left is None or right is None:
-            continue
-        old_context, old_sites = statement_positions(path, left)
-        new_context, new_sites = statement_positions(path, right)
-        if old_context == new_context:
-            prior.update(old_sites)
-            current.update(new_sites)
-    return identical, prior, current
-
-
-def action_source_proofs(graph, receipt, identical, statements):
-    members = action_sources(graph, receipt["target"])
-    sites = {}
-    for row in receipt["rows"]:
-        for record in (row, *row["suite"]):
-            for address in (record["site"], record["caller"]):
-                if address is not None and address[0] in members:
-                    site = tuple(address)
-                    if site[0] in identical:
-                        sites[site] = site
-                    elif site in statements:
-                        sites[site] = statements[site]
-    return sites
-
-
-def action_callback_proofs(graph, receipt, preloads, anchors):
-    """Use only direct callback evidence backed by the action's source inputs."""
-    members = action_sources(graph, receipt["target"])
-    return {site: anchors[site] for row in receipt["rows"]
-            if (site := source_site(row)) in anchors and site[0] in members
-            and (site[0] in preloads if row["preload"] else site[0] == row["entry"])}
-
-
-def runtime_findings(receipts, commands, before_sources, after_sources, scanned, *,
-                     graphs=(None, None), same_tree=False):
+def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs=(None, None), caps=None):
     base_graph, head_graph = graphs
     before_ids, old_launches = before_sources
     after_ids, new_launches = after_sources
     base, head = receipts
-    before_anchors, before_grants, before_hooks, before_phase_anchors = source_evidence(before_ids, scanned)
-    head_anchors, head_grants, head_hooks, head_phase_anchors = source_evidence(after_ids, scanned)
-    identical, old_statements, new_statements = source_rule_positions(before_ids, after_ids, scanned)
-    prior = {}
+    hook_grants = fixture_hook_grants(after_ids, scanned)
+    thresholds = {}
     for target, receipt in base.items():
         command, preloads = old_launches[target]
         try:
-            prior[target] = action_defaults(receipt, command, preloads, before_ids, scanned, graph=base_graph)
+            thresholds[target] = action_defaults(receipt, command, preloads, before_ids, scanned, graph=base_graph)
         except ValueError as error:
             yield f"UNKNOWN: base {target}: {error}"
     for target, receipt in head.items():
         command, preloads = new_launches[target]
         try:
-            current = action_defaults(receipt, command, preloads, after_ids, scanned, graph=head_graph)
-            if target in base and target not in prior:
-                continue
-            previous = prior.get(target)
-            limits = phase_limits(previous, current, receipt)
-            before_evidence = phase_evidence(base[target], previous[3], before_hooks) if previous is not None else None
-            before, after = commands.get(target, ((previous or current)[0], current[0]))
-            callback_proofs = {}, {}
-            source_proofs = {}, {}
-            same_inputs = False
-            if previous is not None:
-                old_command, old_preloads = old_launches[target]
-                before_launch = launch_proof(base_graph, target, old_command, old_preloads)
-                after_launch = launch_proof(head_graph, target, command, preloads)
-                if before_launch is not None and before_launch == after_launch:
-                    same_inputs = same_tree
-                    callback_proofs = (
-                        action_callback_proofs(base_graph, base[target], old_preloads, before_phase_anchors),
-                        action_callback_proofs(head_graph, receipt, preloads, head_phase_anchors),
-                    )
-                if before_launch is not None and after_launch is not None:
-                    source_proofs = (
-                        action_source_proofs(base_graph, base[target], identical, old_statements),
-                        action_source_proofs(head_graph, receipt, identical, new_statements),
-                    )
-            yield from compare_target(
-                base.get(target), receipt, before, after, before_anchors, head_anchors,
-                before_grants, head_grants, before_hooks=before_hooks, head_hooks=head_hooks,
-                fallback_limits=limits,
-                phase_anchors=callback_proofs,
-                source_proofs=source_proofs, same_inputs=same_inputs,
-                before_evidence=before_evidence, head_evidence=phase_evidence(receipt, current[3], head_hooks),
-            )
+            action_defaults(receipt, command, preloads, after_ids, scanned, graph=head_graph)
+            if target in thresholds or target not in base:
+                yield from compare_target(base.get(target), receipt, thresholds.get(target, DEFAULT_MS),
+                                          hook_grants=hook_grants, case_caps=caps)
         except ValueError as error:
             yield str(error) if str(error).startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {error}"
 
@@ -967,7 +806,8 @@ def runtime_targets(targets, packages):
 
 
 
-def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None, runtime=False):
+def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None, runtime=False,
+                    outside_capture=False):
     if not commands:
         commands = [("", DEFAULT_MS, DEFAULT_MS)]
     comparisons = [
@@ -996,8 +836,15 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
             old = None
         bound = call["literal"]
         if grant is not None and not milliseconds(bound):
+            if (outside_capture and old and old["raw"] == call["raw"] and old["resolved"] == call["resolved"]
+                    and milliseconds(call["resolved"]) and call["resolved"] <= grant[1]):
+                continue
             operand = call["raw"] if call["raw"] is not None else "no timeout"
             problems.append(f"{where}: fixture timeout must be a positive integer literal, got {operand}")
+            continue
+        if runtime:
+            if grant is not None and bound > grant[1]:
+                problems.append(f"{where}: fixture timeout {bound} ms exceeds {grant[1]} ms")
             continue
         certified_table = (
             table_bounds.get(tuple(json.loads(call["key"])))
@@ -1017,8 +864,6 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
                 allowed = (prior_mapping or {}).get(target, budgets.get(target))
                 if not old or allowed is None or value > allowed:
                     problems.append(f"{where}: hook timeout for {target} rose from {allowed} to {value} ms")
-        if runtime and call["kind"] != "default":
-            continue
         for target, before_map, after_map, after in comparisons:
             value = after_map[key]
             previous = before_map[key] if old else after
@@ -1350,8 +1195,9 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         preload_sources = set()
         file_commands = []
         for target, directory, words in current_commands:
+            runtime = receipts is not None and target in receipts[1]
             try:
-                after = command_timeout(words)
+                after = command_timeout(words, runtime=runtime)
             except ValueError as error:
                 problems.append(f"{target}: {error}")
                 continue
@@ -1363,7 +1209,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             except ValueError as error:
                 problems.append(f"UNKNOWN: base {target}: {error}")
                 continue
-            if target not in new_targets and after > before:
+            if not runtime and target not in new_targets and after > before:
                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
             members = action_sources(graph, target)
             old_preloads = preload_paths(before_dir, before_words, old, old_exports)
@@ -1392,9 +1238,13 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         old.update(shaped_manifests(
             git_files(base, (changed | (old_files - head_files)) & additional & old_files, problems),
             problems, f"{base}:"))
+        runtime_dirs = {directory for (directory, _), _ in new_launches.values()} if receipts else set()
         for read in (manifest_commands, config_values):
             current, previous = dict(read(head)), dict(read(old))
             for key in current.keys() | previous.keys():
+                path = key if read is config_values else key[0]
+                if str(PurePosixPath(path).parent) in runtime_dirs:
+                    continue
                 after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
                 if after > MAX_MS or (key in previous and after > before):
                     description = "configured Bun timeout" if read is config_values else "Bun default"
@@ -1403,12 +1253,10 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
         scanned = parse_sources(inputs, timeout_compiler()) if inputs else {}
-        if receipts is not None:
-            command_limits = {target: (before, after) for target, _, _, _, _, before, after, *_ in file_commands}
-            problems.extend(runtime_findings(receipts, command_limits, (before_ids, old_launches),
-                                             (after_ids, new_launches), scanned, graphs=(previous_graph, graph),
-                                             same_tree=base_tree == head_tree))
         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_targets)
+        if receipts is not None:
+            problems.extend(runtime_findings(receipts, (before_ids, old_launches), (after_ids, new_launches),
+                                             scanned, graphs=(previous_graph, graph), caps=caps))
         by_file = defaultdict(list)
         if introduced:
             for target, path, *parts in caps:
@@ -1419,6 +1267,9 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             apply_bootstrap_bounds(path, scanned[source]["calls"], old_bounds)
         effective = []
         for target, directory, words, old_dir, old_words, before, after, members, old_preloads, new_preloads in file_commands:
+            if receipts is not None and target in receipts[1]:
+                effective.append((target, directory, words, old_dir, old_words, before, after, members))
+                continue
             old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned, problems, historical=True)
             base_preload_ids = None
             if previous_graph is not None:
@@ -1453,10 +1304,14 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 comparisons = {max(comparisons, key=lambda command: command[1])}
             problems.extend(set(current["problems"]) - set(prior["problems"]))
             unrecorded = {command for command in comparisons if receipts is not None and command[0] not in receipts[1]}
+            outside_capture = (receipts is not None and packages is not None and path not in changed
+                               and bool(comparisons) and comparisons == unrecorded
+                               and all(before == after for _, before, after in comparisons))
             compare_sources(
                 path, prior["calls"], current["calls"],
                 sorted(unrecorded or comparisons), caps, problems, table_bounds=old_tables.get(path),
                 runtime=receipts is not None and not unrecorded,
+                outside_capture=outside_capture,
             )
         for path in changed & by_file.keys():
             prior = literal_rows(scanned.get(before_ids.get(path)))

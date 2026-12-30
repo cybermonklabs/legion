@@ -9,11 +9,12 @@ from unittest import TestCase
 from uuid import uuid4
 
 from casecap.capture_bun_registrations_test import write_build_events
-from casecap.registrations import PROCESS_ROW, compare_target, read_bundle, source_positions
+from casecap.registrations import compare_target, read_bundle, source_positions
 
 
 TARGET = "//pkg:test"
 ENTRY = "pkg/entry.test.ts"
+PROCESS_ROW = "packages/activity/server/process-row.ts"
 
 
 def location(line):
@@ -206,158 +207,144 @@ class RegistrationBundleTest(TestCase):
                 read_bundle(*args, recorder_digest=recorder)
 
 
-class RegistrationComparisonTest(TestCase):
-    def compare(self, prior, current, *, default=5000, before_anchors=None, head_anchors=None,
-                before_scopes=None, head_scopes=None):
-        before = receipt(prior, scopes=before_scopes)
-        head = receipt(current, scopes=head_scopes)
-        return compare_target(before, head, default, default, before_anchors or {}, head_anchors or {})
+class ActionBudgetTest(TestCase):
+    def compare(self, before, after, *, threshold=5000):
+        prior = None if before is None else receipt(before)
+        return compare_target(prior, receipt(after), threshold)
 
-    def test_a_new_row_uses_the_existing_actions_base_default(self):
-        before = receipt([row(5000)])
-        new_row = {**row(30000, name="new case"), "operand": None, "default": 30000}
-        after = receipt([row(5000), new_row])
-        self.assertEqual(compare_target(before, after, 5000, 30000, {}, {}), [
-            f"{ENTRY}:30: Bun case new case in {TARGET}: timeout rose from 5000 to 30000 ms",
-        ])
-        self.assertEqual(compare_target(before, after, 30000, 30000, {}, {}), [])
+    def test_equal_multisets_allow_swaps_and_moves(self):
+        before = [row(8000, name="first"), row(20000, name="second")]
+        after = [row(20000, name="first"), row(8000, [suite("moved", 1, 15)], name="third")]
+        self.assertEqual(self.compare(before, after), [])
+
+    def test_sorted_multiplicities_bound_each_budget(self):
+        cases = (
+            ("dominated", [20000, 12000], [12000, 19000], []),
+            ("too large", [20000, 12000], [13000, 20000], ["13000"]),
+            ("too many", [20000], [10000, 20000], ["10000"]),
+            ("fewer", [20000, 12000], [18000], []),
+            ("additional 20000", [5000, 20000, 20000], [20000, 20000, 20000], ["20000"]),
+        )
+        for name, before, after, bounds in cases:
+            with self.subTest(name=name):
+                findings = self.compare(
+                    [row(value, name=f"old {i}") for i, value in enumerate(before)],
+                    [row(value, name=f"new {i}") for i, value in enumerate(after)],
+                )
+                self.assertEqual(len(findings), len(bounds), findings)
+                for finding, bound in zip(findings, bounds, strict=True):
+                    self.assertIn(bound, finding)
+                    self.assertIn(TARGET, finding)
+
+    def test_threshold_is_strict_and_a_new_action_has_no_prior_budgets(self):
+        self.assertEqual(self.compare([row(8000)], [row(7999), row(8000)], threshold=8000), [])
+        self.assertEqual(len(self.compare([row(8000)], [row(8001)], threshold=8000)), 1)
+        self.assertEqual(self.compare(None, [row(5000)]), [])
+        self.assertEqual(len(self.compare(None, [row(10000)])), 1)
+
+    def test_case_budget_cannot_cover_hook_increase(self):
+        hook = {**row(8000), "kind": "hook", "name": "beforeAll"}
+        raised = {**hook, "operand": 20000, "timeout": 20000}
+        findings = self.compare([row(20000), hook], [row(5000), raised])
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("hook", findings[0])
+        self.assertIn("20000", findings[0])
+
+    def test_each_hooks_count_descendant_cases_but_exclude_sibling_suites(self):
+        parent = suite("same", 1, 10)
+        sibling = suite("same", 2, 20)
+        child = suite("child", 1, 15)
+        unaffected = row(5000, [sibling], name="sibling")
+        inside = row(5000, [parent], name="inside")
+        root = row(5000, name="moving")
+        moved = {**root, "suite": [parent, child]}
+        for phase in ("beforeEach", "afterEach", "beforeAll", "afterAll"):
+            with self.subTest(phase=phase):
+                hook = {**row(20000, [parent]), "kind": "hook", "name": phase}
+                prior = [hook, inside, unaffected, root]
+                self.assertEqual(self.compare(prior, [hook, inside, unaffected, {**root, "suite": [sibling]}]), [])
+                findings = self.compare(prior, [hook, inside, unaffected, moved])
+                if phase.endswith("Each"):
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertIn("2 head and 1 base above 5000 ms", findings[0])
+                else:
+                    self.assertEqual(findings, [])
+
+    def test_default_table_growth_passes_and_explicit_growth_fails(self):
+        for limit in (5000, 20000):
+            with self.subTest(limit=limit):
+                first = row(limit, name="table 1")
+                second = row(limit, name="table 2")
+                self.assertEqual(len(self.compare([first], [first, second])), int(limit == 20000))
+
+    def test_two_new_actions_cannot_each_reuse_the_replaced_actions_hook(self):
+        hook = {**row(20000), "kind": "hook", "name": "beforeAll"}
+        original = receipt([hook, row(5000)])
+        self.assertEqual(compare_target(original, original, 5000), [])
+        for label in ("//pkg:first", "//pkg:second"):
+            with self.subTest(label=label):
+                findings = compare_target(None, {**original, "target": label}, 5000)
+                self.assertEqual(len(findings), 1, findings)
+                self.assertIn(label, findings[0])
+                self.assertIn("hook", findings[0])
+
+    def test_case_exception_applies_once_to_the_exact_case_key_and_bound(self):
+        key = (TARGET, ENTRY, "permitted")
+        permitted = row(20000, name="permitted")
+        self.assertEqual(compare_target(None, receipt([permitted]), 5000, case_caps={key: [20000]}), [])
+        for raised, caps in (
+            ([permitted, permitted], {key: [20000]}),
+            ([permitted], {key: [19000]}),
+            ([{**permitted, "name": "unlisted"}], {key: [20000]}),
+            ([{**permitted, "suite": [suite("relocated", 1, 15)]}], {key: [20000]}),
+        ):
+            with self.subTest(raised=raised, caps=caps):
+                findings = compare_target(None, receipt(raised), 5000, case_caps=caps)
+                self.assertEqual(len(findings), 1, findings)
+
+    def test_a_hook_does_not_populate_an_empty_selected_entry(self):
+        hooks_only = [{**row(5000), "kind": "hook", "name": "beforeAll"}]
+        self.assertEqual(self.compare([row(5000)], hooks_only),
+                         [f"{ENTRY}: Bun selected an entry with no registrations in {TARGET}"])
+
+    def test_exact_hook_allowance_can_only_be_spent_once_per_instantiated_suite(self):
+        site = [PROCESS_ROW, 22, 3]
+        parent = [PROCESS_ROW, 20, 1]
+        entry = row(5000)
+        old = receipt([entry])
+
+        def hook(ordinal):
+            descriptor = {**suite("", ordinal, 20), "site": parent}
+            return {**row(30000, [descriptor]), "kind": "hook", "name": "beforeEach", "site": site}
+
+        first, second = hook(1), hook(2)
+        cases = [row(5000, recorded["suite"], name=name) for recorded, name in (
+            (first, "first"), (first, "additional"), (second, "second"),
+        )]
+        grants = {tuple(site): ((PROCESS_ROW, "processRowWithSetup", ("", "beforeEach")), 30000, 30000, tuple(parent))}
+
+        def compare(rows):
+            return compare_target(old, receipt([entry, *cases, *rows]), 5000, hook_grants=grants)
+
+        self.assertEqual(compare([first, second]), [])
+        for ungranted in (first, {**first, "suite": []}, {**first, "site": [PROCESS_ROW, 23, 3]},
+                          {**first, "operand": 30001, "timeout": 30001}):
+            with self.subTest(ungranted=ungranted):
+                findings = compare([first, second, ungranted])
+                self.assertEqual(len(findings), 1, findings)
+                self.assertIn("hook", findings[0])
 
     def test_a_matched_base_entry_requires_non_preload_registrations(self):
         head = receipt([row(5000)])
         for old_rows in ([], [{**row(5000), "preload": True}]):
             with self.subTest(old_rows=old_rows):
-                self.assertEqual(compare_target(receipt(old_rows), head, 5000, 5000, {}, {}), [
+                self.assertEqual(compare_target(receipt(old_rows), head, 5000), [
                     f"UNKNOWN: zero base candidate registrations for {TARGET}",
                 ])
-
-    def compare_process_move(self, retained_limit, inline_limit, moved_limit, *, root_limit=None,
-                             another_retained_limit=None, default=5000):
-        prior_site = [PROCESS_ROW, 14, 3]
-        head_site = [PROCESS_ROW, 18, 3]
-        wrapper_site = [PROCESS_ROW, 32, 3]
-        inline_site = [PROCESS_ROW, 48, 5]
-        prior = [{**row(retained_limit), "site": prior_site}]
-        if another_retained_limit is not None:
-            prior.append({**row(another_retained_limit), "site": prior_site})
-        if inline_limit is not None:
-            prior.append({**row(inline_limit), "site": inline_site})
-        scope = [{**suite("", 1, 32), "site": wrapper_site}]
-        current = [{**row(moved_limit, scope), "site": head_site}]
-        if root_limit is not None:
-            current.insert(0, {**row(root_limit), "site": head_site})
-        before_anchors = {
-            tuple(prior_site): json.dumps([PROCESS_ROW, [["processRow", 1]], ["test"], [["name"], ["useRowGuard"]]]),
-            tuple(inline_site): json.dumps([PROCESS_ROW, [["inlined", 1]], ["test"], [["name"], ["startGuard"]]]),
-        }
-        head_anchors = {
-            tuple(head_site): json.dumps([PROCESS_ROW, [["processRow", 1]], ["test"], [["name"], ["startGuard"]]]),
-            tuple(wrapper_site): json.dumps([PROCESS_ROW, [["processRowWithSetup", 1]], ["describe"], [[], []]]),
-        }
-        return self.compare(prior, current, default=default, before_anchors=before_anchors, head_anchors=head_anchors)
-
-    def test_process_wrapper_only_spends_the_retained_declarations_budget(self):
-        for default in (5000, 30000):
-            with self.subTest(default=default):
-                problems = self.compare_process_move(5000, 20000, 20000, default=default)
-                self.assertEqual(len(problems), 1, problems)
-                self.assertIn(f"{PROCESS_ROW}:18: Bun case  > case", problems[0])
-                self.assertIn("5000 to 20000", problems[0])
-
-    def test_process_wrapper_preserves_the_retained_high_budget_after_a_move(self):
-        self.assertEqual(self.compare_process_move(20000, 5000, 20000), [])
-
-    def test_process_wrapper_and_root_row_share_prior_budgets_once(self):
-        problems = self.compare_process_move(20000, None, 20000, root_limit=20000)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn(f"{PROCESS_ROW}:18: Bun case case", problems[0])
-        self.assertIn("5000 to 20000", problems[0])
-        self.assertEqual(self.compare_process_move(20000, None, 20000, root_limit=20000,
-                                                   another_retained_limit=20000), [])
-        self.assertEqual(self.compare_process_move(5000, None, 5000, root_limit=20000,
-                                                   another_retained_limit=20000), [])
-        self.assertEqual(self.compare_process_move(20000, None, 5000, root_limit=20000), [])
-        self.assertEqual(self.compare_process_move(1000, None, 1000, root_limit=5000), [])
-
-    def test_same_title_rows_in_different_suites_do_not_share_budgets(self):
-        north = [suite("north", 1, 10)]
-        south = [suite("south", 1, 20)]
-        prior = [row(20000, north), row(5000, south)]
-        current = [row(20000, south), row(5000, north)]
-        self.assertTrue(any("south" in problem and "5000 to 20000" in problem
-                            for problem in self.compare(prior, current, default=30000)))
 
     def test_a_complete_empty_entry_refuses_even_when_it_was_already_empty(self):
         self.assertTrue(any(ENTRY in problem and "no registrations" in problem
                             for problem in self.compare([], [])))
-
-    def test_equal_regroupings_spend_each_old_budget_once(self):
-        scope = [suite("same suite", 1, 10)]
-        prior = [row(20000, scope, line=30), row(20000, scope, line=31)]
-        current = [row(20000, scope, line=45), row(20000, scope, line=46)]
-        self.assertEqual(self.compare(prior, current), [])
-        self.assertTrue(self.compare(prior, current + [row(20000, scope, line=47)]))
-
-    def test_a_visible_low_suite_cannot_exchange_limits_with_a_missing_frame(self):
-        first = [suite("same", 1, 10)]
-        second = [suite("same", 2, 20)]
-        before = [{**row(20000, first), "site": None}, row(5000, second, line=40)]
-        after = [{**row(5000, first), "site": None}, row(20000, second, line=40)]
-        anchors = {tuple(location(10)): "first suite", tuple(location(20)): "second suite",
-                   tuple(location(40)): "second row"}
-        problems = self.compare(before, after, before_anchors=anchors, head_anchors=anchors)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn(f"{ENTRY}:40: Bun case same > case", problems[0])
-        self.assertIn("5000 to 20000", problems[0])
-
-    def test_repeated_suites_keep_known_sites_when_callers_are_unresolved(self):
-        first = [suite("same", 1, 10)]
-        second = [suite("same", 2, 10)]
-        before = [{**row(20000, first, line=30), "caller": location(99)},
-                  {**row(5000, second, line=40), "caller": location(99)}]
-        after = [{**row(5000, first, line=30), "caller": location(99)},
-                 {**row(20000, second, line=40), "caller": location(99)}]
-        anchors = {tuple(location(10)): "shared suite site", tuple(location(30)): "high row site",
-                   tuple(location(40)): "low row site"}
-        problems = self.compare(before, after, default=30000, before_anchors=anchors, head_anchors=anchors)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn(f"{ENTRY}:40: Bun case same > case", problems[0])
-        self.assertIn("5000 to 20000", problems[0])
-
-    def test_repeated_suites_keep_known_callers_at_a_shared_site(self):
-        first = [suite("same", 1, 10)]
-        second = [suite("same", 2, 10)]
-        before = [{**row(20000, first), "caller": location(11)}, {**row(5000, second), "caller": location(12)}]
-        after = [{**row(5000, first), "caller": location(11)}, {**row(20000, second), "caller": location(12)}]
-        anchors = {tuple(location(10)): "shared suite site", tuple(location(30)): "shared row site",
-                   tuple(location(11)): "high caller", tuple(location(12)): "low caller"}
-        problems = self.compare(before, after, default=30000, before_anchors=anchors, head_anchors=anchors)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("5000 to 20000", problems[0])
-
-    def test_ambiguous_repeated_suite_rows_each_consume_a_budget(self):
-        first = [suite("same", 1, 10)]
-        second = [suite("same", 2, 10)]
-        before = [row(20000, first), row(20000, second)]
-        anchors = {tuple(location(10)): "shared suite", tuple(location(30)): "shared row"}
-        self.assertEqual(self.compare(before, before, before_anchors=anchors, head_anchors=anchors), [])
-        problems = self.compare(before, [before[0], *before], before_anchors=anchors, head_anchors=anchors)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("5000 to 20000 ms with ambiguous suite identity", problems[0])
-
-    def test_a_formerly_empty_sibling_cannot_spend_a_deleted_siblings_budget(self):
-        high = [suite("same", 1, 10)]
-        empty = [suite("same", 2, 20)]
-        retained = [suite("same", 1, 20)]
-        scopes = [{"entry": ENTRY, "suite": item} for item in (high, empty)]
-        anchors = {tuple(location(10)): "high suite", tuple(location(20)): "empty suite",
-                   tuple(location(30)): "moved row"}
-        before = [row(20000, high)]
-        after = [row(20000, retained)]
-        self.assertEqual(self.compare(before, before, before_scopes=scopes, head_scopes=scopes,
-                                      before_anchors=anchors, head_anchors=anchors), [])
-        problems = self.compare(before, after, before_scopes=scopes, before_anchors=anchors, head_anchors=anchors)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("5000 to 20000 ms with ambiguous suite identity", problems[0])
 
     def test_source_positions_include_empty_siblings(self):
         first = [suite("same", 1, 10)]
@@ -375,6 +362,7 @@ class RegistrationComparisonTest(TestCase):
         original = receipt([row(5000, [parent, child]), row(5000, [sibling])])
         scopes = original["scopes"]
         invalid = {
+            "unresolved effective timeout": {**original, "rows": [{**original["rows"][0], "timeout": None}]},
             "missing scopes": {key: value for key, value in original.items() if key != "scopes"},
             "child before parent": {**original, "scopes": [scopes[1], scopes[0], scopes[2]]},
             "missing child": {**original, "scopes": [scopes[0], scopes[2]]},
@@ -392,77 +380,7 @@ class RegistrationComparisonTest(TestCase):
             "scopes outside entry order": {**original, "entries": ["pkg/a.test.ts", ENTRY],
                                            "scopes": [*scopes, {**scopes[0], "entry": "pkg/a.test.ts"}]},
         }
-        self.assertEqual(compare_target(original, original, 5000, 5000, {}, {}), [])
+        self.assertEqual(compare_target(original, original, 5000), [])
         for label, malformed in invalid.items():
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, "UNKNOWN.*receipt"):
-                compare_target(original, malformed, 5000, 5000, {}, {})
-
-    def test_repeated_suite_uses_lowest_bound_when_the_anchors_disagree(self):
-        first = [suite("same", 1, 10)]
-        second = [suite("same", 2, 20)]
-        prior = [row(20000, first, line=30), row(5000, second, line=40)]
-        current = [row(20000, first, line=40)]
-        anchors = {tuple(location(10)): "first caller", tuple(location(20)): "second caller",
-                   tuple(location(30)): "high row", tuple(location(40)): "low row"}
-        problems = self.compare(prior, current, default=30000,
-                                before_anchors=anchors, head_anchors=anchors)
-        self.assertTrue(any("ambiguous suite identity" in problem and "5000 to 20000" in problem
-                            for problem in problems))
-
-    def test_repeated_suite_without_frames_cannot_exchange_budgets(self):
-        first = [{**suite("same", 1, 10), "site": None}]
-        second = [{**suite("same", 2, 20), "site": None}]
-        before = [{**row(20000, first), "site": None}, {**row(5000, second), "site": None}]
-        after = [{**row(5000, first), "site": None}, {**row(20000, second), "site": None}]
-        removed = [{**row(20000, first), "site": None}]
-        for changed in (after, removed):
-            with self.subTest(changed=changed):
-                problems = self.compare(before, changed)
-                self.assertEqual(problems, [
-                    f"{ENTRY}: Bun case same > case in {TARGET}: timeout rose from 5000 to 20000 ms "
-                    "with ambiguous suite identity",
-                ])
-
-    def test_same_title_reorder_with_shared_origins_preserves_the_budget_multiset(self):
-        first, second = [suite("same", 1, 10)], [suite("same", 2, 10)]
-        before = [row(20000, first), row(5000, second)]
-        after = [row(5000, first), row(20000, second)]
-        anchors = {tuple(location(10)): "shared suite site", tuple(location(30)): "shared row site"}
-        self.assertEqual(self.compare(before, after, before_anchors=anchors, head_anchors=anchors), [])
-
-    def test_same_source_occurrences_cannot_exchange_different_budgets(self):
-        old = receipt([row(5000, name="same title"), row(20000, name="same title")])
-        current = receipt([row(5000, name="same title"), row(20000, name="same title")])
-        sites = {tuple(location(30)): "same registration in a loop"}
-        expected = [
-            f"UNKNOWN: head {TARGET}: {ENTRY}:30:1: cannot prove prior budget for Bun case "
-            f"'same title' in {ENTRY} (suite (), occurrence 2)",
-        ]
-        for proof in ("source", "callback"):
-            with self.subTest(proof=proof):
-                evidence = {
-                    "phase_anchors": (sites, sites) if proof == "callback" else ({}, {}),
-                    "source_proofs": (sites, sites) if proof == "source" else None,
-                }
-                self.assertEqual(compare_target(old, current, 5000, 5000, {}, {}, **evidence), expected)
-                self.assertEqual(compare_target(old, current, 5000, 5000, {}, {},
-                                                same_inputs=True, **evidence), [])
-                lowered = receipt([row(5000, name="same title"), row(5000, name="same title")])
-                self.assertEqual(compare_target(old, lowered, 5000, 5000, {}, {}, **evidence), [])
-
-    def test_ordinary_hooks_keep_their_own_declaration_budgets(self):
-        before = receipt([
-            {**row(20000, line=30, name="beforeAll"), "kind": "hook"},
-            {**row(5000, line=40, name="beforeAll"), "kind": "hook", "occurrence": 2},
-        ])
-        after = receipt([
-            {**row(20000, line=35, name="beforeAll"), "kind": "hook"},
-        ])
-        earlier = {tuple(location(30)): "setup helper", tuple(location(40)): "warm helper"}
-        retained = {tuple(location(35)): "setup helper"}
-        moved = {tuple(location(35)): "warm helper"}
-        self.assertEqual(compare_target(before, after, 5000, 5000, {}, {},
-                                        before_hooks=earlier, head_hooks=retained), [])
-        problems = compare_target(before, after, 5000, 5000, {}, {},
-                                  before_hooks=earlier, head_hooks=moved)
-        self.assertTrue(any("hook beforeAll" in problem and "5000 to 20000" in problem for problem in problems))
+                compare_target(original, malformed, 5000)
