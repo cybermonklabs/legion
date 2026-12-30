@@ -1,0 +1,15 @@
+# service-end-pod-registration-at-the-databases-level: a pod's registration runs at the level that the database gives it, so it does not see the end that it waited for.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/a_registration_by_a_registrars_pod
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/a_registration_of_the_pod
+--- a/packages/envoy/internal/cipher/oauthstore/exchange.go
++++ b/packages/envoy/internal/cipher/oauthstore/exchange.go
+@@ -273,7 +273,7 @@
+ 	if _, joined := TxFrom(ctx); joined {
+ 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write opens a read-committed transaction of its own, and the context already carries one")
+ 	}
+-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
++	tx, err := s.pool.Begin(ctx)
+ 	if err != nil {
+ 		return PodSessionRegistration{}, fmt.Errorf("register the pod's session name: %w", err)
+ 	}

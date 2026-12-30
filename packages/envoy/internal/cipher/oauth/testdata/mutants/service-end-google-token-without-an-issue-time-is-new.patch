@@ -1,0 +1,14 @@
+# service-end-google-token-without-an-issue-time-is-new: a Google token without an issue time counts as made now.
+# package: ./internal/cipher/oauth/
+# must fail: TestGoogleTokensLiveAtMostAnHour
+--- a/packages/envoy/internal/cipher/oauth/origin.go
++++ b/packages/envoy/internal/cipher/oauth/origin.go
+@@ -44,7 +44,7 @@
+ func (p *Provider) googleTokenTimes(token map[string]any) (issued time.Time, err error) {
+ 	issued, named := numericDate(token, "iat")
+ 	if !named {
+-		return time.Time{}, errors.New("the Google token names no issue time (iat)")
++		issued = time.Now()
+ 	}
+ 	expires, named := numericDate(token, "exp")
+ 	if !named {

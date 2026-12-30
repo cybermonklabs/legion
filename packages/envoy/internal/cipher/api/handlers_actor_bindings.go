@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 // actorBindingBody names the session and generation the caller's own registrar owns, and at
@@ -63,7 +64,7 @@ func (s *server) registerActorBinding(w http.ResponseWriter, r *http.Request, re
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
 	}
-	binding, err := s.deps.OAuth.RegisterActorBinding(r.Context(), registrar.Subject, body.binding())
+	binding, err := s.deps.OAuth.RegisterActorBinding(r.Context(), registrar.Subject, serviceends.Origin{Pod: registrar.PodUID}, body.binding())
 	if err != nil {
 		writeActorBindingError(w, err)
 		return
@@ -96,6 +97,9 @@ func (s *server) renewActorBinding(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeActorBindingError(w http.ResponseWriter, err error) {
+	if writeEndedOrigin(w, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, oauth.ErrActorRegistrarNotAllowed):
 		writeError(w, http.StatusForbidden, "ACTOR_REGISTRAR_NOT_ALLOWED", err.Error())

@@ -1,0 +1,17 @@
+# service-end-plain-token-asks-nothing: an ordinary token is read without its origin, so it outlives the end of its pod.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAStoredOriginDecidesWhetherATokenIsLive/oauth_access_tokens/the_ended_pod
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/pods
+# must fail: TestTokensEndWithTheirOrigin/a_Google_account
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -690,7 +690,7 @@
+ // (GetAccessTokenSessions) share. A signature names at most one row: each is the HMAC of a token's
+ // own random key.
+ func accessTokenRow(signature string) string {
+-	return `select a.request, a.active and origin.live as active, origin.origin
++	return `select a.request, a.active as active, origin.origin
+ 		from oauth_access_tokens a cross join lateral ` + originSQL("a.request") + ` origin where a.signature = ` + signature + `
+ 		union all
+ 		select n.request, ` + narrowedLive("origin.live") + `, origin.origin

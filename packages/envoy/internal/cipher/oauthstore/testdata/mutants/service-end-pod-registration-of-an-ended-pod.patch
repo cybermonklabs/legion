@@ -1,0 +1,17 @@
+# service-end-pod-registration-of-an-ended-pod: a pod is registered after its own end.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/a_registration_of_the_pod
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses,_whatever_level_the_database_gives_a_transaction,/a_registration_of_the_pod
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin/pods
+--- a/packages/envoy/internal/cipher/oauthstore/exchange.go
++++ b/packages/envoy/internal/cipher/oauthstore/exchange.go
+@@ -280,7 +280,7 @@
+ 	defer func() { _ = tx.Rollback(ctx) }()
+ 	txCtx := WithTx(ctx, tx)
+ 	var stored PodSessionRegistration
+-	err = serviceends.Admit(ctx, tx, from, serviceends.Origin{Pod: podUID})
++	err = serviceends.Admit(ctx, tx, from)
+ 	if err == nil {
+ 		err = s.bindPodSessionName(txCtx, registrar, session)
+ 	}
