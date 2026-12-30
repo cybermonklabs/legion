@@ -31,7 +31,10 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
             setOpen(next);
           }}
           onOpenChangeComplete={(next) => {
-            if (!next) openField.current?.();
+            const act = openField.current;
+            if (next || act === null) return;
+            control.current?.focus({ preventScroll: true });
+            act();
           }}
           open={open}
           restoreFocusTo={() => (openField.current === null ? undefined : false)}

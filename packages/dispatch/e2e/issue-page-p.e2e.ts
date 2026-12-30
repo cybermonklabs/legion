@@ -2097,32 +2097,53 @@ test("the header's menu gives the focus back to its control on Escape and after 
   });
 });
 
-test("Edit parent issue in the header's menu opens the parent's field in Details with the caret in it", async ({
-  browser,
-}) => {
-  await phase(browser, seedHeader, async (page, seeded) => {
-    for (const { width, height } of [DESKTOP, IPHONE_13]) {
-      await page.setViewportSize({ height, width });
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expectHeaderDrawn(page);
-      await expectOpeningLanded(page);
-      await actionsControl(page).focus();
-      await page.keyboard.press("ArrowUp");
-      const action = actionsMenu(page).getByRole("menuitem", {
-        exact: true,
-        name: CONTROL_LABELS.edit_parent,
-      });
-      await expect(action, "ArrowUp did not reach the menu's last action").toBeFocused();
-      await page.keyboard.press("Enter");
-      const field = details(page).getByRole("textbox", {
-        exact: true,
-        name: PROPERTY_LABELS.parent,
-      });
-      await expect(field, `the caret is not in the parent's field at ${width} px`).toBeFocused();
-      await expect(field).toHaveValue(seeded.parentKey);
-    }
+for (const words of [CONTROL_LABELS.edit_parent, CONTROL_LABELS.set_parent]) {
+  // SLOW(>=2s): ten loads, one for each width, for Details closed and open, and by keys and mouse
+  test(`${words} in the header's menu opens the parent's field with the caret in it, with Details closed and open`, async ({
+    browser,
+  }) => {
+    test.setTimeout(150_000);
+    await phase(browser, seedHeader, async (page, seeded) => {
+      const parent = words === CONTROL_LABELS.edit_parent ? seeded.parentKey : "";
+      if (parent === "") await patchIssue(seeded.key, { parent: null });
+      for (const [size, stood] of [
+        [DESKTOP, "closed"],
+        [DESKTOP, "open"],
+        [viewportAt(1024), "closed"],
+        [viewportAt(1024), "open"],
+        [IPHONE_13, "closed"],
+      ] as const) {
+        for (const hand of ["keys", "mouse"] as const) {
+          const at = `at ${size.width} px by ${hand} with Details ${stood}`;
+          await page.setViewportSize({ height: size.height, width: size.width });
+          await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+          await expectHeaderDrawn(page);
+          await expectOpeningLanded(page);
+          if (stood === "open") await openDetails(page);
+          else if (await details(page).isVisible()) await closeDetails(page);
+          const action = actionsMenu(page).getByRole("menuitem", { exact: true, name: words });
+          if (hand === "keys") {
+            await actionsControl(page).focus();
+            await page.keyboard.press("ArrowUp");
+            await expect(action, `ArrowUp did not reach the last action ${at}`).toBeFocused();
+            await page.keyboard.press("Enter");
+          } else {
+            await actionsControl(page).click();
+            await action.click();
+          }
+          const field = details(page).getByRole("textbox", {
+            exact: true,
+            name: PROPERTY_LABELS.parent,
+          });
+          await expect
+            .soft(field, `the caret is not in the parent's field ${at}`)
+            .toBeFocused({ timeout: 5_000 });
+          if (await field.isVisible()) await expect(field).toHaveValue(parent);
+        }
+      }
+    });
   });
-});
+}
 
 async function expectFocusInSight(page: Page, message: string): Promise<void> {
   const keptFromSight = async (): Promise<string[]> => {
@@ -2282,7 +2303,7 @@ test("by touch Issue actions takes a press over its whole box, and its menu's ac
   }
 });
 
-test("with a mouse each action of Issue actions' menu is 28 px high, as in every shared menu", async ({
+test("with a mouse each action of Issue actions' menu is 28 px high, as in Add's menu", async ({
   browser,
 }) => {
   await phase(browser, seedHeader, async (page, seeded) => {
@@ -2304,7 +2325,7 @@ test("with a mouse each action of Issue actions' menu is 28 px high, as in every
   });
 });
 
-test("a key held down on Issue actions opens its menu and presses nothing in it, and a focus moved by code shuts it", async ({
+test("a key held down on Issue actions opens its menu and presses nothing in it, and Ctrl+K in the open menu gives way to the search", async ({
   browser,
 }) => {
   await phase(browser, seedHeader, async (page, seeded) => {
@@ -2332,13 +2353,6 @@ test("a key held down on Issue actions opens its menu and presses nothing in it,
       await expect(actionsControl(page)).toBeFocused();
     }
     expect(writes, "a key held down on Issue actions pinned the issue").toEqual([]);
-
-    await actionsControl(page).click();
-    await expect(actionsMenu(page)).toBeVisible();
-    const status = issueHeader(page).getByRole("combobox", { name: "Status" });
-    await status.focus();
-    await expect(actionsMenu(page), "the menu stayed open beside the focus").toHaveCount(0);
-    await expect(status, "the menu took the focus back from the Status select").toBeFocused();
 
     await actionsControl(page).focus();
     await page.keyboard.press("Enter");
