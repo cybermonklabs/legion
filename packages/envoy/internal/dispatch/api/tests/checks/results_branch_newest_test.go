@@ -627,7 +627,6 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 	pass := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
 		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"}))
 
-	annotator, backend := testserver.OneConnectionHandler(t, rig.rig.Deps)
 	reachedGitHub := make(chan struct{})
 	ctx := testwait.Context(t)
 	gate, releaseGitHub := context.WithCancel(ctx)
@@ -639,7 +638,7 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 	}
 	rig.rig.Github.Mu.Unlock()
 	pending := apitest.StartRequest(func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, annotator, http.MethodPut, "/api/v2/results/"+pass.ID+"/supersession",
+		return apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPut, "/api/v2/results/"+pass.ID+"/supersession",
 			apitest.SupersessionBody(fail.ID, "The repaired environment passed the same check."), "alice")
 	})
 	select {
