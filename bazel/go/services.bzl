@@ -51,6 +51,13 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_client": struct(
+        label = "//bazel/postgres:server_dispatch_client",
+        env = {
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_client",
+        },
+        data = [],
+    ),
     # postgres_dispatch's server with the API tests' speed corpora already written: its archive
     # holds each Snapshot Filled's template, which storetest finds and clones, and fills none.
     "postgres_speed_corpus": struct(
