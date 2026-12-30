@@ -164,12 +164,12 @@ func keepSpooledUpload(t *testing.T, spool string) {
 	}
 }
 
-func refuseRows(t *testing.T, database *store.Store, event, table string) {
+func refuseRows(t *testing.T, database *store.Store, event, table, when string) {
 	t.Helper()
 	for _, statement := range []string{
 		fmt.Sprintf(`create function refuse_%[2]s() returns trigger language plpgsql as $$
 		begin raise exception '%[2]s refuses the %[1]s'; end $$`, event, table),
-		fmt.Sprintf(`create trigger refuse_%[2]s before %[1]s on %[2]s for each row execute function refuse_%[2]s()`, event, table),
+		fmt.Sprintf(`create trigger refuse_%[2]s before %[1]s on %[2]s for each row when (%[3]s) execute function refuse_%[2]s()`, event, table, when),
 	} {
 		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("make %s refuse each %s: %v", table, event, err)
@@ -183,28 +183,50 @@ func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 	for _, row := range []struct {
 		name, path, key string
 		body            string
-		fail            func(t *testing.T, database *store.Store)
+		fail            func(t *testing.T, setup http.Handler, database *store.Store, served *server)
 		line            string
 	}{
 		{
 			name: "request key release", path: "/api/v1/projects", key: "release-fails",
 			body: `{"key":"OTHER","name":"Other project"}`,
-			fail: func(t *testing.T, database *store.Store) {
-				refuseRows(t, database, "insert", "projects")
-				refuseRows(t, database, "delete", "request_keys")
+			fail: func(t *testing.T, _ http.Handler, database *store.Store, _ *server) {
+				refuseRows(t, database, "insert", "projects", "true")
+				refuseRows(t, database, "delete", "request_keys", "true")
 			},
 			line: `msg="dispatch: release a keyed request's key" error=".*request_keys refuses the delete.*"`,
 		},
 		{
 			name: "near-copy check", path: "/api/v1/issues",
 			body: `{"project":"TEST","title":"Orchard pickers cannot log a crate"}`,
-			fail: func(t *testing.T, database *store.Store) {
+			fail: func(t *testing.T, _ http.Handler, database *store.Store, _ *server) {
 				if _, err := database.Pool.Exec(t.Context(), `alter table search_term_totals rename to search_term_totals_away`); err != nil {
 					t.Fatalf("take away the table the near-copy check reads: %v", err)
 				}
-				refuseRows(t, database, "insert", "issues")
+				refuseRows(t, database, "insert", "issues", "true")
 			},
 			line: `msg="dispatch: the near-copy check failed" project=TEST read_ms=\d+ read_stage=terms error="near-copy read, step terms: .*search_term_totals.*"`,
+		},
+		{
+			name: "closed issue's ask sweep", path: "/api/v1/issues/TEST-1/status-change",
+			body: `{"status":"done","include_children":true}`,
+			fail: func(t *testing.T, setup http.Handler, database *store.Store, served *server) {
+				for _, issue := range []map[string]any{
+					{"project": "TEST", "title": "Harvest rota"},
+					{"project": "TEST", "title": "Count the empty crates", "parent": "TEST-1"},
+				} {
+					requireCreatedIssue(t, dispatchRequest(t, setup, http.MethodPost, "/api/v1/issues", issue, "alice"))
+				}
+				refuseRows(t, database, "insert", "comments", "new.issue_key = 'TEST-1'")
+				served.statusChangeAfterStep = func(ctx context.Context, step int) {
+					if step != 1 {
+						return
+					}
+					if _, err := database.Pool.Exec(ctx, `alter table asks rename to asks_away`); err != nil {
+						t.Errorf("take away the table the sweep reads: %v", err)
+					}
+				}
+			},
+			line: `msg="dispatch: sweep the ask blocks of a closed issue" issue=TEST-1 error="read the issue's asks: .*asks.*"`,
 		},
 		{name: "v1 upload cleanup", path: "/api/v1/projects/TEST/artifacts", line: keptUpload},
 		{name: "v2 upload cleanup", path: "/api/v2/projects/TEST/artifacts", line: keptUpload},
@@ -224,7 +246,7 @@ func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 			var body io.Reader = strings.NewReader(row.body)
 			contentType := "application/json"
 			if row.fail != nil {
-				row.fail(t, database)
+				row.fail(t, setup, database, served)
 			} else {
 				spool := t.TempDir()
 				t.Setenv("TMPDIR", spool)
