@@ -49,7 +49,7 @@ func copyLegionForForwardTest(t *testing.T) string {
 
 func TestAdminForwardsBeforeSignalHandlers(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"controller", "start"}, {"probe-boot"}} {
+	for _, args := range [][]string{{"controller", "start"}, {"controller", "prompt"}, {"probe-boot"}} {
 		if got := forwardAtStartup(args); got != strings.Join(args, " ") {
 			t.Errorf("forwardAtStartup(%q) = %q", args, got)
 		}
@@ -73,6 +73,7 @@ func TestEachForwardedCommandExecsLegiondWithItsOwnArguments(t *testing.T) {
 		{"start", "--", "--check-config"},
 		{"config", "check", "--config", "/another path/legion.yaml"},
 		{"controller", "start", "--config", "/controller path/legion.yaml"},
+		{"controller", "prompt", "--terminal", "--repository-role", "/controller role.md"},
 		{"probe-boot", "--config", "/probe path/legion.yaml"},
 	} {
 		cmd := exec.Command(binary, args...)
