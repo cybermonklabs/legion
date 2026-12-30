@@ -4244,10 +4244,12 @@ index 0000000000000000000000000000000000000000..bf400b2a5c4803f6e36a0b104cbc3ecb
 +}
 diff --git a/packages/envoy/internal/dispatch/events/horizon_watch_test.go b/packages/envoy/internal/dispatch/events/horizon_watch_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..5eff2d4aa920e02edb83c70f0ef68b446b1cac1b
+index 0000000000000000000000000000000000000000..7b20de968efa107144fbb884a30cd8d155506ad0
 --- /dev/null
 +++ b/packages/envoy/internal/dispatch/events/horizon_watch_test.go
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,20 @@
++//go:build testhooks
++
 +package events_test
 +
 +import (
