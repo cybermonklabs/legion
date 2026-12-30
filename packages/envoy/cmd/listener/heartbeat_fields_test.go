@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func requireOneEntryWrite(t *testing.T, writes *termBucketWrites, before [3]int64, what string) {
@@ -121,6 +122,7 @@ func fieldsRowConsumer(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	writes := observeTermBucketWrites(t, c.a.harness.client.Conn, c.url)
 	entries := openSessionStore(t, c.url)
+	records := keepPresence(t, c.a.sessionConsumerRig)
 	place := func(pane string) map[string]any {
 		return map[string]any{"socket": "/tmp/tmux-fields/default", "server_pid": "4242", "session_name": "fields", "window_id": "@1", "window_index": 1, "window_name": "fields", "pane_id": pane, "pane_index": 0}
 	}
@@ -130,15 +132,16 @@ func fieldsRowConsumer(t *testing.T) {
 	c.keep(t, s)
 
 	changes := map[string]struct {
-		value  any
-		stored func(session.SessionEntry) bool
+		value   any
+		stored  func(session.SessionEntry) bool
+		present func(native.Presence) bool
 	}{
-		"host":            {"fields-host-2", func(e session.SessionEntry) bool { return e.Host == "fields-host-2" }},
-		"machine_label":   {"fields-machine-2", func(e session.SessionEntry) bool { return e.MachineLabel == "fields-machine-2" }},
-		"tmux_place":      {place("%2"), func(e session.SessionEntry) bool { return e.TmuxPlace != nil && e.TmuxPlace.PaneID == "%2" }},
-		"self_subscribed": {false, func(e session.SessionEntry) bool { return !e.SelfSubscribed }},
-		"plugin":          {"@example/fields-plugin", func(e session.SessionEntry) bool { return e.Plugin == "@example/fields-plugin" }},
-		"plugin_version":  {"99.1.0", func(e session.SessionEntry) bool { return e.PluginVersion == "99.1.0" }},
+		"host":            {"fields-host-2", func(e session.SessionEntry) bool { return e.Host == "fields-host-2" }, func(p native.Presence) bool { return p.Host == "fields-host-2" }},
+		"machine_label":   {"fields-machine-2", func(e session.SessionEntry) bool { return e.MachineLabel == "fields-machine-2" }, func(p native.Presence) bool { return p.MachineLabel == "fields-machine-2" }},
+		"tmux_place":      {place("%2"), func(e session.SessionEntry) bool { return e.TmuxPlace != nil && e.TmuxPlace.PaneID == "%2" }, func(p native.Presence) bool { return p.TmuxPlace != nil && p.TmuxPlace.PaneID == "%2" }},
+		"self_subscribed": {false, func(e session.SessionEntry) bool { return !e.SelfSubscribed }, nil},
+		"plugin":          {"@example/fields-plugin", func(e session.SessionEntry) bool { return e.Plugin == "@example/fields-plugin" }, func(p native.Presence) bool { return p.Plugin == "@example/fields-plugin" }},
+		"plugin_version":  {"99.1.0", func(e session.SessionEntry) bool { return e.PluginVersion == "99.1.0" }, func(p native.Presence) bool { return p.PluginVersion == "99.1.0" }},
 	}
 	var fields []string
 	for field, class := range subscribeFieldClasses {
@@ -166,6 +169,9 @@ func fieldsRowConsumer(t *testing.T) {
 		requireNewAdmissionToken(t, s.id, token, entry.AdmissionToken, what)
 		if !change.stored(entry) {
 			t.Errorf("after %s the entry of %s is %s, want it to hold %s %v", what, s.id, stored.value, field, change.value)
+		}
+		if record, held := records.read(t, s.id, ""); !held || change.present != nil && !change.present(record) {
+			t.Errorf("after %s the presence record of %s is %+v (held %t), want it to hold %s %v", what, s.id, record, held, field, change.value)
 		}
 	}
 }
