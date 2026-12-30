@@ -173,11 +173,13 @@ function quoted(words: string): string {
   return `“${first.slice(0, QUOTED_AT_MOST).trimEnd()}…”`;
 }
 
-function withTurn(turns: readonly Turn[], words: string): Turn[] {
-  return [
-    ...turns.filter((turn) => turn.carried || turn.words !== words),
-    { carried: true, words },
-  ];
+function tidy(turns: readonly Turn[]): readonly Turn[] {
+  const kept = turns.filter(
+    (turn, at) =>
+      turn.carried ||
+      !turns.slice(at + 1).some((later) => later.carried && later.words === turn.words)
+  );
+  return kept.length === turns.length ? turns : kept;
 }
 
 function heardWords(turns: readonly Turn[]): string[] {
@@ -428,7 +430,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     words,
   }: Start) => {
     const named = () => (from === undefined ? continues : sentBy(from));
-    const built = from !== undefined && shown?.ticket === from ? shown.turns : undefined;
     const alone = (list: readonly Turn[], held: string | undefined) => {
       const heard = heardWords(list);
       if (held !== undefined || heard.length < 2 || words === heard.join("\n")) return list;
@@ -437,7 +438,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       );
     };
     const direct = after === undefined ? named() : continues;
-    let listed = after === undefined ? alone(turns, direct) : turns;
+    let listed = tidy(after === undefined ? alone(turns, direct) : turns);
     const ticket: Ticket = {
       cancelled: false,
       continues,
@@ -482,9 +483,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             ticket.sent = { id: held };
             if (!carries && held !== undefined && held === stopped) ticket.newTurn = false;
             const settled =
-              from === undefined || built === undefined || from.turns === built
+              from === undefined
                 ? turns
-                : [...from.turns, ...turns.slice(built.length)];
+                : carries
+                  ? [...from.turns, ...turns.slice(-1)]
+                  : from.turns;
             const at =
               carries && stopped === undefined && from !== undefined ? settled.length - 2 : -1;
             const lost = settled[at];
@@ -498,10 +501,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                         index === at ? { carried: false, words: turn.words } : turn
                       )
                     : settled;
-            const cleared = kept.filter(
-              (turn, index) => turn.carried || turn.words !== words || index === kept.length - 1
-            );
-            const shows = alone(cleared.length === kept.length ? kept : cleared, held);
+            const shows = tidy(alone(kept, held));
             ticket.turns = shows;
             if (shows !== turns || held === undefined) {
               listed = shows;
@@ -616,10 +616,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         line: "do",
         lostEarlier: shown.lostEarlier,
         newTurn: true,
-        turns: withTurn(
-          shown.stopped || !shown.ticket.newTurn ? shown.turns : shown.turns.slice(0, -1),
-          words
-        ),
+        turns: [
+          ...(shown.stopped || !shown.ticket.newTurn ? shown.turns : shown.turns.slice(0, -1)),
+          { carried: true, words },
+        ],
         typed: shown.ticket.typed,
         words,
       });
@@ -628,7 +628,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setDraft("");
     const turns: readonly Turn[] = undoOpen
       ? [{ carried: true, words }]
-      : withTurn(shown.turns, words);
+      : [...shown.turns, { carried: true, words }];
     next(
       {
         choices: carryable(),

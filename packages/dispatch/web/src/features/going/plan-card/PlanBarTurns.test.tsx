@@ -2001,3 +2001,106 @@ test("a first request typed again while two stopped requests wait is carried onc
     bar.restore();
   }
 });
+
+test("the request typed again after Dispatch lost its run is carried, and no line names it", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
+    await give(bar, "run-1", "row", { plan: 1, row: 0 });
+    expect(runView().textContent).toContain("Dispatch no longer has this change.");
+    bar.readFault.current = undefined;
+    await sendWords(bar, ASKED);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
+    expect(carriedLine()).toBeNull();
+    expect(heard()).toEqual({ corrections: [], words: ASKED });
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the request typed again after a lost answer, and sent alone, is carried, and no line names it", async () => {
+  const bar = openBar();
+  loseSecondAnswer(bar);
+  try {
+    await planSeen(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    await sendWords(bar, ASKED);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
+    expect(carriedLine()).toBeNull();
+    expect(heard()).toEqual({ corrections: [], words: ASKED });
+  } finally {
+    bar.restore();
+  }
+});
+
+async function stopWaiting(bar: Bar, words: string): Promise<void> {
+  await typeWords(bar, words);
+  await bar.user.keyboard("{Enter}");
+  await flush();
+  await stopNow(bar);
+}
+
+test("a lost request typed again behind two stopped ones keeps its words in the heading", async () => {
+  const bar = openBar();
+  const release = holdPosts(bar, { 1: "lose", 2: "lose" });
+  try {
+    await stopHeld(bar, ASKED, release);
+    await stopWaiting(bar, "set DEMO-16 to P2 as well");
+    await stopWaiting(bar, "and DEMO-17 too");
+    await sendWords(bar, ASKED);
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
+    expect(carriedLine()).toBe(
+      "Not carried: “set DEMO-16 to P2 as well”. This request does not include it."
+    );
+    expect(heard()).toEqual({ corrections: [ASKED], words: "and DEMO-17 too" });
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("a lost request typed again behind two stopped and lost ones is the heading alone", async () => {
+  const bar = openBar();
+  const release = holdPosts(bar, { 1: "lose", 2: "lose", 3: "lose" });
+  try {
+    await stopHeld(bar, ASKED, release);
+    await stopWaiting(bar, "set DEMO-16 to P2 as well");
+    await stopWaiting(bar, "and DEMO-17 too");
+    await sendWords(bar, ASKED);
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
+    expect(carriedLine()).toBe(
+      "Not carried: “set DEMO-16 to P2 as well” and “and DEMO-17 too”. This request does not include them."
+    );
+    expect(heard()).toEqual({ corrections: [], words: ASKED });
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("words lost at a stop stay named when only an earlier turn carries the same words", async () => {
+  const bar = openBar();
+  const release = holdPosts(bar, { 3: "lose" });
+  try {
+    await planSeen(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    await stopHeld(bar, ASKED, release);
+    await sendWords(bar, "and DEMO-17 too");
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-2");
+    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
+    expect(heard()).toEqual({ corrections: ["and DEMO-16 too", "and DEMO-17 too"], words: ASKED });
+  } finally {
+    release();
+    bar.restore();
+  }
+});
