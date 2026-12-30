@@ -651,4 +651,5 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	}
 	s.unlockState(write.artifactID, state)
 	close(write.done)
+	s.closeOverLimit()
 }

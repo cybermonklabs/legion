@@ -108,10 +108,6 @@ Yjs updates commute, so admitted appends from different processes can converge t
 A browser's edit from a room behind a compaction is usually still accepted, because the fold keeps every item the edit builds on.
 Room sync takes membership from the named listener connections, not `server_processes`: a registered process can be draining or reconnecting and unable to hear, which would make queries wait out `roomQueryWait`.
 
-A process counts what its open documents take against a limit, from the bytes of their stored rows (`docs/roomlimit.go`), and a compaction makes those fewer.
-So the process that ran one notifies `dispatch_doc_folded` (`{"r": artifact id, "p": process id}`) after its commit, and every other process with the document open reads the size of its rows again.
-A process does the same for each of its open documents once its listener reconnects.
-
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
 Store each build's dashboard assets in Postgres so a process of another build can serve the content-hashed chunks an open tab requests during a roll or rollback.
@@ -269,6 +265,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   One case stays: that build prunes and appends back to exactly the row's head, which no bound can tell, until this build prunes, rebuilds or deletes the history.
   The build before drops `g`, the generation, from a `dispatch_doc_head` payload, and this build reads a payload without it as the build before's.
   Both builds lock a document's room on one key, `hashtext` of the document, so this build's transaction locks and the build before's session locks exclude each other.
+  The build before neither sends nor hears `dispatch_doc_folded`, so a document that it folds keeps its higher charge in this build's processes until the next fold that this build runs, or until their listeners reconnect.
 
 - **Stored versions.**
   Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.

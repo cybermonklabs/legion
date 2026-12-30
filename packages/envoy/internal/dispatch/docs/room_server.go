@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
@@ -17,6 +18,7 @@ type roomServer struct {
 	*websocket.Server
 	beforeClose       func(room string)
 	afterClose        func(room string)
+	afterUse          func()
 	awaitingCloseGate func(room string)
 	gatesMu           sync.Mutex
 	gates             map[string]*closeGate
@@ -29,6 +31,24 @@ type closeGate struct {
 
 func newRoomServer(server *websocket.Server) *roomServer {
 	return &roomServer{Server: server, gates: make(map[string]*closeGate)}
+}
+
+// Apply, like Inject, keeps the room open until it returns. A close for the limit that meets it
+// gives way, so the limit is checked again then.
+func (r *roomServer) Apply(ctx context.Context, room string, fn func(doc *crdt.Doc, transact func(func(*crdt.Transaction)))) error {
+	defer r.used()
+	return r.Server.Apply(ctx, room, fn)
+}
+
+func (r *roomServer) Inject(ctx context.Context, in cluster.Inbound) error {
+	defer r.used()
+	return r.Server.Inject(ctx, in)
+}
+
+func (r *roomServer) used() {
+	if r.afterUse != nil {
+		r.afterUse()
+	}
 }
 
 func (r *roomServer) CloseRoom(room string, force bool) error {

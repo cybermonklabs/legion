@@ -179,6 +179,10 @@ test("a page whose document a busy server refuses says so and connects by itself
     const panel = keptEditsPanel(kept);
     await expect(keptEditEntry(panel, unsent)).toBeVisible();
     await expect(busyWords(panel)).toBeVisible();
+    const applyKept = keptEditEntry(panel, unsent).getByRole("button", {
+      name: "Apply to this document",
+    });
+    await expect(applyKept).toHaveCount(0);
 
     const spec = await alice.newPage();
     await spec.goto(`/issues/${issue.key}/spec`);
@@ -216,7 +220,11 @@ test("a page whose document a busy server refuses says so and connects by itself
       await expectSameLoad(page);
     }
     await expect(busyWords(panel)).toHaveCount(0, CONNECTS_BY_ITSELF);
-    await expect(keptEditEntry(panel, unsent)).toBeVisible();
+    await expect(applyKept).toBeEnabled(CONNECTS_BY_ITSELF);
+    await applyKept.click();
+    await expect
+      .poll(async () => (await getArtifactText(notes.artifact.id)).markdown)
+      .toContain(unsent);
     await expectSameLoad(kept);
   } finally {
     await onIssuePage.close();

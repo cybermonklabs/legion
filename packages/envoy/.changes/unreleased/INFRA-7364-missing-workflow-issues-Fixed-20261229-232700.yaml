@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A task take or a child fold that names an issue not yet created returns its refusal without
+  waiting for that issue's owner lock. Workflow imports check that each child issue and dependency
+  input exists and is visible to the caller. They keep historical dependency snapshots and return
+  the saved import on an identical retry.
+time: 2026-12-29T23:27:00Z
+custom:
+  Issue: INFRA-7364

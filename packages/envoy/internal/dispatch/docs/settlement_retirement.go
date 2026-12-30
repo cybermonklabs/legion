@@ -12,6 +12,7 @@ func (s *Service) retireSettlementRoom(room string) {
 	if s.stopping.Load() {
 		return
 	}
+	defer s.closeOverLimit()
 	state := s.lockExistingState(room)
 	if state == nil {
 		return
@@ -38,11 +39,12 @@ func (s *Service) retireSettlementRoom(room string) {
 }
 
 // retireRoom closes room's open document when nothing uses it and may answers true for it. A save
-// or a write that starts meanwhile waits for the close.
+// or a write that starts meanwhile waits for the close. It calls ygo's Apply, not roomServer's: a
+// close that gives way must not start the next one.
 func (s *Service) retireRoom(ctx context.Context, room string, may func(state *roomState, held *crdt.Doc) bool) (retired bool, err error) {
 	var reserved *roomState
 	var retireErr error
-	err = s.srv.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+	err = s.srv.Server.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		if s.retireEntered != nil {
 			s.retireEntered(room)
 		}
