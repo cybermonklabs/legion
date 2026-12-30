@@ -346,6 +346,15 @@ func seedInitializationHistory(f *fixture, chainID string) {
 		nil,
 	}
 	f.ports.withdrawn[chainID] = &[2][]string{{westWithdrawn}, nil}
+	if f.ports.indexRuns == nil {
+		f.ports.indexRuns = make(map[string]string)
+	}
+	f.ports.indexRuns[bootstrapWestParent] = "fixture-" + bootstrapWestParent
+	f.ports.indexRuns[westWithdrawn] = "fixture-" + westWithdrawn
+	f.ports.seedReceipts[0] = map[string]string{
+		"gs://fixture-us-west1/seed-receipts/" + bootstrapWestParent + ".json": bootstrapWestParent,
+		"gs://fixture-us-west1/seed-receipts/" + westWithdrawn + ".json":       westWithdrawn,
+	}
 	f.ports.retired[1] = []Entry{{Generation: centralRetired, RunSequence: 57}}
 	f.ports.seedReceipts[1] = map[string]string{"gs://fixture-us-central1/seed-receipts/" + centralRetired + ".json": centralRetired}
 }

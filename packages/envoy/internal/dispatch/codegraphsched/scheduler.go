@@ -3,11 +3,11 @@ package codegraphsched
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -248,32 +248,75 @@ func (s *Scheduler) readInitializerIndexes(ctx context.Context, chain Chain) ([2
 	return state, err
 }
 
-func (s *Scheduler) readInitializerInventory(ctx context.Context, chain Chain, request JobRequest, receipt *Result, freshReceipt bool) ([2]BucketState, error) {
+func (s *Scheduler) readInitializerInventory(ctx context.Context, chain Chain, request JobRequest, freshReceipt bool) ([2]BucketState, SeedReceipts, error) {
 	chain.InitializerReadback = &request
 	chain.InitializerReceiptReadback = freshReceipt
 	receipts, seedErr := s.readSeedReceipts(ctx, chain)
 	state, readErr := s.readInitializerIndexes(ctx, chain)
 	if err := errors.Join(seedErr, readErr); err != nil {
-		return state, err
+		return state, receipts, err
 	}
-	if freshReceipt && receipt != nil {
-		for i, region := range indexRegions {
-			prior := receipt.Buckets[region].ObservedIndex
-			if prior != nil && !sameInitializerHistory(prior, state[i].Index) {
-				return state, fmt.Errorf("chain %s: UNKNOWN: %s initializer index changed after receipt verification", chain.ID, region)
-			}
-		}
-	}
-	return state, checkSeedReceiptJoins(receipts, state)
+	return state, receipts, checkSeedReceiptJoins(receipts, state)
 }
 
-func sameInitializerHistory(before, after *IndexObservation) bool {
-	return after != nil && before.Bucket == after.Bucket && !before.ConflictingSequences && !after.ConflictingSequences &&
-		slices.Equal(before.Retired, after.Retired) &&
-		slices.EqualFunc(before.Entries, after.Entries, func(a, b codegraphbases.Entry) bool {
-			return a.Generation == b.Generation && a.RunSequence == b.RunSequence && a.Run == b.Run &&
-				a.Commit == b.Commit && a.Manifest == b.Manifest && a.Database == b.Database
-		})
+func verifyInitializerReceipt(chainID string, state [2]BucketState, receipt attemptResult, freshReceipt bool) error {
+	if receipt.Result == nil {
+		return fmt.Errorf("chain %s: UNKNOWN: initializer result missing", chainID)
+	}
+	digests := receipt.InitializerIndexDigests
+	if freshReceipt {
+		var err error
+		digests, err = initializerReceiptDigests(receipt.Result)
+		if err != nil {
+			return fmt.Errorf("chain %s: %w", chainID, err)
+		}
+		if len(digests) != len(indexRegions) {
+			return fmt.Errorf("chain %s: UNKNOWN: initializer receipts did not verify both regional indexes", chainID)
+		}
+	}
+	for i, region := range indexRegions {
+		current, err := initializerIndexDigest(state[i].Index)
+		if err != nil {
+			return fmt.Errorf("chain %s: UNKNOWN: %s initializer readback: %w", chainID, region, err)
+		}
+		if prior := digests[region]; prior != "" && prior != current {
+			return fmt.Errorf("chain %s: UNKNOWN: %s initializer index changed after receipt verification", chainID, region)
+		}
+	}
+	return nil
+}
+
+func initializerReceiptDigests(result *Result) (map[string]string, error) {
+	digests := make(map[string]string, len(indexRegions))
+	for _, region := range indexRegions {
+		bucket := result.Buckets[region]
+		if bucket.Result != "ok" {
+			continue
+		}
+		digest, err := initializerIndexDigest(bucket.ObservedIndex)
+		if err != nil {
+			return nil, fmt.Errorf("UNKNOWN: %s initializer receipt: %w", region, err)
+		}
+		digests[region] = digest
+	}
+	return digests, nil
+}
+
+func initializerIndexDigest(index *IndexObservation) (string, error) {
+	if index == nil || index.Bucket == "" || index.ConflictingSequences {
+		return "", errors.New("missing or conflicting index observation")
+	}
+	history := struct {
+		Bucket               string
+		Entries              []codegraphbases.Entry        `json:",omitempty"`
+		Retired              []codegraphbases.RetiredEntry `json:",omitempty"`
+		ConflictingSequences bool
+	}{index.Bucket, index.Entries, index.Retired, index.ConflictingSequences}
+	data, err := json.Marshal(history)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
 func historicalInitializerReadbacks(ctx context.Context, db queries, chain Chain) ([]JobRequest, error) {
@@ -544,7 +587,7 @@ func (s *Scheduler) reconcile(ctx context.Context, attempt attemptRow, listed bo
 		return s.settleTerminalJob(ctx, attempt, now, ownsLease)
 	}
 	if !trackTerminal && attempt.pendingResult != nil {
-		return s.settle(ctx, attempt, attempt.pendingResult, "", now, ownsLease)
+		return s.settle(ctx, attempt, attempt.pendingResult.Result, "", now, ownsLease)
 	}
 	job, observeErr := s.ports.AdoptJob(ctx, attempt.request, ownsLease)
 	var mismatch *JobSpecMismatch
@@ -620,7 +663,7 @@ func (s *Scheduler) observeJob(ctx context.Context, attempt attemptRow, job Job,
 
 func (s *Scheduler) settleTerminalJob(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) error {
 	if attempt.request.Kind == KindInitializeIndex && attempt.pendingResult != nil {
-		return s.settle(ctx, attempt, attempt.pendingResult, initializerReadbackPending, now, ownsLease)
+		return s.settle(ctx, attempt, attempt.pendingResult.Result, initializerReadbackPending, now, ownsLease)
 	}
 	return s.settleReceipt(ctx, attempt, now, ownsLease)
 }
@@ -667,7 +710,7 @@ func (s *Scheduler) settleReceipt(ctx context.Context, attempt attemptRow, now t
 		}
 	}
 	if outcome == initializerReadbackPending || updateFallback(attempt.request.Kind, outcome) {
-		recorded, err := s.recordPendingResult(ctx, attempt, result, outcome, ownsLease)
+		recorded, err := s.recordPendingResult(ctx, &attempt, result, outcome, ownsLease)
 		if err != nil || !recorded {
 			return err
 		}

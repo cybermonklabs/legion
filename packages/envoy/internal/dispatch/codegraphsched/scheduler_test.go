@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -510,11 +511,39 @@ func TestMismatchedListJobRetriesTheSameRevision(t *testing.T) {
 	}
 }
 
-func (f *fakePorts) RunResult(_ context.Context, job JobRequest) (*Result, error) {
-	if f.blockingResult && f.results[job.Name] == nil {
+func (f *fakePorts) RunResult(ctx context.Context, job JobRequest) (*Result, error) {
+	result := f.results[job.Name]
+	if f.blockingResult && result == nil {
 		return nil, errors.New("bucket result read did not finish")
 	}
-	return f.results[job.Name], nil
+	if result == nil || job.Kind != KindInitializeIndex {
+		return result, nil
+	}
+	state, _ := f.ReadState(ctx, Chain{ID: job.ChainID, Source: job.Source, Engine: job.Engine})
+	return initializerReceiptWithObservations(result, state), nil
+}
+
+func initializerReceiptWithObservations(receipt *Result, state [2]BucketState) *Result {
+	if receipt == nil {
+		return nil
+	}
+	result := *receipt
+	result.Buckets = maps.Clone(receipt.Buckets)
+	for i, region := range indexRegions {
+		bucket := result.Buckets[region]
+		if bucket.Result == "ok" && bucket.ObservedIndex == nil {
+			bucket.ObservedIndex = state[i].Index
+			result.Buckets[region] = bucket
+		}
+	}
+	return &result
+}
+
+func emptyInitializerReceipt(receipt *Result) *Result {
+	return initializerReceiptWithObservations(receipt, [2]BucketState{
+		{Index: &IndexObservation{Bucket: "fixture-us-west1"}},
+		{Index: &IndexObservation{Bucket: "fixture-us-central1"}},
+	})
 }
 
 func (*fakePorts) ObserveLag(context.Context, Chain, string, [2]BucketState) error { return nil }

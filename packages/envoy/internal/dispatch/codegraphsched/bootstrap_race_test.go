@@ -2,6 +2,8 @@ package codegraphsched
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,6 +152,124 @@ func TestBootstrapInitializerRejectsEntryAddedAfterEmptyReceiptReadback(t *testi
 	}
 }
 
+func TestPendingInitializerRejectsLateUnissuedEntryAfterRestart(t *testing.T) {
+	t.Parallel()
+	f, initializer := savePartialInitializerReceipt(t)
+	const generation = "7e555555-5555-4555-8555-555555555555"
+	f.ports.indexes[initializer.ChainID] = &[2][]Entry{{{Generation: generation, Commit: commitB, RunSequence: 57}}, nil}
+	f.ports.indexRuns = map[string]string{generation: "7f666666-6666-4666-8666-666666666666"}
+	err := f.scheduler().Tick(f.ctx)
+	requireUninitialized(t, f, initializer)
+	requireInitializerHalt(t, f, initializer, err)
+
+	delete(f.ports.indexes, initializer.ChainID)
+	f.restart()
+	_ = f.scheduler().Tick(f.ctx)
+	requireUninitialized(t, f, initializer)
+}
+
+func savePartialInitializerReceipt(t *testing.T) (*fixture, JobRequest) {
+	t.Helper()
+	f, initializer := startHistoryInitializer(t)
+	address := Chain{ID: initializer.ChainID, Source: initializer.Source, Engine: initializer.Engine}
+	f.ports.indexMissing[1] = true
+	receiptState, err := f.ports.ReadState(f.ctx, address)
+	requireOK(t, err)
+	if receiptState[0].Index == nil || !receiptState[0].Empty || !receiptState[1].IndexMissing {
+		t.Fatalf("expected an empty West receipt observation and missing Central index: %+v", receiptState)
+	}
+	f.ports.finish(t, initializer, &Result{Buckets: map[string]BucketResult{
+		"us-west1":    {Result: "ok", ObservedIndex: receiptState[0].Index},
+		"us-central1": {Result: "unresolved", InitializerReportedOK: true},
+	}})
+	err = f.scheduler().Tick(f.ctx)
+	var pending string
+	requireOK(t, f.db.QueryRow(f.ctx, `select outcome from codegraph_attempts where job_name = $1 and finished_at is null`,
+		initializer.Name).Scan(&pending))
+	if pending != "initializer-readback" || readInitializerHistory(t, f, initializer.ChainID) != (initializerHistoryState{}) {
+		t.Fatalf("the partial receipt must persist while Central is missing, outcome=%q error=%v", pending, err)
+	}
+
+	f.ports.indexMissing[1] = false
+	delete(f.ports.results, initializer.Name)
+	f.restart()
+	return f, initializer
+}
+
+func TestPendingInitializerRejectsLateSeedAfterRestart(t *testing.T) {
+	t.Parallel()
+	f, initializer := savePartialInitializerReceipt(t)
+	const lateGeneration = "7e555555-5555-4555-8555-555555555555"
+	f.ports.indexes[initializer.ChainID] = &[2][]Entry{{{Generation: lateGeneration, Commit: commitB, RunSequence: 57}}, nil}
+	f.ports.indexRuns = map[string]string{lateGeneration: "fixture-" + lateGeneration}
+	f.ports.seedReceipts[0] = map[string]string{"gs://fixture-us-west1/seed-receipts/" + lateGeneration + ".json": lateGeneration}
+	err := f.scheduler().Tick(f.ctx)
+	requireUninitialized(t, f, initializer)
+	if err == nil || !strings.Contains(err.Error(), "us-west1 initializer index changed after receipt verification") || len(f.ports.failures) != 0 {
+		t.Fatalf("a seed receipt must not bypass the saved West observation: alerts=%v error=%v", f.ports.failures, err)
+	}
+	f.ports.seedReceipts[0] = nil
+
+	delete(f.ports.indexes, initializer.ChainID)
+	f.tick()
+	got := readInitializerHistory(t, f, initializer.ChainID)
+	builds := f.ports.builds()
+	if !got.initialized || got.floor != 1 || got.watermarks != 2 || got.west != 0 || got.central != 0 ||
+		len(builds) != 1 || builds[0].Kind != KindFull || builds[0].RunSequence != 1 || builds[0].Predecessor != "" {
+		t.Fatalf("both empty indexes must settle the saved initializer and let the first full build run: history=%+v jobs=%+v", got, builds)
+	}
+}
+
+func TestFreshInitializerRequiresVerifiedRegionalHistory(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"unissued-entry", "missing-observation"} {
+		t.Run(name, func(t *testing.T) {
+			f, initializer := startHistoryInitializer(t)
+			ports := &bootstrapReceiptPorts{fakePorts: f.ports, initializer: initializer.Name}
+			switch name {
+			case "unissued-entry":
+				const generation = "7a123333-3333-4333-8333-333333333333"
+				f.ports.indexes[initializer.ChainID] = &[2][]Entry{
+					{{Generation: generation, Commit: commitB, RunSequence: 57}}, nil,
+				}
+				f.ports.indexRuns = map[string]string{generation: "7b124444-4444-4444-8444-444444444444"}
+			case "missing-observation":
+				ports.omitWestObservation = true
+			}
+			finishHistoryInitializer(t, f, initializer)
+			f.current = New(f.db, ports, f.clock)
+			err := f.scheduler().Tick(f.ctx)
+			requireUninitialized(t, f, initializer)
+			if name == "unissued-entry" {
+				requireInitializerHalt(t, f, initializer, err)
+			} else if err == nil || errors.Is(err, errIndexHistoryMismatch) || len(f.ports.failures) != 0 {
+				t.Fatalf("missing observation must stay unknown: alerts=%v error=%v", f.ports.failures, err)
+			}
+		})
+	}
+}
+
+func requireUninitialized(t *testing.T, f *fixture, initializer JobRequest) {
+	t.Helper()
+	open, run := bootstrapInitializerState(t, f, initializer)
+	history := readInitializerHistory(t, f, initializer.ChainID)
+	if !open || run != "open" || history != (initializerHistoryState{}) || len(f.ports.builds()) != 0 {
+		t.Fatalf("unverified history escaped the initializer: history=%+v attemptOpen=%v run=%q jobs=%+v",
+			history, open, run, f.ports.builds())
+	}
+}
+
+func requireInitializerHalt(t *testing.T, f *fixture, initializer JobRequest, err error) {
+	t.Helper()
+	var state, reason string
+	requireOK(t, f.db.QueryRow(f.ctx, `select state, last_error from codegraph_chains where test and chain_id = $1`,
+		initializer.ChainID).Scan(&state, &reason))
+	if !errors.Is(err, errIndexHistoryMismatch) || state != "failing" || reason != "sequence-history-lost" ||
+		!slices.Equal(f.ports.failures, []string{"sequence-history-lost"}) {
+		t.Fatalf("unissued history must halt and alert: state=%q reason=%q alerts=%v error=%v", state, reason, f.ports.failures, err)
+	}
+}
+
 func seededBootstrapRace(t *testing.T) (*fixture, string) {
 	t.Helper()
 	f := setup(t)
@@ -228,9 +348,10 @@ func (tx *bootstrapCommitTx) Commit(ctx context.Context) error {
 
 type bootstrapReceiptPorts struct {
 	*fakePorts
-	initializer     string
-	afterReadback   func([2]BucketState)
-	centralSequence int64
+	initializer         string
+	afterReadback       func([2]BucketState)
+	centralSequence     int64
+	omitWestObservation bool
 }
 
 func (p *bootstrapReceiptPorts) RunResult(ctx context.Context, job JobRequest) (*Result, error) {
@@ -247,9 +368,14 @@ func (p *bootstrapReceiptPorts) RunResult(ctx context.Context, job JobRequest) (
 	for i, region := range indexRegions {
 		bucket := receipt.Buckets[region]
 		bucket.ObservedIndex = state[i].Index
+		if i == 0 && p.omitWestObservation {
+			bucket.ObservedIndex = nil
+		}
 		joined.Buckets[region] = bucket
 	}
-	p.afterReadback(state)
+	if p.afterReadback != nil {
+		p.afterReadback(state)
+	}
 	return &joined, nil
 }
 

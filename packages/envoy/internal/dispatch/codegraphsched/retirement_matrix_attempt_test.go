@@ -519,7 +519,7 @@ func (p *retirementAttemptPorts) RunResult(ctx context.Context, request JobReque
 			p.cell.t.Fatalf("receipt read preceded the exact terminal stamp: %+v", persisted)
 		}
 	}
-	return p.receipt, p.receiptErr
+	return emptyInitializerReceipt(p.receipt), p.receiptErr
 }
 
 func (p *retirementAttemptPorts) ReadState(ctx context.Context, chain Chain) ([2]BucketState, error) {

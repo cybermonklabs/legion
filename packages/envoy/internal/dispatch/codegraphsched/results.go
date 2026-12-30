@@ -135,26 +135,37 @@ func checkTerminalEvidence(ctx context.Context, tx pgx.Tx, attempt attemptRow, a
 	return nil
 }
 
-func (s *Scheduler) recordPendingResult(ctx context.Context, attempt attemptRow, result *Result, outcome string, ownsLease func() error) (bool, error) {
+func (s *Scheduler) recordPendingResult(ctx context.Context, attempt *attemptRow, result *Result, outcome string, ownsLease func() error) (bool, error) {
 	request := attempt.request
 	if err := ownsLease(); err != nil {
 		return false, err
+	}
+	stored := attemptResult{Result: result}
+	if outcome == initializerReadbackPending {
+		digests, err := initializerReceiptDigests(result)
+		if err != nil {
+			return false, err
+		}
+		stored.InitializerIndexDigests = digests
 	}
 	var recorded bool
 	err := duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
 		if err := lockTenant(ctx, tx, request.Test); err != nil {
 			return err
 		}
-		if err := checkTerminalEvidence(ctx, tx, attempt, false); err != nil {
+		if err := checkTerminalEvidence(ctx, tx, *attempt, false); err != nil {
 			return err
 		}
 		updated, err := tx.Exec(ctx, `update codegraph_attempts a set outcome = $2, result = $3
 			from codegraph_runs r where a.run_id = r.run_id and r.test = $4 and r.state = 'open'
 			  and a.job_name = $1 and a.finished_at is null and coalesce(a.request->>'JobUID', '') = $5`,
-			request.Name, outcome, result, request.Test, request.JobUID)
+			request.Name, outcome, stored, request.Test, request.JobUID)
 		recorded = updated.RowsAffected() == 1
 		return err
 	})
+	if err == nil && recorded {
+		attempt.pendingResult = &stored
+	}
 	return recorded, err
 }
 
@@ -167,25 +178,36 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 	var readErr error
 	var fallbackReadErr error
 	var initializerReadErr error
+	var initializerReceiptErr error
+	var seedReceipts SeedReceipts
+	var savedIndexDigests map[string]string
 	savedReadback := result
 	readingSaved := outcome == initializerReadbackPending
-	if request.Kind == KindInitializeIndex && (readingSaved || outcome == "ok") {
+	initializing := request.Kind == KindInitializeIndex && (readingSaved || outcome == "ok")
+	if initializing {
 		sealed := Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}
 		if readingSaved {
-			state, initializerReadErr = s.readInitializerInventory(ctx, sealed, request, nil, false)
+			if attempt.pendingResult != nil {
+				savedIndexDigests = attempt.pendingResult.InitializerIndexDigests
+			}
+			state, seedReceipts, initializerReadErr = s.readInitializerInventory(ctx, sealed, request, false)
 		} else {
 			current, err := readChain(s.db.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID))
 			if err != nil {
 				return err
 			}
 			if sameIndexStorage(current, request) {
-				state, initializerReadErr = s.readInitializerInventory(ctx, sealed, request, result, true)
+				state, seedReceipts, initializerReadErr = s.readInitializerInventory(ctx, sealed, request, true)
 			} else {
 				// Reconcile again if this address returns before the closure transaction.
 				initializerReadErr = errors.New("UNKNOWN: initializer index address changed during settlement")
 			}
 		}
-		if readingSaved && initializerReadErr == nil {
+		if initializerReadErr == nil {
+			receipt := attemptResult{Result: result, InitializerIndexDigests: savedIndexDigests}
+			initializerReceiptErr = verifyInitializerReceipt(sealed.ID, state, receipt, !readingSaved)
+		}
+		if readingSaved && initializerReadErr == nil && initializerReceiptErr == nil {
 			verified := *result
 			verified.Outcome = ""
 			verified.Buckets = maps.Clone(result.Buckets)
@@ -250,6 +272,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		return err
 	}
 	var failed *Chain
+	var historyIncident error
 	closed := false
 	err := duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
 		if err := lockTenant(ctx, tx, request.Test); err != nil {
@@ -273,19 +296,41 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if fallbackReadErr != nil && chain.lastError != sequenceHistoryLost && chain.accepts(request) {
 			return fallbackReadErr
 		}
-		if initializerReadErr != nil && sameIndexStorage(chain, request) {
-			return initializerReadErr
+		if initializing && sameIndexStorage(chain, request) {
+			if activeInitializer && chain.lastError == sequenceHistoryLost {
+				return nil
+			}
+			if initializerReadErr != nil {
+				return initializerReadErr
+			}
+			if err := verifyInitializerEntries(ctx, tx, chain, state, seedReceipts); err != nil {
+				if !errors.Is(err, errIndexHistoryMismatch) || chain.lastError == sequenceHistoryLost {
+					return err
+				}
+				if haltErr := haltSequenceHistory(ctx, tx, chain.Chain); haltErr != nil {
+					return haltErr
+				}
+				failed, historyIncident = &chain.Chain, err
+				return nil
+			}
+			if initializerReceiptErr != nil {
+				return initializerReceiptErr
+			}
 		}
 		if readingSaved && !sameIndexStorage(chain, request) {
 			result, outcome = savedReadback, initializerReadbackPending
 			verifiedReceipt = false
+		}
+		storedResult := any(result)
+		if len(savedIndexDigests) != 0 {
+			storedResult = attemptResult{Result: result, InitializerIndexDigests: savedIndexDigests}
 		}
 		updated, err := tx.Exec(ctx, `
 			update codegraph_attempts set finished_at = $2,
 				outcome = case when $3 = 'job-spec-mismatch' and outcome = 'initializer-readback' then outcome else $3 end,
 				result = case when $3 = 'job-spec-mismatch' and outcome = 'initializer-readback' then result else $4 end,
 				request = case when $5 then jsonb_set(request, '{InitializerTerminalVerified}', 'true') else request end
-			where job_name = $1 and finished_at is null`, request.Name, now, outcome, result, verifiedReceipt)
+			where job_name = $1 and finished_at is null`, request.Name, now, outcome, storedResult, verifiedReceipt)
 		if err != nil || updated.RowsAffected() == 0 {
 			return err
 		}
@@ -300,6 +345,10 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		return err
 	})
 	if err == nil && failed != nil {
+		if historyIncident != nil {
+			s.ports.ObserveFailure(*failed, sequenceHistoryLost)
+			return errors.Join(historyIncident, readErr)
+		}
 		s.ports.ObserveFailure(*failed, outcome)
 	}
 	if err == nil && closed && generation > 0 {
@@ -375,6 +424,9 @@ func finishAuxiliary(ctx context.Context, tx pgx.Tx, chain chainState, attempt a
 			return endRun(ctx, tx, attempt.runID, "done", outcome, now)
 		}
 		return endRun(ctx, tx, attempt.runID, "superseded", "index storage identity changed", now)
+	}
+	if request.Kind == KindInitializeIndex && chain.lastError == sequenceHistoryLost {
+		return endRun(ctx, tx, attempt.runID, "superseded", sequenceHistoryLost, now)
 	}
 	if outcome != "ok" {
 		switch request.Kind {

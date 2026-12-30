@@ -116,13 +116,18 @@ func insertRun(ctx context.Context, tx pgx.Tx, request JobRequest, key string, n
 	return row, err
 }
 
+type attemptResult struct {
+	*Result
+	InitializerIndexDigests map[string]string `json:"initializer_index_digests,omitempty"`
+}
+
 type attemptRow struct {
 	runID            string
 	request          JobRequest
 	created          time.Time
 	jobCreated       *time.Time
 	createStarted    *time.Time
-	pendingResult    *Result
+	pendingResult    *attemptResult
 	terminalVerified bool
 }
 

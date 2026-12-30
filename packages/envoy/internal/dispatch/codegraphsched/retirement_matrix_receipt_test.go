@@ -83,7 +83,7 @@ func (p *retirementMatrixReceiptPorts) RunResult(ctx context.Context, request Jo
 	}
 	p.scans = append(p.scans, request)
 	reply := p.replies[retirementMatrixReceiptLocation(request)]
-	return reply.result, reply.err
+	return emptyInitializerReceipt(reply.result), reply.err
 }
 
 func (p *retirementMatrixReceiptPorts) ReadState(ctx context.Context, chain Chain) ([2]BucketState, error) {

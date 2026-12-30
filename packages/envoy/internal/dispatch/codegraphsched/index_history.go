@@ -212,6 +212,46 @@ func verifyRegionalIndex(ctx context.Context, tx pgx.Tx, chain chainState, regio
 	return indexVerification{sequence: highest}, nil
 }
 
+func verifyInitializerEntries(ctx context.Context, tx pgx.Tx, chain chainState, state [2]BucketState, receipts SeedReceipts) error {
+	for i, region := range indexRegions {
+		index := state[i].Index
+		if index == nil || index.Bucket == "" || index.ConflictingSequences {
+			return fmt.Errorf("chain %s: UNKNOWN: %s initializer index observation missing or conflicting", chain.ID, region)
+		}
+		seeded := make(map[string]bool, len(receipts[i]))
+		for _, generation := range receipts[i] {
+			seeded[generation] = true
+		}
+		issued := IndexObservation{Bucket: index.Bucket}
+		for _, entry := range index.Entries {
+			if !seeded[entry.Generation] || entry.Run != "fixture-"+entry.Generation {
+				issued.Entries = append(issued.Entries, entry)
+			}
+		}
+		for _, entry := range index.Retired {
+			legacySeed := entry.Run == "" && entry.Commit == ""
+			if !seeded[entry.Generation] || (!legacySeed && entry.Run != "fixture-"+entry.Generation) {
+				issued.Retired = append(issued.Retired, entry)
+			}
+		}
+		proof, err := verifyRegionalIndex(ctx, tx, chain, region, &issued, nil)
+		if err := errors.Join(err, proof.unverified); err != nil {
+			return fmt.Errorf("chain %s: verify %s initializer history: %w", chain.ID, region, err)
+		}
+		if proof.mismatch {
+			return fmt.Errorf("chain %s: UNKNOWN: %w: %s initializer index entry at sequence %d has no matching issued run or seed receipt",
+				chain.ID, errIndexHistoryMismatch, region, proof.sequence)
+		}
+	}
+	return nil
+}
+
+func haltSequenceHistory(ctx context.Context, tx pgx.Tx, chain Chain) error {
+	_, err := tx.Exec(ctx, `update codegraph_chains set state = 'failing', last_error = $3 where test = $1 and chain_id = $2`,
+		chain.Source.Test, chain.ID, sequenceHistoryLost)
+	return err
+}
+
 func (s *Scheduler) checkSequenceHistory(ctx context.Context, address Chain, observations regionalIndexHistory) ([2]error, error) {
 	var unavailable [2]error
 	if observations.empty() {
@@ -250,8 +290,7 @@ func (s *Scheduler) checkSequenceHistory(ctx context.Context, address Chain, obs
 						return fmt.Errorf("verify %s index history for chain %s: %w", region, chain.ID, err)
 					}
 					if result.mismatch {
-						if _, err := tx.Exec(ctx, `update codegraph_chains set state = 'failing', last_error = $3 where test = $1 and chain_id = $2`,
-							address.Source.Test, address.ID, sequenceHistoryLost); err != nil {
+						if err := haltSequenceHistory(ctx, tx, chain.Chain); err != nil {
 							return err
 						}
 						incident = fmt.Errorf("chain %s: UNKNOWN: %w: %s index entry at sequence %d does not match an issued run (last issued %d)",
