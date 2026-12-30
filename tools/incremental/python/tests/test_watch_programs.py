@@ -911,6 +911,16 @@ def test_what_a_forked_process_reads_after_its_stage_counts_for_the_next_one(
     assert second["missed"] == []
 
 
+def test_a_stage_that_forks_beside_a_process_that_goes_on_is_heard_in_full(
+    library: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    forks = "import os; os.fork() or os._exit(len(open('words.txt').read()) and 0); os.wait()"
+    line = HELPERS["itself, left behind"]
+    first, second = tool(library, f"import tool; tool.start({line!r})", forks)
+    assert second["files"] == ["words.txt"]
+    assert second["unheard"] == []
+
+
 def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
     root: pathlib.Path, library: str, tool: Callable[..., list[watch.Record]]
 ) -> None:

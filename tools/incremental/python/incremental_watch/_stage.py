@@ -719,6 +719,8 @@ def _hear_notes(seen: Seen, all_notes: list[_library.Notes]) -> None:
         except (OSError, ValueError) as error:
             seen.is_deaf = True
             seen.failed(error)
+    if seen.forks:
+        seen.unwatched(_hooks.FORKED, "it did not say that it can be heard")
     _left = [notes for notes in all_notes if notes.goes_on]
 
 
@@ -879,8 +881,6 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
         else:
             _hear_path(seen, kind, normal(text))
     programs.end()
-    if seen.forks:
-        seen.unwatched(_hooks.FORKED, "it did not say that it can be heard")
 
 
 def _hear_path(seen: Seen, kind: str, path: str) -> None:
