@@ -1,0 +1,542 @@
+import { createHash } from "node:crypto"
+import type {
+  AgentStreamPlanEntry,
+  AgentStreamSubagent,
+  AgentStreamSubagentState,
+} from "@legion/contracts"
+import {
+  type Fields,
+  fields,
+  planFinished,
+  type SubagentStart,
+  Subagents,
+  text,
+  timeOf,
+  WORK_ROWS_MAX,
+  type WorkDeps,
+} from "./agent-work"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { claudeResponseRow } from "./claude-transcript-events"
+
+type TaskStatus = "pending" | "in_progress" | "completed"
+
+const TASK_STATUSES: readonly TaskStatus[] = ["pending", "in_progress", "completed"]
+
+export interface Task {
+  readonly subject: string
+  readonly status: TaskStatus
+  readonly blockedBy: readonly string[]
+}
+
+interface Call {
+  readonly name: string
+  readonly input: Fields | undefined
+}
+
+const WATCHED_TOOLS = new Set([
+  "Agent",
+  "SendMessage",
+  "Task",
+  "TaskCreate",
+  "TaskList",
+  "TaskStop",
+  "TaskUpdate",
+  "TodoWrite",
+])
+
+const NOTIFIED_ENDS = new Map<string, AgentStreamSubagentState>([
+  ["completed", "completed"],
+  ["failed", "failed"],
+  ["killed", "incomplete"],
+])
+
+const NOTIFICATION_OPEN = "<task-notification>"
+const NOTIFICATION_CLOSE = "</task-notification>"
+const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
+const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/m
+const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
+const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
+const INTERRUPTION = /^\[Request interrupted by user[^\]\n]*\]$/
+const CLOSED_BY_CLAUDE =
+  /^(\[(Request interrupted|Tool call (interrupted|did not complete|skipped|not completed|result not in this copy))|The user doesn't want to take this action right now)/
+const SYNTHETIC_MODEL = "<synthetic>"
+const COMMAND_OPEN = "<command-name>"
+
+function taskStatus(value: unknown): TaskStatus | undefined {
+  return TASK_STATUSES.find((status) => status === value)
+}
+
+function count(value: unknown): number | undefined {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined
+}
+
+function ids(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => text(id) !== undefined) : []
+}
+
+function promptText(content: unknown): string | undefined {
+  if (typeof content === "string") return text(content)
+  if (!Array.isArray(content)) return undefined
+  const texts = content.flatMap((block) => {
+    const part = fields(block)
+    return part?.["type"] === "text" && typeof part["text"] === "string" ? [part["text"]] : []
+  })
+  return texts.length === 0 ? undefined : texts.join("\n")
+}
+
+function rowTexts(content: unknown): string[] {
+  if (typeof content === "string") return [content]
+  if (!Array.isArray(content)) return []
+  return content.flatMap((block) => {
+    const part = fields(block)
+    if (part?.["type"] === "tool_result") return rowTexts(part["content"])
+    return part?.["type"] === "text" && typeof part["text"] === "string" ? [part["text"]] : []
+  })
+}
+
+function childRuns(row: Fields): boolean {
+  const message = fields(row["message"])
+  if (row["type"] === "assistant") {
+    return (
+      message?.["stop_reason"] !== "end_turn" &&
+      message?.["model"] !== SYNTHETIC_MODEL &&
+      row["isApiErrorMessage"] !== true
+    )
+  }
+  if (row["isCompactSummary"] === true || row["isVisibleInTranscriptOnly"] === true) return false
+  const texts = row["type"] === "user" ? rowTexts(message?.["content"]) : undefined
+  return texts !== undefined && !texts.every((words) => CLOSED_BY_CLAUDE.test(words.trim()))
+}
+
+export function todoList(value: unknown): AgentStreamPlanEntry[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const entries: AgentStreamPlanEntry[] = []
+  for (const item of value) {
+    const todo = fields(item)
+    const content = text(todo?.["content"])
+    const status = taskStatus(todo?.["status"])
+    if (content === undefined || status === undefined) return undefined
+    entries.push({ content, status })
+  }
+  return entries
+}
+
+export function taskList(value: unknown): Map<string, Task> | undefined {
+  if (!Array.isArray(value)) return undefined
+  const listed = new Map<string, Task>()
+  for (const item of value) {
+    const task = fields(item)
+    const id = text(task?.["id"])
+    const subject = text(task?.["subject"])
+    const status = taskStatus(task?.["status"])
+    if (id === undefined || subject === undefined || status === undefined) return undefined
+    listed.set(id, { blockedBy: ids(task?.["blockedBy"]), status, subject })
+  }
+  return listed
+}
+
+export function taskPlan(tasks: ReadonlyMap<string, Task>): AgentStreamPlanEntry[] {
+  const open = (id: string): Task | undefined => {
+    const task = tasks.get(id)
+    return task === undefined || task.status === "completed" ? undefined : task
+  }
+  return [...tasks.values()].map(({ blockedBy, status, subject }) => {
+    const blockers = status === "pending" ? blockedBy.flatMap((id) => open(id)?.subject ?? []) : []
+    return blockers.length === 0
+      ? { content: subject, status }
+      : { blocker: blockers.join(", "), content: subject, status: "blocked" }
+  })
+}
+
+export interface ClaudeWorkDeps extends WorkDeps {
+  readonly transcriptCursor?: (agentId: string) => string | undefined
+}
+
+export function isSubagentRow(row: Fields): boolean {
+  return row["isSidechain"] === true || row["agentId"] !== undefined
+}
+
+export class ClaudeWork {
+  readonly #deps: ClaudeWorkDeps
+  readonly #subagents: Subagents
+  readonly #calls = new Map<string, Call>()
+  readonly #agents = new Map<string, string>()
+  readonly #waiting = new Map<string, string>()
+  readonly #recorded = new Set<string>()
+  readonly #resumes = new Map<string, string>()
+  readonly #notices = new Set<string>()
+  readonly #launches = new Map<string, Omit<SubagentStart, "at">>()
+  readonly #halted = new Set<string>()
+  #stoppedAt: number | undefined
+  #tasks = new Map<string, Task>()
+  #todos: readonly AgentStreamPlanEntry[] = []
+  #family: "tasks" | "todos" = "tasks"
+  #changed = false
+
+  constructor(deps: ClaudeWorkDeps) {
+    this.#deps = deps
+    this.#subagents = new Subagents(deps.startedAt)
+  }
+
+  row(raw: Fields): void {
+    const row = fields(raw)
+    if (row === undefined || isSubagentRow(row)) return
+    const at = timeOf(row["timestamp"])
+    switch (row["type"]) {
+      case "assistant":
+        this.#assistant(row, at)
+        break
+      case "user":
+        this.#user(row, at)
+        break
+      case "attachment":
+        this.#attachment(row, at)
+        break
+      case "system":
+        if (row["subtype"] === "agents_killed" && at !== undefined) {
+          this.#subagents.turnEnded()
+          for (const { id, state } of this.#subagents.list()) {
+            if (state === "running") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+          }
+          this.#stoppedAt = at
+          this.#mark(this.#subagents.stop(at))
+        }
+        break
+      case "queue-operation":
+        if (row["operation"] === "enqueue") this.#notified(text(row["content"]) ?? "", at, true)
+        if (row["operation"] === "remove") this.#notified(text(row["content"]) ?? "", at)
+        break
+    }
+    if (!this.#changed) return
+    this.#changed = false
+    this.publish()
+  }
+
+  publish(): void {
+    this.#deps.publish(this.#plan(), this.#subagentRows())
+  }
+
+  #subagentRows(): AgentStreamSubagent[] {
+    const rows = this.#subagents.list()
+    const mint = this.#deps.transcriptCursor
+    if (mint === undefined) return rows
+    const named = new Map<string, string>()
+    for (const [agentId, id] of this.#agents) {
+      if (this.#recorded.has(agentId)) named.set(id, agentId)
+    }
+    return rows.map((row) => {
+      const agentId = named.get(row.id)
+      const cursor = agentId === undefined ? undefined : mint(agentId)
+      return cursor === undefined ? row : { ...row, transcriptCursor: cursor }
+    })
+  }
+
+  historyRead(): void {
+    this.#subagents.historyRead()
+  }
+
+  followed(): string[] {
+    const listed = new Set(this.#subagents.list().map(({ id }) => id))
+    return [...this.#agents].flatMap(([agentId, id]) => (listed.has(id) ? [agentId] : []))
+  }
+
+  linkChild(agentId: string, toolUseId: string): boolean {
+    if (this.#agents.has(agentId)) return false
+    if (!this.#subagents.has(toolUseId)) {
+      rememberBoundedEntry(this.#waiting, agentId, toolUseId, WORK_ROWS_MAX)
+      return false
+    }
+    this.#waiting.delete(agentId)
+    rememberBoundedEntry(this.#agents, agentId, toolUseId, WORK_ROWS_MAX)
+    this.publish()
+    return true
+  }
+
+  child(agentId: string, raw: Fields): void {
+    const row = fields(raw)
+    if (row === undefined) return
+    const id = this.#agents.get(agentId)
+    let changed = false
+    if (row["agentId"] === agentId && !this.#recorded.has(agentId)) {
+      rememberBounded(this.#recorded, agentId, WORK_ROWS_MAX)
+      changed = id !== undefined
+    }
+    if (id !== undefined && !this.#halted.has(id) && childRuns(row)) {
+      const at = timeOf(row["timestamp"])
+      if (this.#subagents.run(id, at, { at, own: true })) {
+        changed = true
+        const stoppedAt = this.#stoppedAt
+        if (at !== undefined && stoppedAt !== undefined && at <= stoppedAt) {
+          rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+          this.#subagents.end(id, "incomplete", stoppedAt)
+        }
+      }
+    }
+    if (changed) this.publish()
+  }
+
+  stop(at: number): void {
+    if (this.#subagents.stop(at)) this.publish()
+  }
+
+  reset(startedAt?: number): void {
+    this.#calls.clear()
+    this.#notices.clear()
+    this.#agents.clear()
+    this.#waiting.clear()
+    this.#recorded.clear()
+    this.#resumes.clear()
+    this.#halted.clear()
+    this.#stoppedAt = undefined
+    this.#launches.clear()
+    this.#tasks = new Map()
+    this.#todos = []
+    this.#family = "tasks"
+    this.#subagents.clear(startedAt)
+    this.#changed = false
+    this.publish()
+  }
+
+  #plan(): readonly AgentStreamPlanEntry[] {
+    return this.#family === "todos" ? this.#todos : taskPlan(this.#tasks)
+  }
+
+  #mark(changed: boolean): void {
+    if (changed) this.#changed = true
+  }
+
+  #assistant(row: Fields, at: number | undefined): void {
+    for (const use of claudeResponseRow(row)?.blocks ?? []) {
+      if (use["type"] !== "tool_use") continue
+      const id = text(use["id"])
+      const name = text(use["name"])
+      if (id === undefined || name === undefined || !WATCHED_TOOLS.has(name)) continue
+      const input = fields(use["input"])
+      rememberBoundedEntry(this.#calls, id, { input, name }, WORK_ROWS_MAX)
+      if (name !== "Agent" && (name !== "Task" || typeof input?.["prompt"] !== "string")) continue
+      const agent = text(input?.["subagent_type"])
+      const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
+      rememberBoundedEntry(this.#launches, id, { agent, title }, WORK_ROWS_MAX)
+      this.#mark(this.#subagents.start(id, { agent, at, title }, { at }))
+      for (const [agentId, useId] of this.#waiting) {
+        if (useId === id && !this.#agents.has(agentId)) {
+          this.#waiting.delete(agentId)
+          rememberBoundedEntry(this.#agents, agentId, id, WORK_ROWS_MAX)
+          this.#mark(true)
+        }
+      }
+    }
+  }
+
+  #user(row: Fields, at: number | undefined): void {
+    const content = fields(row["message"])?.["content"]
+    const results = Array.isArray(content)
+      ? content.flatMap((block) => {
+          const part = fields(block)
+          return part?.["type"] === "tool_result" ? [part] : []
+        })
+      : []
+    if (results.length > 0) {
+      const outcome = results.length === 1 ? fields(row["toolUseResult"]) : undefined
+      const denied = results.length === 1 && text(row["toolDenialKind"]) !== undefined
+      for (const result of results) this.#result(result, outcome, denied, at)
+      return
+    }
+    if (row["isMeta"] === true || row["isCompactSummary"] === true) return
+    const prompt = promptText(content)
+    if (prompt === undefined) return
+    if (INTERRUPTION.test(prompt.trim())) {
+      this.#subagents.turnEnded()
+      return
+    }
+    if (row["turnOrigin"] === undefined && prompt.trimStart().startsWith(COMMAND_OPEN)) return
+    this.#subagents.turnEnded()
+    this.#notified(prompt, at)
+    this.#mark(this.#subagents.turnStarted())
+    if (!planFinished(this.#plan())) return
+    if (this.#family === "todos") this.#todos = []
+    else this.#tasks = new Map()
+    this.#changed = true
+  }
+
+  #attachment(row: Fields, at: number | undefined): void {
+    const attachment = fields(row["attachment"])
+    if (attachment?.["type"] !== "queued_command") return
+    if (attachment["commandMode"] !== "task-notification") return
+    const prompt = text(attachment["prompt"])
+    if (prompt !== undefined) this.#notified(prompt, at)
+  }
+
+  #result(
+    block: Fields,
+    outcome: Fields | undefined,
+    denied: boolean,
+    at: number | undefined,
+  ): void {
+    const id = text(block["tool_use_id"])
+    const call = id === undefined ? undefined : this.#calls.get(id)
+    if (id === undefined || call === undefined) return
+    this.#calls.delete(id)
+    const failed = block["is_error"] === true
+    if (this.#subagents.has(id)) {
+      this.#agentAnswered(id, denied ? "denied" : failed ? "failed" : "answered", outcome, at)
+      return
+    }
+    if (failed) return
+    switch (call.name) {
+      case "TaskCreate":
+        this.#created(outcome)
+        break
+      case "TaskUpdate":
+        this.#updated(call.input, outcome)
+        break
+      case "TaskList":
+        this.#listed(outcome)
+        break
+      case "TaskStop":
+        this.#stopped(call.input, outcome, at)
+        break
+      case "TodoWrite":
+        this.#wrote(outcome)
+        break
+      case "SendMessage":
+        this.#resumed(id, outcome, at)
+        break
+    }
+  }
+
+  #agentAnswered(
+    id: string,
+    answer: "answered" | "denied" | "failed",
+    outcome: Fields | undefined,
+    at: number | undefined,
+  ): void {
+    if (answer !== "answered") {
+      this.#mark(
+        this.#subagents.end(id, answer === "denied" ? "incomplete" : "failed", at, {}, { at }),
+      )
+      return
+    }
+    const agentId = text(outcome?.["agentId"]) ?? text(outcome?.["taskId"])
+    if (agentId !== undefined) rememberBoundedEntry(this.#agents, agentId, id, WORK_ROWS_MAX)
+    if (outcome?.["status"] !== "completed") return
+    this.#mark(
+      this.#subagents.end(
+        id,
+        "completed",
+        at,
+        {
+          agent: text(outcome["agentType"]),
+          toolCount: count(outcome["totalToolUseCount"]),
+        },
+        { at },
+      ),
+    )
+  }
+
+  #notified(prompt: string, at: number | undefined, queued = false): void {
+    if (!prompt.includes(NOTIFICATION_OPEN)) return
+    for (const notification of prompt.split(NOTIFICATION_OPEN).slice(1)) {
+      const named = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
+      const id =
+        named === undefined
+          ? this.#agents.get(NOTIFIED_TASK.exec(notification)?.[1]?.trim() ?? "")
+          : this.#subagents.has(named)
+            ? named
+            : this.#resumes.get(named)
+      const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
+      if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
+      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
+      const notice = createHash("sha256").update(element).digest("base64")
+      const news = named === undefined ? queued : !this.#notices.has(notice)
+      if (news) {
+        if (named !== undefined) rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
+        const toolUses = [...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
+        const detail = { toolCount: toolUses === undefined ? undefined : count(Number(toolUses)) }
+        if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+        const record = state === "incomplete" ? undefined : { at }
+        this.#mark(this.#subagents.end(id, state, at, detail, record))
+      }
+      if (queued) this.#subagents.queued(id)
+      else this.#subagents.delivered(id)
+    }
+  }
+
+  #stopped(input: Fields | undefined, outcome: Fields | undefined, at: number | undefined): void {
+    const taskId =
+      text(outcome?.["task_id"]) ?? text(input?.["task_id"]) ?? text(input?.["shell_id"])
+    const id = taskId === undefined ? undefined : this.#agents.get(taskId)
+    if (id === undefined) return
+    rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+    if (!this.#subagents.ended(id)) this.#mark(this.#subagents.end(id, "incomplete", at))
+  }
+
+  #resumed(useId: string, outcome: Fields | undefined, at: number | undefined): void {
+    if (outcome?.["success"] !== true) return
+    const agentId = text(outcome["resumedAgentId"])
+    const id = agentId === undefined ? undefined : this.#agents.get(agentId)
+    const launch = id === undefined ? undefined : this.#launches.get(id)
+    if (id === undefined || launch === undefined) return
+    rememberBoundedEntry(this.#resumes, useId, id, WORK_ROWS_MAX)
+    this.#halted.delete(id)
+    const record = { at }
+    this.#mark(
+      this.#subagents.start(id, { ...launch, at }, record) || this.#subagents.run(id, at, record),
+    )
+  }
+
+  #created(outcome: Fields | undefined): void {
+    const task = fields(outcome?.["task"])
+    const id = text(task?.["id"])
+    const subject = text(task?.["subject"])
+    if (id === undefined || subject === undefined) return
+    rememberBoundedEntry(
+      this.#tasks,
+      id,
+      { blockedBy: [], status: "pending", subject },
+      WORK_ROWS_MAX,
+    )
+    this.#family = "tasks"
+    this.#changed = true
+  }
+
+  #updated(input: Fields | undefined, outcome: Fields | undefined): void {
+    if (outcome?.["success"] !== true) return
+    const id = text(input?.["taskId"]) ?? text(outcome["taskId"])
+    const task = id === undefined ? undefined : this.#tasks.get(id)
+    if (id === undefined || task === undefined) return
+    this.#family = "tasks"
+    this.#changed = true
+    if (input?.["status"] === "deleted") {
+      this.#tasks.delete(id)
+      return
+    }
+    const blockedBy = new Set([...task.blockedBy, ...ids(input?.["addBlockedBy"])])
+    this.#tasks.set(id, {
+      blockedBy: [...blockedBy],
+      status: taskStatus(input?.["status"]) ?? task.status,
+      subject: text(input?.["subject"]) ?? task.subject,
+    })
+    for (const blocked of ids(input?.["addBlocks"])) {
+      const other = this.#tasks.get(blocked)
+      if (other === undefined || other.blockedBy.includes(id)) continue
+      this.#tasks.set(blocked, { ...other, blockedBy: [...other.blockedBy, id] })
+    }
+  }
+
+  #listed(outcome: Fields | undefined): void {
+    const listed = taskList(outcome?.["tasks"])
+    if (listed === undefined) return
+    this.#tasks = listed
+    this.#family = "tasks"
+    this.#changed = true
+  }
+
+  #wrote(outcome: Fields | undefined): void {
+    const todos = todoList(outcome?.["newTodos"])
+    if (todos === undefined) return
+    this.#todos = todos
+    this.#family = "todos"
+    this.#changed = true
+  }
+}
