@@ -235,7 +235,7 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	bounds := &lockWaitBounds{lock: `select pg_advisory_xact_lock(hashtext($1))`}
+	bounds := &lockWaitBounds{lock: sentStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))}
 	traced := storetest.TracedStore(t, database, bounds)
 	requireSessionTimeouts(t, traced.Pool, "a session of the room lock's pool", store.RoleStatementTimeout)
 	persistence := NewPgVersioned(traced)
@@ -290,7 +290,7 @@ func TestAPrunesRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	appendUpdates(t, NewPgVersioned(database), artifactID,
 		writer.write("Line 1.\n"),
 		writer.write("Line 1.\n\nLine 2.\n"))
-	bounds := &lockWaitBounds{lock: `select pg_advisory_lock(hashtext($1))`}
+	bounds := &lockWaitBounds{lock: sentStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Session))}
 	traced := storetest.TracedStore(t, database, bounds)
 	requireSessionTimeouts(t, traced.Pool, "a session of the prune's pool", store.RoleStatementTimeout)
 
