@@ -752,6 +752,13 @@ func (p *admittedParkRig) takeHeld(t *testing.T, tree admittedParkTree, source s
 	if status != http.StatusOK || json.Unmarshal(body, &taken) != nil || taken.Attempt == "" {
 		var snapshot dispatch.WorkflowSnapshot
 		dispatchCallAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+source+"/workflow", nil, &snapshot, asPerson)
+		if data, err := os.ReadFile(p.daemonLog.Name()); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				if (strings.Contains(line, "\""+source+"\"") || strings.Contains(line, strings.ToLower(source)+"-task")) && !strings.Contains(line, "two pods") && !strings.Contains(line, "cannot take") {
+					t.Log(line)
+				}
+			}
+		}
 		t.Fatalf("the outside team %s's architect session %s took %s's original task held = %d %s, want 200 and an attempt; Dispatch's slots of %s: %+v",
 			tree.outside, architect.Session, source, status, answerNote(body), source, snapshot.Tasks)
 	}

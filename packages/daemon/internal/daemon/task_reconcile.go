@@ -1871,6 +1871,7 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 		q.requestRoster()
 	}
 	for issue, revision := range reads {
+		q.work.log.Info("scratch: a retried read of a task issue", "issue", issue, "revision", revision)
 		hint := intake.IssueHint{Issue: issue, Revision: revision, Reload: true}
 		if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) && ctx.Err() == nil {
 			q.deferRead(hint)
