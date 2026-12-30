@@ -26,7 +26,7 @@ int main(void) {
 // Each instruction is a word of 4 bytes at an address that is a multiple of 4. The mark: movz w8 with the number of openat,
 // then svc #0, or up to 6 other words between them (24 bytes). Around it stand words of hvc #0, the instruction beside
 // svc #0.
-static void put(unsigned char *at, uint32_t word) { memcpy(at, &word, sizeof word); }
+static void put_word(unsigned char *at, uint32_t word) { memcpy(at, &word, sizeof word); }
 
 int main(void) {
     const uint32_t number = 0x52800008u | SYS_openat << 5, other = 0xd4000002u, nop = 0xd503201fu;
@@ -37,24 +37,24 @@ int main(void) {
         for (size_t at = 0; at + 8 <= size; at += 4, tried++) {
             unsigned char *code = room + 4096 - size;
             for (size_t gap = 0; at + 8 + 4 * gap <= size && gap <= 7; gap++) {
-                for (size_t i = 0; i < size; i += 4) put(code + i, other);
-                put(code + at, number);
-                put(code + at + 4 + 4 * gap, SVC);
+                for (size_t i = 0; i < size; i += 4) put_word(code + i, other);
+                put_word(code + at, number);
+                put_word(code + at + 4 + 4 * gap, SVC);
                 if (has_mark(code, size) != (gap <= 6))
                     return printf("%s: at %zu of %zu, %zu words between\n", gap <= 6 ? "not found" : "found too far", at, size, gap), 1;
-                put(code + at + 4 + 4 * gap, nop);
+                put_word(code + at + 4 + 4 * gap, nop);
                 if (has_mark(code, size)) return printf("found without its instruction: at %zu of %zu\n", at, size), 1;
             }
             if (at + 10 <= size) {  // between two instructions it is none
-                for (size_t i = 0; i < size; i += 4) put(code + i, other);
-                put(code + at + 2, number);
-                put(code + at + 6, SVC);
+                for (size_t i = 0; i < size; i += 4) put_word(code + i, other);
+                put_word(code + at + 2, number);
+                put_word(code + at + 6, SVC);
                 if (has_mark(code, size)) return printf("found between instructions: at %zu of %zu\n", at + 2, size), 1;
             }
         }
     unsigned char *end = room + 4096;
-    put(end - 8, number);
-    put(end - 4, SVC);
+    put_word(end - 8, number);
+    put_word(end - 4, SVC);
     if (has_mark(end - 4, 4)) return puts("found with the number before the code"), 1;
     if (has_mark(end - 8, 4) || has_mark(end, 0)) return puts("found in less than the mark"), 1;
     printf("%d\n", tried);

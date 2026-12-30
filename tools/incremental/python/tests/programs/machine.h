@@ -1,5 +1,5 @@
-// What the test programs take from the machine that they are built on: the first version of glibc there, and the system
-// calls that its kernel has only in a later form.
+// What the test programs take from the machine that they are built on: the first version of glibc there, the version of
+// struct stat that the old names of stat take, and the system calls that its kernel has only in a later form.
 #include <sys/syscall.h>
 
 // glibc on x86-64 begins at version 2.2.5, on arm64 at 2.17. Before 2.17 realpath, posix_spawn, posix_spawnp, nftw and
@@ -9,10 +9,12 @@
 #define FIRST "GLIBC_2.2.5"
 #define FXSTATAT "GLIBC_2.4"  // __fxstatat came in 2.4
 #define BEFORE_2_17 1
+#define STAT_VERSION 1  // _STAT_VER_LINUX of glibc on x86-64
 #elif defined(__aarch64__)
 #define FIRST "GLIBC_2.17"
 #define FXSTATAT "GLIBC_2.17"
 #define BEFORE_2_17 0
+#define STAT_VERSION 0  // _STAT_VER_KERNEL of glibc on arm64; it answers any other with EINVAL
 #else
 #error "the test programs know x86-64 and arm64"
 #endif
