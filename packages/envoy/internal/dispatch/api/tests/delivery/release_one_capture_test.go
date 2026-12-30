@@ -25,6 +25,10 @@ import (
 // claim, embed or settle of a message_block window the base left pending (embedQueueColumns), and
 // the update or delete of the text that waits for it in embedding_queue.
 //
+// Each comment.created that the writers appended holds the key direct_session_id. The trigger
+// name_recipient_of_older_reply takes one without it as the build before release 1's. An omitempty
+// on the member fails it.
+//
 // Under -update it writes the frames fixture of cmd/listener before its assertions, so the
 // fixture is written from the run whose frames the assertions judge.
 func TestReleaseOneWritesNoMessage(t *testing.T) {
@@ -51,6 +55,10 @@ func TestReleaseOneWritesNoMessage(t *testing.T) {
 	}
 	for _, event := range rig.MessageEventsAfter(t, since) {
 		faults[fmt.Sprintf("the writers appended a %s of %s: release 1 appends no message.* event", event.Kind, event.Post)]++
+	}
+	if keyless := apitest.CountRows(t, rig.Database, `
+		select count(*) from events where id > $1 and type = 'comment.created' and not payload ? 'direct_session_id'`, since); keyless != 0 {
+		t.Errorf("the writers appended %d comment.created with no direct_session_id: the database takes such an event as an older server's", keyless)
 	}
 	moved := rig.MovedPosts()
 	for _, write := range rig.Audited(t) {

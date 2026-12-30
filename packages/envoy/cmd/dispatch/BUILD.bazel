@@ -1728,6 +1728,8 @@ RELEASE_ONE_TWOBUILD = [
     "TestABaseRetryTakesAWaitingRetryOfReleaseOneOver",
     "TestABaseRetryOfARetryReleaseOneNeverTried",
     "TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy",
+    "TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce",
+    "TestReleaseOneSendsAPersonsReplyOfTheBaseOnce",
 ]
 
 _RELEASE_ONE_TWOBUILD_PARTS = {
