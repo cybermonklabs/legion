@@ -1,6 +1,7 @@
 package question
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -86,5 +87,81 @@ func TestARunThatStartsAgainTakesBackTheWordsAndTheBlocksItShowed(t *testing.T) 
 		if run.frames[0].data != `{"blocks":true}` {
 			t.Errorf("the replace of a run that starts again is %s, want it to take back the blocks as well", run.frames[0].data)
 		}
+	}
+}
+
+func TestAChartOfTooFewPointsIsAnsweredWithWhatItWouldHold(t *testing.T) {
+	issue := func(key, assignee, closed string) string {
+		return fmt.Sprintf(`{"key":%q,"title":"Berth of %s","status":"todo","labels":[],"assignee":%s,"priority":null,"parent":null,"created_at":"2026-11-02T09:00:00Z","closed_at":%s}`, key, key, assignee, closed)
+	}
+	const gus, ana, nobody = `"gus@example.com"`, `"ana@example.com"`, "null"
+	const first, second, october, open = `"2026-11-10T09:00:00Z"`, `"2026-11-13T09:00:00Z"`, `"2026-10-20T09:00:00Z"`, "null"
+	for _, c := range []struct {
+		name, words, group string
+		span               string
+		issues             []string
+		kind               string
+		rows               int
+		fact, answer       string
+	}{
+		{name: "two weeks", words: "chart of closed issues of OPS per week", group: "closed_week",
+			issues: []string{issue("OPS-1", gus, first), issue("OPS-2", gus, october)}, kind: going.BlockChart, rows: 2, answer: "drew it as the chart"},
+		{name: "one week", words: "chart of closed issues of OPS per week", group: "closed_week",
+			issues: []string{issue("OPS-1", gus, first), issue("OPS-2", gus, second), issue("OPS-3", gus, open)}, kind: going.BlockTable, rows: 1,
+			fact: "fall in the week of 9 November", answer: "drew it as the table"},
+		{name: "no week", words: "chart of closed issues of OPS per week", group: "closed_week",
+			issues: []string{issue("OPS-1", gus, open)}, fact: "Number of issues of OPS that are closed: 0.", answer: "There are no issues of OPS that are closed."},
+		{name: "no week of the last four", words: "chart of issues of OPS closed per week in the last 4 weeks", group: "closed_week", span: "last_4_weeks",
+			issues: []string{issue("OPS-1", gus, october)}, fact: "Number of issues closed in the last 4 weeks of OPS: 0.", answer: "There are no issues closed in the last 4 weeks of OPS."},
+		{name: "one month", words: "graph of closed issues of OPS per month", group: "closed_month",
+			issues: []string{issue("OPS-1", gus, first), issue("OPS-2", gus, second)}, kind: going.BlockTable, rows: 1,
+			fact: "fall in the month of 2026-11", answer: "drew it as the table"},
+		{name: "two assignees", words: "chart of issues of OPS by assignee", group: "assignee",
+			issues: []string{issue("OPS-1", gus, open), issue("OPS-2", ana, open)}, kind: going.BlockChart, rows: 2, answer: "drew it as the chart"},
+		{name: "an assignee and nobody", words: "chart of issues of OPS by assignee", group: "assignee",
+			issues: []string{issue("OPS-1", gus, open), issue("OPS-2", nobody, open)}, kind: going.BlockChart, rows: 2, answer: "drew it as the chart"},
+		{name: "one assignee", words: "chart of issues of OPS by assignee", group: "assignee",
+			issues: []string{issue("OPS-1", gus, open), issue("OPS-2", gus, open)}, kind: going.BlockTable, rows: 1,
+			fact: "are in one group by assignee, gus@example.com", answer: "drew it as the table"},
+		{name: "no claim holder", words: "chart of issues of OPS by claim holder", group: "claim",
+			issues: []string{issue("OPS-1", gus, open), issue("OPS-2", gus, open)}, kind: going.BlockMetric, rows: 1,
+			fact: "None of the issues of OPS can be grouped by claim holder", answer: "drew it as the number"},
+		{name: "no issue at all", words: "chart of issues of OPS by assignee", group: "assignee",
+			fact: "Number of issues of OPS: 0.", answer: "There are no issues of OPS."},
+	} {
+		run := opsRun(len(c.issues), NoAnswer+".", NoAnswer+". I looked.")
+		run.reads["/api/v2/issues?limit=200&offset=0&project=OPS"] = fmt.Sprintf(`{"items":[%s],"total":%d}`, strings.Join(c.issues, ","), len(c.issues))
+		run.yes = map[string]bool{aspectListing: true, aspectChart: true}
+		run.picks = map[string]string{pickShape: shapeChart, pickGroup: c.group, pickLabel: "any", pickAssignee: "any", pickStatus: "any", pickScope: "OPS", pickSpan: c.span}
+		answered, err := Answer(t.Context(), drawingRun{run}, Request{Words: c.words, Now: noon})
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		facts := factsOf(run)
+		if strings.Contains(facts, "could not draw") || !strings.Contains(facts, c.fact) {
+			t.Errorf("%s: the facts do not say %q, or say that a block could not be drawn:\n%.900s", c.name, c.fact, facts)
+		}
+		if strings.Contains(answered.Answer, NoAnswer) || !strings.Contains(answered.Answer, c.answer) {
+			t.Errorf("%s: after two refused answers the answer is %q, want one that says %q", c.name, answered.Answer, c.answer)
+		}
+		if c.kind == "" {
+			if len(answered.Blocks) != 0 {
+				t.Errorf("%s: drew %+v, want nothing", c.name, answered.Blocks)
+			}
+			continue
+		}
+		if len(answered.Blocks) != 1 || answered.Blocks[0].Kind != c.kind || len(answered.Blocks[0].Rows) != c.rows {
+			t.Errorf("%s: drew %+v, want one %s of %d rows", c.name, answered.Blocks, c.kind, c.rows)
+		}
+	}
+}
+
+func TestAfterTwoRefusalsTheAnswerGivesTheNumberDispatchCounted(t *testing.T) {
+	run := opsRun(931, NoAnswer+".", NoAnswer+". I looked.")
+	run.yes = map[string]bool{aspectListing: true}
+	run.picks = map[string]string{pickScope: "OPS", pickShape: shapeNumber}
+	if outcome := ask(t, run, "how many issues of OPS are there"); strings.Contains(outcome.Answer, NoAnswer) || !strings.Contains(outcome.Answer, "The number of issues of OPS is 931") {
+		t.Errorf("after two refused answers the answer is %q, want the number that the server counted", outcome.Answer)
 	}
 }
