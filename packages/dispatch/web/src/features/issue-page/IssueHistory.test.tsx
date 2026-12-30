@@ -4247,3 +4247,50 @@ test("a history whose comments did not read says so with a Retry, and says nothi
     restore();
   }
 });
+
+test.each([
+  { key: ["comments", KEY], list: "listComments", what: "comments" },
+  { key: ["issue-messages", KEY], list: "listIssueMessages", what: "messages" },
+  { key: ["asks", KEY], list: "listIssueAsks", what: "questions" },
+] as const)(
+  "a history whose $what were read once and then could not be refreshed keeps its entries and says so, until a Retry reads them",
+  async ({ key, list, what }) => {
+    const user = userEvent.setup();
+    const { restore } = stubHistoryReads([claim(2), claim(1)]);
+    const read = api[list] as unknown as Mock<() => Promise<unknown[]>>;
+    const words = `Could not refresh the ${what}. Showing what was last loaded.`;
+    let drawn: { queryClient: QueryClient; unmount: () => void } | undefined;
+
+    try {
+      drawn = drawHistory(undefined);
+      const { queryClient } = drawn;
+      const history = await screen.findByTestId("issue-history");
+      await waitFor(() => expect(drawnEntries()).toHaveLength(2));
+      await waitFor(() => expect(queryClient.getQueryState(key)?.status).toBe("success"));
+      expect(within(history).queryByRole("alert")).toBeNull();
+
+      read.mockRejectedValue(new Error("the read is down"));
+      await act(() => queryClient.invalidateQueries({ queryKey: key }));
+      const failed = await within(history).findByText(words);
+      expect(failed.getAttribute("role")).toBe("alert");
+      expect(within(history).getAllByRole("alert")).toHaveLength(1);
+      expect(drawnEntries()).toHaveLength(2);
+
+      const answer = Promise.withResolvers<unknown[]>();
+      read.mockReturnValue(answer.promise);
+      const retry = within(history).getByRole("button", { name: CONTROL_LABELS.retry });
+      const reads = read.mock.calls.length;
+      await user.click(retry);
+      await waitFor(() => expect(retry.getAttribute("aria-disabled")).toBe("true"));
+      await user.click(retry);
+      expect(read.mock.calls.length).toBe(reads + 1);
+      expect(within(history).getByText(words)).toBeDefined();
+      await act(async () => answer.resolve([]));
+      await waitFor(() => expect(within(history).queryByText(words)).toBeNull());
+      expect(drawnEntries()).toHaveLength(2);
+    } finally {
+      drawn?.unmount();
+      restore();
+    }
+  }
+);
