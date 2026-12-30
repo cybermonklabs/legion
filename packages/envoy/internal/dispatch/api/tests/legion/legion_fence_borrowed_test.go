@@ -447,8 +447,8 @@ func TestABorrowedWriteRefusedOutsideTheFenceLeavesNoTie(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (CaptureLog).
 func TestAStaleBorrowedWriteNamesItsCaller(t *testing.T) {
-	// Not parallel: CaptureLog changes the process's log outputs.
 	rig := testserver.NewDelegationAPIRig(t)
 	project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed refusal access log")
 	borrowedRaise(t, rig, "v1", 2)

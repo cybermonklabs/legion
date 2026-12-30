@@ -5,9 +5,13 @@ body: |-
   write and again before each commit, and answers `409 STALE_EPOCH`, `409 EPOCH_NOT_RAISED` or
   `400 EPOCH_INPUT` as it does for the daemon's own token. A daemon that raises its fence must
   therefore send `Legion-Epoch` on these writes too. The session stays the author of the write. A
-  refused write does not record whose session it is. If the broker's answer for the token changes
-  while Dispatch records that, the write answers `401 BROKER_TOKEN_NOT_A_SESSION`. A write with the
-  session's own token ignores the header, and a `GET` or `HEAD` with a borrowed token does as before.
+  write that the fence refuses before it begins stores nothing, not even whose session it is. A raise
+  that lands after Dispatch has recorded that leaves the record, and refuses the rest of the write. If
+  the broker's earlier answer for the token runs out while Dispatch records whose session it is,
+  Dispatch asks the broker again. A token revoked by then answers `401 BROKER_TOKEN_NOT_ACTIVE`, and
+  one that the broker now attests with another authority answers `401 BROKER_TOKEN_NOT_A_SESSION`. A
+  write with the session's own token ignores the header, and a `GET` or `HEAD` with a borrowed token
+  does as before.
   A `POST` that only computes an answer, such as `POST /api/v2/me/capability-checks`, is checked as a
   write is.
 time: 2026-12-29T08:31:00Z

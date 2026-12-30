@@ -107,7 +107,7 @@ func fenceReportRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 		t.Helper()
 		receipt := apitest.DecodeBody[report.Receipt](t, response)
 		if receipt.Status != report.Accepted || !receipt.ForLaunch(launched.issue, launched.run, 1, launched.body.Session) ||
-			!receipt.Facts.SameAs(launched.body.Facts) {
+			!receipt.SameAs(launched.body.Facts) {
 			t.Errorf("the admitted report is not the submitted receipt: %s", response.Body.String())
 		}
 		if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1`, launched.issue); rows != 1 {
@@ -261,7 +261,7 @@ func TestARateLimitedReportLeavesItsKeyForTheRetry(t *testing.T) {
 			apitest.WantStatus(t, "the report once the limit passed", repeat, http.StatusOK)
 			receipt := apitest.DecodeBody[report.Receipt](t, repeat)
 			if apitest.Replayed(repeat) || receipt.Status != report.Accepted || !receipt.ForLaunch(launched.issue, launched.run, 1, launched.body.Session) ||
-				!receipt.Facts.SameAs(launched.body.Facts) {
+				!receipt.SameAs(launched.body.Facts) {
 				t.Errorf("the retry answered %s (replayed %v), want the submitted report accepted", repeat.Body.String(), apitest.Replayed(repeat))
 			}
 			third := send(3)
