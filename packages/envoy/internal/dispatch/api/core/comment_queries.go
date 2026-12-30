@@ -91,7 +91,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	encoded, err := EncodeListAnswer(reads)
+	encoded, err := s.EncodeListAnswer(r.Context(), reads)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

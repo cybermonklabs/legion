@@ -136,6 +136,7 @@ go_test(
         "reply_attempt_bounds_test.go",
         "reply_blocks_delivery_test.go",
         "reply_blocks_test.go",
+        "reply_parents_privacy_test.go",
         "reply_quote_answers_test.go",
         "reply_quote_delivery_test.go",
         "reply_quote_test.go",

@@ -110,13 +110,6 @@ func (input constraintInput) constraintAttributes() graphstore.ConstraintAttribu
 	}
 }
 
-func namedOrNull(text string) *string {
-	if core.BlankText(text) {
-		return nil
-	}
-	return &text
-}
-
 func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	var input constraintInput
 	if err := core.DecodeJSON(r, &input); err != nil {
@@ -179,9 +172,9 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	node := written[0]
 	answer := constraintRead{
 		Address: refs.StoreRef(graphstore.KindConstraint, id), ID: id,
-		Standard: namedOrNull(input.Standard), Reference: namedOrNull(input.Reference),
-		Measurement: namedOrNull(input.Measurement), Value: namedOrNull(input.Value),
-		TakenWhere: namedOrNull(input.TakenWhere), Author: writtenAuthor(node),
+		Standard: core.NamedOrNull(input.Standard), Reference: core.NamedOrNull(input.Reference),
+		Measurement: core.NamedOrNull(input.Measurement), Value: core.NamedOrNull(input.Value),
+		TakenWhere: core.NamedOrNull(input.TakenWhere), Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)

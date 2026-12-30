@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -17,8 +18,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that session alone: an agent mark of another session is 403 SESSION_SCOPE. The target must exist: 404 " +
 			"ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND, MESSAGE_NOT_FOUND or ASK_NOT_FOUND by kind; an " +
 			"agent mark's session is not held to exist.",
-		Handler:  (&server{Server: s}).patchMarkV2,
-		Resource: "marks", Kind: core.KindItemForAPI, Key: "{kind}/{id}",
+		OwnerRules: []store.OwnerRule{store.OwnerRecordsAgentMarkEvent},
+		Handler:    (&server{Server: s}).patchMarkV2,
+		Resource:   "marks", Kind: core.KindItemForAPI, Key: "{kind}/{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyKindUnionForAPI, Arms: markArms},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.MarkV2{},

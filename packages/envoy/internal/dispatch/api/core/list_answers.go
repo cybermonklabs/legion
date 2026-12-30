@@ -73,6 +73,7 @@ func (c *ListAnswerCache) answered() uint64 {
 }
 
 func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBytes) {
+	passProjectedAnswer(w)
 	w.Header().Set("Content-Type", "application/json")
 	if gzipped {
 		w.Header().Set("Content-Encoding", CompressedEncoding)
@@ -113,12 +114,21 @@ func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	writeListAnswerBytes(w, false, encoded)
 }
 
-func EncodeListAnswer(body any) (ListAnswerBytes, error) {
+// EncodeListAnswer is body as JSON without the agents and the posts that ctx's reader does not see.
+func (s *Server) EncodeListAnswer(ctx context.Context, body any) (ListAnswerBytes, error) {
 	var encoded bytes.Buffer
 	if err := json.NewEncoder(&encoded).Encode(body); err != nil {
 		return nil, fmt.Errorf("encode the list answer: %w", err)
 	}
-	return encoded.Bytes(), nil
+	redacted, _, err := s.redactHiddenActors(ctx, encoded.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("encode the list answer: %w", err)
+	}
+	texts := [][]byte{redacted}
+	if _, err := hideNamedPosts(ctx, s.Deps.Store.Pool, texts); err != nil {
+		return nil, fmt.Errorf("encode the list answer: %w", err)
+	}
+	return texts[0], nil
 }
 
 func gzipListAnswer(encoded ListAnswerBytes) (ListAnswerBytes, error) {
@@ -155,7 +165,22 @@ func listAnswerSight(ctx context.Context) string {
 		digest.Write([]byte(project))
 		digest.Write([]byte{0})
 	}
+	_, _ = fmt.Fprintf(digest, "open=%t\nrestricted=%t\nheld_to=%q\n", viewer.Open, viewer.Restricted, viewer.HeldTo)
+	if !viewer.Open {
+		_, _ = fmt.Fprintf(digest, "person=%q\nsession=%q\n", viewer.Person, viewer.Session)
+	}
 	return hex.EncodeToString(digest.Sum(nil))
+}
+
+// SightedTag is etag for a reader who sees every row, and for any other reader a tag that also names what they see, so
+// that an answer from before something was hidden from them is sent again.
+func SightedTag(ctx context.Context, etag string) string {
+	ctx = withAnswerViewer(ctx)
+	if !ViewerHidesRows(ctx) {
+		return etag
+	}
+	sum := sha256.Sum256([]byte(etag + listAnswerSight(ctx)))
+	return QuotedTag(sum[:])
 }
 
 func (s *Server) ListETag(hash hash.Hash, trees bool) string {

@@ -205,11 +205,7 @@ go_library(
         "openapi_serve.go",
         "outside_task_grants.go",
         "own_dismiss.go",
-<<<<<<< refs/scratch/c29
-        "owner_rule_guard.go",
-=======
         "owner_rules.go",
->>>>>>> refs/scratch/j14201
         "ownerless_comment_guard.go",
         "ownerless_comment_walk.go",
         "parent_approval.go",

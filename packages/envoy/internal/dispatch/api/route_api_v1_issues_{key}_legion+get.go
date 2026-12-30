@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -19,6 +20,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Dispatch logs the issue key. The successor is GET /api/v2/issues/{key}?include=legion. Its legion " +
 		"member is this body, with the same runs_revision as the legion_issue view. The successor returns 404 " +
 		"ISSUE_NOT_FOUND for an unknown issue.",
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys},
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).getLegionIssue(arg0, arg1)
 	},

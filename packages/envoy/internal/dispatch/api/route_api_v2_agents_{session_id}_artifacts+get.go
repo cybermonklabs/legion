@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -21,8 +22,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			", as GET " +
 			"/api/v1/agents/{session_id}/artifacts does; the read of one file by its slug needs no more than GET " +
 			"/api/v1/agents/{session_id}/artifacts/{slug} does.",
-		Handler:  (&server{Server: s}).listAgentArtifactsV2,
-		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
+		OwnerRules: []store.OwnerRule{store.OwnerFindsOutsidersFiles},
+		Handler:    (&server{Server: s}).listAgentArtifactsV2,
+		Resource:   "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:       agentArtifactsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ArtifactV2]{}},
 		Authorities: []core.AuthorityRuleForAPI{agentArtifactListAuthority},

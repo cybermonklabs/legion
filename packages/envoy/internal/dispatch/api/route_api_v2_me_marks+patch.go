@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance, store.OwnerRecordsAgentMarkEvent},
 		Method:     http.MethodPatch, Pattern: "/me/marks", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightUntilPrivateForAPI,
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +

@@ -38,7 +38,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	}
 	ids := []string{"self", "public", "public", "private", "mixed-private", "mixed-public",
 		"listed-public", "listed-mixed", "listed-empty", "listed-unknown", "not-listed"}
-	scalar := `select id from unnest($1::text[]) as roster(id) where ` + SessionClause("id", "$2")
+	scalar, batch := `select id from unnest($1::text[]) as roster(id) where `+SessionClause("id", "$2"), `select id from (`+RosterSessionsSQL+`) passed`
 	rowsOf := func(t *testing.T, statement string, viewer model.Viewer) []string {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, statement, ids, VisibilityArgument(viewer))
@@ -70,7 +70,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 						if private && !filled && !slices.Equal(want, []string{"self"}) {
 							t.Fatalf("unfilled control exposed %v, want only the viewer's session", want)
 						}
-						if got := rowsOf(t, RosterSessionsSQL, viewer); !slices.Equal(got, want) {
+						if got := rowsOf(t, batch, viewer); !slices.Equal(got, want) {
 							t.Errorf("batch returned %v, scalar returned %v", got, want)
 						}
 					})
@@ -78,7 +78,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 			}
 		}
 	}
-	if got, want := rowsOf(t, RosterSessionsSQL, *model.ServerViewer), rowsOf(t, scalar, *model.ServerViewer); !slices.Equal(got, want) {
+	if got, want := rowsOf(t, batch, *model.ServerViewer), rowsOf(t, scalar, *model.ServerViewer); !slices.Equal(got, want) {
 		t.Errorf("server batch returned %v, scalar returned %v", got, want)
 	}
 }

@@ -8,7 +8,7 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
+	OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance, store.OwnerRecordsAgentMarkEvent},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/me/inbox/dismiss",
 	Caller:     core.CallerRule{Kind: core.CallerPersonForAPI},

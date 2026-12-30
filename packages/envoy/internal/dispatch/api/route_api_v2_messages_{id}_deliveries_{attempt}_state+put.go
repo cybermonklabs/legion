@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -31,8 +32,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
 			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds). " +
 			laterPostDescription,
-		Handler:  (&server{Server: s}).putDeliveryStateV2,
-		Resource: "state", Kind: core.KindStateForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerAnswersReceivedMessage},
+		Handler:    (&server{Server: s}).putDeliveryStateV2,
+		Resource:   "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
 			"accepted": acceptDeliveryStateInput{},
 		}},

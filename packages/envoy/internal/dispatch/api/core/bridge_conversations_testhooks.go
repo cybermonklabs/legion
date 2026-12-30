@@ -179,6 +179,19 @@ const MaxDeliveryWindowForTest = maxDeliveryWindow
 
 const MaxEventPageForTest = MaxEventPage
 
+type NamedPostFieldsForTest struct {
+	Id         string
+	Start, End int
+}
+
+func NamedPostsForTest(encoded []byte) []NamedPostFieldsForTest {
+	var named []NamedPostFieldsForTest
+	for _, post := range namedPosts(encoded) {
+		named = append(named, NamedPostFieldsForTest{Id: post.id, Start: post.start, End: post.end})
+	}
+	return named
+}
+
 var NewCommentListForTest = newCommentList
 
 func NewCommentListMarkForTest(f CommentListMarkFieldsForTest) *commentListMark {
@@ -198,6 +211,8 @@ func NewLiveSocketForTest2(f LiveSocketFieldsForTest) *LiveSocket {
 }
 
 const OwnAgentReplyLockRootForTest = ownAgentReplyLockRoot
+
+const ReadablePostsStatementForTest = readablePostsStatement
 
 var ReadOwnerCommentsAmongForTest = readOwnerCommentsAmong
 

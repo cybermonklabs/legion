@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -30,8 +31,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"row written before they were recorded. limit 1 to %d (default %d) and offset. "+
 			"404 PROJECT_NOT_FOUND for a project that does not exist.",
 			core.DuplicateCandidateLimit, core.NearCopyChecksPageMax, core.NearCopyChecksPageMax),
-		Handler:  (&server{Server: s}).listNearCopyChecksV2,
-		Resource: "near-copy-checks", Kind: core.KindCollectionForAPI, Key: "{id}",
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys},
+		Handler:    (&server{Server: s}).listNearCopyChecksV2,
+		Resource:   "near-copy-checks", Kind: core.KindCollectionForAPI, Key: "{id}",
 		TimeFields: []string{"created_at"},
 		Query:      nearCopyChecksV2Query{},
 		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[model.NearCopyCheck]{}},

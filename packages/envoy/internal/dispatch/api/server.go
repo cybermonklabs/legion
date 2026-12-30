@@ -863,7 +863,7 @@ func routeLayerTable() []routeLayer {
 		{applies: everyRoute, wrap: (*server).withinSeenTarget, judge: (*server).judgeSeenTarget},
 		{applies: everyRoute, wrap: (*server).resolveIDPrefixes, judge: (*server).judgeIDPrefixes},
 		{applies: routeTakesCredential, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-			return s.viewRequest(next)
+			return s.viewRequest(s.HideSessionActors(next))
 		}, judge: (*server).judgeViewer},
 		{applies: routeReads, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.readAgainWhereGrantsChanged(route.Pattern, next)

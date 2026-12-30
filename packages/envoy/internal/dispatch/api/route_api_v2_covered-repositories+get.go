@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -25,8 +26,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"403 SERVICE_CALLER_REQUIRED before anything is read, naming no project, and a request with no " +
 			"credential, or one whose credential does not verify, is answered as every route answers it " +
 			"(401 NO_IDENTITY for none).",
-		Handler:  (&server{Server: s}).listCoveredRepositories,
-		Resource: "covered-repositories", Kind: core.KindCollectionForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsProjectRepositories},
+		Handler:    (&server{Server: s}).listCoveredRepositories,
+		Resource:   "covered-repositories", Kind: core.KindCollectionForAPI,
 		Query:    coveredRepositoriesQuery{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[coveredRepository]{}},
 		Refusals: core.ListRefusals(core.ServiceCallerRefusal),

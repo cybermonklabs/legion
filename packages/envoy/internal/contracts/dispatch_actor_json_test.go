@@ -110,21 +110,29 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 		shown  = `{"kind":"session","id":"public-writer"}`
 		system = `{"kind":"system","id":"dispatch"}`
 	)
-	hides := func(actor DispatchWorkflowActor) bool { return actor.ID == "private-writer" }
-	for _, row := range []struct{ name, stored, want string }{
-		{name: "the act of a person",
+	named := map[string]DispatchWorkflowActor{}
+	hides := func(actor DispatchWorkflowActor) bool {
+		named[actor.ID] = actor
+		return actor.ID == "private-writer"
+	}
+	for _, row := range []struct {
+		name, stored, want string
+		owner              string
+		readerOwns         bool
+	}{
+		{name: "the act of a person", owner: "alice",
 			stored: `{"act":{"session":"private-writer","session_proven":true,"token_id":"t1","token_name":"architect","scopes":["person"]},"origin":{"session_title":"Private","cwd":"/private"},"kind":"user","id":"alice"}`,
 			want:   `{"act":{"session":"dispatch","token_id":"t1","token_name":"architect","scopes":["person"]},"kind":"user","id":"alice"}`},
-		{name: "the act of an answer's user",
+		{name: "the act of an answer's user", owner: "bob",
 			stored: `{"answer":{"id":"b1","user":"bob","selected":["Yes"],"act":{"session":"private-writer","token_name":"architect"}}}`,
 			want:   `{"answer":{"id":"b1","user":"bob","selected":["Yes"],"act":{"session":"dispatch","token_name":"architect"}}}`},
-		{name: "the act of the answer before it",
+		{name: "the act of the answer before it", owner: "bob",
 			stored: `{"answer":{"user":"alice","selected":[]},"previous_answer":{"user":"bob","selected":[],"act":{"session":"private-writer","session_proven":true}}}`,
 			want:   `{"answer":{"user":"alice","selected":[]},"previous_answer":{"user":"bob","selected":[],"act":{"session":"dispatch"}}}`},
-		{name: "the session beside a person who acted through it",
+		{name: "the session beside a person who acted through it", owner: "alice",
 			stored: `{"session":"private-writer","actor":{"kind":"user","id":"alice","act":{"session":"private-writer"}}}`,
 			want:   `{"session":"","actor":{"kind":"user","id":"alice","act":{"session":"dispatch"}}}`},
-		{name: "the token that an answer went through",
+		{name: "the token that an answer went through", readerOwns: true,
 			stored: `{"through_token":{"session":"private-writer","token_name":"architect","scopes":[]}}`,
 			want:   `{"through_token":{"session":"dispatch","token_name":"architect","scopes":[]}}`},
 		{name: "the agent of a definition",
@@ -138,6 +146,7 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 			stored: `{"authors":[[null,` + hidden + `],` + shown + `]}`, want: `{"authors":[` + shown + `]}`},
 		{name: "an actor that holds another", stored: `{"kind":"session","id":"public-writer","for":` + hidden + `}`, want: `{"kind":"session","id":"public-writer","for":` + system + `}`},
 	} {
+		clear(named)
 		stored := []byte(row.stored)
 		agents, err := FindDispatchAgents(stored)
 		if err != nil {
@@ -149,6 +158,9 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 		}
 		if string(stored) != row.stored {
 			t.Errorf("%s: hiding an agent changed the text that other readers share: %s", row.name, stored)
+		}
+		if agent := named["private-writer"]; agent.Owner != row.owner || agent.ReaderOwns != row.readerOwns {
+			t.Errorf("%s: judged as an agent of %q, the reader's own %t; want %q and %t", row.name, agent.Owner, agent.ReaderOwns, row.owner, row.readerOwns)
 		}
 	}
 	const sent = `{"id":"f1","session_id":"private-writer","created_by":{"kind":"user","id":"alice"}}`
@@ -166,6 +178,9 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 	}
 	if got, changed := agents.Hide(hides); changed || string(got) != visible {
 		t.Errorf("a text that names a visible agent alone changed: %t %s", changed, got)
+	}
+	if got := len(agents.Named()); got != 3 {
+		t.Errorf("the text names %d agents to judge, want its 3 places", got)
 	}
 }
 
@@ -197,6 +212,39 @@ func TestAnAgentWhoseIDStandsAloneIsNamedOnlyToThoseWhoSeeIt(t *testing.T) {
 			if err != nil || changed || string(again) != row.want {
 				t.Errorf("%s: second pass changed=%t, %v: %s", row.name, changed, err, again)
 			}
+		}
+	}
+}
+
+// TestAnUntitledAgentKeepsItsNameAndLosesItsOrigin: the agent and its owner stay, and nothing else in the text changes.
+func TestAnUntitledAgentKeepsItsNameAndLosesItsOrigin(t *testing.T) {
+	t.Parallel()
+	const origin = `{"host":"h1","cwd":"/work/secret","tmux":"secret:0","session_title":"Secret work"}`
+	is := func(id string) func(DispatchWorkflowActor) bool {
+		return func(actor DispatchWorkflowActor) bool { return actor.ID == id }
+	}
+	for _, row := range []struct{ name, stored, want string }{
+		{"a session actor", `{"author":{"kind":"session","origin":` + origin + `,"id":"untitled","owner":"alice"},"body":"b"}`,
+			`{"author":{"kind":"session","origin":{},"id":"untitled","owner":"alice"},"body":"b"}`},
+		{"a person who acted through it", `{"kind":"user","id":"alice","origin":` + origin + `,"act":{"session":"untitled","session_proven":true}}`,
+			`{"kind":"user","id":"alice","origin":{},"act":{"session":"untitled","session_proven":true}}`},
+		{"one author beside a hidden one", `{"authors":[{"kind":"session","id":"hidden","origin":` + origin + `},{"kind":"session","id":"untitled","origin":` + origin + `}],"by":{"kind":"session","id":"untitled","origin":` + origin + `}}`,
+			`{"authors":[{"kind":"session","id":"untitled","origin":{}}],"by":{"kind":"session","id":"untitled","origin":{}}}`},
+	} {
+		agents, err := FindDispatchAgents([]byte(row.stored))
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		got, changed := agents.HideAndUntitle(is("hidden"), is("untitled"))
+		if !changed || string(got) != row.want {
+			t.Errorf("%s: changed=%t\n got %s\nwant %s", row.name, changed, got, row.want)
+		}
+		again, err := FindDispatchAgents(got)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if same, changed := again.HideAndUntitle(is("hidden"), is("untitled")); changed || string(same) != string(got) {
+			t.Errorf("%s: a second pass changed the text: %s", row.name, same)
 		}
 	}
 }

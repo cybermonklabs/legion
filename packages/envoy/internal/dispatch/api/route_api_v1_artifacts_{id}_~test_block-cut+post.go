@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -22,6 +23,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"refusal stores nothing. The hook is a fixture writer: a cut that is no prefix of its block's text, and a block " +
 		"with no text, are states no writer of the index stores, which the reference graph's read of a task-form comment " +
 		"answers all the same.",
+	OwnerRules: []store.OwnerRule{store.OwnerMaintainsDocumentWork},
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).seedBlockCut(arg0, arg1)
 	},

@@ -8,8 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strings"
-	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -31,14 +29,8 @@ type taggingWriter struct {
 	held    *bytes.Buffer
 }
 
-var heldAnswers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
-
-const heldAnswerPoolBytes = 1 << 20
-
 func (w *taggingWriter) releaseHeld() {
-	if w.held.Cap() <= heldAnswerPoolBytes {
-		heldAnswers.Put(w.held)
-	}
+	core.ReleaseAnswer(w.held)
 	w.held = nil
 }
 
@@ -51,10 +43,9 @@ func (w *taggingWriter) decide(status int) bool {
 		}
 		return false
 	}
-	w.holding = status == http.StatusOK && answersJSON(header)
+	w.holding = status == http.StatusOK && core.AnswersJSON(header)
 	if w.holding {
-		w.held = heldAnswers.Get().(*bytes.Buffer)
-		w.held.Reset()
+		w.held = core.HoldAnswer()
 	}
 	return w.holding
 }
@@ -63,11 +54,6 @@ func revalidateEachUse(header http.Header) {
 	if header.Get("Cache-Control") == "" {
 		header.Set("Cache-Control", taggedAnswerCacheControl)
 	}
-}
-
-func answersJSON(header http.Header) bool {
-	mediaType, _, _ := strings.Cut(header.Get("Content-Type"), ";")
-	return strings.EqualFold(strings.TrimSpace(mediaType), "application/json")
 }
 
 func (w *taggingWriter) WriteHeader(status int) {

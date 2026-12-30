@@ -335,7 +335,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	reads := texttrees.ShapedComments(listed.Items, reader)
 	reader.Resolve()
-	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query))
+	encoded, err := s.EncodeListAnswer(r.Context(), core.NewPage(reads, listed.Total, query))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

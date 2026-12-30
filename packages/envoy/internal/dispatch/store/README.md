@@ -582,16 +582,12 @@ For each partial event index serving a shadow, keep a predicate the shadow's con
 
 ## Row security
 
-<<<<<<< refs/scratch/c29
-No server runs a statement as `dispatch_app` or `dispatch_open` yet: each request works on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
-`Open` gives that pool the whole of `DISPATCH_POOL_SIZE_SHARED`, so a server that opens a request pool must first give its system pool the smaller part that `divideShared` names.
-=======
-A request runs as `dispatch_app` under the viewer that its context carries, and the server's own work runs on the system pool as the login that owns the tables.
+A request runs under the viewer that its context carries, as the role that the database names for its transaction, and the server's own work runs on the system pool as the login that owns the tables.
+While something can be hidden from somebody, or the [row security switch](#row-security-switch) is on, that role is `dispatch_app`.
 The two pools divide the connections of `DISPATCH_POOL_SIZE_SHARED` (`divideShared`), so that a deployment counts one shared pool.
 A process with the role `worker` alone opens a request pool of two connections too, so that its start checks the role and nothing in it can answer a reader from the owner's pool.
 A write that a token's listed project admits keeps that project in view inside its own read-committed transaction, and nowhere else by itself.
 A check that it makes before that transaction reads through `core.ReadIssueWritePreflight` (`api/core/issue_patch_rank.go`), or under `core.WithAdmittedReads` (`api/core/graph_reader.go`) where GitHub answers in between, or it finds no row and the admitted write answers as for a missing issue.
->>>>>>> refs/scratch/j14201
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` and grants the first two to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
 Dump the database with `pg_dump --enable-row-security` as a login that does not own the tables: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login the table `issues`.

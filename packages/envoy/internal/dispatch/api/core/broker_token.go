@@ -281,11 +281,7 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-<<<<<<< refs/scratch/c29
-	if err := s.tieSession(ctx, s.Deps.Store.Pool, session, person); err != nil {
-=======
-	if err := access.TieSession(ctx, s.Deps.System.Pool, session, person); err != nil {
->>>>>>> refs/scratch/j14201
+	if err := s.tieSession(ctx, s.Deps.System.Pool, session, person); err != nil {
 		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 	}
 	records.mu.Lock()

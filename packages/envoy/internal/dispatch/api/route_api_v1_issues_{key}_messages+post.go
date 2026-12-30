@@ -9,7 +9,7 @@ import (
 )
 
 var routePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/issues/{key}/messages",
 	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},

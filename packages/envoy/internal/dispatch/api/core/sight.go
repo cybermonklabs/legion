@@ -159,6 +159,10 @@ func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	return seen, nil
 }
 
+func CanonicalIDs(param string) string {
+	return `any(array(select ` + store.CanonicalUUID("named.id") + ` from unnest(` + param + `::text[]) named(id)))`
+}
+
 func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	viewer := ViewerFrom(ctx)
 	if access.SeesEveryRow(viewer) {

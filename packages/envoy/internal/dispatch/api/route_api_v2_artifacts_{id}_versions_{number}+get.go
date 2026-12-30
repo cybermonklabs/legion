@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -28,8 +29,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"task-identities=true also adds block_id to plan_task blocks only: the graph address plus @ and " +
 			"the first version of the task's uninterrupted run up to the requested version. 404 VERSION_NOT_FOUND for a number " +
 			"that names no version of it, 404 ARTIFACT_NOT_FOUND.",
-		Handler:  (&server{Server: s}).getArtifactVersionV2,
-		Resource: "versions", Kind: core.KindBytesForAPI, Key: "{number}",
+		OwnerRules: []store.OwnerRule{store.OwnerReadsVersionAddress},
+		Handler:    (&server{Server: s}).getArtifactVersionV2,
+		Resource:   "versions", Kind: core.KindBytesForAPI, Key: "{number}",
 		Query: artifactVersionV2Query{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.ArtifactVersionText{},

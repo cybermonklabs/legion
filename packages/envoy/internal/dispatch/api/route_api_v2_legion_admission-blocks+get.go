@@ -18,6 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight:    core.SightUntilPrivateForAPI,
 		Resource: "admission-blocks", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
 		Description: "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A block carries the daemon's rank where the daemon supplied one. A project-scoped credential is refused 403 PROJECT_SCOPE.",
+		OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys},
 		Handler:     (&server{Server: s}).getLegionAdmissionBlocks,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionAdmissionBlocksResponse{}},
 		Refusals: []apicode.Refusal{

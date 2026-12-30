@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -37,8 +38,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			contracts.GoingEventError, contracts.GoingEventReplace, contracts.GoingErrorAnswerWithdrawn,
 			contracts.GoingErrorAnswerDidNotArrive, contracts.GoingErrorServerBusy,
 			contracts.GoingErrorServerRestarted, contracts.GoingErrorAnswerWithdrawn, apicode.GoingRequestNotFound.Name()),
-		Handler:  (&server{Server: s}).streamGoingAnswer,
-		Resource: "stream", Kind: core.KindStreamForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph, store.OwnerReadsGoingReplayEvidence},
+		Handler:    (&server{Server: s}).streamGoingAnswer,
+		Resource:   "stream", Kind: core.KindStreamForAPI,
 		Shape: core.RouteShape{
 			Status:             http.StatusOK,
 			Opaque:             "the run's answer is a text/event-stream of hand-written id:/event:/data: frames, not one JSON body",

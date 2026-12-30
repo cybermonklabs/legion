@@ -108,6 +108,10 @@ var NearCopyNotMadeReasonForTest = nearCopyNotMadeReason
 
 var NearCopyScoreTermsForTest = nearCopyScoreTerms
 
+func NewActorAnswerForTest(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	return &actorAnswer{ResponseWriter: w, request: r}
+}
+
 func NewListAnswerKeyForTest(f ListAnswerKeyFieldsForTest) *ListAnswerKey {
 	return &ListAnswerKey{Etag: f.Etag, owner: f.Owner, route: f.Route}
 }

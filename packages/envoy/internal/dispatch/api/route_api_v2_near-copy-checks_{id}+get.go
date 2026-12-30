@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -17,8 +18,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"spec, the spec as sent, on a refused row alone (absent on every other, whose issue holds it; empty for a " +
 			"refused create that sent none). 404 NEAR_COPY_CHECK_NOT_FOUND for an id no answer has, a value that is no " +
 			"uuid among them.",
-		Handler:  (&server{Server: s}).getNearCopyCheckV2,
-		Resource: "near-copy-checks", Kind: core.KindItemForAPI, Key: "{id}",
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys},
+		Handler:    (&server{Server: s}).getNearCopyCheckV2,
+		Resource:   "near-copy-checks", Kind: core.KindItemForAPI, Key: "{id}",
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.NearCopyCheck{}},
 		IDs:      &core.IdRoute{Reason: "a near-copy check id: one answer of the near-copy gate"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, nearCopyCheckMissingRefusal},

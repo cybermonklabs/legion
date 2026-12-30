@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -25,8 +26,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"TRANSACTION_TIMEOUT and removed nothing; one whose bound ends while its commit runs is 503 " +
 			"TRANSACTION_OUTCOME_UNKNOWN, and a read of the document shows whether it went. Sending either again is " +
 			"safe. 404 ARTIFACT_NOT_FOUND.",
-		Handler:  (&server{Server: s}).removeArtifact,
-		Resource: "artifacts", Kind: core.KindItemForAPI, Key: "{id}",
+		OwnerRules: []store.OwnerRule{store.OwnerChecksDocumentRemoval, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
+		Handler:    (&server{Server: s}).removeArtifact,
+		Resource:   "artifacts", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusNoContent},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,

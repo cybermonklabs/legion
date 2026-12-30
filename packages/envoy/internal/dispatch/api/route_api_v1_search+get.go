@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -55,6 +56,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"INVALID_UPDATED_SINCE, INVALID_KEYWORDS_ONLY, or INVALID_QUERY as applicable. Older pages can still " +
 		"send these filters here. If indexed text would exceed the PostgreSQL search-vector size limit, the " +
 		"keyword index uses the opening part of the text.",
+	OwnerRules: []store.OwnerRule{store.OwnerReadsSearchCandidates},
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).search(arg0, arg1)
 	},

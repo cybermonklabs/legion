@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -18,6 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"updated_since, and keywords_only here. A build before those parameters returns 404 NOT_FOUND for " +
 		"this path. On the older search path it may ignore the parameter and return unfiltered rows. The " +
 		"server retrieves candidates only for the requested kinds, including at an as_of cut.",
+	OwnerRules: []store.OwnerRule{store.OwnerReadsSearchCandidates},
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).search(arg0, arg1)
 	},

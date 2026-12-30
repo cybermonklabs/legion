@@ -129,8 +129,8 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 }
 
 type txRole struct {
-<<<<<<< refs/scratch/c29
 	asOwner    bool
+	owner      OwnerRule
 	savepoints []pgx.Tx
 }
 
@@ -145,11 +145,6 @@ func (r *txRole) endSavepoints(ctx context.Context) bool {
 	return open
 }
 
-=======
-	asOwner bool
-	owner   OwnerRule
-}
->>>>>>> refs/scratch/j14201
 type requestTx struct {
 	pgx.Tx
 	role          *txRole
@@ -245,15 +240,9 @@ func WithViewerOf(ctx context.Context, tx pgx.Tx) context.Context {
 	return WithTransactionViewerSource(ctx, nil)
 }
 
-<<<<<<< refs/scratch/c29
-func requestRoleOf(tx pgx.Tx) *txRole {
-	request := requestTxOf(tx)
-	if request == nil || request.role == nil || request.role.asOwner {
-=======
 func txRoleOf(tx pgx.Tx) *txRole {
-	request, ok := unwrapped(tx).(*requestTx)
-	if !ok {
->>>>>>> refs/scratch/j14201
+	request := requestTxOf(tx)
+	if request == nil {
 		return nil
 	}
 	return request.role
@@ -394,12 +383,6 @@ type ownerSwitches struct{ to, back int }
 // It returns no protected row to the request's caller.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.ownerRules = append(b.ownerRules, rule)
-<<<<<<< refs/scratch/c29
-	queueAsOwner(b, queue)
-}
-
-func queueAsOwner(b *WriteBatch, queue func(*WriteBatch)) {
-=======
 	b.queueAsOwner(rule, queue)
 }
 
@@ -433,7 +416,6 @@ func (b *WriteBatch) queueAsOwner(rule OwnerRule, queue func(*WriteBatch)) {
 	around := b.owner
 	b.owner = rule
 	defer func() { b.owner = around }()
->>>>>>> refs/scratch/j14201
 	if b.asOwner {
 		queue(b)
 		return

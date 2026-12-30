@@ -53,11 +53,12 @@ func DispatchWorkflowActorScoped(kind string) bool {
 	}
 }
 
-// DispatchWorkflowActor holds the fields that can identify the project executing a task. Alone says that the text gives the agent's id
-// and has no place for its project, as the act of a person.
+// DispatchWorkflowActor holds the fields that can identify the project executing a task. Owner is the person that the agent works
+// for, and ReaderOwns says that this is whoever reads the record. Alone says that the text gives the agent's id and has no place for
+// its project, as the act of a person.
 type DispatchWorkflowActor struct {
-	Kind, ID, Project, ActingSession string
-	Alone                            bool
+	Kind, ID, Project, ActingSession, Owner string
+	ReaderOwns, Alone                       bool
 }
 
 // Sessions are the ids that the actor gives for its agent.
@@ -250,11 +251,20 @@ func decodeDispatchActor(raw json.RawMessage) (DispatchWorkflowActor, error) {
 		Act     struct {
 			Session string `json:"session"`
 		} `json:"act"`
+		Owner json.RawMessage `json:"owner"`
 	}
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return DispatchWorkflowActor{}, err
 	}
-	return DispatchWorkflowActor{Kind: fields.Kind, ID: fields.ID, Project: fields.Project, ActingSession: fields.Act.Session}, nil
+	return DispatchWorkflowActor{
+		Kind: fields.Kind, ID: fields.ID, Project: fields.Project, ActingSession: fields.Act.Session, Owner: jsonText(fields.Owner),
+	}, nil
+}
+
+func jsonText(raw json.RawMessage) string {
+	var text string
+	_ = json.Unmarshal(raw, &text)
+	return text
 }
 
 func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) bool) bool {

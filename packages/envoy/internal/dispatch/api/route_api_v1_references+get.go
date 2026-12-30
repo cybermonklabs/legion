@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -51,6 +52,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"?dependency_kind=build or runtime selects the depends_on edges of that kind alone; " +
 		"any other value returns 400 INVALID_QUERY. Each depends_on edge between components " +
 		"answers its kind as dependency_kind.",
+	OwnerRules: []store.OwnerRule{store.OwnerReadsGoingReplayEvidence},
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).getReferences(arg0, arg1)
 	},

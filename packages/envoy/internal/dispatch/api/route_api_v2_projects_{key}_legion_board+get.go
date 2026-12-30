@@ -24,7 +24,7 @@ var legionBoardColumnsText = func() string {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance, store.OwnerFiltersIssueKeys},
 		Method:     http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight: core.SightPathForAPI,
 		Read:  core.ReadNoHistory,

@@ -10,7 +10,7 @@ import (
 )
 
 var routePatchV1MessagesId = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+	OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph},
 	Method:     http.MethodPatch,
 	Pattern:    "/api/v1/messages/{id}",
 	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},

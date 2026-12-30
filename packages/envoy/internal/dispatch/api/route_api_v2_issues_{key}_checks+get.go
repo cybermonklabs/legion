@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
+		OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads, store.OwnerJudgesChecks},
 		Method:     http.MethodGet, Pattern: "/issues/{key}/checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/results"),

@@ -26,9 +26,7 @@ type ViewerReadKey struct{}
 
 func TakeProjectFromTheReader(t *testing.T, database *store.Store, broker *events.Broker, project string) {
 	t.Helper()
-	if err := TakeProject(database, broker, project); err != nil {
-		t.Fatal(err)
-	}
+	MakeProjectPrivateTo(t, database, broker, project, BrokerTestPerson)
 }
 
 func GiveProjectBackToTheReader(t *testing.T, database *store.Store, broker *events.Broker, project string) {
@@ -41,40 +39,24 @@ func GiveProjectBackToTheReader(t *testing.T, database *store.Store, broker *eve
 
 func MakeProjectPrivateTo(t *testing.T, database *store.Store, broker *events.Broker, project, owner string) {
 	t.Helper()
-	if err := makePrivateTo(database, broker, project, owner); err != nil {
-		t.Fatal(err)
-	}
+	AccessWrite(t, database, "make "+project+" private", func(tx pgx.Tx) error { return makePrivateTo(tx, broker, project, owner) })
 }
 
 func TakeProject(database *store.Store, broker *events.Broker, project string) error {
-	return makePrivateTo(database, broker, project, BrokerTestPerson)
+	return pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error { return makePrivateTo(tx, broker, project, BrokerTestPerson) })
 }
 
-func makePrivateTo(database *store.Store, broker *events.Broker, project, owner string) error {
+func makePrivateTo(tx pgx.Tx, broker *events.Broker, project, owner string) error {
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the visibility write: %w", err)
-	}
-	defer tx.Rollback(ctx)
-<<<<<<< refs/scratch/c29
 	if err := store.LockRestriction(ctx, tx); err != nil {
 		return err
 	}
-	by := model.Actor{Kind: "user", ID: BrokerTestPerson}
-	if _, _, err := access.SetOwner(ctx, tx, broker, project, BrokerTestPerson, by); err != nil {
-		return fmt.Errorf("give %s to %s: %w", project, BrokerTestPerson, err)
-=======
 	by := model.Actor{Kind: "user", ID: owner}
 	if _, _, err := access.SetOwner(ctx, tx, broker, project, owner, by); err != nil {
 		return fmt.Errorf("give %s to %s: %w", project, owner, err)
->>>>>>> refs/scratch/j14201
 	}
 	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by); err != nil {
 		return fmt.Errorf("make %s private: %w", project, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit the visibility write: %w", err)
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -27,8 +28,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"credential may read when the search runs. With no model configured the run is recorded all the same and its "+
 			"stream carries the error frame %s.", contracts.GoingRunWindow, contracts.GoingWordsMax,
 			apicode.GoingAskerNamesNobody.Name(), contracts.GoingErrorNoModelConfigured),
-		Handler:  (&server{Server: s}).createGoingRequestV2,
-		Resource: "going-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
+		OwnerRules: []store.OwnerRule{store.OwnerFillsCopiedSources, store.OwnerReadsSearchCandidates, store.OwnerStatesDerivedGraph},
+		Handler:    (&server{Server: s}).createGoingRequestV2,
+		Resource:   "going-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createGoingRequestInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: goingRequest{}},
 		Scope: core.ScopeProjectInBodyForAPI,

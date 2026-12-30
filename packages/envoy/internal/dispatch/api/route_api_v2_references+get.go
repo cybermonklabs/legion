@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -33,8 +34,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"caller may not read, of any kind, answers as a node nothing holds: read as the node, it is 404 NOT_FOUND, in the " +
 			"same words; as an edge's other end, or as the block an edge is at, its edge is in no page and counts in no " +
 			"total; as the parent or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " + referenceBlockIndexOwedDescription(),
-		Handler:  (&server{Server: s}).listReferencesV2,
-		Resource: "references", Kind: core.KindLogForAPI, Position: sourceSeqPosition,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsGoingReplayEvidence},
+		Handler:    (&server{Server: s}).listReferencesV2,
+		Resource:   "references", Kind: core.KindLogForAPI, Position: sourceSeqPosition,
 		Query: referencesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: referencesV2{}},
 		Refusals: core.ListRefusals(core.PositionRefusal, referenceInvalidRefusal,

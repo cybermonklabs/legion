@@ -159,7 +159,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	for _, statement := range last {
 		what, sql, args := statement.build(statement.values)
 		if statement.asOwner {
-			queueAsOwner(b, func(b *WriteBatch) { b.Queue(what, sql, args...) })
+			b.queueAsOwner(b.owner, func(b *WriteBatch) { b.Queue(what, sql, args...) })
 		} else {
 			b.Queue(what, sql, args...)
 		}

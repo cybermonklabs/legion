@@ -123,6 +123,13 @@ func TransactionNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 
 func BlankText(text string) bool { return strings.TrimSpace(text) == "" }
 
+func NamedOrNull(text string) *string {
+	if BlankText(text) {
+		return nil
+	}
+	return &text
+}
+
 func NewLens(id, kind string, on StoredEnd, visibility string, verdict *string) ReasoningNode {
 	lens := ReasoningNode{
 		Kind: graphstore.KindLens, Id: id, Visibility: visibility,

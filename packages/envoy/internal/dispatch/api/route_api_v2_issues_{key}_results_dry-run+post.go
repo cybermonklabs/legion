@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerJudgesChecks},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/results/dry-run", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as " +

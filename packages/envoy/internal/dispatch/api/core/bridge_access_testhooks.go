@@ -11,12 +11,15 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+const AgentFactsStatementForTest = agentFactsStatement
 
 const AgentTokenUseForTest = agentTokenUse
 
@@ -88,6 +91,8 @@ var CurrentSessionMoveForTest = CurrentSessionMove
 
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
+var EveryProjectStatementForTest = everyProjectStatement
+
 type ForeignChildOpenErrorForTest = ForeignChildOpenError
 
 type ForeignChildOpenForTest = foreignChildOpen
@@ -101,6 +106,10 @@ type IssueWaitsInputFieldsForTest struct {
 	Provided bool
 	Targets  []string
 }
+
+var LazyViewerHidesNothingForTest = (*LazyViewer).hidesNothing
+
+var LazyViewerRecordLatestForTest = (*LazyViewer).recordLatest
 
 type LegionIssueStateForTest = legionIssueState
 
@@ -191,6 +200,10 @@ var ReadCreateParentForTest = readCreateParent
 
 var ReadNoHistoryForTest = ReadNoHistory
 
+func RecordSnapshotViewerForTest(gate *LazyViewer, viewer model.Viewer) {
+	(&LazyViewer{Caller: gate.Caller, Viewer: viewer, latest: gate.latest}).recordLatest()
+}
+
 var ReferenceSeenForTest = ReferenceSeen
 
 type RefusedBatchFieldsForTest struct {
@@ -198,6 +211,13 @@ type RefusedBatchFieldsForTest struct {
 }
 
 const RelationParentForTest = relationParent
+
+func ResolveLazyViewerForTest(gate *LazyViewer, viewer model.Viewer) {
+	gate.once.Do(func() {
+		gate.Viewer = viewer
+		gate.Read.Store(true)
+	})
+}
 
 var RestrictedPersonViewerForTest = RestrictedPersonViewer
 
@@ -212,6 +232,10 @@ var SeenDescendantsForTest = seenDescendants
 var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 
 var ServiceTokenClaimsTokenIDForTest = serviceTokenClaims.tokenID
+
+const SessionFillEndedStatementForTest = sessionFillEndedStatement
+
+const SessionIsStoredStatementForTest = sessionIsStoredStatement
 
 func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.Sandbox }
 
@@ -255,10 +279,16 @@ var SpecFormRefusalHeldToForTest = (*specFormRefusal).heldTo
 
 var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
 
+var StoredSessionsStatementForTest = storedSessionsStatement
+
 var ValidateIssueParentForTest = validateIssueParent
 
 var VerifyServiceTokenForTest = verifyServiceToken
 
+var WithAnswerViewerForTest = withAnswerViewer
+
 var WriteBlockedByForTest = writeBlockedBy
+
+var WriteListAnswerBytesForTest = writeListAnswerBytes
 
 type WriteScopeForTest = writeScope

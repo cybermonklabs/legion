@@ -369,9 +369,8 @@ const (
 	catalogueIssues  = `insert into public.issues (key, project_key, number, title, created_by, rank, parent_key) values
 		('CAT-1', 'CAT', 1, 'catalogue parent', '{"kind":"user","id":"a"}', 'r000001', null),
 		('CAT-2', 'CAT', 2, 'catalogue child', '{"kind":"user","id":"a"}', 'r000002', 'CAT-1') on conflict do nothing`
-	catalogueClaim         = `update public.issues set claimed_by = '{"kind":"session","id":"cat-session","project":"CAT"}', claimed_at = now() where key = 'CAT-1'`
-	catalogueSearchedIssue = `insert into public.issues (key, project_key, number, title, created_by, rank, search) values
-		('CAT-3', 'CAT', 3, 'catalogueword', '{"kind":"user","id":"a"}', 'r000003', 'catalogueword') on conflict do nothing`
+	catalogueClaim           = `update public.issues set claimed_by = '{"kind":"session","id":"cat-session","project":"CAT"}', claimed_at = now() where key = 'CAT-1'`
+	catalogueBlocker         = `insert into public.issue_links (issue_key, kind, target_key) values ('CAT-2', 'blocked_by', 'CAT-1') on conflict do nothing`
 	catalogueIssueComponents = `insert into public.issue_components (issue_key, mode, project_key) values ('CAT-1', 'explicit', 'CAT') on conflict do nothing`
 	catalogueExternalLink    = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
 	catalogueComponents      = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
@@ -443,6 +442,8 @@ const (
 	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
 
 	catalogueSearchByAuthor = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, 'cat-session', null, null, null, 100, null, null, null)`
+
+	readWithPlannedDelivery = "only a deployment that has activated planned delivery reads it (issue_planned_blocker_delivery_enabled), and the check's database has not"
 )
 
 var (
@@ -571,6 +572,15 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_issue_blocker_event_keys('CAT-1', '2002-01-01 00:00:00+00')`),
 	},
+	"dispatch_issue_has_unmet_blocker": {
+		Rows:  []string{catalogueProject, catalogueIssues, catalogueBlocker},
+		Calls: ownerCalls(`select public.dispatch_issue_has_unmet_blocker('CAT-2')`),
+		Unread: map[string]string{
+			"events":                readWithPlannedDelivery,
+			"workflow_run_launches": readWithPlannedDelivery,
+			"workflow_run_reports":  readWithPlannedDelivery,
+		},
+	},
 	"dispatch_issue_inherited_values": {
 		Rows: []string{catalogueProject, catalogueIssues, catalogueEvents},
 		Calls: ownerCalls(
@@ -581,10 +591,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_issue_parent_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_issue_parent_event_keys(array['CAT-1'], '2002-01-01 00:00:00+00')`),
-	},
-	"dispatch_issue_search_keys": {
-		Rows:  []string{catalogueProject, catalogueSearchedIssue},
-		Calls: ownerCalls(`select * from public.dispatch_issue_search_keys('catalogueword'::tsquery, null, 10)`),
 	},
 	"dispatch_lock_going_inputs": {
 		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueClaim, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages, catalogueGoing},

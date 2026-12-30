@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -27,8 +28,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"else's moves the keep to them. 400 STATE_INVALID for any other state; a decision marked replaced, a " +
 			"heading of a retired decisions document and any other block are 404 BLOCK_NOT_FOUND; " +
 			"404 ISSUE_NOT_FOUND.",
-		Handler:  (&server{Server: s}).putDecisionStateV2,
-		Resource: "state", Kind: core.KindStateForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph},
+		Handler:    (&server{Server: s}).putDecisionStateV2,
+		Resource:   "state", Kind: core.KindStateForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{"kept": keepDecisionStateInput{}}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.DecisionKeep{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,

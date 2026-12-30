@@ -91,7 +91,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, http.StatusOK, core.ScopedEvents(events))
 		return
 	}
-	encoded, err := core.EncodeListAnswer(core.ScopedEvents(events))
+	encoded, err := s.EncodeListAnswer(r.Context(), core.ScopedEvents(events))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

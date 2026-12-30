@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePutV1AsksIdFollowersSessionId = core.DeclareRoute(core.RouteDecl{
@@ -14,6 +15,7 @@ var routePutV1AsksIdFollowersSessionId = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerFollowerForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Follow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
+	OwnerRules:  []store.OwnerRule{store.OwnerStatesDerivedGraph},
 	Handler:     askRoute((*askroutes.Routes).Follow),
 	Successor:   core.SuccessorIs(http.MethodPut, "/asks/{id}/followers/{session_id}"),
 	WriteClass:  core.ScopeProjectForAPI,

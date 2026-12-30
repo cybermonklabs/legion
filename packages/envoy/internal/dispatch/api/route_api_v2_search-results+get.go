@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -12,6 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight:       core.SightFilteredForAPI,
 		Read:        s.DeclaredRead("GET /api/v1/search/results"),
 		Description: searchResultsV2Description,
+		OwnerRules:  []store.OwnerRule{store.OwnerReadsSearchCandidates},
 		Handler:     (&server{Server: s}).searchResultsV2,
 		Resource:    "search-results", Kind: core.KindCollectionForAPI,
 		TimeFields: []string{"written_at"}, CrossProject: true,

@@ -87,7 +87,7 @@ func requireIssueAncestorViewer(t *testing.T, mounted *testserver.RlsServer, wri
 	if err != nil {
 		t.Fatalf("resolve the child writer's viewer: %v", err)
 	}
-	if !core.ViewerReadsForTest(viewer, "PUB") || core.ViewerReadsForTest(viewer, "PRIV") != authorized {
+	if !viewer.Reads("PUB") || viewer.Reads("PRIV") != authorized {
 		t.Fatalf("child writer's viewer = %+v, want PUB and ancestor visibility %t", viewer, authorized)
 	}
 	ctx := store.WithViewer(t.Context(), store.Viewer{

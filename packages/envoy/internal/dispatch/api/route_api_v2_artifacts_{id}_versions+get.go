@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -17,8 +18,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that version names as its precondition, and a document's version carries none. sort=number (the default, " +
 			"oldest first) or -number. limit 1 to 200 (default 50) and offset. GET " +
 			"/api/v2/artifacts/{id}/versions/{number} reads one. 404 ARTIFACT_NOT_FOUND.",
-		Handler:  (&server{Server: s}).listArtifactVersionsV2,
-		Resource: "versions", Kind: core.KindCollectionForAPI, Key: "{number}",
+		OwnerRules: []store.OwnerRule{store.OwnerReadsVersionAddress},
+		Handler:    (&server{Server: s}).listArtifactVersionsV2,
+		Resource:   "versions", Kind: core.KindCollectionForAPI, Key: "{number}",
 		Query:    artifactVersionsV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.Version]{}},
 		IDs:      v2DocumentIDs(),

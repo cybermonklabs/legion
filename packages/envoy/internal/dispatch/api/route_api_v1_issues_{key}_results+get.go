@@ -18,7 +18,7 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = core.RouteDescriptionNumbers.Sprintf("%d", core.CiObservedOutputRunes)
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
+	OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads, store.OwnerJudgesChecks},
 	Method:     http.MethodGet,
 	Pattern:    "/api/v1/issues/{key}/results",
 	Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},

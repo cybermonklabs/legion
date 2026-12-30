@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -19,6 +20,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"ACTOR_SESSION_MISMATCH.",
 		agentArtifactsListMax,
 	),
+	OwnerRules: []store.OwnerRule{store.OwnerFindsOutsidersFiles},
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).listAgentArtifacts(arg0, arg1)
 	},

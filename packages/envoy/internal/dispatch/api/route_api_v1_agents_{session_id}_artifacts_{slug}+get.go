@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -13,6 +14,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:       core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:        core.SightUntilPrivateForAPI,
 	Description:  "Read an agent's conversation's file or image and its versions by slug.",
+	OwnerRules:   []store.OwnerRule{store.OwnerFindsOutsidersFiles},
 	Handler:      (*core.Server).GetArtifact,
 	Successor:    core.SuccessorIs(http.MethodGet, "/agents/{session_id}/artifacts?slug={slug}"),
 	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads the conversation's file or image as it stood at the cut: its name and the versions made by then. One made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal deletes its artifact row."},

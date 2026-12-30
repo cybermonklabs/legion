@@ -10,7 +10,7 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	OwnerRules:  []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences, store.OwnerMaintainsDocumentWork, store.OwnerStatesDerivedGraph},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/{id}/versions/{number}/reviews",
 	Caller:      core.CallerRule{Kind: core.CallerPersonApproveForAPI},

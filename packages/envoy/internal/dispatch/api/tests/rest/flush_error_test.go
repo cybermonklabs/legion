@@ -103,6 +103,14 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			},
 		},
 		{
+			name: "core.actorAnswer (passing its answer through)",
+			flush: func(_ *testing.T, inner *failingFlushWriter) error {
+				w := core.NewActorAnswerForTest(inner, httptest.NewRequest(http.MethodGet, "/test", nil))
+				w.Header().Set("Content-Type", "text/event-stream")
+				return http.NewResponseController(w).Flush()
+			},
+		},
+		{
 			name: "api.taggingWriter (passing its answer through)",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := &api.TaggingWriterForTest{ResponseWriter: inner}

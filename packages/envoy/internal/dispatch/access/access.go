@@ -310,7 +310,8 @@ func SessionClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
-// RosterSessionsSQL applies SessionClause to a batch of IDs. The scalar rule
+// RosterSessionsSQL applies SessionClause to a batch of IDs, and says which of the sessions it passes
+// have a row that the caller may read in agent_sessions. The scalar rule
 // stays in place for indexed callers; a roster can group its project pairs
 // and unpack the listener's single JSON record once instead.
 const RosterSessionsSQL = Marker + "SessionClause */ " + `
@@ -348,7 +349,8 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 			where written.session_id is null and listed.id is distinct from viewer.session
 		)
 	)
-	select listed.id from listed cross join viewer
+	select listed.id, exists (select from public.agent_sessions stored where stored.id = listed.id) as recorded
+	from listed cross join viewer
 	left join written on written.session_id = listed.id
 	left join listener on listener.key = listed.id
 	where viewer.all_sessions or listed.id = viewer.session

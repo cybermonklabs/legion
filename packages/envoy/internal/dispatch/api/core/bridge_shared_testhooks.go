@@ -33,13 +33,8 @@ type AdmittedCallerKeyForTest = admittedCallerKey
 
 const AdviceBoundForTest = adviceBound
 
-<<<<<<< refs/scratch/c29
-const AgentTokenUseForTest = agentTokenUse
-
 const SessionUseBeginForTest = sessionUseBegin
 
-=======
->>>>>>> refs/scratch/j14201
 type AmbiguousIDErrorForTest = ambiguousIDError
 
 const AnyAdvancesFilterForTest = AnyAdvancesFilter
@@ -432,8 +427,6 @@ type EditArtifactResponseForTest = EditArtifactResponse
 var EncodeDeliveryBodyForTest = encodeDeliveryBody
 
 var EncodeJSONForTest = EncodeJSON
-
-var EncodeListAnswerForTest = EncodeListAnswer
 
 var EncodeLiveEventForTest = EncodeLiveEvent
 
@@ -1531,8 +1524,6 @@ const ViewQuietForTest = viewQuiet
 var ViewerFromForTest = ViewerFrom
 
 var ViewerHidesRowsForTest = ViewerHidesRows
-
-var ViewerReadsForTest = ViewerReads
 
 var WithHeldViewerForTest = WithHeldViewer
 

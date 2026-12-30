@@ -23,7 +23,6 @@ var callersTriggers = map[string]string{
 	"artifact_versions_authors_shape":   "it reads no row: it names artifact_versions in the text of its error alone",
 	"owe_workflow_task_readiness_trunk": ownerWithTheTaskTables,
 	"owe_workflow_task_readiness_write": ownerWithTheTaskTables,
-	"record_launch_team_lifecycle":      ownerWithTheTaskTables,
 	"asks_normalize_approved_carries_version": "it copies a value of a review into the saved question, which names the document itself: " +
 		"as its owner it could show the writer a value of a hidden document. This build writes the value with the question, " +
 		"so the trigger reads a review only for a row of an earlier build, which writes as the tables' owner",
