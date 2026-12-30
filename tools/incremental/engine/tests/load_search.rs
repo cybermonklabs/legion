@@ -28,7 +28,9 @@
 //!   With `LOAD_SEARCH_PLANT` set, an input of a unit that holds is edited between the two, and that has to be found.
 //! - Right after a run in which nothing failed and nobody else changed anything, a `status` calls no unit stale, and a
 //!   second run runs nothing: it keeps each unit. A unit may only by name: one whose param is another text in each load,
-//!   or that reads, at any depth, what such a unit makes ([`State::always_runs`]). Where a second run runs units and a
+//!   or that reads, at any depth, what such a unit makes ([`State::always_runs`]), and in a run that decides such a unit
+//!   whose answers rest on the load, each unit whose answers rest on the load: the two loads of that run never agree
+//!   ([`State::load_differs`]). Where a second run runs units and a
 //!   third runs none of them, they ran once more; that is allowed only for two units that each read what the other
 //!   makes, which are named and counted. With `LOAD_SEARCH_PLANT_SETTLED` set to `status`, the output of one unit is
 //!   edited before that status, and with `run` the plug-in gives the param of one unit otherwise once in that second
@@ -373,6 +375,17 @@ impl State {
     /// Whether a unit gives another output each time that it runs, or can, as it reads one that does.
     fn makes_another_thing_each_time(&self) -> bool {
         (0..self.units.len()).any(|unit| self.is_random(&format!("u{unit}")))
+    }
+
+    /// Whether the two loads of this run can not agree: it decided a unit whose param is another text in each load, and
+    /// whose answers rest on the load. Then each unit of the run whose answers rest on the load runs in it.
+    fn load_differs(&self, said: &Said) -> bool {
+        said.units.keys().any(|unit| self.is_random(unit.split('.').next().unwrap_or(unit)) && !self.is_free(unit))
+    }
+
+    /// Whether a unit runs in this run by its use ([`State::always_runs`]), or rests on a load that differs in it.
+    fn runs_in(&self, said: &Said, unit: &str) -> bool {
+        self.always_runs(unit) || !self.is_free(unit) && self.load_differs(said)
     }
 
     /// Whether no answer about the unit rests on the load: it says `free`, or the unit that makes it does.
@@ -1300,10 +1313,11 @@ impl Search {
         }
         self.counts.settled += 1;
         let words: Vec<String> = words.iter().filter(|word| *word != "--force").cloned().collect();
-        // A unit whose param is another text in each process (`rand`), or that reads such a unit, runs in each run anyway.
+        // A unit whose param is another text in each process (`rand`), or that reads such a unit, runs in each run anyway,
+        // and so does each that rests on the load where such a unit rests on it too.
         let state = self.state.clone();
         let owed = |said: &Said| -> BTreeSet<String> {
-            said.later.iter().filter(|unit| !state.always_runs(unit)).cloned().collect()
+            said.later.iter().filter(|unit| !state.runs_in(said, unit)).cloned().collect()
         };
         let first = owed(ran);
         if !first.is_empty() {
@@ -1409,7 +1423,7 @@ impl Search {
     /// Each unit, as `unit word`, of which this status or run says another word than these, and that may not by name.
     fn others(&self, said: &Said, words: &[&str]) -> Vec<String> {
         let units =
-            said.units.iter().filter(|(unit, word)| !words.contains(&word.as_str()) && !self.state.always_runs(unit));
+            said.units.iter().filter(|(unit, word)| !words.contains(&word.as_str()) && !self.state.runs_in(said, unit));
         units.map(|(unit, word)| format!("{unit} {word}")).collect()
     }
 
