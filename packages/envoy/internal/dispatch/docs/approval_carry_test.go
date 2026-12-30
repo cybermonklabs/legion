@@ -70,7 +70,7 @@ func withAttr(node *pmdoc.Node, name string, value any) *pmdoc.Node {
 const (
 	ownAnswered   = `:::ask{#own urgency="low" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-02T10:00:00.123456Z"`
 	ownDecided    = ownAnswered + ` selected="[&#x22;East&#x22;]" answer="The quiet one first."}` + "\n"
-	ownWithheld   = ownAnswered + "}\n"
+	ownKept       = ownAnswered + "}\n"
 	ownBare       = `:::ask{#own urgency="low" multiple="false"}` + "\n"
 	ownBody       = "Which region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 	openDirective = `:::ask{#open urgency="med" multiple="false" state="open"}` + "\n"
@@ -98,14 +98,12 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		node   *pmdoc.Node
 		agrees bool
 	}{
-		"a decided block with none of the attributes":               {"own", askNodeOf(t, ownBare+ownBody), true},
-		"an open block with none of the attributes":                 {"open", askNodeOf(t, openBare+openBody), true},
-		"a decided block as the roll window keeps it in step":       {"own", askNodeOf(t, ownDecided+ownBody), true},
-		"an open block as the roll window keeps it in step":         {"open", askNodeOf(t, openDirective+openBody), true},
-		"a decided block with its answer left out for want of room": {"own", askNodeOf(t, ownWithheld+ownBody), true},
-		"an open row's block reworded":                              {"open", askNodeOf(t, openBare+"How many cloud regions take the first wave?\n\n- Two: The fewest.\n:::\n"), true},
+		"a decided block with none of the attributes":   {"own", askNodeOf(t, ownBare+ownBody), true},
+		"an open block with none of the attributes":     {"open", askNodeOf(t, openBare+openBody), true},
+		"a decided block showing who answered and when": {"own", askNodeOf(t, ownKept+ownBody), true},
+		"an open row's block reworded":                  {"open", askNodeOf(t, openBare+"How many cloud regions take the first wave?\n\n- Two: The fewest.\n:::\n"), true},
 
-		"a copied node":                     {"own", withAttr(askNodeOf(t, ownDecided+ownBody), "copied_from", "ask-1"), false},
+		"a copied node":                     {"own", withAttr(askNodeOf(t, ownKept+ownBody), "copied_from", "ask-1"), false},
 		"a node settlement could not read":  {"open", withAttr(askNodeOf(t, openBare+openBody), "invalid", `ask block "open" has an empty question`), false},
 		"a decided node flagged invalid":    {"own", withAttr(askNodeOf(t, ownBare+ownBody), "invalid", `ask block "own" has an empty question`), false},
 		"a decided node asking other words": {"own", askNodeOf(t, ownBare+"Which region goes last?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"), false},
@@ -114,20 +112,17 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		},
 		"a decided node settlement cannot read": {"own", askNodeOf(t, ownBare+"Which region goes first?\n\n- : The quiet one.\n:::\n"), false},
 		"a decided node showing open":           {"own", askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="open"}`+"\n"+ownBody), false},
-		"a decided node showing another answerer": {
-			"own", askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="answered" answered_by="bob" answered_at="2026-10-02T10:00:00.123456Z" selected="[&#x22;East&#x22;]" answer="The quiet one first."}`+"\n"+ownBody), false,
-		},
 		"a decided node showing another answered_at": {
-			"own", askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-02T10:00:00Z" selected="[&#x22;East&#x22;]" answer="The quiet one first."}`+"\n"+ownBody), false,
+			"own", askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-02T10:00:00Z"}`+"\n"+ownBody), false,
 		},
-		"a decided node with its answer left out showing another answerer": {
+		"a decided node showing another answerer": {
 			"own", askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="answered" answered_by="bob" answered_at="2026-10-02T10:00:00.123456Z"}`+"\n"+ownBody), false,
 		},
 		"a decided node showing its selection without its words": {"own", askNodeOf(t, ownAnswered+` selected="[&#x22;East&#x22;]"}`+"\n"+ownBody), false},
-		"a decided node showing another selection":               {"own", askNodeOf(t, ownAnswered+` selected="[&#x22;West&#x22;]" answer="The quiet one first."}`+"\n"+ownBody), false},
-		"a decided node showing other answer text":               {"own", askNodeOf(t, ownAnswered+` selected="[&#x22;East&#x22;]" answer="The busy one first."}`+"\n"+ownBody), false},
+		"a decided node showing its answer's words":              {"own", askNodeOf(t, ownDecided+ownBody), false},
 		"an open node showing answered":                          {"open", askNodeOf(t, `:::ask{#open urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-02T10:00:00Z"}`+"\n"+openBody), false},
-		"an open node showing a selection":                       {"open", askNodeOf(t, `:::ask{#open urgency="med" multiple="false" state="open" selected="[&#x22;Two&#x22;]"}`+"\n"+openBody), false},
+		"an open node showing open":                              {"open", askNodeOf(t, openDirective+openBody), false},
+		"an open node showing a selection":                       {"open", askNodeOf(t, `:::ask{#open urgency="med" multiple="false" selected="[&#x22;Two&#x22;]"}`+"\n"+openBody), false},
 		"an open node showing a forged answerer alone":           {"open", askNodeOf(t, `:::ask{#open urgency="med" multiple="false" answered_by="mallory"}`+"\n"+openBody), false},
 	} {
 		if agrees := askAgreesWithItsNode(test.node, rows[test.id], rows[test.id]); agrees != test.agrees {
@@ -142,13 +137,13 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		node   *pmdoc.Node
 		agrees bool
 	}{
-		"a copy with none of the attributes":                   {askNodeOf(t, ownBare+ownBody), true},
-		"a copy as the roll window keeps it in step":           {askNodeOf(t, copyOf+copyWords+"}\n"+ownBody), true},
-		"a copy with its answer left out for want of room":     {askNodeOf(t, copyOf+"}\n"+ownBody), true},
-		"a copy showing another answerer, its answer left out": {askNodeOf(t, strings.Replace(copyOf, `answered_by="alice"`, `answered_by="bob"`, 1)+"}\n"+ownBody), false},
-		"a copy naming no source, its answer left out":         {askNodeOf(t, ownWithheld+ownBody), false},
-		"a copy showing its selection without its words":       {askNodeOf(t, copyOf+` selected="[&#x22;East&#x22;]"}`+"\n"+ownBody), false},
-		"a copy settlement could not read":                     {withAttr(askNodeOf(t, copyOf+"}\n"+ownBody), "invalid", `ask block "own" has an empty question`), false},
+		"a copy with none of the attributes":             {askNodeOf(t, ownBare+ownBody), true},
+		"a copy showing who answered and when":           {askNodeOf(t, copyOf+"}\n"+ownBody), true},
+		"a copy showing its answer's words":              {askNodeOf(t, copyOf+copyWords+"}\n"+ownBody), false},
+		"a copy showing another answerer":                {askNodeOf(t, strings.Replace(copyOf, `answered_by="alice"`, `answered_by="bob"`, 1)+"}\n"+ownBody), false},
+		"a copy naming no source":                        {askNodeOf(t, ownKept+ownBody), false},
+		"a copy showing its selection without its words": {askNodeOf(t, copyOf+` selected="[&#x22;East&#x22;]"}`+"\n"+ownBody), false},
+		"a copy settlement could not read":               {withAttr(askNodeOf(t, copyOf+"}\n"+ownBody), "invalid", `ask block "own" has an empty question`), false},
 	} {
 		if agrees := copyAgreesWithItsSource(test.node, copiedSource{ask: rows["own"], document: source}, rows["own"]); agrees != test.agrees {
 			t.Errorf("%s: agrees with its source = %v, want %v (attributes %#v)", name, agrees, test.agrees, test.node.Attrs)
@@ -161,7 +156,7 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		node   *pmdoc.Node
 		agrees bool
 	}{
-		"a decided block showing its row's answer":               {askNodeOf(t, ownWithheld+ownBody), true},
+		"a decided block showing its row's answer":               {askNodeOf(t, ownKept+ownBody), true},
 		"a decided block with none of the attributes":            {askNodeOf(t, ownBare+ownBody), true},
 		"a decided block showing open":                           {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="open"}`+"\n"+ownBody), false},
 		"a decided block showing resolved":                       {askNodeOf(t, `:::ask{#own urgency="low" multiple="false" state="resolved"}`+"\n"+ownBody), false},
@@ -316,7 +311,7 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
 	const waveBody = "How many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
-	own := ownWithheld + ownBody
+	own := ownKept + ownBody
 	waveOpen := `:::ask{#wave urgency="med" multiple="false"}` + "\n" + waveBody
 	waveAnswered := `:::ask{#wave urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-03T10:00:00Z"}` + "\n" + waveBody
 	waveReworded := `:::ask{#wave urgency="med" multiple="false"}` + "\nHow many regions go first?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
@@ -364,7 +359,7 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 		{"the approver's answer to a block added since beside an edit outside the blocks", prose + own, strings.Replace(prose, "a flag", "a switch", 1) + own + "\n" + waveAnswered, approvers, ""},
 		{"the approver's answer beside a block they approved removed", prose + own + "\n" + waveOpen, prose + waveAnswered, approvers, ""},
 		{"the reopen: the question the close withdrew open again", prose + own + "\n" + waveResolved, prose + own + "\n" + waveOpen, nil, attributes},
-		{"the reopen while two builds serve", prose + own + "\n" + waveResolved, prose + own + "\n" + waveOpenInStep, nil, attributes},
+		{"the reopen as an earlier release wrote it", prose + own + "\n" + waveResolved, prose + own + "\n" + waveOpenInStep, nil, attributes},
 	} {
 		if rendered, err := pmdoc.Render(parse(test.approved)); err != nil || rendered != test.approved {
 			t.Fatalf("%s: the approved version renders %q (%v), want itself: the verdict compares stored bytes", test.name, rendered, err)
@@ -618,7 +613,7 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	}
 	for _, name := range pmdoc.ServerAttributesInMarkdown(forged.Type) {
 		if value, held := forged.Attrs.Block[name]; held {
-			t.Errorf("the forged block keeps %s=%v in the live tree, want none of the seven on a fleet of one build", name, value)
+			t.Errorf("the forged block keeps %s=%v in the live tree, want none of the seven", name, value)
 		}
 	}
 	var rows int
@@ -713,7 +708,6 @@ func TestAVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, repeat bool) (reviews, approvals int) {
 		database, service, artifactID := seededRegionDocument(t)
-		serveTwoBuilds(t, database)
 		approveStoredVersion(t, database, artifactID, 1, "alice")
 
 		answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
@@ -797,12 +791,12 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 		t.Run(write.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
-			serveTwoBuilds(t, service.store)
 			seedServiceText(t, service, artifactID, spec)
 			settleCurrentGeneration(t, service, artifactID)
+			storeEarlierReleasesVersion(t, service, artifactID)
 			approved := latestVersionMarkdown(t, service, artifactID)
 			if !strings.Contains(approved, `#ask-1 urgency="med" multiple="false" state="open"}`) {
-				t.Fatalf("the version written while the release before serves = %q, want the ask's block holding its open state", approved)
+				t.Fatalf("the version an earlier release wrote = %q, want the ask's block holding its open state", approved)
 			}
 			var number int
 			if err := service.store.Pool.QueryRow(context.Background(), `select max(number) from artifact_versions where artifact_id = $1`, artifactID).Scan(&number); err != nil {
@@ -815,11 +809,9 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 			change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
 			change.Who, change.At = bob, at
 			settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, bob, change)
+			writeEarlierReleasesAskAttributes(t, service, artifactID)
 			if selected, held := pmdoc.AskOf(firstAsk(liveTree(t, service, artifactID))).Selected(); !held || !slices.Equal(selected, []string{"Yes"}) {
-				t.Fatalf("the live block after bob's answer holds selected %v, want the roll window's [Yes]", selected)
-			}
-			if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes where schema_version < $1`, pmdoc.SchemaVersion()); err != nil {
-				t.Fatalf("remove the release before's process: %v", err)
+				t.Fatalf("the live block an earlier release wrote bob's answer into holds selected %v, want [Yes]", selected)
 			}
 
 			if err := joinedWrite(service, func(ctx context.Context) error { return write.version(ctx, service, artifactID) }); err != nil {
@@ -863,9 +855,9 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, spec)
 	settleCurrentGeneration(t, service, artifactID)
+	storeEarlierReleasesVersion(t, service, artifactID)
 	latest := func() int {
 		t.Helper()
 		var number int
@@ -876,9 +868,6 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 	}
 	approved := latest()
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
-	if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes where schema_version < $1`, pmdoc.SchemaVersion()); err != nil {
-		t.Fatalf("remove the release before's process: %v", err)
-	}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	at := time.Now().UTC()
 	change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
@@ -955,53 +944,6 @@ func askOpeningLine(markdown, blockID string) string {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) {
-	t.Parallel()
-	const ask = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
-	prose := strings.TrimSpace(strings.Repeat("word ", (pmdoc.MaxDocumentBytes-1000)/len("word ")))
-	words := strings.TrimSpace(strings.Repeat("words ", 4000/len("words ")))
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	serveTwoBuilds(t, service.store)
-	seedServiceText(t, service, artifactID, prose+"\n\n"+ask)
-	settleCurrentGeneration(t, service, artifactID)
-	approved := latestVersionNumber(t, service, artifactID)
-	if line := askOpeningLine(latestVersionMarkdown(t, service, artifactID), "ask-1"); line != `:::ask{#ask-1 urgency="med" multiple="false" state="open"}` {
-		t.Fatalf("the version written while the release before serves holds the block %q, want it holding its open state", line)
-	}
-	approveStoredVersion(t, service.store, artifactID, approved, "alice")
-
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	at := time.Now().UTC()
-	change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, Text: &words, At: at})
-	change.Who, change.At = bob, at
-	settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, bob, change)
-	settleCurrentGeneration(t, service, artifactID)
-
-	written := latestVersionNumber(t, service, artifactID)
-	if written != approved+1 {
-		t.Fatalf("the latest version is %d after bob's answer settled, want the one version settlement wrote of it, %d", written, approved+1)
-	}
-	version := latestVersionMarkdown(t, service, artifactID)
-	if len(version) > pmdoc.MaxDocumentBytes {
-		t.Fatalf("the version settlement wrote of bob's answer is %d bytes, past the %d one upload may hold", len(version), pmdoc.MaxDocumentBytes)
-	}
-	if line := askOpeningLine(version, "ask-1"); !strings.HasPrefix(line, `:::ask{#ask-1 urgency="med" multiple="false" state="answered" answered_by="bob" answered_at="`) ||
-		strings.Contains(line, "selected=") || strings.Contains(line, "answer=") {
-		t.Fatalf("the version settlement wrote of bob's answer holds the block %q, want who answered and when, without the words the document has no room for", line)
-	}
-	if kept := blockAskOn(t, service, artifactID, "ask-1"); kept.Answer == nil || kept.Answer.Text == nil || *kept.Answer.Text != words {
-		t.Fatalf("the ask after bob's answer = %#v, want it holding his words whole", kept.Answer)
-	}
-	if reviews, approvals := carriedReviews(t, service.store, artifactID); reviews != 2 || approvals != 1 {
-		t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version %d", reviews, approvals, written)
-	}
-	if reason := approvedReasonAt(t, service, artifactID, written); reason != attributeRemovalReason(approved) {
-		t.Fatalf("the review carried to version %d reads %q, want %q", written, reason, attributeRemovalReason(approved))
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *testing.T) {
 	t.Parallel()
 	const reading = ":::reading{#r1}\nThe agent reads it as Friday.\n:::\n"
@@ -1009,24 +951,21 @@ func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *te
 		":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, spec)
 	settleCurrentGeneration(t, service, artifactID)
 	answerBlockAs(t, service, artifactID, "ask-1", "bob", []string{"Yes"})
 	settleCurrentGeneration(t, service, artifactID)
+	storeEarlierReleasesVersion(t, service, artifactID)
 	approved := latestVersionNumber(t, service, artifactID)
 	answered := askOpeningLine(latestVersionMarkdown(t, service, artifactID), "ask-1")
 	if markdown := latestVersionMarkdown(t, service, artifactID); !strings.Contains(markdown, reading) ||
 		!strings.HasPrefix(answered, `:::ask{#ask-1 urgency="med" multiple="false" state="answered" answered_by="bob" answered_at="`) ||
 		!strings.HasSuffix(answered, ` selected="[&#x22;Yes&#x22;]"}`) {
-		t.Fatalf("the version written while the release before serves = %q, want the decision's reading and the ask's block holding its answer whole", markdown)
+		t.Fatalf("the version an earlier release wrote = %q, want the decision's reading and the ask's block holding its answer whole", markdown)
 	}
 	kept := strings.TrimSuffix(answered, ` selected="[&#x22;Yes&#x22;]"}`) + "}"
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 
-	if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes where schema_version < $1`, pmdoc.SchemaVersion()); err != nil {
-		t.Fatalf("remove the release before's process: %v", err)
-	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		_, err := service.NamedVersion(ctx, artifactID, "Named by the agent", model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
 		return err
@@ -1055,24 +994,21 @@ func approvedBeforeOneBuild(t *testing.T, reason string) (*Service, string, int)
 	t.Helper()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	serveTwoBuilds(t, service.store)
 	seedServiceText(t, service, artifactID, carrySpec)
 	settleCurrentGeneration(t, service, artifactID)
 	answerBlockAs(t, service, artifactID, "ask-1", "bob", []string{"Yes"})
 	settleCurrentGeneration(t, service, artifactID)
+	storeEarlierReleasesVersion(t, service, artifactID)
 	approved := latestVersionNumber(t, service, artifactID)
 	if line := askOpeningLine(latestVersionMarkdown(t, service, artifactID), "ask-1"); !strings.Contains(line, ` state="answered" answered_by="bob" `) ||
 		!strings.HasSuffix(line, ` selected="[&#x22;Yes&#x22;]"}`) {
-		t.Fatalf("the version written while the release before serves holds the block %q, want it holding its answer whole", line)
+		t.Fatalf("the version an earlier release wrote holds the block %q, want it holding its answer whole", line)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		insert into artifact_reviews (artifact_id, version, state, actor, reason)
 		values ($1, $2, 'approved', '{"kind":"user","id":"alice"}', nullif($3, ''))
 	`, artifactID, approved, reason); err != nil {
 		t.Fatalf("approve version %d as alice: %v", approved, err)
-	}
-	if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes where schema_version < $1`, pmdoc.SchemaVersion()); err != nil {
-		t.Fatalf("remove the release before's process: %v", err)
 	}
 	return service, artifactID, approved
 }
@@ -1198,7 +1134,7 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	if _, err := service.NamedVersion(joinedCtx, artifactID, "A second version of the same document", agent); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the second version of the document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
-	if err := CarryUploadedApproval(joinedCtx, tx, service.events, formKept, artifactID, restored.Version.Number, "Context\n", nil, service.origins); !errors.Is(err, errApprovalCarriedTwice) {
+	if err := CarryUploadedApproval(joinedCtx, tx, service.events, formKept, artifactID, restored.Version.Number, "Context\n", nil); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the upload route's carry over the same document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
 }

@@ -183,6 +183,20 @@ func TestTheBridgeTellsClaudeCodeItReadsAStopLine(t *testing.T) {
 	}
 }
 
+func TestTheBridgeTellsClaudeCodeWhichSessionItStarted(t *testing.T) {
+	t.Parallel()
+	for _, flag := range []string{"--session-id", "--resume"} {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+			r := newRigWithEnv(t, []string{"LEGION_CLAUDE_BRIDGE_SESSION=22222222-2222-4333-8444-555555555555"}, flag, sessionID)
+			r.sawInput(`"type":`)
+			if !strings.Contains(r.recorded(), "\nbridge-session 11111111-2222-4333-8444-555555555555\n") {
+				t.Fatalf("Claude Code was not told the session that the bridge started:\n%s", r.recorded())
+			}
+		})
+	}
+}
+
 func TestALineWithNoKindIsADeliveryWhateverElseItCarries(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "--resume", sessionID)

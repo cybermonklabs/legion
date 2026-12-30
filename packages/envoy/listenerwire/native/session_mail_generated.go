@@ -49,14 +49,15 @@ const (
 // Generated from SESSION_MAX_MAILBOXES.
 const SessionMaxMailboxes = 65
 
-// The most copies, gaps and copies given again of one page, and the most bytes of a mailbox_id or a log_id.
-// Generated from SESSION_MAIL_PAGE_MAX_COPIES, SESSION_MAIL_PAGE_MAX_GAPS, SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN and
-// SESSION_STORE_ID_MAX_BYTES.
+// The most copies, gaps and copies given again of one page, and the most bytes of a mailbox_id or a log_id and of a
+// word of a session's calls. Generated from SESSION_MAIL_PAGE_MAX_COPIES, SESSION_MAIL_PAGE_MAX_GAPS,
+// SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN, SESSION_STORE_ID_MAX_BYTES and SESSION_WORD_MAX_BYTES.
 const (
 	SessionMailPageMaxCopies     = 100
 	SessionMailPageMaxGaps       = 32
 	SessionMailPageMaxGivenAgain = 16
 	SessionStoreIDMaxBytes       = 97
+	SessionWordMaxBytes          = 64
 )
 
 var (
