@@ -28,6 +28,9 @@ const keys = [{ host, sessionId }];
 const hours = 3_600_000;
 const ts = (ms: number) => `fromUnixTimestamp64Milli(toInt64(${ms}), 'UTC')`;
 const window = (from: number, to: number) => ({ fromNs: nsOfMs(from), toNs: nsOfMs(to) });
+const snapshotColumns =
+  "project String, issue_key String, deployment String, state_id String, run String, kind String, " +
+  "at DateTime64(3, 'UTC'), seq UInt64, event String";
 const term = { from: 0, to: 2000 };
 const answer = <T>(
   rows: readonly T[],
@@ -408,14 +411,11 @@ storeTest(
   "admission carries the last pre-session snapshot into a later read",
   async () => {
     const since = 10 * hours;
-    const snapshots = inline(
-      "project String, issue_key String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String",
-      [
-        `('EXA','','admission',${ts(7 * hours)},1,'{"admission":{"waiting":[]}}')`,
-        `('EXA','','admission',${ts(8 * hours)},2,'{"admission":{"waiting":["EXA-1"]}}')`,
-        `('EXA','','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
-      ]
-    );
+    const snapshots = inline(snapshotColumns, [
+      `('EXA','','d','s','r','admission',${ts(7 * hours)},1,'{"admission":{"waiting":[]}}')`,
+      `('EXA','','d','s','r','admission',${ts(8 * hours)},2,'{"admission":{"waiting":["EXA-1"]}}')`,
+      `('EXA','','d','s','r','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
+    ]);
     const bounds = window(since, 15 * hours);
     const rows = (await runOn(timeSplitSql.admission("EXA", since, bounds), {
       "events.legion_state_events_public": snapshots,
@@ -516,12 +516,10 @@ storeTest(
     const since = 10 * hours;
     const bounds = window(since, 15 * hours);
     const snapshot = (issue: string, at: number, seq: number) =>
-      `('EXA',${quote(issue)},'admission',${ts(at)},${seq},'{"admission":{"waiting":[]}}')`;
-    const columns =
-      "project String, issue_key String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String";
+      `('EXA',${quote(issue)},'d','s','r','admission',${ts(at)},${seq},'{"admission":{"waiting":[]}}')`;
     const read = async (rows: string[]) => {
       const answer = (await runOn(timeSplitSql.admission("EXA", since, bounds), {
-        "events.legion_state_events_public": inline(columns, rows),
+        "events.legion_state_events_public": inline(snapshotColumns, rows),
       })) as AdmissionRow[];
       return {
         issued: answer.filter(({ prior }) => prior === 2).map(({ seq }) => seq),
@@ -551,6 +549,79 @@ storeTest(
       issued: [],
       refused: false,
     });
+  },
+  30_000
+);
+
+storeTest(
+  "the admission read keeps one predecessor on a tie and every window row of an unmerged key",
+  async () => {
+    const since = 10 * hours;
+    const row = (
+      issue: string,
+      deployment: string,
+      run: string,
+      kind: string,
+      at: number,
+      seq: number,
+      waiting: string[],
+      project = "EXA"
+    ) =>
+      `(${quote(project)},${quote(issue)},${quote(deployment)},${quote(`${deployment}-state`)},${quote(run)},${quote(kind)},${ts(at)},${seq},${quote(JSON.stringify({ admission: { waiting } }))})`;
+    const rows = [
+      row("", "d1", "r1", "admission", 7 * hours, 1, []),
+      // Three candidates for the predecessor at one (at, seq): an unmerged duplicate pair and a tie in
+      // another deployment, which the larger key wins every time.
+      row("", "d1", "r1", "admission", 8 * hours, 2, ["EXA-1"]),
+      row("", "d1", "r1", "admission", 8 * hours, 2, ["EXA-1"]),
+      row("", "d2", "r9", "admission", 8 * hours, 2, ["EXA-2"]),
+      row("", "d1", "r1", "admission", since, 3, ["EXA-3"]),
+      // A new run starts its seq again; its key is not merged yet, so both copies are window rows.
+      row("", "d1", "r2", "admission", 12 * hours, 1, ["EXA-4"]),
+      row("", "d1", "r2", "admission", 12 * hours, 1, ["EXA-4"]),
+      row("", "d1", "r1", "admission", 15 * hours, 4, ["EXA-5"]),
+      row("", "d1", "r1", "lane", 11 * hours, 5, ["EXA-6"]),
+      row("", "d1", "r1", "admission", 11 * hours, 6, ["EXA-7"], "OTHER"),
+      row("EXA-1", "d1", "r1", "admission", 9 * hours, 7, ["EXA-1"]),
+      row("EXA-1", "d1", "r1", "admission", 7.5 * hours, 8, ["EXA-1"]),
+      row("EXA-1", "d1", "r1", "change", 11 * hours, 9, []),
+    ];
+    const read = async (from: number, values: string[]) =>
+      (
+        (await runOn(timeSplitSql.admission("EXA", from, window(from, 15 * hours)), {
+          "events.legion_state_events_public": inline(snapshotColumns, values),
+        })) as AdmissionRow[]
+      ).sort(
+        (a, b) =>
+          Number(a.prior ?? 0) - Number(b.prior ?? 0) ||
+          a.at_ms - b.at_ms ||
+          a.seq - b.seq ||
+          JSON.stringify(a.waiting).localeCompare(JSON.stringify(b.waiting))
+      );
+    for (let attempt = 0; attempt < 3; attempt++)
+      expect(await read(since, attempt === 1 ? [...rows].reverse() : rows)).toEqual([
+        { at_ms: 10 * hours, seq: 3, prior: 0, waiting: ["EXA-3"] },
+        { at_ms: 12 * hours, seq: 1, prior: 0, waiting: ["EXA-4"] },
+        { at_ms: 12 * hours, seq: 1, prior: 0, waiting: ["EXA-4"] },
+        { at_ms: 8 * hours, seq: 2, prior: 1, waiting: ["EXA-2"] },
+        { at_ms: 9 * hours, seq: 7, prior: 2, waiting: ["EXA-1"] },
+      ]);
+    // No predecessor: the check then reads every snapshot that names an issue before the end.
+    expect(await read(6 * hours, rows)).toEqual([
+      { at_ms: 7 * hours, seq: 1, prior: 0, waiting: [] },
+      { at_ms: 8 * hours, seq: 2, prior: 0, waiting: ["EXA-1"] },
+      { at_ms: 8 * hours, seq: 2, prior: 0, waiting: ["EXA-1"] },
+      { at_ms: 8 * hours, seq: 2, prior: 0, waiting: ["EXA-2"] },
+      { at_ms: 10 * hours, seq: 3, prior: 0, waiting: ["EXA-3"] },
+      { at_ms: 12 * hours, seq: 1, prior: 0, waiting: ["EXA-4"] },
+      { at_ms: 12 * hours, seq: 1, prior: 0, waiting: ["EXA-4"] },
+      { at_ms: 7.5 * hours, seq: 8, prior: 2, waiting: ["EXA-1"] },
+      { at_ms: 9 * hours, seq: 7, prior: 2, waiting: ["EXA-1"] },
+    ]);
+    // An empty window keeps its predecessor alone.
+    expect(await read(14 * hours, rows.slice(0, 4))).toEqual([
+      { at_ms: 8 * hours, seq: 2, prior: 1, waiting: ["EXA-2"] },
+    ]);
   },
   30_000
 );

@@ -147,7 +147,7 @@ test("admission and PR statements bind their independent predecessor and lifecyc
     toNs: 1_000_000_000n,
   });
   expect(admission).toContain(
-    "at < fromUnixTimestamp64Milli(toInt64(250), 'UTC')\n  ORDER BY at DESC, seq DESC LIMIT 1"
+    "at < fromUnixTimestamp64Milli(toInt64(250), 'UTC')\n      ORDER BY at DESC, seq DESC, deployment DESC, state_id DESC, run DESC LIMIT 1)"
   );
   const prs = timeSplitSql.pullRequestSpans(
     "acme/widgets",
@@ -168,11 +168,44 @@ test("the admission answer reads name the empty issue, and only the check reads 
     fromNs: 300_000_000n,
     toNs: 1_000_000_000n,
   });
-  expect(admission.match(/FROM events\.legion_state_events_public/g)).toHaveLength(4);
-  expect(
-    admission.match(/WHERE project = 'EXA' AND issue_key = '' AND kind = 'admission' AND at /g)
-  ).toHaveLength(3);
-  expect(admission.match(/AND issue_key != '' AND kind = 'admission' AND at < /g)).toHaveLength(1);
+  const scopes = [
+    ...admission.matchAll(
+      /WHERE project = 'EXA' AND (issue_key (?:=|!=) '') AND kind = 'admission' AND at /g
+    ),
+  ];
+  expect(scopes.map((match) => match[1])).toEqual([
+    "issue_key = ''",
+    "issue_key = ''",
+    "issue_key = ''",
+    "issue_key = ''",
+    "issue_key != ''",
+    "issue_key = ''",
+    "issue_key != ''",
+    "issue_key = ''",
+  ]);
+  expect(admission.match(/FROM events\.legion_state_events_public/g)).toHaveLength(scopes.length);
+});
+
+test("the admission read names a snapshot body only where its sort key bounds the granules", () => {
+  const admission = timeSplitSql.admission("EXA", 250, {
+    fromNs: 300_000_000n,
+    toNs: 1_000_000_000n,
+  });
+  const key = "project, issue_key, deployment, state_id, run, seq";
+  const branches = admission.split("\nUNION ALL\n");
+  expect(branches).toHaveLength(3);
+  for (const branch of branches) {
+    // The one body read is the selected field; the key pass that bounds it names no body.
+    expect(branch.match(/\bevent\b/g)).toEqual(["event"]);
+    expect(branch).toContain("JSONExtract(event, 'admission', 'waiting', 'Array(String)')");
+    const bound = branch.indexOf(`(${key}) IN (`);
+    expect(bound).toBeGreaterThan(branch.indexOf("JSONExtract(event"));
+    expect(branch.slice(bound)).toMatch(
+      new RegExp(
+        `^\\(${key}\\) IN \\(\\s*SELECT ${key} FROM events\\.legion_state_events_public WHERE `
+      )
+    );
+  }
 });
 
 const setColumns =

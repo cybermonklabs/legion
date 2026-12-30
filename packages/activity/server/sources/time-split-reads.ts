@@ -66,8 +66,9 @@ const counted = "x.clock = 'whole' AND x.counted = 1 AND x.ended_at > x.started_
 
 /**
  * Each statement reads by session key (or by issue or repository where the table has no session),
- * so its size grows with the batch, not with the store; `admission` reads by project and time, so
- * its size grows with the window; `factsColumn` reads schema metadata only.
+ * so its size grows with the batch, not with the store; `admission` reads the snapshot bodies of
+ * its window's rows alone, and only their keys and times over the project's history (see there);
+ * `factsColumn` reads schema metadata only.
  */
 export const timeSplitSql = {
   /** 1 when `events.session_state_sets` has the `facts` column of R6 `r6-2026-12-28.1`, else 0. */
@@ -258,8 +259,18 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
    * The admission snapshots since the earliest transcript start and the preceding snapshot, and
    * (`prior` 2) each snapshot that names an issue among the rows the read would take without its
    * issue bound: `issuedAdmission` refuses an answer that holds one.
+   *
+   * The public view applies its visibility rule in PREWHERE, so every condition a reader adds stays
+   * in WHERE, and the table's key has no time: a branch that named `event` beside its `kind` and
+   * `at` conditions would read every snapshot body in the key range, a cost that grows with the
+   * project's history, not with the window. So each branch first finds the full sort keys of its
+   * rows in a pass that names only key, kind and time columns, and reads `event` only through
+   * `KEY IN (that pass)`, which the primary key turns into the granules that hold those rows. The
+   * key pass still reads its narrow columns over the key range.
    */
   admission(project: string, since: number, window: ExactWindow) {
+    const view = "events.legion_state_events_public";
+    const key = "project, issue_key, deployment, state_id, run, seq";
     const fields = `toUnixTimestamp64Milli(at) AS at_ms, seq,
   JSONExtract(event, 'admission', 'waiting', 'Array(String)') AS waiting`;
     // Legion writes an admission snapshot without an issue, and the table's key starts (project,
@@ -269,21 +280,31 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
     // window or not older than the predecessor, rather than leave it out unseen.
     const scope = `project = ${literal(project)} AND issue_key = '' AND kind = 'admission'`;
     const until = time(ceilMs(window.toNs));
+    const inWindow = `${scope} AND at >= ${time(since)} AND at < ${until}`;
+    const older = `${scope} AND at < ${time(since)}`;
+    const issued = `project = ${literal(project)} AND issue_key != '' AND kind = 'admission' AND at < ${until}
+  AND at >= (SELECT max(at) FROM ${view} WHERE ${older})`;
+    // The predecessor's key pass breaks a tie on (at, seq) by the rest of the key, so the read
+    // names one snapshot every time; duplicates of that key that are not merged yet are one row.
     return `SELECT ${fields}, toUInt8(0) AS prior
-FROM events.legion_state_events_public
-WHERE ${scope} AND at >= ${time(since)} AND at < ${until}
+FROM ${view}
+WHERE ${inWindow}
+  AND (${key}) IN (SELECT ${key} FROM ${view} WHERE ${inWindow})
 UNION ALL
 SELECT * FROM (
   SELECT ${fields}, toUInt8(1) AS prior
-  FROM events.legion_state_events_public
-  WHERE ${scope} AND at < ${time(since)}
+  FROM ${view}
+  WHERE ${older}
+    AND (${key}) IN (
+      SELECT ${key} FROM ${view} WHERE ${older}
+      ORDER BY at DESC, seq DESC, deployment DESC, state_id DESC, run DESC LIMIT 1)
   ORDER BY at DESC, seq DESC LIMIT 1
 )
 UNION ALL
 SELECT ${fields}, toUInt8(2) AS prior
-FROM events.legion_state_events_public
-WHERE project = ${literal(project)} AND issue_key != '' AND kind = 'admission' AND at < ${until}
-  AND at >= (SELECT max(at) FROM events.legion_state_events_public WHERE ${scope} AND at < ${time(since)})`;
+FROM ${view}
+WHERE ${issued}
+  AND (${key}) IN (SELECT ${key} FROM ${view} WHERE ${issued})`;
   },
 
   /** Observed PR state bounds and independent lifecycle evidence at the source cutoff. */
