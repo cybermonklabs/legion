@@ -1,0 +1,15 @@
+# service-end-route-ignores-an-end-beside-an-outage: the end route admits a caller whom one database calls ended while the other one cannot be read.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/a-side-that-cannot-be-read
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-side-that-cannot-be-read
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -156,7 +156,7 @@
+ 	asking.Wait()
+ 	unread := errors.Join(atBroker, atLogin)
+ 	switch {
+-	case errors.Is(unread, serviceends.ErrEnded):
++	case errors.Is(unread, serviceends.ErrEnded) && !errors.Is(unread, serviceends.ErrUnjudged):
+ 		refuseHoldEnded(w, serviceends.ErrEnded)
+ 		return caller{}, false
+ 	case atBroker != nil && (atLogin != nil || !s.deps.NATSEnds.On):
