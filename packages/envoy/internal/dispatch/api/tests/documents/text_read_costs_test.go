@@ -607,8 +607,15 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 	requests := api.ServerDepsForTest(r.served).Store.Pool
 	retire := requests.Stat().TotalConns() != 0
 	dial := context.WithValue(store.WithViewer(ctx, store.Viewer{}), scopedCostColdConnection{}, &retire)
-	if err := requests.SendBatch(dial, &pgx.Batch{}).Close(); err != nil {
+	tx, err := requests.BeginTx(dial, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
 		t.Fatalf("dial the cold counted request connection: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("give the cold counted request connection back: %v", err)
+	}
+	if retire {
+		t.Fatal("the request pool kept its warm connection")
 	}
 }
 
