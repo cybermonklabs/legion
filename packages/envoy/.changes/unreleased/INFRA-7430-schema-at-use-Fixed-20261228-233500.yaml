@@ -32,7 +32,7 @@ body: |-
   rendered again after an install is stored without a document token, so that the next text read
   answers a token that a conditional edit takes. An approval carries to that version, and an
   approval request, which moves to it in any case, keeps its turn, only where the stored text says
-  what the document says. An issue close that an install overtakes reads its
+  what the document says, or where it is the approved text again. An issue close that an install overtakes reads its
   document again instead, and stores that document's token.
   A version stored before an install still answers that read in its old spelling, with its old token,
   until the document's next edit. A history
