@@ -524,6 +524,71 @@ func TestWhatTheAgentSaidLastComesBeforeTheEnd(t *testing.T) {
 	require.True(t, string(got) == last, "%d of %d bytes came", len(got), len(last))
 }
 
+// The program ends with the agent, and closes its connection to NATS then.
+func TestWhatTheAgentSaidLastComesWhenTheProgramEndsWithIt(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	last := strings.Repeat("0123456789abcdef", 3*roomEach/16)
+	ending := make(chan struct{})
+	ctx, end := context.WithCancel(t.Context())
+	nc := testnats.Connect(t, url)
+	ended, before := make(chan error, 1), nc.NumSubscriptions()
+	go func() {
+		err := Serve(ctx, nc, session, func(context.Context) (io.ReadWriteCloser, error) {
+			return gone{waiting{ending, strings.NewReader(last)}}, nil
+		}, slog.New(slog.DiscardHandler))
+		nc.Close()
+		ended <- err
+	}()
+	require.Eventually(t, func() bool { return nc.NumSubscriptions() > before }, 5*time.Second, time.Millisecond)
+	require.NoError(t, nc.Flush())
+	dispatch := testnats.Connect(t, url)
+	read := make(chan error)
+	for range 5 {
+		viewer, _ := dialed(t, dispatch)
+		go func() {
+			got, err := io.ReadAll(viewer)
+			if string(got) != last || !errors.Is(err, io.EOF) {
+				read <- fmt.Errorf("%d of %d bytes came: %w", len(got), len(last), err)
+				return
+			}
+			read <- nil
+		}()
+	}
+	end()
+	close(ending)
+	for range 5 {
+		require.NoError(t, <-read)
+	}
+	require.ErrorIs(t, <-ended, context.Canceled)
+}
+
+func TestAProgramThatIsStoppedDoesNotEndTheViewAsAWholeOne(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	nc := testnats.Connect(t, url)
+	ctx, end := context.WithCancel(t.Context())
+	agent, launcher := net.Pipe()
+	left := make(chan struct{})
+	in, err := nc.SubscribeSync(Subject(session, "up.a"))
+	require.NoError(t, err)
+	go func() {
+		defer close(left)
+		_ = view(ctx, nc, session, in.Subject, func(context.Context) (io.ReadWriteCloser, error) { return agent, nil })
+	}()
+	answer, err := in.NextMsg(5 * time.Second)
+	require.NoError(t, err)
+	viewer := start(nc, in, string(answer.Data), aliveEvery)
+	says(t, launcher, bufio.NewReader(viewer), "the agent goes on")
+	end()
+	_, err = viewer.Read(make([]byte, 1))
+	require.ErrorContains(t, err, "stopped")
+	require.NotErrorIs(t, err, io.EOF)
+	_, err = launcher.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF)
+	<-left
+}
+
 func TestAnAgentWhoseConnectionBreaksDoesNotEndAsAWholeOne(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
