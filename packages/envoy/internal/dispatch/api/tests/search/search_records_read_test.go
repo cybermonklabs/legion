@@ -686,23 +686,19 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProjects(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
-	ctx := context.Background()
 	for _, project := range []string{"OPEN", "OPEN2"} {
 		apitest.CreateInteractionIssue(t, rig.Handler, project, "Lanternwick roster", "Notes on the roster.")
 	}
-	apitest.AccessWrite(t, rig.Database, "make OPEN2 alice's and private", func(tx pgx.Tx) error {
-		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, "OPEN2", "alice", by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, "OPEN2", model.ProjectPrivate, by)
-		return err
-	})
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "OPEN2")
 	id := apitest.SearchIDOf(t, "alice's search of issues for OPEN21",
 		apitest.ServeSearch(rig.Handler, apitest.SearchAs("/api/v1/search?q=OPEN21&kind=issue", "alice", "")))
 	api.ServerDetachedForTest(rig.Served).Wait()
-	if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.Shape != core.SearchShapeIssueKey || record.Total == nil || *record.Total != 1 {
-		t.Fatalf("alice's search for OPEN21 is recorded with the shape %s and the total %v, want a direct key read that found OPEN2-1", record.Shape, record.Total)
+	record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
+	if record.Shape != core.SearchShapeIssueKey || record.Total == nil {
+		t.Fatalf("alice's search for OPEN21 is recorded with the shape %s and the total %v, want a direct key read with a total", record.Shape, record.Total)
+	}
+	if *record.Total != 1 {
+		t.Fatalf("alice's search for OPEN21 found %d issues, want OPEN2-1 alone", *record.Total)
 	}
 
 	now := time.Now().UTC()
@@ -710,19 +706,15 @@ func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProje
 		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	machine := testserver.NewBrokerCaller(t)
 	asSession := func(token string, projects ...string) *http.Request {
-		credential := apitest.LiveNamedToken(machine.Jkt)
+		credential := apitest.PersonScopedTokenAnswer(machine.Jkt)
 		credential.Person, credential.Projects = "alice", projects
 		rig.Broker.Says(token, credential)
 		return machine.Presenting(t, http.MethodGet, window, token, nil)
 	}
 	asToken := func(projects ...string) *http.Request {
-		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
-			map[string]any{"name": "a token that lists " + strings.Join(projects, " and "), "projects": projects}, "alice")
-		if minted.Code != http.StatusCreated {
-			t.Fatalf("mint alice's token listing %v: status=%d body=%s", projects, minted.Code, minted.Body.String())
-		}
+		token := apitest.MintListingToken(t, rig.Handler, "alice", "lists "+strings.Join(projects, " and "), projects)
 		request := httptest.NewRequest(http.MethodGet, window, nil)
-		request.Header.Set("Authorization", "Bearer "+apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token)
+		request.Header.Set("Authorization", "Bearer "+token)
 		return request
 	}
 	for _, reader := range []struct {
