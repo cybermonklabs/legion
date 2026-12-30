@@ -7,6 +7,7 @@ import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { tabComesBackTo } from "../../__tests__/held-press";
 import { details } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -117,6 +118,7 @@ test("Name version says it is busy while the version is named, and a press then 
     await user.click(opener);
     await user.keyboard("{Enter}");
     expect(requestNamedVersion).toHaveBeenCalledTimes(1);
+    expect(await tabComesBackTo(user, opener)).toBe(true);
   } finally {
     view.unmount();
   }
@@ -142,6 +144,7 @@ test("on a closed issue Name version takes the focus and says why it is refused,
       requestNamedVersion,
       "a refused press asked for the naming dialog"
     ).not.toHaveBeenCalled();
+    expect(await tabComesBackTo(user, opener)).toBe(false);
   } finally {
     view.unmount();
   }
