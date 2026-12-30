@@ -109,9 +109,9 @@ func (e endedOriginCopy) told() (addressed, received string) {
 		if e.path != originCopyLane || errors.Is(e.refusal, errRepeatTooLarge) {
 			received = rolenotice.FormerHolder
 		}
-		return e.sentTo(), received
+		return rolenotice.ShownValue(e.sentTo()), received
 	}
-	session := sessionNamedBy(e.addressed)
+	session := rolenotice.ShownValue(sessionNamedBy(e.addressed))
 	if session == "" {
 		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
 	}
@@ -158,7 +158,6 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	}
 	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo()+"\x00"+e.item.EventID)
 	addressed, received := e.told()
-	addressed = rolenotice.ShownValue(addressed)
 	eventID := rolenotice.ShownEventID(e.item.EventID)
 	ended, remedy := "dropped", rolenotice.SendAgain(true, received != "")
 	if e.role != "" {

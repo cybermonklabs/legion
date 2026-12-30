@@ -3000,6 +3000,7 @@ it answered the first.
 The builder refuses no field for its length, because a letter the bus refuses would end a message in silence.
 The role service's body is at most 4,096 bytes as `json.Marshal` writes it, plus the sender's escaped bytes past 128.
 The listener's body stays strictly under 16 KiB.
+Only a sender's name in characters that JSON escapes can take it there; the listener then sends no letter, and the message ends with the ERROR line of a refused letter.
 Each field renders unchanged within its cap, measured on its escaped JSON bytes: 128 bytes for the role and source event id, 128 for `source_dedupe_key`, 64 for the delivery mode, and 192 for each id a role service chose.
 The role service's key in the text has a cap of 256 escaped bytes.
 Past its cap a field renders as its longest rune-whole prefix that leaves room, then `…~sha256:` and the first 32 hexadecimal digits of the SHA-256 of the whole value.

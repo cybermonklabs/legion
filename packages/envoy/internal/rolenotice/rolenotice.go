@@ -6,7 +6,7 @@
 // caller can work out - the key the sender gave the message, which the listener reads from how it
 // kept the copy - the caller hands in (Notice.Key).
 // Every copied value is bounded; listener keys retain their first 1024 escaped bytes.
-// The listener's encoded notice stays under 16 KiB.
+// The listener sends no notice whose encoded size reaches 16 KiB.
 // The sender is never cut, since delivery compares the letter's topic with its whole agent subject.
 package rolenotice
 
