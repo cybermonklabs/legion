@@ -387,8 +387,9 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	var unlocked core.UnlockedDocuments
 	if input.PreventedBy != nil {
-		if err := core.LockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
+		if unlocked, err = core.LockReasoningOwners(ctx, tx, reader, key, []string{*input.PreventedBy}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				err = core.NodeNotFound(key, input.Lens)
 			}
@@ -412,6 +413,10 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	var checkEnd core.StoredEnd
 	var checks []core.StoredEnd
 	if input.PreventedBy != nil {
+		if unlocked.Hold(*input.PreventedBy) {
+			s.WriteHandlerError(w, r, core.NodeNotFound(key, *input.PreventedBy))
+			return
+		}
 		check, checkEnd, err = pointerEnd(ctx, tx, reader, key, graphstore.TuplePreventedBy, *input.PreventedBy)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
