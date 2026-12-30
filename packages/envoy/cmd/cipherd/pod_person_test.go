@@ -281,8 +281,9 @@ func TestManagedPersonPodNeedsEveryProtectionPin(t *testing.T) {
 }
 
 // TestBrokerNeedsPostgreSQL17: the broker must refuse to start on a PostgreSQL 16 database, with
-// BROKER_MANAGED_PERSON_PODS set and without it, naming PostgreSQL 17 and the server_version_num
-// the database reports, and must serve on the PostgreSQL 18 test database.
+// managed settings in BROKER_MANAGED_PERSON_PODS and with that setting empty, naming PostgreSQL 17
+// and the server_version_num the database reports, and must serve on the PostgreSQL 18 test
+// database.
 func TestBrokerNeedsPostgreSQL17(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -344,6 +345,8 @@ func TestBrokerNeedsPostgreSQL17(t *testing.T) {
 			}
 			if row.managed {
 				env = append(env, "BROKER_MANAGED_PERSON_PODS="+string(settings))
+			} else {
+				env = append(env, "BROKER_MANAGED_PERSON_PODS=")
 			}
 			broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append(env, google.env()...)})
 			testwait.Until(t, "the broker to refuse its database or begin serving", func() (string, bool) {
