@@ -203,13 +203,15 @@ var sessionAckWaitBuild string
 var listenerSessionAckWait = listenerBuildDuration("sessionAckWaitBuild", sessionAckWaitBuild, 0)
 
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
-	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
-		append([]bus.ConnectOption{bus.WithConsumerNames(stream.ConsumerNames())}, options...)...)
+	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
 	if err != nil {
 		return nil, err
 	}
 	if listenerSessionAckWait > 0 {
 		consumers.SetAckWait(listenerSessionAckWait)
+	}
+	if stream != nil {
+		stream.ReadSessionConsumersThrough(consumers)
 	}
 	consumers.SetNarrowed(func(sessionID string, dropped []string, confirmed bool) {
 		attrs := []slog.Attr{slog.String("session_id", sessionID), slog.Any("topics", dropped),
