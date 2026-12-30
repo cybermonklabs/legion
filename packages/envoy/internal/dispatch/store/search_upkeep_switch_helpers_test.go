@@ -114,7 +114,7 @@ func requireSwitchDownRefused(t *testing.T, file string, err error) {
 func requireSwitchDownChangesNothing(t *testing.T, file string, version int) {
 	t.Helper()
 	const schema = `select concat_ws(E'\n', to_regclass('public.search_upkeep_switched')::text,
-		(select string_agg(version::text, ',' order by version) from schema_migrations where version >= 20261230234100),
+		(select string_agg(version::text, ',' order by version) from schema_migrations where version >= 20261230225100),
 		(select string_agg(tgname::text, ',' order by tgname) from pg_trigger where tgrelid = 'search_upkeep_state'::regclass),
 		(select string_agg(oid::regprocedure::text || ' ' || md5(prosrc), E'\n' order by oid) from pg_proc where pronamespace = 'public'::regnamespace))`
 	for _, run := range psqlRuns {

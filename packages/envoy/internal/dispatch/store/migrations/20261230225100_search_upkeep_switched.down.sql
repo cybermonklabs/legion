@@ -34,5 +34,5 @@ drop trigger search_upkeep_state_switched on public.search_upkeep_state;
 drop function public.search_upkeep_record_switch();
 drop function public.search_upkeep_has_switched();
 drop table public.search_upkeep_switched;
-delete from public.schema_migrations where version = 20261230234100;
+delete from public.schema_migrations where version = 20261230225100;
 commit;

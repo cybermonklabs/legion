@@ -6,5 +6,5 @@ drop trigger embedding_window_membership_owed_guard on embedding_window_membersh
 drop function embedding_window_membership_guard();
 drop table embedding_window_membership_owed;
 drop table embedding_window_membership_repair;
-delete from schema_migrations where version = 20261230234200;
+delete from schema_migrations where version = 20261230225200;
 commit;

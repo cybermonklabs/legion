@@ -22,7 +22,7 @@ import (
 
 func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 	t.Helper()
-	before := storetest.MigrationBefore(t, 20261230234000)
+	before := storetest.MigrationBefore(t, 20261230225000)
 	return storetest.OpenFrom(t, "embedqueue: inherited window memberships before preparation", func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
@@ -34,7 +34,7 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 		if err := database.MigrateThrough(ctx, before); err != nil {
 			return err
 		}
-		queued, err := store.MigrationText(20261230234300)
+		queued, err := store.MigrationText(20261230225300)
 		if err != nil {
 			return err
 		}
@@ -290,7 +290,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 				t.Fatalf("the old writer must clear debt and stamp the incoming source version despite stale covers: %v", err)
 			}
 
-			if err := database.MigrateThrough(ctx, 20261230234200); err != nil {
+			if err := database.MigrateThrough(ctx, 20261230225200); err != nil {
 				t.Fatalf("install window preparation without another source write: %v", err)
 			}
 			service := docs.New(docs.Deps{Store: database, Settle: time.Hour})

@@ -90,5 +90,5 @@ begin
   end if;
 end $$;
 
-delete from public.schema_migrations where version = 20261230234000;
+delete from public.schema_migrations where version = 20261230225000;
 commit;

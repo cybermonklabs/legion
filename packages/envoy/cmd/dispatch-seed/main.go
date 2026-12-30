@@ -239,7 +239,7 @@ var laterObjects = []struct {
 		drop: `drop function if exists public.embedding_windows_dequeue(text, text, text[])`,
 	},
 	{
-		name: "the function embedding_queue_windows", migration: 20261230234300, function: "embedding_queue_windows",
+		name: "the function embedding_queue_windows", migration: 20261230225300, function: "embedding_queue_windows",
 		held: `select to_regprocedure('public.embedding_queue_windows(text, text)') is not null`,
 		drop: `drop function if exists public.embedding_queue_windows(text, text)`,
 	},

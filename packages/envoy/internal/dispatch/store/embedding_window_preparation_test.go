@@ -8,11 +8,11 @@ import (
 )
 
 const (
-	windowPreparationVersion            = 20261230234000
-	windowPreparationFile               = "20261230234000_embedding_window_restore"
+	windowPreparationVersion            = 20261230225000
+	windowPreparationFile               = "20261230225000_embedding_window_restore"
 	switchWindowOwner                   = "53cc19b4-269c-44a7-8bdf-5a21908c1db5"
 	windowPreparationObjectsAndVersions = `select concat_ws(E'\n', to_regclass('public.search_upkeep_switched')::text,
-		(select string_agg(version::text, ',' order by version) from schema_migrations where version >= 20261230234000),
+		(select string_agg(version::text, ',' order by version) from schema_migrations where version >= 20261230225000),
 		(select string_agg(tgname::text || ' ' || pg_get_triggerdef(oid), E'\n' order by tgname)
 		 from pg_trigger where tgrelid = 'search_upkeep_state'::regclass and not tgisinternal),
 		(select string_agg(oid::regprocedure::text || ' ' || pg_get_functiondef(oid), E'\n' order by oid::regprocedure::text)
@@ -228,7 +228,7 @@ func TestWindowPreparationDownWorksWithAnAbsentOrEmptyRecordTable(t *testing.T) 
 				t.Fatalf("undo window preparation with the record table %s: %v", tc.name, err)
 			}
 			requireSwitchText(t, store.Pool, "the removed preparation version", "0",
-				`select count(*)::text from schema_migrations where version = 20261230234000`)
+				`select count(*)::text from schema_migrations where version = 20261230225000`)
 			requireSwitchText(t, store.Pool, "the restored legacy writer's catalog definition", originalWriter, writerDefinition)
 			enqueueSwitchWindows(t, store.Pool, switchWindow{"same", "The same text", []string{"same"}})
 			requireSwitchText(t, store.Pool, "the restored legacy writer's text", "The same text",
@@ -291,7 +291,7 @@ func TestPreparationDownFilesGiveUpOnAHeldActivationLockAndChangeNothing(t *test
 
 func TestWindowMembershipCompletionRejectsUnfinishedPhasesAndOwnerDebt(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261230234200)
+	database := openMigratedTestStore(t, 20261230225200)
 	for _, sql := range []string{
 		`update embedding_window_membership_repair set completed_at = now() where id`,
 		`update embedding_window_membership_repair set seed_kind = 1 where id`,

@@ -228,9 +228,9 @@ Deploy the queue-aware block reader and the repairs that restore current issue a
 Every serving process and the oldest permitted rollback release must hold those changes.
 Confirm completed activation and refill before recording historical activation.
 
-`20261230234000_embedding_window_restore` replaces the function that writes windows, so that a text that returns gets its current text, hash and block IDs back in the vector's row.
+`20261230225000_embedding_window_restore` replaces the function that writes windows, so that a text that returns gets its current text, hash and block IDs back in the vector's row.
 It repairs later writes alone.
-The windows that were stale before it are repaired once, by the block-index worker, from the progress and the list of owners that `20261230234200_embedding_window_membership_repair` creates.
+The windows that were stale before it are repaired once, by the block-index worker, from the progress and the list of owners that `20261230225200_embedding_window_membership_repair` creates.
 That repair starts when search upkeep is active and every transaction that was open after the migration has ended.
 It lists every document with a version, comment, message and ask, and writes the windows of each again from its blocks.
 Ordinary indexing goes first in each round, so new edits never wait for the repair.
@@ -254,7 +254,7 @@ Some documents cannot be repaired from what they store, and no later try changes
 The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
 Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
 
-`20261230234100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
+`20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
 Never delete that record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
 The older trigger functions and their probe still behave as before; the record alone does not stop them.
 

@@ -3,5 +3,5 @@ begin;
 set local lock_timeout = '500ms';
 alter function public.embedding_windows_dequeue(text, text, text[]) reset enable_seqscan;
 drop function public.embedding_queue_windows(text, text);
-delete from public.schema_migrations where version = 20261230234300;
+delete from public.schema_migrations where version = 20261230225300;
 commit;
