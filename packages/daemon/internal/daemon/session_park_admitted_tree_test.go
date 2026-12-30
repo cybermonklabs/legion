@@ -260,6 +260,15 @@ func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 		return architect.Registered > 0 && architect.Secret != "" && architect.Session != ""
 	})
 	grant := sessionGrants(t, p.api, architect.Session, architect.Secret, tree.root)
+	if status, answer := p.api.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
+		GrantID: grant(), Issue: tree.root, ArtifactID: dispatchPrimaryArtifact(t, p.board.base, tree.root), Version: 1,
+	}, false); status != http.StatusOK {
+		t.Fatalf("the design-gate registration of %s by its architect session %s = %d %s, want 200", tree.root, architect.Session, status, answerNote(answer))
+	}
+	settled(t, p.api, "open the design gate of "+tree.root, func(s api.State) bool {
+		gate := s.Issues[tree.root].DesignGate
+		return gate != nil && gate.ApprovedVersion != nil
+	})
 	markdown := ":::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + tree.child + "\"}\nDo the open child's work under its own issue.\n:::\n"
 	var uploaded struct {
 		Artifact struct {
@@ -286,7 +295,7 @@ func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 	if snapshot.Parent == nil || snapshot.Parent.Issue != tree.root || snapshot.Parent.TaskKey == "" || !snapshot.Open {
 		t.Fatalf("Dispatch's workflow of %s has parent %+v and open %t, want it bound to a task of %s's plan", tree.child, snapshot.Parent, snapshot.Open, tree.root)
 	}
-	t.Logf("released %s: %s's architect session %s registered plan %s, which binds it to task %s; an open child that is not released waits for its plan and its release (workflow/architect_start.go:181)",
+	t.Logf("released %s: %s's architect session %s registered the spec at version 1, which opens the design gate with no approval, and plan %s, which binds it to task %s; an open child that is not released waits for its plan and its release (workflow/architect_start.go:181)",
 		tree.child, tree.root, architect.Session, uploaded.Artifact.ID, snapshot.Parent.TaskKey)
 }
 
@@ -839,6 +848,18 @@ func (p *admittedParkRig) admissionReading(t *testing.T, key string) string {
 	var slotted bool
 	_ = p.pool.QueryRow(t.Context(), `select exists (select 1 from slots where issue = $1)`, key).Scan(&slotted)
 	fmt.Fprintf(&out, "%s holds an admission slot: %t\n", key, slotted)
+	state := p.api.state()
+	for _, tree := range p.trees {
+		if tree.child != key && tree.root != key {
+			continue
+		}
+		for _, member := range []string{tree.root, tree.child} {
+			issue, _ := json.Marshal(state.Issues[member])
+			fmt.Fprintf(&out, "the daemon's state of %s: %s\n", member, issue)
+		}
+	}
+	admission, _ := json.Marshal(state.Admission)
+	fmt.Fprintf(&out, "the daemon's admission: %s\n", admission)
 	status, workflow := dispatchAnswerAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, asPerson)
 	if len(workflow) > 4000 {
 		workflow = workflow[:4000]
