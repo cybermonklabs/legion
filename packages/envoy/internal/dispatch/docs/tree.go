@@ -216,8 +216,33 @@ func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
 	return tree, err
 }
 
+type uploadParser func(markdown string, live *pmdoc.Node) (*pmdoc.Node, pmdoc.WrittenReadBack, error)
+
+type uploadReading struct {
+	live   *pmdoc.Node
+	stored renderedTree
+	read   pmdoc.WrittenReadBack
+}
+
+func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadReading, error) {
+	upload := uploadReading{live: live}
+	stored := &upload.stored
+	var err error
+	if stored.tree, upload.read, err = parseUploadWith(parse, live, markdown); err != nil {
+		return uploadReading{}, &textRefusalError{err}
+	}
+	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
+		return uploadReading{}, &textRefusalError{err}
+	}
+	return upload, nil
+}
+
 func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	parsed, read, err := pmdoc.ParseWritten(markdown, live)
+	return parseUploadWith(pmdoc.ParseWritten, live, markdown)
+}
+
+func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
+	parsed, read, err := parse(markdown, live)
 	tree, err := writtenInput(markdown, parsed, err)
 	if err != nil {
 		return nil, pmdoc.WrittenReadBack{}, err
@@ -317,13 +342,13 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 }
 
 func rewriteLive(doc *crdt.Doc, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
-	return rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite func(*crdt.Transaction) error) error {
-		return doc.TransactE(rewrite, nil)
+	return rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
+		return doc.TransactE(rewrite.uncounted, nil)
 	})
 }
 
 func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) error {
-	_, err := rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite func(*crdt.Transaction) error) error {
+	_, err := rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
 		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
 	})
 	return err
@@ -331,16 +356,25 @@ func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc,
 
 type treeWrite func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error
 
-func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write treeWrite, transact func(rewrite func(*crdt.Transaction) error) error) (*pmdoc.Node, error) {
+type liveRewrite func(transaction *crdt.Transaction, mayWrite func() error) error
+
+func (rewrite liveRewrite) uncounted(transaction *crdt.Transaction) error {
+	return rewrite(transaction, func() error { return nil })
+}
+
+func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
-	err := transact(func(transaction *crdt.Transaction) error {
+	err := transact(func(transaction *crdt.Transaction, mayWrite func() error) error {
 		var readErr error
 		if live, readErr = treeOfTransaction(transaction, fragment); readErr != nil {
 			return readErr
 		}
 		if !edit(live) {
 			return nil
+		}
+		if err := mayWrite(); err != nil {
+			return err
 		}
 		return write(transaction, fragment, live)
 	})
@@ -401,12 +435,12 @@ func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, layout, documentSchemaError(err)
 }
 
-func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
+func layoutRenderingOf(schema pmdoc.Schema, tree *pmdoc.Node) (*layoutRendering, error) {
 	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
 	if err != nil {
 		return nil, err
 	}
-	return layoutRenderingWith(markdown, offsets, layout), nil
+	return layoutRenderingWith(schema, markdown, offsets, layout), nil
 }
 
 func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {

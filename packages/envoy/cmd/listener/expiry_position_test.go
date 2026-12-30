@@ -425,9 +425,11 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 				err = rig.relays.reconcileExpiry(testwait.Context(t), rig.sessionID, known)
 			} else {
 				var slept atomic.Bool
+				awake := make(chan struct{})
 				probe.set(func() {
 					probe.beforeSend = func(_, key string) error {
 						if key == rig.sessionID && slept.CompareAndSwap(false, true) {
+							defer close(awake)
 							return callbackStep(t, sleep)
 						}
 						return nil
@@ -436,6 +438,8 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 				if err = row.judge(t, rig); !slept.Load() {
 					t.Fatal("UNKNOWN: the judgement wrote nothing, so the machine did not sleep in it")
 				}
+				// A write returns once its time is over, also while the sleep in it goes on, and a stop reports no such write.
+				testwait.Receive(t, "the sleep inside the write to end", awake)
 			}
 			if err != nil {
 				t.Fatalf("judge the record of %s: %v", rig.sessionID, err)

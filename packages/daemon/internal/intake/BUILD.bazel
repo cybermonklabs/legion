@@ -115,6 +115,7 @@ go_test(
         "cutcontext_test.go",
         "daemon_handlers_test.go",
         "decode_check_state_test.go",
+        "decode_node_changed_test.go",
         "decode_result_test.go",
         "decode_stop_reached_test.go",
         "dispatch_readback_failure_test.go",
@@ -342,6 +343,13 @@ exports_files(
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "workflow_event_fixtures",
+    srcs = glob(["testdata/dispatch/*.json"]),
+    visibility = ["//packages/daemon/internal/workflow:__pkg__"],
 )
 
 # keep

@@ -30,7 +30,7 @@ import (
 
 func listedCopy(projects ...string) *privateProjects {
 	copied := newPrivateProjects(nil, logging.New("test"))
-	copied.recordRead(projects, "")
+	copied.recordRead(projects, "", copied.now())
 	return copied
 }
 
@@ -747,9 +747,6 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 		}
 	}
 	own := contracts.LegacyAgentSubject(payloadSession)
-	contradictory := issueEvent("PRIV", "comment.created", comment("PRIV-1", "private"))
-	infraKey := "INFRA-1"
-	contradictory.IssueKey = &infraKey
 	rows := []struct {
 		name    string
 		subject string
@@ -759,8 +756,8 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 		{"a topic under two keys", infraEvent, []byte(`{"topic":"` + infraEvent + `","Topic":"` + privEvent + `"}`), withheldAmbiguousKey},
 		{"a __proto__ key", infraEvent, []byte(`{"__proto__":{"topic":"` + privEvent + `"},"topic":"` + infraEvent + `"}`), withheldPrototypeKey},
 		{"an agent-subject frame that is no JSON object", own, []byte(`"for the session"`), withheldFrameUnread},
-		{"a Dispatch event whose project and issue key disagree", own, routed(t, contradictory, own, ""), withheldDispatchProjectUnread},
-		{"a Dispatch event naming neither", own, routed(t, apiEvent("", "comment.created", comment("", "no project")), own, ""), withheldDispatchProjectUnread},
+		{"a Dispatch event whose project and issue key disagree", own, dispatchFrame(t, "a Dispatch event of PRIV whose issue key is INFRA's"), withheldDispatchProjectUnread},
+		{"a Dispatch event naming neither", own, dispatchFrame(t, "a Dispatch event naming neither a project nor an issue"), withheldDispatchProjectUnread},
 	}
 	for _, row := range rows {
 		msg := bus.SessionMessage{Subject: row.subject, Data: row.data}
@@ -985,5 +982,39 @@ func TestARefusedReadOfThePrivateProjectsIsAskedAgainOnlyAfterAMinute(t *testing
 	testwait.Eventually(t, "a refused read past the minute", func() bool { return refused() > before })
 	if got := refused(); got != 2 {
 		t.Errorf("past the minute the server refused %d reads in all, want 2", got)
+	}
+}
+
+func TestAHolderWithAKnownRevisionAndNoCachedRegistrationIsStillHidden(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const holder = "ses_removed_registration"
+	stamp := time.Now().UnixMilli()
+	entry := session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"},
+		BrokerToken: true, UpdatedAt: stamp, CredentialAt: stamp}
+	if err := rig.deps.sessions.Put(holder, entry); err != nil {
+		t.Fatal(err)
+	}
+	registerScoped(t, rig.deps.known, "named:PRIV:owner@example.com", []string{"PRIV"}, holder)
+	bucket, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bucket.Delete(holder); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the removed registration's revision to remain without its cached entry", func() bool {
+		_, revision, err := rig.deps.sessions.GetRevision(holder)
+		return errors.Is(err, natsgo.ErrKeyNotFound) && revision != 0
+	})
+	read := session.SessionEntry{MachineID: "test-machine", UpdatedAt: stamp, CredentialAt: stamp}
+	for _, row := range []struct {
+		named  []string
+		hidden bool
+	}{{[]string{"INFRA"}, true}, {[]string{"INFRA", "PRIV"}, false}} {
+		hold := &privateHold{named: row.named, source: listedCopy("PRIV")}
+		if hidden, err := hold.hidesHolder(rig.deps.sessions, rig.deps.known, holder, read); err != nil || hidden != row.hidden {
+			t.Errorf("a caller naming %v sees hidden %t (%v), want %t", row.named, hidden, err, row.hidden)
+		}
 	}
 }

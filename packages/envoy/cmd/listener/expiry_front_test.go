@@ -246,7 +246,7 @@ func TestEachRuleOfTheStreamsFrontLeavesMailTheWalkHasSeenToIt(t *testing.T) {
 		{"a resume point on the unchanged path", func(t *testing.T, rig *expiryRig, walk func(), told bool) {
 			back := expiryReturn{resume: &rig.resume}
 			rig.attach(t, answerDone)
-			rig.requireGaps(t, "before any mail left", back, false)
+			rig.requireGaps(t, "before any mail left", back, false, false)
 			kept, generation := rig.deps.consumers.registrations.get(rig.sessionID)
 			if kept == nil {
 				t.Fatal("UNKNOWN: the listener keeps no registration to answer unchanged")
