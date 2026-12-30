@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A table of the command bar by claim holder counts two agent sessions with one title as two holders, each with its id beside the title. They were counted as one."
+time: 2026-12-30T14:18:29Z
+custom:
+  Issue: INFRA-1588

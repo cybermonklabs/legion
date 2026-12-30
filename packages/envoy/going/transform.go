@@ -179,7 +179,7 @@ func (c Chain) Run(rows []map[string]any) ([]map[string]any, error) {
 		return nil, err
 	}
 	table := make([]chainRow, 0, len(rows))
-	for _, row := range rows {
+	for _, row := range holdersApart(rows) {
 		table = append(table, chainRow{columns: row})
 	}
 	grouped, aggregated, reads := "", "", c.readsRows()
@@ -320,7 +320,7 @@ func (t Transform) unheldField(table []chainRow) error {
 }
 
 func (t Transform) groupKeys(row map[string]any) ([]any, error) {
-	value, _ := chainValue(row, t.Field)
+	value, _ := shownValue(row, t.Field)
 	values := []any{value}
 	if list, isList := value.([]any); isList {
 		if len(list) == 0 {
@@ -446,7 +446,7 @@ func (t Transform) sort(table []chainRow) {
 	}
 	rows := make([]placed, len(table))
 	for index, row := range table {
-		value, _ := chainValue(row.columns, t.Field)
+		value, _ := shownValue(row.columns, t.Field)
 		rows[index] = placed{row: row, order: orderOf(value)}
 	}
 	slices.SortStableFunc(rows, func(a, b placed) int {
@@ -538,6 +538,58 @@ func claimHolder(claim map[string]any) (any, bool) {
 		return title, true
 	}
 	return fieldValue(claim, "actor.id")
+}
+
+// claimHolderShown is the field of a claim where a chain writes the name of its holder, when another
+// holder in the rows has the same name.
+const claimHolderShown = "holder_shown"
+
+// holdersApart is the rows with each two holders of one name told apart, such as two sessions with
+// one title: their claims hold the name with the id beside it.
+func holdersApart(rows []map[string]any) []map[string]any {
+	type holder struct{ name, id string }
+	holders := make([]holder, len(rows))
+	first, shared := map[string]string{}, map[string]bool{}
+	for at, row := range rows {
+		claim, isObject := row[FieldClaim].(map[string]any)
+		if !isObject {
+			continue
+		}
+		named, _ := claimHolder(claim)
+		id, _ := fieldValue(claim, "actor.id")
+		held := &holders[at]
+		held.name, _ = valueText(named)
+		held.id, _ = valueText(id)
+		if other, met := first[held.name]; met && other != held.id {
+			shared[held.name] = true
+		}
+		first[held.name] = held.id
+	}
+	if len(shared) == 0 {
+		return rows
+	}
+	apart := slices.Clone(rows)
+	for at, held := range holders {
+		if !shared[held.name] || held.name == held.id {
+			continue
+		}
+		claim := maps.Clone(rows[at][FieldClaim].(map[string]any))
+		claim[claimHolderShown] = held.name + " (" + held.id + ")"
+		apart[at] = maps.Clone(rows[at])
+		apart[at][FieldClaim] = claim
+	}
+	return apart
+}
+
+// shownValue is the value that a block shows. A filter reads chainValue, so that a holder's name
+// finds each holder of it.
+func shownValue(row map[string]any, field string) (any, bool) {
+	if field == FieldClaim {
+		if holder, held := fieldValue(row, FieldClaim+"."+claimHolderShown); held {
+			return holder, true
+		}
+	}
+	return chainValue(row, field)
 }
 
 func keyProject(row map[string]any) (any, bool) {

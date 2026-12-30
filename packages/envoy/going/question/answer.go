@@ -140,6 +140,8 @@ type answer struct {
 	listed      bool
 	missed      bool
 	missedReads []string
+	counted     string
+	none        bool
 	answering   []string
 	claimTitles map[string]string
 	me          string
