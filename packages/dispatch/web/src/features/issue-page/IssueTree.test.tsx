@@ -6108,6 +6108,70 @@ for (const { from, key, to } of [
   });
 }
 
+for (const key of ["j", "q"]) {
+  test(`the hold of the row ${key} moves to ends at a scroll that leaves no part of the row on screen, and at no other scroll`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    let bodyHeight = 2000;
+    Object.defineProperty(document.body, "offsetHeight", {
+      configurable: true,
+      get: () => bodyHeight,
+    });
+    try {
+      const { container } = renderTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "ask-other", question: true, text: "Theirs?", type: "ask" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      await user.keyboard(key);
+      await waitFor(() => expect(focusedRow(container)).toBe("ask-other"));
+      const [row] = rowsFor(container, "ask-other");
+      if (row === undefined) throw new Error("the tree draws no row for ask-other");
+      const stands = spyOn(row, "getBoundingClientRect");
+      const scrollTakesTheRowTo = async (top: number) => {
+        stands.mockReturnValue(new DOMRect(0, top, 600, 28));
+        await act(async () => window.dispatchEvent(new Event("scroll")));
+      };
+      const bodyGrows = async () => {
+        scrolled.mockClear();
+        await sizes.resized(document.body);
+      };
+
+      await scrollTakesTheRowTo(window.innerHeight - 10);
+      await bodyGrows();
+      expect(
+        scrolled,
+        "a scroll that left part of the row on screen ended the hold"
+      ).toHaveBeenCalledWith(0, 26);
+
+      bodyHeight += 410;
+      await scrollTakesTheRowTo(window.innerHeight + 400);
+      await bodyGrows();
+      expect(
+        scrolled,
+        "a scroll event between the growth of the rows above and the page's answer to it ended the hold"
+      ).toHaveBeenCalledWith(0, 436);
+
+      await scrollTakesTheRowTo(-400);
+      bodyHeight += 100;
+      await bodyGrows();
+      expect(scrolled, "the page took back a scroll no key or press made").not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(document.body, "offsetHeight");
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
+
 async function framesPass(count = 3): Promise<void> {
   for (let frame = 0; frame < count; frame += 1) {
     await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
