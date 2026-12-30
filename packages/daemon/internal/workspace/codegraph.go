@@ -155,7 +155,7 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 			return
 		}
 	}
-	result, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, subcommand)
+	result, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, subcommand, "--plant-b-no-such-flag")
 	built := time.Since(buildStarted)
 	if podGuard && err == nil && ctx.Err() == nil && result.cappedAt == 0 && !result.timedOut && (result.signal != "" || result.exitCode != 0) {
 		_ = c.Sleep(ctx, codegraphStopSettle)
