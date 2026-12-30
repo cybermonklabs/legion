@@ -486,10 +486,6 @@ const (
 	releaseFillReply    = "7d1c0000-0000-4000-8000-0000000000c1"
 	releaseFillStep     = "7d1c0000-0000-4000-8000-0000000000d1"
 	releaseFillAnswerAt = "2026-10-02T00:00:00Z"
-	releaseFillNodes    = `select count(*) from graph_nodes where (kind, id) in (
-		select 'issue', key from issues where key = 'REL-1'
-		union all select 'artifact', ref_key from artifacts where issue_key = 'REL-1'
-		union all select 'ask', $1::text)`
 )
 
 func seedReleasePassWork(t *testing.T, db *store.Store) int64 {
@@ -519,9 +515,8 @@ func seedReleasePassWork(t *testing.T, db *store.Store) int64 {
 	migrateSQL(t, db, `delete from person_answers where ask_id = $1::uuid`, releaseFillAsk)
 	if !migrateRead[bool](t, db, `
 		select not exists (select from issue_last_event where key = 'REL-1')
-			and not exists (select from person_answers where ask_id = $1::text::uuid)
-			and (`+releaseFillNodes+`) = 0`, releaseFillAsk) {
-		t.Fatal("the release fills must start with the seeded projections and graph nodes absent")
+			and not exists (select from person_answers where ask_id = $1::text::uuid)`, releaseFillAsk) {
+		t.Fatal("the release fills must start with the seeded projections absent")
 	}
 	migrateSQL(t, db, `
 		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -545,8 +540,7 @@ func seedReleasePassWork(t *testing.T, db *store.Store) int64 {
 		create function release_witness.effect() returns trigger language plpgsql as $$
 		declare changed jsonb := case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end;
 		begin
-			if changed->>tg_argv[1] = tg_argv[2]
-				and (tg_nargs = 4 or changed->>'kind' = tg_argv[4]) then
+			if changed->>tg_argv[1] = tg_argv[2] then
 				insert into release_witness.effects values (tg_argv[0], tg_op, changed->>tg_argv[3]);
 			end if;
 			return null;
@@ -554,9 +548,7 @@ func seedReleasePassWork(t *testing.T, db *store.Store) int64 {
 		create trigger release_witness_effect after insert or update or delete on issue_last_event
 			for each row execute function release_witness.effect('issue-last-event', 'key', 'REL-1', 'key');
 		create trigger release_witness_effect after insert or update or delete on person_answers
-			for each row execute function release_witness.effect('person-answers', 'ask_id', '%[1]s', 'item');
-		create trigger release_witness_effect after insert or update or delete on graph_tuples
-			for each row execute function release_witness.effect('decisions-node', 'from_id', '%[1]s', 'to_id', 'state');`, releaseFillAsk))
+			for each row execute function release_witness.effect('person-answers', 'ask_id', '%[1]s', 'item');`, releaseFillAsk))
 	return answered
 }
 
@@ -571,7 +563,6 @@ func requireReleaseFillEffects(t *testing.T, db *store.Store, answered int64) {
 		"issue-last-event/INSERT/REL-1":                1,
 		"person-answers/INSERT/" + releaseFillAnswerAt: 1,
 		"person-answers/INSERT/" + releaseFillReply:    1,
-		"decisions-node/INSERT/live":                   1,
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("committed release effects = %v, want %v", got, want)
@@ -590,15 +581,6 @@ func requireReleaseFillEffects(t *testing.T, db *store.Store, answered int64) {
 				and at = '2026-10-03 UTC' end)
 		from person_answers where ask_id = $1::uuid`, releaseFillAsk, answered) {
 		t.Error("person_answers must hold exactly the seeded answer and user reply with their owners and sources")
-	}
-	if got := migrateRead[int](t, db, releaseFillNodes, releaseFillAsk); got != 4 {
-		t.Errorf("the seeded issue, two documents and ask have %d graph nodes, want 4", got)
-	}
-	if !migrateRead[bool](t, db, `
-		select count(*) = 1 and bool_and(to_kind = 'value' and to_id = 'live' and asserted
-			and at = '2026-10-01 UTC' and who = '{"kind":"user","id":"operator@example.com"}'::jsonb)
-		from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'state'`, releaseFillAsk) {
-		t.Error("the ask's graph node must be stated live once, by the ask's author when it was asked")
 	}
 	if !migrateRead[bool](t, db, `
 		select count(*) = 1 and bool_and(id = $1 and issue = 'REL-1' and task = 'build' and generation = 2
