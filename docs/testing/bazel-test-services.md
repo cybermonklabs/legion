@@ -77,7 +77,9 @@ When you change the action, also compare the SHA-256 of two builds with no cache
 A PostgreSQL service of a test with `size = "small"` keeps its data and log in a private directory under `/dev/shm` when there is room for its reservation: 512 MiB, or 2,048 MiB for `postgres_large`.
 A service can also set `medium_shm_mib` to use `/dev/shm` for tests with `size = "medium"` when there is room for that reservation.
 `postgres_dispatch` reserves 2,048 MiB for a medium test.
-`postgres_dispatch_disk` is `postgres_dispatch` without that reservation, so it keeps a medium test's files in the test's directory: name it for a medium test whose databases can pass twice 2,048 MiB. `dispatch_full_margin_memory_test` needed it while it ran every heaviest full-margin shape in one medium test; it now runs one shape as a small test on `postgres_large`, as each of the other heaviest full-margin parts does.
+`postgres_dispatch_disk` is `postgres_dispatch` without that reservation, so it keeps a medium test's files in the test's directory.
+Use this service for a medium test whose databases can exceed 4,096 MiB.
+`dispatch_full_margin_memory_test` runs one heaviest full-margin shape as a small test on `postgres_large`, as do the other full-margin parts.
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
 The service keeps its files in the test's directory when `/dev/shm` cannot fit its reservation, when the test has no reservation for its size, or when `TEST_TMPDIR` is already in memory.
 The launcher stops a service in `/dev/shm` if its files exceed twice its reservation, which fails its test.

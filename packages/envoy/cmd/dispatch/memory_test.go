@@ -930,16 +930,16 @@ func requireWriteLimits(t *testing.T) {
 	prose := func(bytes int) string { return strings.Repeat("word ", bytes/5) }
 	shapes := []struct {
 		name, spec, after, chunk string
-		inserts, chunksAnInsert  int
+		inserts                  int
 		byBytes                  bool
 	}{
-		{"900 KB of prose", spec, "end", prose(900_000), 32, 1, true},
-		{"900 KB of a code block's text", spec, "end", "```\n" + strings.Repeat("a line of code, forty bytes long; more\n", 22_500) + "```\n", 32, 1, true},
-		{"42 KB of )_", spec, "end", strings.Repeat(")_", 21_000), 5, 1, false},
-		{"a thousand headings", spec, "end", strings.Repeat("# a\n", 1_000), 6, 4, false},
-		{"two thousand hard breaks", spec, "end", strings.Repeat("a  \n", 2_000) + "a\n", 11, 1, false},
-		{"three thousand list items", spec, "end", strings.Repeat("- a\n", 3_000), 6, 1, false},
-		{"a thousand table rows", spec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, 1, false},
+		{"900 KB of prose", spec, "end", prose(900_000), 32, true},
+		{"900 KB of a code block's text", spec, "end", "```\n" + strings.Repeat("a line of code, forty bytes long; more\n", 22_500) + "```\n", 32, true},
+		{"42 KB of )_", spec, "end", strings.Repeat(")_", 21_000), 5, false},
+		{"a thousand headings", spec, "end", strings.Repeat("# a\n", 1_000), 18, false},
+		{"two thousand hard breaks", spec, "end", strings.Repeat("a  \n", 2_000) + "a\n", 11, false},
+		{"three thousand list items", spec, "end", strings.Repeat("- a\n", 3_000), 6, false},
+		{"a thousand table rows", spec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, false},
 	}
 	names := make([]string, 0, len(shapes))
 	for _, shape := range shapes {
@@ -954,18 +954,28 @@ func requireWriteLimits(t *testing.T) {
 			t.Parallel()
 			memory := newMemoryHarness(t)
 			insert := map[string]any{"op": "insert", "after": shape.after, "markdown": shape.chunk}
-			chunk := strings.Repeat(shape.chunk, shape.chunksAnInsert)
-			growth := map[string]any{"op": "insert", "after": shape.after, "markdown": chunk}
 			server := memory.startIndexWokenWriter(t)
 			issue := server.createIssue(t, "Growth by "+shape.name, shape.spec)
+			before := server.text(t, issue.PrimaryArtifactID)
 			refused, taken := false, 0
 			var refusal []byte
 			server.unindexed(t, func() {
 				for index := range shape.inserts {
-					answer := server.edit(t, issue.PrimaryArtifactID, growth)
+					answer := server.edit(t, issue.PrimaryArtifactID, insert)
 					t.Logf("insert %d: %d: %.200s", index+1, answer.status, answer.body)
 					switch {
 					case answer.status == http.StatusOK && !refused:
+						var result struct {
+							Changed bool `json:"changed"`
+						}
+						if err := json.Unmarshal(answer.body, &result); err != nil {
+							t.Errorf("decode insert %d's success response: %v", index+1, err)
+							continue
+						}
+						if !result.Changed {
+							t.Errorf("insert %d answered 200 without changing the document: %.300s", index+1, answer.body)
+							continue
+						}
 						taken++
 					case refusedWithAdvice(answer):
 						if !refused {
@@ -981,11 +991,14 @@ func requireWriteLimits(t *testing.T) {
 				t.Errorf("all %d inserts were taken, want the document's growth refused", shape.inserts)
 			}
 			if taken == 0 {
-				t.Errorf("no insert of %d bytes grew the document before the first refusal (%s), want the growth to reach the cap: a refusal of the first insert proves no growth", len(chunk), refusal)
+				t.Errorf("no insert of %d bytes grew the document before the first refusal (%s), want the growth to reach the cap: a refusal of the first insert proves no growth", len(shape.chunk), refusal)
 			}
 			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
 			text := server.text(t, issue.PrimaryArtifactID)
-			t.Logf("%s: %d inserts of %d bytes left a %d-byte document; the first refused insert answered %s", shape.name, taken, len(chunk), len(text), refusal)
+			if taken > 0 && len(text) <= len(before) {
+				t.Errorf("after %d inserts reported a change, the stored document has %d bytes, want more than the original %d", taken, len(text), len(before))
+			}
+			t.Logf("%s: %d inserts of %d bytes left a %d-byte document; the first refused insert answered %s", shape.name, taken, len(shape.chunk), len(text), refusal)
 			if shape.byBytes {
 				if fill := documentCap - len(text) - 64; fill > 0 {
 					if answer := server.edit(t, issue.PrimaryArtifactID, map[string]any{"op": "insert", "after": "end", "markdown": prose(fill)}); answer.status != http.StatusOK {
