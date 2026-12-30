@@ -1910,9 +1910,19 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const panel = page.locator("#issue-threads-panel");
+    const pinStored = () =>
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "PUT" &&
+          new URL(response.url()).pathname === `/api/v1/me/issues/${seeded.key}/state` &&
+          (response.request().postDataJSON() as { dismissed?: unknown } | null)?.dismissed !==
+            undefined
+      );
     const pinIn = async (path: string) => {
       await page.goto(path);
+      const stored = pinStored();
       await panel.getByRole("button", { exact: true, name: "Pin" }).click();
+      expect((await stored).ok(), "the page did not store the pin").toBe(true);
       await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
         "aria-pressed",
         "true"
@@ -1941,7 +1951,9 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     await expect(cards.filter({ hasText: question })).toHaveCount(1);
 
     await page.goto(threadsAt(seeded.key, seeded.note));
+    const unpinned = pinStored();
     await panel.getByRole("button", { exact: true, name: "Unpin" }).click();
+    expect((await unpinned).ok(), "the page did not store the unpin").toBe(true);
     await expect(panel.getByRole("button", { exact: true, name: "Pin" })).toHaveAttribute(
       "aria-pressed",
       "false"
