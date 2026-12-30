@@ -192,6 +192,7 @@ bun_script_test(
         "perf/**",
         "scripts/**",
     ]),
+    tags = ["cpu:4"],
     tools = ["node"],
 )
 
