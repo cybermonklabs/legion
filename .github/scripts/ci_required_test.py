@@ -184,13 +184,21 @@ sh_test rule //pkg/nested:unit
         self.write('gazelle', json.dumps({'type': 'RULE', 'rule': {'name': '//:gazelle_test', 'ruleClass': 'workspace_gazelle_test'}}))
         self.write('pkg/lib.go', 'package pkg\n\nimport "fmt"\n')
         self.write('pkg/README.md')
+        self.write('pkg/testdata/fixture.go', 'package fixture\n')
+        self.write('gen/testdata/wrapped/BUILD.bazel')
+        self.write('gen/testdata/wrapped/case_test.go', 'package wrapped\n')
+        self.write('patches/gazelle-order-importpaths.patch')
         base = self.base = self.commit()
         cases = (
             ('pkg/lib.go', 'package pkg\n\nimport "strings"\n', '//pkg:BUILD.bazel', True),
             ('pkg/go.sum', '', '//pkg:BUILD.bazel', True),
             ('pkg/static/page.html', '', '//pkg:BUILD.bazel', True),
             ('pkg/old', None, '//pkg:BUILD.bazel', True),
+            ('gen/testdata/wrapped/case_test.go', 'package wrapped\n\nimport "testing"\n',
+             '//gen/testdata/wrapped:BUILD.bazel', True),
+            ('patches/gazelle-order-importpaths.patch', 'changed', '//:BUILD.bazel', True),
             ('pkg/README.md', 'changed', '//pkg:BUILD.bazel', False),
+            ('pkg/testdata/fixture.go', 'package fixture\n\nimport "os"\n', '//pkg:BUILD.bazel', False),
             ('pkg/nested/notes.md', '', '//pkg/nested:BUILD', False),
             ('scripts/notes.md', '', '//scripts:BUILD', False),
         )

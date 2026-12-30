@@ -31,10 +31,9 @@ CHANGELOG_TEST = '//:changelog_fragments_test'
 GAZELLE_INPUTS = (
     '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
     *(':(glob)**/' + name for name in (
-        '*MODULE.bazel', '*.bzl', 'default.pgo', 'go.mod', 'go.sum', '*.go', '*.proto',
+        '*MODULE.bazel', '*.bzl', 'gazelle*.patch', 'default.pgo', 'go.mod', 'go.sum', '*.proto',
         '*.[chsSm]', '*.cc', '*.cpp', '*.cxx', '*.hh', '*.hpp', '*.hxx', '*.mm',
     )),
-    ':(exclude,glob)**/testdata/**/*.go',
 )
 
 DEMOTION_EXCEPTIONS = set()
@@ -270,21 +269,28 @@ def workspace_changed(base, head):
 
 
 def gazelle_changed(base, head):
-    diff = ('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z')
-    if git(*diff, base, head, '--', *GAZELLE_INPUTS):
+    diff = ('--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
+    if git('diff', '--name-only', *diff, *GAZELLE_INPUTS):
         return True
-    for status, commit in (('A', head), ('D', base)):
-        changed = git(*diff, f'--diff-filter={status}', base, head, '--').split('\0')[:-1]
+    fields = iter(git('diff', '--name-status', *diff).split('\0')[:-1])
+    changes = list(zip(fields, fields, strict=True))
+    for commit, statuses in ((head, 'AMT'), (base, 'D')):
+        changed = [(status, path) for status, path in changes
+                   if status in statuses and (path.endswith('.go') or status in 'AD')]
         if not changed:
             continue
         builds, paths = tree_files(commit)
-        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
-        for path in changed:
-            scope, parts = False, PurePosixPath(path).parent.parts
-            for depth in range(len(parts) + 1):
-                directory = '/'.join(parts[:depth])
+        go = {path.rpartition('/')[0] for path in paths if path.endswith('.go')}
+        for status, path in changed:
+            parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
+            if path.endswith('.go'):
+                package = next((parent for parent in parents if parent in builds), '')
+                if 'testdata' not in PurePosixPath(path.removeprefix(package + '/' if package else '')).parts[:-1]:
+                    return True
+            scope = False
+            for directory in reversed(parents):
                 scope = (scope and directory not in builds) or directory in go
-            if scope:
+            if scope and status in 'AD':
                 return True
     return False
 
