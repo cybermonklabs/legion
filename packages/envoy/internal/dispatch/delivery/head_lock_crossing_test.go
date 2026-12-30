@@ -384,32 +384,22 @@ func TestAFirstHeadTakesItsIssuesOwnerBeforeItsLinkReadRow(t *testing.T) {
 	}
 }
 
-func storeHeadTwice(t *testing.T, ctx context.Context, pool *store.Pool, number int, kept, left string) (survivor, dropped string) {
+func storeForkHeadBesideItsParents(t *testing.T, ctx context.Context, pool *store.Pool, number int, kept, left string) {
 	t.Helper()
-	return storeHeadSpellings(t, ctx, pool, [2]string{deliveryRepo, "Acme/Widgets"}, number, kept, left)
+	forkRowBesideItsParents(t, ctx, pool, number, formerHeadsAt(0))
+	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = case repo when $2 then $3 else $4 end, attribution_source = $5 where number = $1`,
+		number, parentRepo, kept, left, string(sourceBranch)); err != nil {
+		t.Fatalf("credit #%d to %s and its fork's row to %s: %v", number, kept, left, err)
+	}
 }
 
-func storeHeadSpellings(t *testing.T, ctx context.Context, pool *store.Pool, spellings [2]string, number int, kept, left string) (survivor, dropped string) {
-	t.Helper()
-	at := formerHeadsAt(0)
-	for _, repo := range spellings {
-		if _, err := pool.Exec(ctx, insertHeadForAttribution, repo, number, formerH0, "legion/work", "main", "open",
-			&at, &at, AttributionRuleVersion, kept, string(sourceBranch), AttributionRuleVersion); err != nil {
-			t.Fatalf("store the head under %s: %v", repo, err)
-		}
+func moveForkHead(ctx context.Context, pool *store.Pool, number int) error {
+	moved, err := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).moveParentRow(ctx,
+		parentRowCandidate{repo: forkRepo, number: number, urlRepo: parentRepo})
+	if err == nil && !moved {
+		err = fmt.Errorf("%s#%d did not move to %s", forkRepo, number, parentRepo)
 	}
-	if err := pool.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
-		spellings[0], number).Scan(&survivor); err != nil {
-		t.Fatalf("read which spelling survives: %v", err)
-	}
-	dropped = spellings[0]
-	if survivor == dropped {
-		dropped = spellings[1]
-	}
-	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`, dropped, number, left); err != nil {
-		t.Fatalf("credit the head under %s to %s: %v", dropped, left, err)
-	}
-	return survivor, dropped
+	return err
 }
 
 func writeIssueLinkInPatchOrder(ctx context.Context, pool *store.Pool, issue, url string) error {
@@ -476,20 +466,6 @@ func TestALinkWriteAndAHeadWriteDoNotDeadlock(t *testing.T) {
 			return UpsertPullRequestHead(ctx, pool, events.NewBroker(), crossingHead(deliveryRepo, number, to, formerH0, formerHeadsAt(20)))
 		}})
 		requireLinkedHead(t, ctx, pool, number, to)
-	})
-	t.Run("a head stored twice under one issue moves", func(t *testing.T) {
-		t.Parallel()
-		const number = 159
-		pool, ctx := deliveryTestPool(t)
-		from, to := seedHeadIssue(t, ctx, pool, 59), seedGadgetsIssue(t, ctx, pool, 60)
-		survivor, dropped := storeHeadTwice(t, ctx, pool, number, from, from)
-		crossWithLinkWrite(t, ctx, pool, number, to, crossingWriter{name: "the head write", run: func(ctx context.Context, pool *store.Pool) error {
-			return UpsertPullRequestHead(ctx, pool, events.NewBroker(), crossingHead(dropped, number, to, formerH0, formerHeadsAt(20)))
-		}})
-		requireLinkedHead(t, ctx, pool, number, to)
-		if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{survivor}) {
-			t.Errorf("the head is stored under %v, want %s alone", repos, survivor)
-		}
 	})
 	t.Run("a first head arrives", func(t *testing.T) {
 		t.Parallel()
@@ -562,41 +538,36 @@ func TestAMoveOrADropTakesItsIssuesOwnersBeforeTheHeadRow(t *testing.T) {
 	t.Parallel()
 	const number = 167
 	for _, tc := range []struct {
-		name                     string
-		twice, moves, incomplete bool
-		broker                   *events.Broker
+		name string
+		drop bool
 	}{
-		{name: "a move without a broker", moves: true},
-		{name: "a drop without a broker", twice: true},
-		{name: "a drop that moves without a broker", twice: true, moves: true},
-		{name: "a drop", twice: true, broker: events.NewBroker()},
-		{name: "a drop by an incomplete write", twice: true, incomplete: true, broker: events.NewBroker()},
+		{name: "a move without a broker"},
+		{name: "a fork's row dropped for its parent's", drop: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			from, to := seedHeadIssue(t, ctx, pool, 67), seedGadgetsIssue(t, ctx, pool, 68)
-			survivor, written := deliveryRepo, deliveryRepo
-			if tc.twice {
-				survivor, written = storeHeadTwice(t, ctx, pool, number, from, from)
+			survivor, want := deliveryRepo, to
+			write := func(ctx context.Context, pool *store.Pool) error {
+				return UpsertPullRequestHead(ctx, pool, nil, crossingHead(deliveryRepo, number, to, formerH0, formerHeadsAt(20)))
+			}
+			if tc.drop {
+				survivor, want = parentRepo, from
+				write = func(ctx context.Context, pool *store.Pool) error { return moveForkHead(ctx, pool, number) }
+				storeForkHeadBesideItsParents(t, ctx, pool, number, from, from)
 			} else if err := UpsertPullRequestHead(ctx, pool, nil, crossingHead(deliveryRepo, number, from, formerH0, formerHeadsAt(0))); err != nil {
 				t.Fatalf("seed the head: %v", err)
 			}
-			want := from
-			if tc.moves {
-				want = to
-			}
-			head := crossingHead(written, number, want, formerH0, formerHeadsAt(20))
-			head.AttributionComplete = !tc.incomplete
 
 			holder := holdIssueOwnerLock(t, ctx, pool, want)
 			one, pid := oneConnectionPool(t, pool)
 			done := make(chan error, 1)
-			go func() { done <- UpsertPullRequestHead(ctx, one, tc.broker, head) }()
+			go func() { done <- write(ctx, one) }()
 			if err, ended := storetest.WaitForQueuedBehind(t, holder, pid, done); ended {
 				t.Fatalf("the head was written (%v) while %s's owner lock was held", err, want)
 			}
-			if rowLockedByAnother(t, ctx, pool, `select 1 from pull_request_heads where lower(repo) = lower($1) and number = $2`, deliveryRepo, number) {
+			if rowLockedByAnother(t, ctx, pool, `select 1 from pull_request_heads where repo in ($1, $2) and number = $3`, deliveryRepo, survivor, number) {
 				t.Error("the write holds a head row while it waits for its issue's owner lock")
 			}
 			if err := holder.Rollback(ctx); err != nil {
@@ -620,41 +591,40 @@ func TestAMoveOrADropTakesItsIssuesOwnersBeforeTheHeadRow(t *testing.T) {
 	}
 }
 
-func TestADropWithoutABrokerStoresNothingWhenAnIssueChangedWhileItWaited(t *testing.T) {
+func TestADropStoresNothingWhenAnIssueChangedWhileItWaited(t *testing.T) {
 	t.Parallel()
 	const number = 169
 	pool, ctx := deliveryTestPool(t)
 	from, other := seedHeadIssue(t, ctx, pool, 69), seedHeadIssue(t, ctx, pool, 70)
-	survivor, dropped := storeHeadTwice(t, ctx, pool, number, from, from)
-	head := crossingHead(dropped, number, from, formerH1, formerHeadsAt(20))
+	storeForkHeadBesideItsParents(t, ctx, pool, number, from, from)
 	holder := holdIssueOwnerLock(t, ctx, pool, from)
 	one, pid := oneConnectionPool(t, pool)
 	done := make(chan error, 1)
-	go func() { done <- UpsertPullRequestHead(ctx, one, nil, head) }()
+	go func() { done <- moveForkHead(ctx, one, number) }()
 	if err, ended := storetest.WaitForQueuedBehind(t, holder, pid, done); ended {
-		t.Fatalf("the second row was dropped (%v) while %s's owner lock was held", err, from)
+		t.Fatalf("the fork's row was dropped (%v) while %s's owner lock was held", err, from)
 	}
-	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`, survivor, number, other); err != nil {
+	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`, parentRepo, number, other); err != nil {
 		t.Fatalf("change the surviving row's issue behind the drop: %v", err)
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release %s's owner lock: %v", from, err)
 	}
-	if err := testwait.Receive(t, "the drop to end", done); !errors.Is(err, ErrHeadNotStored) {
-		t.Fatalf("the drop ended with %v, want %v", err, ErrHeadNotStored)
+	if err := testwait.Receive(t, "the drop to end", done); err == nil || !strings.Contains(err.Error(), headIssueChanged(parentRepo, number).Error()) {
+		t.Fatalf("the drop ended with %v, want %v", err, headIssueChanged(parentRepo, number))
 	}
-	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{survivor, dropped}) {
-		t.Errorf("the refused drop left the rows %v, want %s and %s", repos, survivor, dropped)
+	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{forkRepo, parentRepo}) {
+		t.Errorf("the refused drop left the rows %v, want %s and %s", repos, forkRepo, parentRepo)
 	}
 
-	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
-		t.Fatalf("write the head again: %v", err)
+	if err := moveForkHead(ctx, pool, number); err != nil {
+		t.Fatalf("drop the fork's row again: %v", err)
 	}
-	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{survivor}) {
-		t.Errorf("the head is stored under %v, want %s alone", repos, survivor)
+	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{parentRepo}) {
+		t.Errorf("the head is stored under %v, want %s alone", repos, parentRepo)
 	}
-	if got := readHead(t, ctx, pool, survivor, number); got.HeadSHA != formerH1 || creditedTo(got.IssueKey) != from {
-		t.Errorf("the head is at %.4s credited to %q, want %.4s and %s", got.HeadSHA, creditedTo(got.IssueKey), formerH1, from)
+	if got := creditedTo(readHead(t, ctx, pool, parentRepo, number).IssueKey); got != other {
+		t.Errorf("the head is credited to %q, want %s", got, other)
 	}
 }
 
@@ -701,42 +671,40 @@ func TestAHeadWriteStoresNothingWhenItsIssueChangedWhileItWaited(t *testing.T) {
 	requireMoves("after the write made again", formerH1, to, 2)
 }
 
-func TestADeployFanOutAndAHeadStoredTwiceDoNotDeadlock(t *testing.T) {
+func TestADeployFanOutAndADropOfItsHeadDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const number = 152
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	checked := seedLiveCheck(t, ctx, pool, 52, "")
-	other := seedHeadIssue(t, ctx, pool, 53)
-	to := seedGadgetsIssue(t, ctx, pool, 54)
-	survivor, dropped := storeHeadTwice(t, ctx, pool, number, checked, other)
+	kept := seedHeadIssue(t, ctx, pool, 53)
+	storeForkHeadBesideItsParents(t, ctx, pool, number, kept, checked)
 	seedOwedDeploy(t, ctx, pool, settings, number)
 
 	var appended int
 	runCrossing(t, pool,
 		crossingWriter{name: "the fan-out", run: fanOutOf(&appended)}, statementWith("public.owner_lock("),
-		crossingWriter{name: "the write that drops the second row", run: func(ctx context.Context, pool *store.Pool) error {
-			return UpsertPullRequestHead(ctx, pool, events.NewBroker(), crossingHead(dropped, number, to, formerH0, formerHeadsAt(20)))
+		crossingWriter{name: "the move that drops the fork's row", run: func(ctx context.Context, pool *store.Pool) error {
+			return moveForkHead(ctx, pool, number)
 		}})
 
 	if appended != 1 {
 		t.Errorf("the fan-out appended %d events, want 1", appended)
 	}
 	requireFannedOutOnce(t, ctx, pool, checked)
-	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{survivor}) {
-		t.Errorf("the head is stored under %v, want %s alone", repos, survivor)
+	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{parentRepo}) {
+		t.Errorf("the head is stored under %v, want %s alone", repos, parentRepo)
 	}
-	if got := creditedTo(readHead(t, ctx, pool, survivor, number).IssueKey); got != to {
-		t.Errorf("the head is credited to %q, want %s", got, to)
+	if got := creditedTo(readHead(t, ctx, pool, parentRepo, number).IssueKey); got != kept {
+		t.Errorf("the head is credited to %q, want %s", got, kept)
 	}
-	var left, passed, reached int
-	if err := pool.QueryRow(ctx, `select count(*) filter (where issue_key = $2), count(*) filter (where issue_key = $3),
-			count(*) filter (where issue_key = $4) from events where type = $1`, AttributionEventType, other, checked, to).
-		Scan(&left, &passed, &reached); err != nil {
+	var left, reached int
+	if err := pool.QueryRow(ctx, `select count(*) filter (where issue_key = $2), count(*) filter (where issue_key = $3)
+			from events where type = $1`, AttributionEventType, checked, kept).Scan(&left, &reached); err != nil {
 		t.Fatalf("count the attribution events: %v", err)
 	}
-	if left != 1 || passed != 2 || reached != 1 {
-		t.Errorf("%s, %s and %s hold %d, %d and %d attribution events, want 1, 2 and 1", other, checked, to, left, passed, reached)
+	if left != 1 || reached != 1 {
+		t.Errorf("%s and %s hold %d and %d attribution events, want 1 each", checked, kept, left, reached)
 	}
 }
 

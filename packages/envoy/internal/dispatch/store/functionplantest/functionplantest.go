@@ -2,8 +2,8 @@
 // statement that calls them shows, and finds those that read a table from end to end.
 //
 // It takes each body from the catalogue and splits it with PostgreSQL's own PL/pgSQL parser. It puts a typed
-// parameter in the place of each variable, a temporary table in the place of each transition table, and asks
-// for a generic plan with sequential scans, hash joins and merge joins off and little memory for a hashed
+// parameter in the place of each variable, a temporary table in the place of each transition table, with the
+// columns of every table whose triggers name it, and asks for a generic plan with sequential scans, hash joins and merge joins off and little memory for a hashed
 // subquery. A table is then read whole only where no index serves the statement for every value. That is no
 // proof of a slow statement: with the value at hand PostgreSQL can still choose the index.
 //
@@ -60,11 +60,11 @@ func (r Report) Statements() int {
 }
 
 type function struct {
-	name, language, definition     string
-	body, searchPath               string
-	argumentNames, argumentTypes   []string
-	tables                         []string
-	transitionsOf, transitionNames []string
+	name, language, definition         string
+	body, searchPath                   string
+	argumentNames, argumentTypes       []string
+	tables                             []string
+	transitionNames, transitionColumns []string
 }
 
 const functionsQuery = `
@@ -73,13 +73,16 @@ const functionsQuery = `
 		coalesce(p.proargnames, '{}'::text[]),
 		array(select format_type(argument, null) from unnest(coalesce(p.proallargtypes, p.proargtypes::oid[])) with ordinality a(argument, place) order by place),
 		array(select distinct g.tgrelid::regclass::text from pg_trigger g where g.tgfoid = p.oid and not g.tgisinternal order by 1),
-		array(select distinct on (name) relation from (
-			select g.tgoldtable::text as name, g.tgrelid::regclass::text as relation from pg_trigger g where g.tgfoid = p.oid and g.tgoldtable is not null
-			union select g.tgnewtable::text, g.tgrelid::regclass::text from pg_trigger g where g.tgfoid = p.oid and g.tgnewtable is not null) t order by name, relation),
-		array(select distinct name from (
-			select g.tgoldtable::text as name from pg_trigger g where g.tgfoid = p.oid and g.tgoldtable is not null
-			union select g.tgnewtable::text from pg_trigger g where g.tgfoid = p.oid and g.tgnewtable is not null) t order by name)
-	from pg_proc p join pg_language l on l.oid = p.prolang
+		coalesce(transitions.names, '{}'), coalesce(transitions.columns, '{}')
+	from pg_proc p join pg_language l on l.oid = p.prolang cross join lateral (
+		select array_agg(name order by name) as names, array_agg(columns order by name) as columns from (
+			select name, string_agg(format('%I %s', attname, kind), ', ' order by attname) as columns from (
+				select distinct on (named.name, a.attname) named.name, a.attname, format_type(a.atttypid, a.atttypmod) as kind
+				from pg_trigger g cross join lateral unnest(array[g.tgoldtable::text, g.tgnewtable::text]) named(name)
+					join pg_attribute a on a.attrelid = g.tgrelid and a.attnum > 0 and not a.attisdropped
+				where g.tgfoid = p.oid and named.name is not null
+				order by named.name, a.attname, g.tgrelid::regclass::text) fields
+			group by name) tables) transitions
 	where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and l.lanname in ('plpgsql', 'sql')
 		and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')`
 
@@ -94,7 +97,7 @@ func readFunctions(ctx context.Context, tx pgx.Tx) (map[string][]function, error
 	functions := map[string][]function{}
 	var f function
 	_, err = pgx.ForEachRow(rows, []any{&f.name, &f.language, &f.definition, &f.body, &f.searchPath, &f.argumentNames, &f.argumentTypes,
-		&f.tables, &f.transitionsOf, &f.transitionNames}, func() error {
+		&f.tables, &f.transitionNames, &f.transitionColumns}, func() error {
 		functions[f.name] = append(functions[f.name], f)
 		f = function{}
 		return nil
@@ -201,8 +204,8 @@ func (p *planner) check() error {
 		return err
 	}
 	for index, name := range p.function.transitionNames {
-		if _, err := p.tx.Exec(p.ctx, fmt.Sprintf(`drop table if exists pg_temp.%[1]s; create temporary table %[1]s (like %[2]s)`,
-			pgx.Identifier{name}.Sanitize(), p.function.transitionsOf[index])); err != nil {
+		if _, err := p.tx.Exec(p.ctx, fmt.Sprintf(`drop table if exists pg_temp.%[1]s; create temporary table %[1]s (%[2]s)`,
+			pgx.Identifier{name}.Sanitize(), p.function.transitionColumns[index])); err != nil {
 			return fmt.Errorf("stand in for the transition table %s: %w", name, err)
 		}
 	}

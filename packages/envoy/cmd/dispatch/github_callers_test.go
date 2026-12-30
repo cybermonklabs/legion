@@ -562,6 +562,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				"POST /app/installations/1/access_tokens":                                          delivery.CIResultsRepairCaller,
 				"GET /installation/repositories":                                                   delivery.CIResultsRepairCaller,
 				"GET " + repo + "/installation":                                                    delivery.CIResultsRepairCaller,
+				"GET " + repo + "/actions/workflows/" + contracts.CIResultsPushPath:                delivery.CIResultsRepairCaller,
+				"GET " + repo + "/actions/workflows/" + contracts.CIResultsPath:                    delivery.CIResultsRepairCaller,
 				"GET " + repo + "/actions/workflows/" + contracts.CIResultsPushPath + "/runs":      delivery.CIResultsRepairCaller,
 				"GET " + repo + "/actions/workflows/" + contracts.CIResultsPath + "/runs":          delivery.CIResultsRepairCaller,
 				fmt.Sprintf("GET %s/actions/runs/%d", repo, ciResultsScheduledRun):                 delivery.CIResultsRepairCaller,

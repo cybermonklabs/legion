@@ -426,7 +426,6 @@ var lockingSQLFunctions = map[string]struct{}{
 	"messages_row_security_stamp":                      {},
 	"outbox_role_copy_expiries_row_security_stamp":     {},
 	"owner_lock":                                            {},
-	"owner_lock_fleet":                                      {},
 	"post_body_history_row_security_stamp":                  {},
 	"priority_members_lock":                                 {},
 	"priority_members_lock_shared":                          {},

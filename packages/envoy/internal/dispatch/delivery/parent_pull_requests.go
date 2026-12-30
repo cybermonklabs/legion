@@ -385,7 +385,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			return false, failed(err)
 		}
 	} else {
-		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, PullRequestHead{Repo: survivor, Number: row.number}, nil); err != nil {
+		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number); err != nil {
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `

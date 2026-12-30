@@ -28,7 +28,7 @@ func itemClaimMarksLeft(t *testing.T, database *store.Store) int {
 	return count
 }
 
-func itemClaimHeldHead(t *testing.T, database *store.Store, repo string, number int) (pgx.Tx, func()) {
+func itemClaimHeldItem(t *testing.T, database *store.Store, repo string, number int) (pgx.Tx, func()) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -42,32 +42,33 @@ func itemClaimHeldHead(t *testing.T, database *store.Store, repo string, number 
 		}
 	}
 	t.Cleanup(release)
-	if _, err := tx.Exec(t.Context(), `select from pull_request_heads where repo = $1 and number = $2 for no key update`, repo, number); err != nil {
-		t.Fatal(err)
+	if held, err := tx.Exec(t.Context(), `select from pull_request_items where repo = regexp_replace(lower($1), '\.git$', '') and number = $2 for no key update`,
+		repo, number); err != nil || held.RowsAffected() != 1 {
+		t.Fatalf("hold the item of %s#%d: %d rows, %v; want its row", repo, number, held.RowsAffected(), err)
 	}
 	return tx, release
 }
 
-func TestItemClaimMarksPublicRequestCommitsBeforeHeldHeadIsReleased(t *testing.T) {
+func TestItemClaimMarksPublicRequestCommitsBeforeHeldItemIsReleased(t *testing.T) {
 	t.Parallel()
 	x := newLinkWindow(t, nil)
 	var repo string
 	if err := x.h.Store.Pool.QueryRow(t.Context(), `select repo from pull_request_heads where number = 401 limit 1`).Scan(&repo); err != nil {
 		t.Fatal(err)
 	}
-	_, release := itemClaimHeldHead(t, x.h.Store, repo, 401)
+	_, release := itemClaimHeldItem(t, x.h.Store, repo, 401)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		r := httptest.NewRecorder()
 		x.handler.ServeHTTP(r, linkRequest(t, x.low, 401))
 		answered <- r
 	}()
-	response := testwait.Receive(t, "the all-public committed link while its head stays held", answered)
+	response := testwait.Receive(t, "the all-public committed link while its item stays held", answered)
 	if response.Code != http.StatusOK {
 		t.Fatalf("committed public link: %d %s", response.Code, response.Body.String())
 	}
 	if count := itemClaimMarksLeft(t, x.h.Store); count == 0 {
-		t.Fatal("the committed link left no mark for its held head")
+		t.Fatal("the committed link left no mark for its held item")
 	}
 	release()
 	if err := x.h.Store.SettleItemClaimMarks(t.Context(), ""); err != nil {
@@ -99,7 +100,7 @@ func TestItemClaimMarksPrivateCommittedSuccessIsBoundedAndDrainsAfterRelease(t *
 	if admitted() {
 		t.Fatal("the unread linked head is admitted to an outsider before the private link")
 	}
-	_, release := itemClaimHeldHead(t, f.Database, repo, 91)
+	_, release := itemClaimHeldItem(t, f.Database, repo, 91)
 	began := time.Now()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -122,7 +123,7 @@ func TestItemClaimMarksPrivateCommittedSuccessIsBoundedAndDrainsAfterRelease(t *
 		t.Fatalf("the committed write returned %d %s, want success", response.Code, response.Body.String())
 	}
 	if count := itemClaimMarksLeft(t, f.Database); count == 0 {
-		t.Fatal("a held head's repair disappeared at the request bound")
+		t.Fatal("a held item's repair disappeared at the request bound")
 	}
 	workerCtx, stop := context.WithCancel(t.Context())
 	defer stop()

@@ -108,30 +108,25 @@ func TestAMergeReadWithANewTitleKeepsTheWordsOfItsRow(t *testing.T) {
 	}
 }
 
-// A merge's read carries none of GitHub's ids. An id that another row holds can be that of a repository which had the name
-// before, so it proves no credit of this one.
+// A merge's read carries none of GitHub's ids.
 func TestAMergeReadCountsAKeyOnlyByTheRepositoryIDOfTheHeadThatItsRowFollows(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
-	const otherSpelling = "Acme/Gadgets"
 	for index, tc := range []struct {
 		name  string
-		holds map[string]int64
+		holds int64
 		read  bool
 	}{
-		{"its head holds the id", map[string]int64{gadgetsRepo: testRepositoryID(gadgetsRepo)}, true},
-		{"its head holds no id", map[string]int64{gadgetsRepo: 0}, false},
-		{"only a head under another spelling holds the id", map[string]int64{gadgetsRepo: 0, otherSpelling: testRepositoryID(gadgetsRepo)}, false},
+		{"its head holds the id", testRepositoryID(gadgetsRepo), true},
+		{"its head holds no id", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			number := 781 + index
 			pull := firstSourcePull{title: "feat: the work", body: "Some work.", branch: "legion/" + rig.own, commits: []string{"Do the work"}, merged: true}
-			for repo, id := range tc.holds {
-				claimMarkExec(t, rig.pool, `insert into pull_request_heads
-					(repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source, attribution_complete, pull_repository_id)
-					values ($1, $2, $3, $4, 'main', 'merged', $5, $6, 'branch', true, nullif($7::bigint, 0))`,
-					repo, number, firstSourceHead(number), pull.branch, pull.title, rig.own, id)
-			}
+			claimMarkExec(t, rig.pool, `insert into pull_request_heads
+				(repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source, attribution_complete, pull_repository_id)
+				values ($1, $2, $3, $4, 'main', 'merged', $5, $6, 'branch', true, nullif($7::bigint, 0))`,
+				gadgetsRepo, number, firstSourceHead(number), pull.branch, pull.title, rig.own, tc.holds)
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, number, &pull)
 			reconcile := NewReconcile(rig.pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
