@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While the hour's check-write attempts are spent, a `merge-window` success that replaces a failure posted at the same head now posts before every other new verdict, whatever the delivery rank of its pull request. Before, it waited behind each ranked head's new verdict, so a pull request with no Dispatch issue could keep a red check it no longer earned until it merged. Merge-group acknowledgements still post first, and a failure that revokes a recorded pass still posts before its repository's first success.
+time: 2026-12-30T19:00:32Z
+custom:
+  Issue: INFRA-10216

@@ -204,6 +204,9 @@ A failure that revokes a recorded pass is ordered before its repository's first 
 A failed post of that failure can leave the old success standing until a later pass.
 Among one installation's successes, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their check holds the queue, and it has no delivery rank.
 Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the create and patch limits stay exhausted.
+At ordinary pull-request heads, a success that replaces a failure posted at the same head posts before every other new verdict, whatever the delivery rank of its pull request; such successes post in delivery-rank order among themselves.
+While the hour's attempts are spent, a red check that a pull request no longer earns would otherwise wait behind each ranked head's new verdict, and a pull request with no Dispatch issue ranks below them all.
+Such a success still posts after the installation's merge-group acknowledgements and after its repository's failures that revoke a recorded pass, for the reasons above.
 The mint at the give-way bound is recorded before it is tried, so a refused mint counts as that gap's one try outside the stored retry time.
 A replica also remembers a failed check-token mint, so a pass that cannot write the stored retry time rarely asks GitHub sooner.
 

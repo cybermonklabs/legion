@@ -1118,6 +1118,10 @@ func (c change) holds() bool {
 	return c.verdict.Conclusion == "failure"
 }
 
+func (c change) clears() bool {
+	return c.verdict.Conclusion == "success" && c.row.conclusion == "failure"
+}
+
 func (v HeadVerdict) givesWay() bool {
 	return len(v.PullRequests) > 0 && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool { return r.Kind != GivesWay })
 }
@@ -1238,7 +1242,7 @@ func comparePosts(a, b change) int {
 	if aGroup && bGroup {
 		return cmp.Or(falseFirst(a.queuePosition == 0, b.queuePosition == 0), cmp.Compare(a.queuePosition, b.queuePosition))
 	}
-	return postOrder(a.verdict.Rank, b.verdict.Rank)
+	return cmp.Or(falseFirst(!a.clears(), !b.clears()), postOrder(a.verdict.Rank, b.verdict.Rank))
 }
 
 type publicationPost struct {
