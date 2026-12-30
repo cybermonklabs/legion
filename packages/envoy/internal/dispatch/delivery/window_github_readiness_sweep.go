@@ -51,6 +51,10 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 		if err == nil || ctx.Err() != nil {
 			return
 		}
+		if r.readinessCovered(ctx) {
+			r.logger.Warn("dispatch: merge window readiness read at start; every repository holds coverage, so the sweep's schedule reads again", "error", err)
+			return
+		}
 		r.logger.Warn("dispatch: merge window readiness read at start", "error", err, "retry_in", wait)
 		timer := r.clock.NewTimer(wait)
 		select {
@@ -61,6 +65,13 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 		}
 		wait = min(2*wait, windowReadinessStartRetryMax)
 	}
+}
+
+func (r *WindowReconcile) readinessCovered(ctx context.Context) bool {
+	var covered bool
+	err := r.pool.QueryRow(ctx, `select not exists (select from unnest($1::text[]) c(repo)
+		left join merge_window_repositories w on w.repo = c.repo where w.github_readiness_complete_at is null)`, r.readiness).Scan(&covered)
+	return err == nil && covered
 }
 
 func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, first time.Time) {
@@ -200,7 +211,9 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		}
 	}
 	if err := readinessCoverageError(uncovered); err != nil {
-		return err
+		_, stampErr := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
+			where repo = $1 and github_readiness_complete_at is null`, repo.full, queue.started)
+		return errors.Join(err, stampErr)
 	}
 	tag, err := r.pool.Exec(ctx, `update merge_window_repositories set github_readiness_complete_at = $2
 		where repo = $1 and (github_readiness_complete_at is null or github_readiness_complete_at < $2)`,

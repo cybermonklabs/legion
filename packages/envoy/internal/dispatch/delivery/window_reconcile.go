@@ -205,9 +205,10 @@ const (
 //     the ordinary loop and a separate bounded reader under repairLeases. It repairs observed
 //     subjects without waiting for the ordinary census and never records repository coverage.
 //   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
-//     again after a failure with waits that double from one second up to five minutes. Then
-//     runGitHubReadinessSweep uses sweepLeases on its own schedule. Only a complete read records
-//     repository coverage.
+//     again after a failed read with waits that double from one second up to five minutes, until
+//     every readiness repository holds coverage. Then runGitHubReadinessSweep uses sweepLeases on
+//     its own schedule. A complete read renews repository coverage; the first read that lists
+//     every open pull request records it though some of them stay unread.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
@@ -404,7 +405,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	stage = "base moves"
-	if prior != "" && queue.base != prior {
+	moved := prior != "" && queue.base != prior
+	if moved {
 		whole = true
 		contained, err := askGitHubCommitOnBranch(ctx, r.github, full, queue.base, prior)
 		if errors.Is(err, githubapp.ErrCompareNotFound) {
@@ -434,12 +436,15 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	if whole {
 		if stage, err = r.completePullRequests(ctx, repo, cost); err != nil {
+			if !moved {
+				err = r.keepReadAtWhileCaughtUp(ctx, full, through, err)
+			}
 			return whole, err
 		}
 	} else {
 		stage = "repairs"
 		if left, err = r.repairPullRequests(ctx, repo, cost); err != nil {
-			return whole, err
+			return whole, r.keepReadAtWhileCaughtUp(ctx, full, through, err)
 		}
 	}
 	complete := whole
@@ -951,6 +956,9 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 				if failure := data.Repository.failures[alias]; failure != nil {
 					failed = append(failed, fmt.Errorf("the direct read of #%d: %w", number, failure))
 				}
+				if data.Repository.refusals[alias] == "" {
+					cost.missingPullAliases++
+				}
 				cause := cmp.Or(data.Repository.refusals[alias], "GitHub answered no pull request")
 				marked, err := r.markUnread(ctx, repo, number, started, cause, mergewindow.UnreadState)
 				if err != nil {
@@ -992,13 +1000,25 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		return wrote, err
 	}
 	if err := r.headRow(ctx, repo, p, open, wrote, cost); err != nil || !open {
-		return wrote, err
+		return wrote, r.oweWindowReadAgain(ctx, repo, p.Number, wrote, err)
 	}
 	review := windowReviewDecision(p.ReviewDecision)
 	if wrote && (review == "APPROVED" || review == "NONE") {
-		return true, r.readChecks(ctx, repo, p.Number, p.Head, cost)
+		return true, r.oweWindowReadAgain(ctx, repo, p.Number, true, r.readChecks(ctx, repo, p.Number, p.Head, cost))
 	}
 	return wrote, nil
+}
+
+func (r *WindowReconcile) oweWindowReadAgain(ctx context.Context, repo windowRepo, number int, wrote bool, readErr error) error {
+	if readErr == nil || !wrote {
+		return readErr
+	}
+	ctx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	_, err := duty.ExecFenced(ctx, r.pool, `
+		insert into merge_window_repairs (repo, number, reason, owed_at) values ($1, $2, $3, clock_timestamp())
+		`+windowRepairOwedAgain, repo.full, number, windowRepairReadFailed)
+	return errors.Join(readErr, err)
 }
 
 func (r *WindowReconcile) finishWindowReviews(ctx context.Context, repo windowRepo, p *windowGitHubPull, head string, cost *windowPassCost) error {
