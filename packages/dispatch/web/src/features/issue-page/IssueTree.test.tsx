@@ -6057,6 +6057,57 @@ test("the open question the page opens on is held on screen as the page grows, u
   }
 });
 
+for (const { from, key, to } of [
+  { from: "comment-1", key: "j", to: "ask-other" },
+  { from: "ask-other", key: "k", to: "comment-1" },
+  { from: "comment-1", key: "{End}", to: "ask-other" },
+  { from: "ask-other", key: "{End}", to: "ask-other" },
+  { from: "comment-1", key: "q", to: "ask-other" },
+]) {
+  test(`the row ${key} moves to from ${from} is held on screen as the page grows, until the reader acts`, async () => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const sizes = sizesByHand();
+    const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      const { container } = renderTree(
+        node({
+          children: [
+            node({ id: "comment-1", text: "The first words.", type: "comment" }),
+            node({ id: "ask-other", question: true, text: "Theirs?", type: "ask" }),
+          ],
+          id: KEY,
+          type: "issue",
+        })
+      );
+      await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+      if (from !== "comment-1") await user.keyboard("j");
+      await waitFor(() => expect(focusedRow(container)).toBe(from));
+      await user.keyboard(key);
+      await waitFor(() => expect(focusedRow(container)).toBe(to));
+      const [row] = rowsFor(container, to);
+      if (row === undefined) throw new Error(`the tree draws no row for ${to}`);
+      spyOn(row, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 400, 600, 28)
+      );
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, `the row ${key} moved to was pushed off screen`).toHaveBeenCalledWith(
+        0,
+        436
+      );
+
+      await act(async () => window.dispatchEvent(new Event("wheel")));
+      scrolled.mockClear();
+      await sizes.resized(document.body);
+      expect(scrolled, "the page took back a scroll of the reader's").not.toHaveBeenCalled();
+    } finally {
+      sizes.restore();
+      scrolled.mockRestore();
+    }
+  });
+}
+
 async function framesPass(count = 3): Promise<void> {
   for (let frame = 0; frame < count; frame += 1) {
     await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));

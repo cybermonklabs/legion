@@ -79,6 +79,7 @@ import {
 } from "./issue-layout-seed";
 import { asPlanner, HEAD_SHA, PROJECT, recorderActor } from "./issue-layout-seed-support";
 import {
+  CITATION_BLOCK_ID,
   decisionClosingWords,
   OPEN_QUESTION_BLOCK_ID,
   planTaskBlockId,
@@ -187,12 +188,16 @@ interface OpenedTree {
   readonly seeded: WholeIssueSeed;
 }
 
-async function openTree(browser: Browser): Promise<OpenedTree> {
+async function openTree(
+  browser: Browser,
+  beforeLoad?: (page: Page) => Promise<unknown>
+): Promise<OpenedTree> {
   const seeded = await seedWholeIssue();
   const context = await asUser(browser, "alice");
   await withIssuePage(context, "alice");
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width: 1280 });
+  await beforeLoad?.(page);
   await gotoIssue(page, `/issues/${seeded.key}/conversation`);
   await expectOpeningLanded(page);
   await focusThePage(page);
@@ -3318,6 +3323,53 @@ test("Tab enters and leaves the tree at one stop and every move keeps the row on
     await page.keyboard.press(".");
     await expectZoomPlaced(page, traffic, ". on a row taller than the window at 390x664");
   } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the whole issue seeded and loaded in a context of its own
+test("a read that lands after j and grows the rows above leaves the focused row on screen", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const names = Promise.withResolvers<void>();
+  const { context, page, seeded } = await openTree(browser, (page) =>
+    page.route("**/api/v1/reference-targets?**", async (route) => {
+      await names.promise;
+      await route.continue();
+    })
+  );
+  try {
+    const cites = blockNodeId((await getArtifact(seeded.specArtifactId)).slug, CITATION_BLOCK_ID);
+    await page.keyboard.press("Tab");
+    const above = (await visibleIds(page)).indexOf(cites);
+    expect(above, "the tree draws no row that cites a document").toBeGreaterThan(0);
+    for (let step = 0; step < above; step += 1) await page.keyboard.press("j");
+    expect(await focusedRow(page), "j did not reach the row that cites a document").toBe(cites);
+    await expectFocusedRowClear(page, `${above} moves with j`);
+
+    const floor = await page.evaluate(
+      (property) =>
+        window.scrollY +
+        window.innerHeight -
+        (Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(property)) ||
+          0),
+      FOOT_HEIGHT_PROPERTY
+    );
+    names.resolve();
+    await expect
+      .poll(
+        () =>
+          nodeRow(page, cites)
+            .first()
+            .evaluate((element) => element.getBoundingClientRect().bottom + window.scrollY),
+        { message: "the read grew the rows above too little to push the focused row off screen" }
+      )
+      .toBeGreaterThan(floor);
+    await expectFocusedRowClear(page, "the read");
+    expect(await focusedRow(page), "the read moved the focus").toBe(cites);
+  } finally {
+    names.resolve();
     await context.close();
   }
 });

@@ -249,7 +249,6 @@ export function IssueTree({
 
   const onScreenHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => onScreenHold.current?.abort(), []);
-  const holdOnFocus = useRef<string | undefined>(undefined);
   const [unplaced, setUnplaced] = useState<string | undefined>(undefined);
   const openingRow = useRef<string | undefined>(undefined);
   const zoomLanding = useRef(false);
@@ -261,11 +260,6 @@ export function IssueTree({
       setUnplaced(row === openingRow.current || zoomLanding.current ? row : undefined);
       setReport(undefined);
       setFocusedNode(focusedNodeOf(node));
-      if (holdOnFocus.current === node.id) {
-        holdOnFocus.current = undefined;
-        const element = body.current?.querySelector<HTMLElement>(rowSelectorOf(row));
-        if (element !== null && element !== undefined) holdInPlaceOf(element, onScreenHold);
-      }
     },
     [setFocusedNode]
   );
@@ -390,7 +384,9 @@ export function IssueTree({
     setWanted(undefined);
     if (wanted.mayFocus?.() === false) return;
     const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
-    if (row !== null && row !== undefined) focusForFollowing(wanted.following, row);
+    if (row === null || row === undefined) return;
+    focusForFollowing(wanted.following, row);
+    if (!zoomLanding.current) holdInPlaceOf(row, onScreenHold);
   }, [wanted]);
 
   const zoomHold = useRef<AbortController | undefined>(undefined);
@@ -458,6 +454,7 @@ export function IssueTree({
     onEdit: edit,
     onEditEnd: stopEditing,
     onFold: unfold,
+    onMove: (row) => holdInPlaceOf(row, onScreenHold),
     onOpenDeeper: openDeeper,
     onPin: pin,
     onReport: reportHere,
@@ -613,7 +610,6 @@ export function IssueTree({
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
-      holdOnFocus.current = undefined;
       setUnplaced(undefined);
     });
     return () => settle.abort();
@@ -702,13 +698,11 @@ export function IssueTree({
           return true;
         };
         if (!openedOn) {
-          holdOnFocus.current = question;
           goToNode(question, stillOpening, following);
           return;
         }
         if (held.row?.isConnected !== false) return;
         held.row = undefined;
-        holdOnFocus.current = question;
         unfoldTo(question, stillOpening, following);
         return;
       }
