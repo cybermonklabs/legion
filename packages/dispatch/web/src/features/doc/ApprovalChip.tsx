@@ -2,13 +2,13 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
-  api,
   apiErrorMessage,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
+import { artifactReviewsQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
@@ -155,10 +155,7 @@ export function ReviewsDialog({
 }): ReactNode {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   const page = usePageWords();
-  const reviews = useQuery({
-    queryFn: () => api.listArtifactReviews(artifactId),
-    queryKey: ["artifact-reviews", artifactId],
-  });
+  const reviews = useQuery(artifactReviewsQuery(artifactId));
 
   return (
     <>

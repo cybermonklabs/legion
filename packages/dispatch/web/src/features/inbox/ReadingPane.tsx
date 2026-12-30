@@ -13,8 +13,8 @@ import {
 } from "react";
 import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, AskApproval, InboxRow } from "../../api/types";
+import { artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
+import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnSurface } from "../../theme/shell-classes";
@@ -214,39 +214,64 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>, of: string):
 
 type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version: number };
 
+type ApprovedMark =
+  | { readonly approved: MarkedAgainst | null | undefined; readonly read: "settled" }
+  | { readonly read: "reading" }
+  | { readonly read: "failed"; readonly retry: () => void; readonly retrying: boolean };
+
+function markedWords(
+  name: string,
+  version: number,
+  mark: ApprovedMark,
+  counted: (approved: MarkedAgainst) => string
+): string {
+  const named = `${name} v${version}`;
+  if (mark.read === "failed") return `${named}: could not read which version was approved`;
+  if (mark.read === "reading") return `${named}: reading which version was approved`;
+  const { approved } = mark;
+  return approved === undefined || approved === null
+    ? `No change is marked: no earlier version of ${name} was approved`
+    : `${named}: ${counted(approved)}`;
+}
+
 function MarkingLine({
-  approved,
   changes,
+  mark,
   name,
   onNextChange,
   version,
 }: {
-  approved: MarkedAgainst | null | undefined;
   changes: ChangeReading;
+  mark: ApprovedMark;
   name: string;
   onNextChange: (() => void) | undefined;
   version: number;
 }): ReactNode {
-  const agentText = useAgentText(approved?.by);
-  const since = `since v${approved?.version}`;
-  const counted =
-    changes === "reading"
-      ? `reading the changes ${since}`
-      : changes === "failed"
-        ? `could not read the changes ${since}`
-        : `${changes} ${changes === 1 ? "change" : "changes"} ${since}`;
+  const by = mark.read === "settled" ? mark.approved?.by : undefined;
+  const agentText = useAgentText(by);
+  const counted = (approved: MarkedAgainst): string => {
+    const since = `since v${approved.version}`;
+    const count =
+      changes === "reading"
+        ? `reading the changes ${since}`
+        : changes === "failed"
+          ? `could not read the changes ${since}`
+          : `${changes} ${changes === 1 ? "change" : "changes"} ${since}`;
+    return approved.by === undefined || approved.by === null
+      ? count
+      : `${count}, which ${agentText.label(approved.by)} approved`;
+  };
   return (
     <p
       className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
       data-approval-marking=""
     >
-      {approved === undefined || approved === null
-        ? `No change is marked: no earlier version of ${name} was approved`
-        : `${name} v${version}: ${
-            approved.by === undefined || approved.by === null
-              ? counted
-              : `${counted}, which ${agentText.label(approved.by)} approved`
-          }`}
+      {markedWords(name, version, mark, counted)}
+      {mark.read === "failed" ? (
+        <Button onClick={mark.retry} pending={mark.retrying} variant="ghost">
+          Retry
+        </Button>
+      ) : null}
       {onNextChange === undefined ? null : (
         <Button onClick={onNextChange} variant="ghost">
           Next change
@@ -273,15 +298,30 @@ interface DrawnDocument extends ShownDocument {
   readonly askId: string;
 }
 
-function markOf(
+function latestApproval(reviews: readonly ArtifactReview[]): MarkedAgainst | undefined {
+  const review = reviews.find(({ kind, state }) => state === "approved" && kind === "person");
+  return review === undefined ? undefined : { by: review.actor, version: review.version };
+}
+
+function useApprovedMark(
   approval: AskApproval,
   artifactId: string,
-  artifact: Artifact | undefined
-): MarkedAgainst | null | undefined {
-  if (artifactId === approval.artifact_id) return approval.approved;
-  return artifact?.approval?.state === "approved" && typeof artifact.approval.version === "number"
-    ? { version: artifact.approval.version }
-    : undefined;
+  artifact: Artifact | undefined,
+  enabled: boolean
+): ApprovedMark {
+  const lead = artifactId === approval.artifact_id;
+  const named = !lead && typeof artifact?.approval?.version === "number";
+  const reviews = useQuery({ ...artifactReviewsQuery(artifactId), enabled: enabled && named });
+  const read = reviews.data;
+  if (lead) return { approved: approval.approved, read: "settled" };
+  if (!named) return { approved: undefined, read: "settled" };
+  if (read !== undefined) return { approved: latestApproval(read), read: "settled" };
+  if (!reviews.isError) return { read: "reading" };
+  return {
+    read: "failed",
+    retry: () => void reviews.refetch(),
+    retrying: reviews.isFetching,
+  };
 }
 
 function versionRead(artifactId: string, version: number | undefined, enabled: boolean) {
@@ -330,7 +370,8 @@ function ApprovalBody({
   const latestVersion =
     picked === undefined ? undefined : versionsNewestFirst(picked.versions)[0]?.number;
   const pickedVersion = askedHere?.version ?? latestVersion;
-  const pickedBaseline = markOf(approval, pickedId, picked)?.version;
+  const pickedMark = useApprovedMark(approval, pickedId, picked, settled);
+  const pickedBaseline = pickedMark.read === "settled" ? pickedMark.approved?.version : undefined;
   const pickedBaselineQuery = useQuery(versionRead(pickedId, pickedBaseline, settled));
   const pickedVersionQuery = useQuery(versionRead(pickedId, pickedVersion, settled));
   const pickFailed =
@@ -342,6 +383,7 @@ function ApprovalBody({
     picked !== undefined &&
     user !== undefined &&
     pickedVersion !== undefined &&
+    pickedMark.read !== "reading" &&
     (pickedBaseline === undefined || !pickedBaselineQuery.isPending);
   const pickLanded = pickReady && isText(pickedVersionQuery.data);
   if (pickLanded && (drawnHere?.artifact !== picked || drawnHere.version !== pickedVersion)) {
@@ -359,8 +401,8 @@ function ApprovalBody({
   const shownVersion = shown?.version;
   const shownVersions =
     shownArtifact === undefined ? [] : versionsNewestFirst(shownArtifact.versions);
-  const shownMark = markOf(approval, shownId, shownArtifact);
-  const approvedVersion = shownMark?.version;
+  const shownMark = useApprovedMark(approval, shownId, shownArtifact, reads);
+  const approvedVersion = shownMark.read === "settled" ? shownMark.approved?.version : undefined;
   const baselineQuery = useQuery(versionRead(shownId, approvedVersion, reads));
 
   const baselineText = isText(baselineQuery.data) ? baselineQuery.data : undefined;
@@ -513,8 +555,8 @@ function ApprovalBody({
                 <>
                   {pickOut ? <LoadingSkeleton label={`Opening ${pickedName}`} /> : null}
                   <MarkingLine
-                    approved={shownMark}
                     changes={changes}
+                    mark={shownMark}
                     name={shownName}
                     onNextChange={offersNextChange ? nextChange : undefined}
                     version={shown.version}

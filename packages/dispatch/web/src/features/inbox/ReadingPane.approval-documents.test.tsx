@@ -11,7 +11,9 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { api } from "../../api/client";
 import type {
+  Actor,
   Artifact,
+  ArtifactReview,
   ArtifactVersionText,
   DisplayTree,
   InboxRow,
@@ -49,6 +51,7 @@ let getArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
 let getIssue: Mock<typeof api.getIssue>;
+let listArtifactReviews: Mock<typeof api.listArtifactReviews>;
 
 function engine(): MarkdownEngine {
   const ready = loadedEngine();
@@ -113,7 +116,7 @@ const NOTES_DOCUMENT: Artifact = {
 
 const VERIFICATION: Artifact = {
   ...SPEC,
-  approval: { carries_version: null, latest_version: 2, state: "approved", version: 1 },
+  approval: { carries_version: null, latest_version: 2, state: "awaiting", version: 1 },
   id: "artifact-v",
   name: "verification.md",
   primary: false,
@@ -125,7 +128,33 @@ const VERIFICATION: Artifact = {
 
 const DOCUMENTS: readonly Artifact[] = [SPEC, NOTES_DOCUMENT, VERIFICATION];
 
+const BOB: Actor = { id: "bob", kind: "user" };
+
+function review(
+  artifactId: string,
+  number: number,
+  state: "approved" | "changes_requested",
+  actor: Actor = BOB,
+  kind = "person"
+): ArtifactReview {
+  return {
+    actor,
+    artifact_id: artifactId,
+    ask_id: null,
+    carries_version: null,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: "2026-10-01T00:00:00Z",
+    id: `review-${artifactId}-${number}-${state}-${actor.id}-${kind}`,
+    kind,
+    reason: null,
+    state,
+    version: number,
+  };
+}
+
 let texts: Record<string, ArtifactVersionText> = {};
+let reviews: Record<string, readonly ArtifactReview[]> = {};
 
 beforeEach(() => {
   texts = {
@@ -136,6 +165,10 @@ beforeEach(() => {
     "artifact-v:1": versionText(1, VERIFICATION_V1),
     "artifact-v:2": versionText(2, VERIFICATION_V2),
   };
+  reviews = { "artifact-v": [review("artifact-v", 1, "approved")] };
+  listArtifactReviews = spyOn(api, "listArtifactReviews").mockImplementation(async (id: string) => [
+    ...(reviews[id] ?? []),
+  ]);
   getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id: string) =>
     serveDocuments(id)
   );
@@ -166,6 +199,7 @@ afterEach(() => {
   getArtifactText.mockRestore();
   getArtifactTextWithBlocks.mockRestore();
   getIssue.mockRestore();
+  listArtifactReviews.mockRestore();
 });
 
 function paintChanges(inner: CreateEditor): CreateEditor {
@@ -666,6 +700,137 @@ test("the change count and Next change follow the document and version the reade
       expect(markingLine().textContent).toContain("spec.md v3: 0 changes since v3")
     );
     expect(nextChangeOnLine()).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+function serveVerification(approval: NonNullable<Artifact["approval"]>): void {
+  getArtifact.mockImplementation(async (id: string) =>
+    id === VERIFICATION.id ? { ...VERIFICATION, approval } : serveDocuments(id)
+  );
+}
+
+async function openVerification(user: UserEvent): Promise<void> {
+  expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+  await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
+  expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+}
+
+const VERIFICATION_SINCE_V1 = "verification.md v2: 1 change since v1, which bob approved";
+
+for (const state of ["awaiting", "stale"] as const) {
+  test(`a second document approved at an earlier version and now ${state} counts the changes since that version, and names who approved it`, async () => {
+    const user = userEvent.setup();
+    serveVerification({ carries_version: null, latest_version: 2, state, version: 1 });
+    const { view } = renderApproval(twoDocumentApproval());
+
+    try {
+      await openVerification(user);
+      await waitFor(() => expect(markingLine().textContent).toContain(VERIFICATION_SINCE_V1));
+      expect(nextChangeOnLine()).not.toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a request for changes after an approval leaves the approved version as the one a second document's changes count from", async () => {
+  const user = userEvent.setup();
+  reviews["artifact-v"] = [
+    review("artifact-v", 2, "changes_requested", { id: "carol", kind: "user" }),
+    review("artifact-v", 1, "approved"),
+  ];
+  serveVerification({ carries_version: null, latest_version: 2, state: "awaiting", version: 2 });
+  const { view } = renderApproval(twoDocumentApproval());
+
+  try {
+    await openVerification(user);
+    await waitFor(() => expect(markingLine().textContent).toContain(VERIFICATION_SINCE_V1));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval by a plan review is not the version a second document's changes count from", async () => {
+  const user = userEvent.setup();
+  reviews["artifact-v"] = [
+    review("artifact-v", 2, "approved", { id: "planner", kind: "session" }, "plan_review"),
+    review("artifact-v", 1, "approved"),
+  ];
+  serveVerification({
+    carries_version: null,
+    kind: "plan_review",
+    latest_version: 2,
+    state: "approved",
+    version: 2,
+  });
+  const { view } = renderApproval(twoDocumentApproval());
+
+  try {
+    await openVerification(user);
+    await waitFor(() => expect(markingLine().textContent).toContain(VERIFICATION_SINCE_V1));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a pick of a second document is drawn only once its reviews are read, and the drawn one stands until then", async () => {
+  const user = userEvent.setup();
+  const held = Promise.withResolvers<void>();
+  listArtifactReviews.mockImplementation(async (id: string) => {
+    if (id === "artifact-v") await held.promise;
+    return [...(reviews[id] ?? [])];
+  });
+  const { view } = renderApproval(twoDocumentApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
+    );
+
+    await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
+    await waitFor(() => expect(listArtifactReviews).toHaveBeenCalledWith("artifact-v"));
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalledWith("artifact-v", 2));
+
+    expect(screen.getByRole("status", { name: "Opening verification.md" })).toBeInTheDocument();
+    expectDrawnStands("spec.md v4: 2 changes since v3", ["true", "false"]);
+    expect(screen.queryByLabelText("Document version 2")).toBeNull();
+
+    await act(async () => held.resolve());
+
+    expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+    expect(markingLine().textContent).toContain(VERIFICATION_SINCE_V1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a read of a second document's reviews that failed draws the document, says which version was approved could not be read, and Retry reads it", async () => {
+  const user = userEvent.setup();
+  let refusing = true;
+  listArtifactReviews.mockImplementation(async (id: string) => {
+    if (refusing) throw new Error("the reviews are unread");
+    return [...(reviews[id] ?? [])];
+  });
+  const { view } = renderApproval(twoDocumentApproval());
+
+  try {
+    await openVerification(user);
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain(
+        "verification.md v2: could not read which version was approved"
+      )
+    );
+    expect(markingLine().textContent).not.toMatch(/\d+ changes? since/);
+    expect(nextChangeOnLine()).toBeNull();
+
+    refusing = false;
+    await user.click(within(markingLine()).getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(markingLine().textContent).toContain(VERIFICATION_SINCE_V1));
+    expect(screen.getByLabelText("Document version 2")).toBeInTheDocument();
   } finally {
     view.unmount();
   }
