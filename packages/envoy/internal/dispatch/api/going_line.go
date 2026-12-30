@@ -23,7 +23,7 @@ import (
 )
 
 var (
-	saysClauseEnd     = regexp.MustCompile(`[,:;.]`)
+	saysClauseEnd     = regexp.MustCompile(`[,:;.](\s|$)`)
 	saysParenthetical = regexp.MustCompile(`\s*\([^()]*\)`)
 )
 
