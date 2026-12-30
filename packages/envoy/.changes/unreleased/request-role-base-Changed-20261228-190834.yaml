@@ -6,7 +6,8 @@ body: |-
   Where the server's login may not create roles, a database administrator makes both roles and lets
   the login take `dispatch_app` before the migrations run, or they stop with `permission denied to
   create role`: on AWS, apply the `Dispatch` component of this release before you move `image`; on
-  GCP, `packages/envoy/infra/docs/gcp-dispatch.md` has the statements for an instance of your own.
+  GCP, `packages/envoy/infra/docs/gcp-dispatch-inputs.md` has the statements, under "Database roles on
+  an instance of your own".
   From this release, `pg_dump` by a login that does not own the tables needs
   `--enable-row-security`; without it, `pg_dump` fails on the table `issues`. A dump by the tables'
   owner needs no option.

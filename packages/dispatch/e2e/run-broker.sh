@@ -66,19 +66,28 @@ if [ "$mode" = issuer ]; then
     --sign-in-as "alice@$signin_domain"
 fi
 
-if ! [[ "$DATABASE_URL" =~ ^(postgres(ql)?://[^/?]+)/([^/?]+)(\?.*)?$ ]]; then
-  echo "run-broker.sh: DATABASE_URL must be postgres://<user>@<host>:<port>/<database>" >&2
+database_url_shape='^(postgres(ql)?://([^][/?[:space:]]|\[[^][/?[:space:]]+\])+)/([A-Za-z0-9_.-]+)(\?([^[:space:]]*))?$'
+if ! [[ "$DATABASE_URL" =~ $database_url_shape ]]; then
+  echo "run-broker.sh: DATABASE_URL must be postgres://<user>@<host>:<port>/<database> without spaces, with brackets only around a host, and with a database name of letters, digits, '_', '.' and '-'" >&2
   exit 2
 fi
 broker_server="${BASH_REMATCH[1]}"
-broker_database="${BASH_REMATCH[3]}_broker"
-broker_database_url="${broker_server}/${broker_database}${BASH_REMATCH[4]}"
+broker_database="${BASH_REMATCH[4]}_broker"
+broker_database_url="${broker_server}/${broker_database}${BASH_REMATCH[5]}"
+IFS='&' read -r -a database_url_params <<<"${BASH_REMATCH[6]}"
+for param in "${database_url_params[@]}"; do
+  pg_url_decode param_name "${param%%=*}" || param_name=""
+  if [ "$param_name" = dbname ]; then
+    echo "run-broker.sh: DATABASE_URL must name its database in its path, without a dbname in its query string" >&2
+    exit 2
+  fi
+done
 psql_without_hostaddr() { env -u PGHOSTADDR psql "$@"; }
 broker_psql() { pg_url_run "$DATABASE_URL" psql_without_hostaddr -X -q -v ON_ERROR_STOP=1 "$@"; }
 broker_psql -c "drop database if exists \"$broker_database\" with (force)" \
   -c "create database \"$broker_database\""
 
-memory_secrets_stack="$(printf '%s' "$broker_server" | tr -c 'A-Za-z0-9_.-' '_')"
+memory_secrets_stack="$(printf '%s' "${broker_server##*@}" | tr -c 'A-Za-z0-9_.-' '_')"
 memory_secrets_file="$work/memory-secrets-$broker_database-$memory_secrets_stack.json"
 (
   umask 077
