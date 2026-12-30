@@ -3730,6 +3730,10 @@ cat >"$bin/psql" <<'EOF'
 # copy_instance, and refuses, as step 0a does, a copy already marked or a server that holds another
 # database (the neighbour seed's, or FAKE_MARK_OTHER_DB's); the guard (a -f of guard.sql) passes a
 # marked copy given both its prefixes and refuses any other, each refusal a statement's error.
+#
+# The read of which meaning graphs a server has read since PostgreSQL's start answers
+# FAKE_READY_RESIDENCY or ready; at read-by-embedder it is ready only once the Dispatch last started
+# on the copy was applied with an embedder, since a server without one reads no graph.
 login=none
 if [ -n "${PGPASSWORD:-}" ] && [ "$PGPASSWORD" = "${DSN_PASSWORD:-}" ] && [ "${PGUSER:-}" = "${DSN_USER:-}" ]; then login=env; fi
 printf '%s login=%s\n' "$*" "$login" >>"$FAKE_DIR/psql-runs"
@@ -3843,7 +3847,18 @@ case $sql in
     echo "${FAKE_READY_GRAPHS:-ready}"
     ;;
   "with missing as ("*)
-    echo "${FAKE_READY_RESIDENCY:-ready}"
+    if [ "${FAKE_READY_RESIDENCY:-}" = read-by-embedder ]; then
+      server=$(grep -oE 'scale deployment dispatch(-fill)? --replicas [1-9]' "$FAKE_DIR/kubectl.log" | tail -n1 | cut -d' ' -f3)
+      awk -v n="  name: $server" '
+        function done() { if (kind && name) embeds = block }
+        $0 == "---" { done(); kind = name = block = 0; next }
+        $0 == "kind: Deployment" { kind = 1 }
+        $0 == n { name = 1 }
+        /- name: DISPATCH_EMBEDDER$/ { block = 1 }
+        END { done(); print embeds ? "ready" : "pending:meaning_vectors_p0_hnsw" }' "$FAKE_DIR/applied.yaml"
+    else
+      echo "${FAKE_READY_RESIDENCY:-ready}"
+    fi
     ;;
   "with names as ("*)
     if [ "${FAKE_SEARCH_INDEX:-}" = none ]; then echo pending:search_items_search; else echo "${FAKE_READY_SEARCH:-ready}"; fi
@@ -9541,6 +9556,7 @@ local -A classes=(
   [up_run]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [redeploy_apply]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [github_fake_start]="exempt: it renders each Deployment at 0 replicas again with the merge window, of the build state.json names, whose probe set its migrate step setting and readiness path; dispatch_start, which its callers run next, runs the migrate step before it scales any of them"
+  [prepare_seed_embedder]="exempt: it renders each Deployment of the copy at 0 replicas again with the stand-in embedder, of the build whose probe set its migrate step setting and readiness path; prepare_fill, which calls it, runs after prepare_migrate"
   [stub_embed_start]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that adds the stub embedder"
   [replay_phase_stop_pods]="exempt: it scales the run's own api and rooms Deployments, of the build whose probe and migrate step ran before its servers first started, back to their replicas once step 4 of the pre-window phase, which runs on layout split and so beside no --fleet build, has seen their pods gone"
   [replay_prewindow]="exempt: it scales the run's own dispatch-worker, of the build whose probe and migrate step ran before its servers first started, back to its replicas at step 7 of the pre-window phase, which runs on layout split and so beside no --fleet build, after its step 2 scaled it to 0"
@@ -11495,6 +11511,7 @@ prepare_seed_setup() {
   printf -- '-- the mark: copy_scratch.marker for :copy_instance\n' >"$mark"
   printf -- '-- the guard: the marked copy alone\n' >"$guard"
   da=$(delete_after 24)
+  seed_program=$cluster
   seed_args=(--instance-part "$part" --delete-after "$da" --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000
     --seed-manifest "$manifest" --seed-issue EXAMPLE-639 --private-projects none "${tool_args[@]}" --prod-address "$cloudsql_prod_addr"
     --mark-sql "$mark" --guard-sql "$guard" --neighbour-prefix loadtest_neighbour_ --production-flags "$prod_flags")
@@ -11511,7 +11528,7 @@ seed_prepare() {
     pid=$!
   fi
   set +e
-  env "$@" FAKE_MIGRATE=carries bash "$cluster" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}" >"$tmp/out" 2>&1
+  env "$@" FAKE_MIGRATE=carries bash "$seed_program" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}" >"$tmp/out" 2>&1
   RC=$?
   [ -z "$pid" ] || wait "$pid"
   set -e
@@ -11616,7 +11633,7 @@ part_prepare_seed_old_ids() {
 prepare_seed_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-old-ids
-seed_prepare "$parts" FAKE_SEED_OLD_IDS=1
+seed_prepare "$parts" FAKE_SEED_OLD_IDS=1 FAKE_READY_RESIDENCY=read-by-embedder
 ((RC == 0)) && [ -e "$fake/seed-ids-moved" ] || fail "prepare on a seed with the older id map exited $RC or did not move it: $(cat "$tmp/out")"
 in_order "fixture=$(kline "-- replay fixture preparation $sha")" "move=$(kline 'alter table loadtest.replay_ids set schema public')" \
   "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")"
@@ -11628,9 +11645,27 @@ grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts" | grep -qF 'loadgen seed-
   fail "the seed's copy waits for the four documents that no server indexes: $(grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts")"
 awk '/^---$/ { fill = 0 } /name: dispatch-fill$/ { fill = 1 } fill && /value: https:\/\/stub-embed\.[a-z0-9-]+\.svc$/ { found = 1 } END { exit !found }' "$fake/applied.yaml" ||
   fail "dispatch-fill, which fills the seed's vectors, was applied without the stand-in embedder"
-embedder_waits "prepare on a seed" dispatch-fill dispatch-m1 dispatch-rank
+embedder_waits "prepare on a seed" dispatch-fill dispatch-m1 dispatch-rank dispatch
+in_order "server=$(kline 'scale deployment dispatch --replicas 1')" "finish=$(kline '# copy-seed-finish')" "graphs=$(kline 'with parts as (' last)" \
+  "read=$(kline 'with missing as (' last)" "rank=$(kline '# copy-rank-copy')"
 in_order "quota=$(kline 'set env deployment/dispatch-fill DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000000')" "start=$(kline 'scale deployment dispatch-fill --replicas 1')"
-pass "prepare --seed-manifest moves a seed's older id map under the names loadgen reads, after the fixture preparation and before the head's migrate Job"
+pass "prepare --seed-manifest moves a seed's older id map under the names loadgen reads, after the fixture preparation and before the head's migrate Job, and ranks the copy only once its Dispatch, given the stand-in embedder, has read the copy's meaning graphs"
+}
+
+part_prepare_seed_graphs_unread() {
+
+prepare_seed_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-graphs-unread
+printf '%s\n' "$EPOCHSECONDS" >"$fake/clock"
+seed_program=$tmp/cluster-fake-clock.sh seed_args+=(--graph-build-timeout 2m)
+seed_prepare "$parts" FAKE_READY_RESIDENCY=pending:meaning_vectors_p0_hnsw
+{ ((RC == 1)) && grep -qF "copy: residency was not ready within 120 s: meaning_vectors_p0_hnsw" "$tmp/out"; } ||
+  fail "prepare on a seed whose server never reads a meaning graph exited $RC, or does not name the graph and the bound: $(cat "$tmp/out")"
+! grep -qF 'copy-rank-copy' "$fake/kubectl.log" && ! jq -e 'has("frozen_at")' "$fake/runner/work/copy/prepare.json" >/dev/null 2>&1 ||
+  fail "prepare ranked or froze a seed's copy whose meaning graphs its server had not read"
+grep -qF -- "delete $inst" "$tmp/out" || fail "the stopped prepare does not name the instance's delete command: $(cat "$tmp/out")"
+pass "prepare --seed-manifest stops at --graph-build-timeout, naming the graph, where the copy's Dispatch has not read each meaning graph, and neither ranks nor freezes the copy"
 }
 
 prepare_seed_stops() {

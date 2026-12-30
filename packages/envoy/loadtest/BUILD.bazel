@@ -2374,7 +2374,10 @@ go_test(
         "server_source_test.go",
         "testmain_test.go",
     ],
-    data = ["//packages/envoy:go_tree"],
+    data = [
+        "replica-issue-hashes.sql",
+        "//packages/envoy:go_tree",
+    ],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     shard_count = 4,
@@ -2384,6 +2387,8 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -2396,6 +2401,29 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/gosource",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude mend_times_test.go
+# keep
+go_test(
+    name = "loadtest_mend_times_test",
+    size = "large",
+    deadline = 850,
+    srcs = [
+        "mend_times_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "mend-fill.sql",
+        "replica-issue-hashes.sql",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
