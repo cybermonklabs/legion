@@ -10,10 +10,13 @@ body: |-
   merge known only to the request, after a failed store or another request's held
   fetch, can refuse a close but never permit one. A check that does not pass in the
   snapshot, or check results that changed after the read, make the close read again;
-  after three attempts it returns ISSUE_CHECKS_CHANGED. A dry run gives the close's
-  answer. A status change confirms a refusal against the stored facts as the PATCH
-  does, and when it closes several issues it changes no status while any of them is
-  refused.
+  it returns ISSUE_CHECKS_CHANGED after three attempts of a PATCH or of a status
+  change's transaction, and after four that a status change makes for each issue
+  before any write, or that its dry run makes. A dry run gives the close's answer,
+  or, where the close's own store fails, the answer the close gives when that store
+  succeeds. A status change confirms a refusal against the stored facts as the
+  PATCH does. When it closes several issues, it confirms each of them before it
+  changes any status, so a refusal found then changes no status.
 time: 2026-12-27T09:55:00Z
 custom:
   Issue: INFRA-8661

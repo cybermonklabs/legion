@@ -29,10 +29,12 @@ const issueCloseChecksText = " A close of an issue with a merged pull request is
 	"longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
 	"closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
 	"issues it would close before changing any status. Document versions settled before a recheck are saved even " +
-	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED, which Dispatch answers when none of three attempts " +
-	"confirms its read: the check results it read (their ids, retractions and document version) changed before it " +
-	"confirmed them, or its checks no longer all pass on the same basis when it decides them again from one database " +
-	"snapshot of the stored facts they read, taking commit ancestry, the default branch and CI runs as the read took them. " +
+	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED, which Dispatch answers when no attempt confirms its read. " +
+	"Its causes include an input of the read that changed before Dispatch confirmed it, such as the check results it read " +
+	"(their ids, retractions and document version), the deploys it read, a cached default branch or the pull requests " +
+	"that decide its checks, and checks that no longer all pass on the same basis when Dispatch decides them again from " +
+	"one database snapshot of the stored facts they read, taking commit ancestry, the default branch and CI runs as the " +
+	"read took them. " +
 	"409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks, or the " +
 	"repository the issue resolves to while those pull requests stay the same; " +
 	"save the links, repository, or parent first, then retry."
@@ -639,26 +641,6 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 	return reason
 }
 
-func (s *server) previewCloseChecks(ctx context.Context, key string, edit *delivery.CloseBasisEdit) (*closeCheckRead, error) {
-	pool, err := s.readyPool()
-	if err != nil {
-		return nil, err
-	}
-	for range closeCheckAttempts {
-		read, err := s.readCloseChecks(ctx, key, edit, true)
-		if err != nil || read == nil || read.refusal != nil {
-			return read, err
-		}
-		_, err = s.confirmCloseCheckRead(ctx, pool, key, read)
-		if errors.Is(err, errStaleCloseChecks) {
-			continue
-		}
-		read.refusal = err
-		return read, nil
-	}
-	return nil, closeCheckInputsChanged(key)
-}
-
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
 	for _, step := range steps {
 		if !step.changesStatus() || *step.statusAfter != "done" {
@@ -668,15 +650,9 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if step.key == run.key {
 			edit = run.change.closeEdit
 		}
-		var read *closeCheckRead
-		var err error
-		if run.change.dryRun {
-			read, err = run.server.previewCloseChecks(ctx, step.key, edit)
-		} else {
-			read, err = run.server.readCloseChecks(ctx, step.key, edit, false)
-			if err == nil && read != nil && read.refusal != nil {
-				read, err = run.server.confirmedCloseRead(ctx, step.key, read)
-			}
+		read, err := run.server.readCloseChecks(ctx, step.key, edit, run.change.dryRun)
+		if err == nil && read != nil && (run.change.dryRun || read.refusal != nil) {
+			read, err = run.server.confirmedCloseRead(ctx, step.key, read, statusChangeCloseConfirmations)
 		}
 		if err != nil {
 			return err
@@ -707,7 +683,7 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		if read == nil {
 			continue
 		}
-		read, err := s.confirmedCloseRead(ctx, step.key, read)
+		read, err := s.confirmedCloseRead(ctx, step.key, read, statusChangeCloseConfirmations)
 		run.closeReads[step.key] = read
 		if err != nil {
 			return err
@@ -716,14 +692,16 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 	return nil
 }
 
-func (s *server) confirmedCloseRead(ctx context.Context, key string, read *closeCheckRead) (*closeCheckRead, error) {
+const statusChangeCloseConfirmations = 1 + closeCheckAttempts
+
+func (s *server) confirmedCloseRead(ctx context.Context, key string, read *closeCheckRead, confirmations int) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return read, err
 	}
-	for attempt := range closeCheckAttempts {
+	for attempt := range confirmations {
 		if attempt > 0 {
-			reread, err := s.readCloseChecks(ctx, key, read.edit, false)
+			reread, err := s.readCloseChecks(ctx, key, read.edit, read.readOnly)
 			if err != nil || reread == nil {
 				return reread, err
 			}

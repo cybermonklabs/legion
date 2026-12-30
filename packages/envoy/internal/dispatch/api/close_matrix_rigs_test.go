@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -2020,7 +2021,9 @@ func closeCIRefusalRig(otherRunFails bool) func(t *testing.T, path closePath) cl
 	}
 }
 
-func closeExcludedHeadRig(changed bool) func(t *testing.T, path closePath) closeRig {
+const closeEveryWindow = math.MaxInt
+
+func closeExcludedHeadRig(changedWindows int) func(t *testing.T, path closePath) closeRig {
 	return func(t *testing.T, _ closePath) closeRig {
 		rig, fake := closeDiscoveryRig(t, closeCheckRepo)
 		rig.open(t, "Excluded head changes during close", ciCheckBlock("k1", ciCheckOrdinary))
@@ -2031,8 +2034,11 @@ func closeExcludedHeadRig(changed bool) func(t *testing.T, path closePath) close
 		writeHead(t, rig.database, closeCheckRepo, 91, headCommit, "open", "")
 		fake.answers(openPullAt(91, other))
 		forgetCommitPullReads(t, rig.served)
-		if changed {
-			rig.aroundEachConfirmation(func(int) func() {
+		if changedWindows > 0 {
+			rig.aroundEachConfirmation(func(n int) func() {
+				if n > changedWindows {
+					return nil
+				}
 				var issue *string
 				var complete bool
 				if err := rig.database.Pool.QueryRow(t.Context(), `
@@ -2262,9 +2268,13 @@ func closeInputsMoveRig(t *testing.T, path closePath) closeRig {
 			attempts.Add(1)
 			closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
 		})
+		want := int32(3)
+		if path == closeByDryRun {
+			want = 4
+		}
 		rig.check = func(t *testing.T, _ closePath, _ *httptest.ResponseRecorder) {
-			if got := attempts.Load(); got != closeCheckAttempts {
-				t.Errorf("the close made %d attempts with changing inputs, want %d", got, closeCheckAttempts)
+			if got := attempts.Load(); got != want {
+				t.Errorf("the close made %d attempts with changing inputs, want %d", got, want)
 			}
 		}
 		return rig
