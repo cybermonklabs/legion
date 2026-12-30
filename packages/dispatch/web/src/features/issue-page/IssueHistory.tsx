@@ -470,7 +470,7 @@ export function IssueHistory({
       />
     </div>
   ) : null;
-  const readsPage = short && !stopped;
+  const readsPage = (short && !stopped) || (pressReads && log.isFetchingNextPage);
 
   return (
     <section
@@ -574,6 +574,7 @@ export function IssueHistory({
               pending={readsPage}
               ref={more}
               variant="link"
+              wrap
               {...pageChrome}
             >
               {readsPage ? ANSWER_LINES.loading_older : CONTROL_LABELS.show_more}

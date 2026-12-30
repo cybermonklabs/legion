@@ -9,7 +9,11 @@ import { expect, type Locator, type Page, type Request, type Response } from "@p
 import { routeUrl } from "../web/src/api/paths";
 import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
-import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
+import {
+  DRAWN_NUMBER,
+  PAGE_SIZE,
+  showMoreName,
+} from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
 import { baseUrl, e2eAgentToken, getIssue } from "./api";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
@@ -30,7 +34,7 @@ function literally(words: string): string {
 }
 
 const SHOW_MORE = new RegExp(
-  `^${literally(CONTROL_LABELS.show_more)}(?: · \\d+\\+? ${literally(CONTROL_LABELS.show_more_left)})?$`,
+  `^${literally(CONTROL_LABELS.show_more)}(?: · ${DRAWN_NUMBER}\\+? ${literally(CONTROL_LABELS.show_more_left)})?$`,
   "u"
 );
 

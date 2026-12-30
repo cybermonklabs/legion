@@ -1393,6 +1393,55 @@ test("Show more is held while the page its press asked for is read, then takes a
   }
 });
 
+test("Show more is held while the page a press would ask for is read for the address's turn, and until then draws the entries it holds", async () => {
+  const firstPage = pageOf(3 * PAGE_SIZE, 600);
+  const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
+  const older = Promise.withResolvers<DispatchEvent[]>();
+  const { olderReads, restore: restoreReads } = stubHistoryReads(
+    async (_key, options) => (options?.before === undefined ? [...firstPage] : older.promise),
+    { messages: [agentMessage("m-old", 250)] }
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory("m-old").unmount;
+    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    await waitFor(() => expect(olderReads()).toBe(1));
+    expect(
+      more.getAttribute("aria-disabled"),
+      "Show more is held while it has entries to draw"
+    ).toBeNull();
+    await userEvent.click(more);
+    expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
+
+    expect(
+      more.getAttribute("aria-disabled"),
+      "Show more is not held while the page a press would ask for is read"
+    ).toBe("true");
+    expect(more.textContent).toBe(ANSWER_LINES.loading_older);
+    await userEvent.click(more);
+    expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
+
+    await act(async () => older.resolve([...secondPage]));
+    await waitFor(() =>
+      expect(document.querySelector('[data-history-item="m-old"]')).not.toBeNull()
+    );
+    expect(more.getAttribute("aria-disabled"), "Show more stayed held once the page landed").toBe(
+      null
+    );
+    const drawn = drawnEntries().length;
+    await userEvent.click(more);
+    expect(drawnEntries(), "Show more took no press once the page had landed").toHaveLength(
+      drawn + PAGE_SIZE
+    );
+    expect(olderReads()).toBe(1);
+  } finally {
+    older.resolve([]);
+    unmount?.();
+    restoreReads();
+  }
+});
+
 test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const firstPage = pageOf(PAGE_SIZE + 1, 600);
   const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
