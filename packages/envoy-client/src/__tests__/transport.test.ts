@@ -42,6 +42,7 @@ import {
 } from "../tool-contract";
 import {
   createEnvoyClient,
+  createInterestScope,
   type DeliveryAnswer,
   type DeliveryRequest,
   EnvoyApiError,
@@ -1255,6 +1256,122 @@ describe("EnvoyClient", () => {
         judged: [
           [SUBSCRIBE_PATH, [TOPIC, OTHER], 200],
           [UNSUBSCRIBE_PATH, [OTHER], 200],
+        ],
+      });
+    });
+
+    test("two clients with interest scopes of their own send one session's calls in queues of their own, each under a number its own scope draws", async () => {
+      const listener = fencedListener();
+      const ahead = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: listener.fetch,
+        interestScope: createInterestScope(() => 5_000),
+      });
+      const behind = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: listener.fetch,
+        interestScope: createInterestScope(() => 1_000),
+      });
+      const release = listener.hold(0);
+
+      const held = outcomeOf(ahead.subscribe(naming([TOPIC, OTHER])));
+      await settled("the subscribe reaches the listener", listener.reached(0));
+      const apart = outcomeOf(behind.subscribe(naming([TOPIC, OTHER])));
+      await turn();
+      const arrivedWhileHeld = listener.arrived();
+      release();
+
+      expect({
+        arrivedWhileHeld,
+        held: await settled("the held subscribe ends", held),
+        apart: await settled("the other scope's subscribe ends", apart),
+        judged: listener.judged.map(({ path, order, status }) => [path, order, status]),
+      }).toEqual({
+        arrivedWhileHeld: 2,
+        held: "resolved",
+        apart: "resolved",
+        judged: [
+          [SUBSCRIBE_PATH, 1_000_000, 200],
+          [SUBSCRIBE_PATH, 5_000_000, 200],
+        ],
+      });
+    });
+
+    test("clients with no interest scope keep sharing the process's queue and numbers, which a client of its own scope does not raise", async () => {
+      const listener = fencedListener();
+      const own = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: listener.fetch,
+        interestScope: createInterestScope(() => 9_000_000_000_000),
+      });
+      const one = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      const another = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      await own.subscribe(naming([TOPIC], { sessionID: "ses_other" }));
+      const clockBefore = Date.now() * 1000;
+      const release = listener.hold(1);
+
+      const held = outcomeOf(one.subscribe(naming([TOPIC, OTHER])));
+      await settled("the subscribe reaches the listener", listener.reached(1));
+      const queued = outcomeOf(another.unsubscribe(removing([OTHER])));
+      await turn();
+      const arrivedWhileHeld = listener.arrived();
+      release();
+      const outcomes = [
+        await settled("the subscribe ends", held),
+        await settled("the removal ends", queued),
+      ];
+      const [scoped, first = 0, second = 0] = listener.judged.map(({ order }) => order);
+
+      expect({ arrivedWhileHeld, outcomes, scoped, judged: shown(listener.judged) }).toEqual({
+        arrivedWhileHeld: 2,
+        outcomes: ["resolved", "resolved"],
+        scoped: 9_000_000_000_000_000,
+        judged: [
+          [SUBSCRIBE_PATH, [TOPIC], 200],
+          [SUBSCRIBE_PATH, [TOPIC, OTHER], 200],
+          [UNSUBSCRIBE_PATH, [OTHER], 200],
+        ],
+      });
+      expect({
+        fromTheClock: first >= clockBefore,
+        belowTheOtherScope: first < 9_000_000_000_000_000,
+        rising: second > first,
+      }).toEqual({ fromTheClock: true, belowTheOtherScope: true, rising: true });
+    });
+
+    test("a refusal raises the next number of the refused client's own scope and of no other", async () => {
+      const listener = fencedListener();
+      listener.row(SESSION).order = 2_000_000;
+      const lagging = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: listener.fetch,
+        interestScope: createInterestScope(() => 1_000),
+      });
+      const bystander = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: listener.fetch,
+        interestScope: createInterestScope(() => 1_000),
+      });
+
+      const refused = await outcomeOf(lagging.unsubscribe(removing([TOPIC])));
+      const next = await outcomeOf(lagging.unsubscribe(removing([TOPIC])));
+      const elsewhere = await outcomeOf(
+        bystander.subscribe(naming([TOPIC], { sessionID: "ses_other" }))
+      );
+
+      expect({
+        refused,
+        next,
+        elsewhere,
+        judged: listener.judged.map(({ path, order, status }) => [path, order, status]),
+      }).toEqual({
+        refused: expect.stringMatching(/^threw EnvoyApiError/),
+        next: "resolved",
+        elsewhere: "resolved",
+        judged: [
+          [UNSUBSCRIBE_PATH, 1_000_000, 409],
+          [UNSUBSCRIBE_PATH, 2_000_001, 200],
+          [SUBSCRIBE_PATH, 1_000_000, 200],
         ],
       });
     });

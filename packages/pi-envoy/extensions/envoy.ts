@@ -205,6 +205,7 @@ import {
   expandSubscriptionTopics,
   holderStateOf,
   type Interest,
+  type InterestScope,
   isBusUnanswered,
   isInterestOrderSuperseded,
   isTaskSubagentAddress,
@@ -530,6 +531,27 @@ export function setListenerRetryDelayForTests(delayMs: number): void {
 
 export function resetListenerRetryDelayForTests(): void {
   delete listenerRetryDelayStore[LISTENER_RETRY_DELAY];
+}
+
+const TRANSPORT_SCOPE = Symbol.for("legion.pi-envoy.transport-scope");
+
+interface TransportScopeForTests {
+  readonly interestScope: InterestScope;
+  readonly retryDraw: (() => number) | undefined;
+}
+
+interface GlobalTransportScope {
+  [key: symbol]: (() => TransportScopeForTests | undefined) | undefined;
+}
+
+const transportScopeStore = globalThis as unknown as GlobalTransportScope;
+
+export function setTransportScopeForTests(scopeOf: () => TransportScopeForTests | undefined): void {
+  transportScopeStore[TRANSPORT_SCOPE] = scopeOf;
+}
+
+export function resetTransportScopeForTests(): void {
+  delete transportScopeStore[TRANSPORT_SCOPE];
 }
 
 const MODULE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -1412,6 +1434,7 @@ type AskNudgeSettingsPart = ReturnType<typeof installAskNudgeSettings>;
 function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
   const { logger, envoy } = scope;
   const serverClock = new ServerClock(() => Date.now());
+  const transportScope = transportScopeStore[TRANSPORT_SCOPE]?.();
   const active = envoy.enabled
     ? {
         settings: envoy,
@@ -1419,6 +1442,8 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
           baseUrl: envoy.url,
           fetch: serverClock.observing(fetch),
           retryDelayMs: listenerRetryDelayStore[LISTENER_RETRY_DELAY],
+          retryDraw: transportScope?.retryDraw,
+          interestScope: transportScope?.interestScope,
           credential: envoy.credential,
           noCredential: envoy.noCredential,
           withoutCredential: withoutCredentialOncePerSession(

@@ -140,39 +140,44 @@ const ErrorWireSchema = /* @__PURE__ */ lazySchema("ErrorWireSchema", () =>
 
 export const INTEREST_ORDER_SUPERSEDED = "interest_order_superseded";
 
-let issuedInterestOrder = 0;
-
-const interestQueues = new Map<string, Promise<void>>();
-
-const lastSubscribe = new Map<string, { readonly fullPath: string; readonly order: number }>();
-
-function nextInterestOrder(): number | undefined {
-  if (issuedInterestOrder >= Number.MAX_SAFE_INTEGER) return undefined;
-  issuedInterestOrder = Math.min(
-    Math.max(Date.now() * 1000, issuedInterestOrder + 1),
-    Number.MAX_SAFE_INTEGER
-  );
-  return issuedInterestOrder;
+export interface InterestScope {
+  issued: number;
+  readonly queues: Map<string, Promise<void>>;
+  readonly lastSubscribe: Map<string, { readonly fullPath: string; readonly order: number }>;
+  readonly now: () => number;
 }
 
-function raiseInterestFloor(error: unknown): void {
+export function createInterestScope(now: () => number = () => Date.now()): InterestScope {
+  return { issued: 0, queues: new Map(), lastSubscribe: new Map(), now };
+}
+
+const PROCESS_SCOPE = createInterestScope();
+
+function nextInterestOrder(scope: InterestScope): number | undefined {
+  if (scope.issued >= Number.MAX_SAFE_INTEGER) return undefined;
+  scope.issued = Math.min(Math.max(scope.now() * 1000, scope.issued + 1), Number.MAX_SAFE_INTEGER);
+  return scope.issued;
+}
+
+function raiseInterestFloor(scope: InterestScope, error: unknown): void {
   if (isInterestOrderSuperseded(error) && error.storedOrder !== undefined) {
-    issuedInterestOrder = Math.max(issuedInterestOrder, error.storedOrder);
+    scope.issued = Math.max(scope.issued, error.storedOrder);
   }
 }
 
 async function inInterestQueue<T>(
+  scope: InterestScope,
   sessionID: string,
   endsAt: number,
   waitedTooLong: () => Error,
   send: () => Promise<T>
 ): Promise<T> {
-  const ahead = interestQueues.get(sessionID);
+  const ahead = scope.queues.get(sessionID);
   const done = Promise.withResolvers<void>();
   const line = ahead === undefined ? done.promise : ahead.then(() => done.promise);
-  interestQueues.set(sessionID, line);
+  scope.queues.set(sessionID, line);
   void line.then(() => {
-    if (interestQueues.get(sessionID) === line) interestQueues.delete(sessionID);
+    if (scope.queues.get(sessionID) === line) scope.queues.delete(sessionID);
   });
   try {
     if (ahead !== undefined && !(await settlesBy(ahead, endsAt))) throw waitedTooLong();
@@ -268,6 +273,7 @@ export type EnvoyClientConfig = {
   readonly retry?: boolean;
   readonly retryDelayMs?: number;
   readonly retryDraw?: () => number;
+  readonly interestScope?: InterestScope;
   readonly credential?: RequestCredential | undefined;
   readonly stopping?: () => boolean;
   readonly noCredential?: string | undefined;
@@ -938,6 +944,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const { timeoutMs, attempts, retryDelayMs } = resolveCallTiming(config);
   const retryDraw = config.retryDraw ?? Math.random;
   const interestCallMs = attempts * timeoutMs + (attempts - 1) * retryDelayMs;
+  const scope = config.interestScope ?? PROCESS_SCOPE;
 
   const credential = config.credential;
   const sent = new SentTokens(5);
@@ -1171,6 +1178,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   ): Promise<T> => {
     const endsAt = performance.now() + interestCallMs;
     return inInterestQueue(
+      scope,
       sessionID,
       endsAt,
       () =>
@@ -1182,7 +1190,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   };
 
   const drawOrder = (path: string): number => {
-    const order = nextInterestOrder();
+    const order = nextInterestOrder(scope);
     if (order === undefined) {
       throw new Error(
         `POST ${shown(`${baseUrl}${path}`)} was not sent: this process's interest_order has reached ${Number.MAX_SAFE_INTEGER}, the largest the listener takes, so it has no higher number to send`
@@ -1208,7 +1216,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       }
     }
     const send = async (endsAt?: number): Promise<void> => {
-      lastSubscribe.delete(input.sessionID);
+      scope.lastSubscribe.delete(input.sessionID);
       try {
         await post(
           call,
@@ -1228,7 +1236,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           }
         );
       } catch (error) {
-        raiseInterestFloor(error);
+        raiseInterestFloor(scope, error);
         throw error;
       }
     };
@@ -1241,10 +1249,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     subscribe: async (input) => {
       const fullPath = subscribeFullPath(input);
       const answer = await queued(input.sessionID, "/v1/interests/subscribe", async (endsAt) => {
-        const last = lastSubscribe.get(input.sessionID);
+        const last = scope.lastSubscribe.get(input.sessionID);
         const order =
           last?.fullPath === fullPath ? last.order : drawOrder("/v1/interests/subscribe");
-        lastSubscribe.set(input.sessionID, { fullPath, order });
+        scope.lastSubscribe.set(input.sessionID, { fullPath, order });
         try {
           return await post("subscribe", "/v1/interests/subscribe", subscribeBody(input, order), {
             actingSession: input.sessionID,
@@ -1256,8 +1264,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             }),
           });
         } catch (error) {
-          if (isInterestOrderSuperseded(error)) lastSubscribe.delete(input.sessionID);
-          raiseInterestFloor(error);
+          if (isInterestOrderSuperseded(error)) scope.lastSubscribe.delete(input.sessionID);
+          raiseInterestFloor(scope, error);
           throw error;
         }
       });

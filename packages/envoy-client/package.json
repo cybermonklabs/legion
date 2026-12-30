@@ -341,6 +341,10 @@
       "types": "./test/keyed-layer.ts",
       "bun": "./test/keyed-layer.ts"
     },
+    "./test/listener-model": {
+      "types": "./test/listener-model.ts",
+      "bun": "./test/listener-model.ts"
+    },
     "./test/nats-server": {
       "types": "./test/nats-server.ts",
       "bun": "./test/nats-server.ts"
