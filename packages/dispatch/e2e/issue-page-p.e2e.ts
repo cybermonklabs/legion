@@ -2282,6 +2282,28 @@ test("by touch Issue actions takes a press over its whole box, and its menu's ac
   }
 });
 
+test("with a mouse each action of Issue actions' menu is 28 px high, as in every shared menu", async ({
+  browser,
+}) => {
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    await expectOpeningLanded(page);
+    for (const width of [DESKTOP.width, 1024, IPHONE_13.width]) {
+      await page.setViewportSize(viewportAt(width));
+      await actionsControl(page).click();
+      const menu = actionsMenu(page);
+      await expect(menu, `the menu is out of view at ${width} px`).toBeInViewport({ ratio: 1 });
+      const heights = await menu
+        .getByRole("menuitem")
+        .evaluateAll((all) => all.map((action) => action.getBoundingClientRect().height));
+      expect(heights, `the actions' heights at ${width} px`).toEqual([28, 28, 28]);
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+    }
+  });
+});
+
 test("a key held down on Issue actions opens its menu and presses nothing in it, and a focus moved by code shuts it", async ({
   browser,
 }) => {

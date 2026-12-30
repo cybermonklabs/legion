@@ -895,11 +895,11 @@ for (const width of [1440, 1024]) {
   });
 }
 
-test("with a mouse in a low window Add's menu keeps its entries 34 px high and scrolls to the last", async ({
+test("with a mouse in a low window Add's menu keeps its entries 28 px high and scrolls to the last", async ({
   browser,
 }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
-    await page.setViewportSize({ height: 500, width: 1440 });
+    await page.setViewportSize({ height: 400, width: 1440 });
     await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
     await openDetails(page);
     await addControl(page).click();
@@ -909,7 +909,7 @@ test("with a mouse in a low window Add's menu keeps its entries 34 px high and s
     const heights = await entries.evaluateAll((all) =>
       all.map((entry) => (entry instanceof HTMLElement ? entry.offsetHeight : 0))
     );
-    expect(heights).toEqual(heights.map(() => 34));
+    expect(heights).toEqual(heights.map(() => 28));
     expect(
       await menu.evaluate((list) => list.scrollHeight > list.clientHeight),
       "the menu does not scroll"
