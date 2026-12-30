@@ -695,7 +695,7 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	runCtx, endRun := context.WithCancel(ctx)
 	jobs.ctx = runCtx
 
-	wanted := jobConsumerConfig(tuningFor(t))
+	wanted := atFreshInbox(jobConsumerConfig(tuningFor(t)))
 	wanted.AckWait = 24 * time.Hour
 	if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, wanted.Durable); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("delete the job durable: %v", err)
