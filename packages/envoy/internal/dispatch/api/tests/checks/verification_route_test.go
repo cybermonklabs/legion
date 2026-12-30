@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -355,5 +356,45 @@ func TestTheVerificationRouteCountsAPassAtANewHeadOnlyThroughAResultRecordedTher
 	counted, from, missing := k1(readVerification(t, r.Handler, "alice", apitest.MarksOwnRepo, 70))
 	if !slices.Equal(counted, []string{apitest.FormerB}) || from != apitest.FormerA || missing {
 		t.Fatalf("after the carry: k1 counted at %v carried from %q, missing=%t; want the carry at B, carried from A", counted, from, missing)
+	}
+}
+
+// TestTheVerificationRouteTakesTheKnownForkFactAsTheResultsRouteDoes decides #70, whose stored head
+// is on the part branch that p1 names, with the checks the merge gate applies to it. From a branch
+// of acme/widgets p1 applies. Where the merge bot's claim reads #70's head from a fork, the head
+// names no branch of acme/widgets, so w1, the check of the branches no check names, applies instead,
+// though the stored head row still names p1's branch.
+func TestTheVerificationRouteTakesTheKnownForkFactAsTheResultsRouteDoes(t *testing.T) {
+	t.Parallel()
+	const partBranch = "legion/GATE-1-p1"
+	for _, tc := range []struct{ name, headRepo, applies string }{
+		{name: "a branch of the repository", headRepo: "acme/widgets", applies: "p1"},
+		{name: "a fork", headRepo: "fork/widgets", applies: "w1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var pulls gatePulls
+			r := newGateRigServing(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes.\n:::\n\n"+
+				":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n", pulls.routes())
+			api.ServerDepsForTest(r.served).Verification = true
+			pulls.Set(70, "feat: change the widget", partBranch, apitest.HeadCommit, tc.headRepo, "Make the part.\n\nDispatch: "+r.issue, time.Now().Add(-time.Hour))
+			r.readClaim(t, 70)
+			r.Head(t, 70, partBranch, apitest.HeadCommit, nil)
+			answer := readVerification(t, r.handler, "alice", r.repo, 70)
+			var checks []string
+			for _, item := range answer.Missing {
+				if item.Kind == "check" {
+					checks = append(checks, strings.Fields(item.Detail)[0])
+				}
+			}
+			if !slices.Equal(checks, []string{tc.applies}) || len(answer.counted("check")) != 0 {
+				t.Fatalf("#70 from %s: missing checks %q, counted %q; want %s alone missing", tc.headRepo, checks, answer.counted("check"), tc.applies)
+			}
+			r.Pass(t, tc.applies, apitest.HeadCommit)
+			answer = readVerification(t, r.handler, "alice", r.repo, 70)
+			if got := answer.counted("check"); len(got) != 1 || !strings.HasPrefix(got[0], tc.applies+" at "+apitest.HeadCommit) {
+				t.Fatalf("#70 from %s after a pass of %s: counted checks %q; want that pass alone", tc.headRepo, tc.applies, got)
+			}
+		})
 	}
 }

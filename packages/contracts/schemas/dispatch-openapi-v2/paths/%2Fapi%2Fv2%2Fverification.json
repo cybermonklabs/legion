@@ -1,0 +1,116 @@
+{
+  "get": {
+    "description": "Dispatch verification's decision for the pull request number of repo (owner/name, read in lower case) at the head Dispatch stores for it. The pull request's issue is the one its stored head row names, else the least issue key that links it from another repository. The answer gives repo, number, head, issue, revision (0: a decision made for this read and stored nowhere), pass and legion_pr. counted lists each record the decision counted, with its kind, id, commit, source and detail: a check's result with its recording session, role or CI job; an attestation record with its task, step and session; the acceptance step record with its writer and the session it acted through; and, on a Legion pull request, the open design gate. A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from. missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. A record at another commit than the head counts nothing. To a caller who cannot see the issue's project, issue is null, and each counted or missing item gives its kind alone, and a counted item its commit. A repo that is not owner/name returns 400 INVALID_REPOSITORY, and a number below 1 returns 400 INVALID_QUERY. Then, while DISPATCH_VERIFICATION is off, the route returns 404 FEATURE_OFF and reads nothing. A pull request with no open or merged stored head, or that no issue owns, returns 404 NOT_FOUND. This route reads Dispatch's stored records and makes no GitHub request.",
+    "operationId": "getApiV2Verification",
+    "parameters": [
+      {
+        "name": "repo",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "number",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/VerificationV2"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "404": {
+        "description": "Not Found",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "FEATURE_OFF": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_REPOSITORY": 400,
+      "INVALID_UTF8": 400,
+      "NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESTRICTED_MEMBER": 403,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  }
+}
