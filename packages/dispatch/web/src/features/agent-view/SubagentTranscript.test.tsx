@@ -302,6 +302,43 @@ describe("a subagent's transcript", () => {
     expect(screen.getByTestId("agent-composer-footer").closest("[inert]")).toBeNull();
   });
 
+  test("the line of the call that started a subagent draws its entry from the session's list, and a press on it opens its rows", async () => {
+    const view = openLiveView((before) =>
+      before === CURSOR ? page([CHILD_PROMPT, CHILD_ANSWER]) : page([])
+    );
+    view.frame({
+      kind: "message",
+      message: {
+        at: 600,
+        id: "a-task",
+        parts: [
+          {
+            argsText: JSON.stringify({ prompt: "Map the relay" }),
+            kind: "subagent",
+            status: "in_progress",
+            toolCallId: "call-task",
+            toolName: "task",
+            type: "tool-call",
+            view: { kind: "subagent", tasks: [{ title: "Map the relay" }] },
+          },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 2,
+      v: 1,
+    });
+    view.frame(subagents(3, scout({ toolCallId: "call-task" })));
+    const parentThread = await screen.findByTestId("agent-thread");
+    const line = await within(parentThread).findByTestId("agent-subagent-line");
+    expect(line).toHaveTextContent("Map the relay · task · running");
+
+    await userEvent.click(within(line).getByRole("button", { name: /Map the relay/u }));
+    const child = await screen.findByRole("region", { name: /Transcript of Map the relay/u });
+    await within(child).findByText("The relay passes pages through.");
+    expect(view.reads()).toEqual([CURSOR]);
+  });
+
   test("Escape and the browser's Back each go back to the parent", async () => {
     const view = openLiveView(() => page([CHILD_PROMPT, CHILD_ANSWER]));
     view.frame(subagents(1, scout()));
