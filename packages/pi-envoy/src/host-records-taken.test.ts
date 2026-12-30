@@ -104,3 +104,33 @@ test("T16 looks up ended subagent mail by the member's event key", async () => {
     kind: "absent",
   });
 });
+
+test("T16 a malformed ended subagent message hides no other member's event key", async () => {
+  const member = { eventId: "subagent-event", sessionId: SESSION, source: "dispatch" };
+  const card = {
+    content: "Subagent mail",
+    customType: "envoy-message",
+    details: {
+      envoyIdentity: {
+        endedSubagentMessages: [{ eventId: 7 }, member],
+        eventId: "notice-event",
+        sessionId: SESSION,
+        source: "dispatch",
+      },
+    },
+    id: "subagent-notice",
+    timestamp: "2026-06-01T00:00:00Z",
+    type: "custom_message",
+  };
+  const manager = {
+    getSessionId: () => SESSION,
+    getEntries: () => [card],
+    ensureOnDisk: async () => undefined,
+  } as unknown as SessionContext["sessionManager"];
+  const { store } = createEntryRecords({ appendEntry: () => undefined }, manager);
+
+  expect(await store.findRow(binding, member)).toMatchObject({
+    kind: "found",
+    value: { location: { entryId: card.id, kind: "entry" } },
+  });
+});
