@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
@@ -137,10 +139,8 @@ func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 			return
 		}
 		slog.Warn("dispatch: read the check states no event carried", "error", err)
-		select {
-		case <-ctx.Done():
+		if clock.Real().Sleep(ctx, c.schedule.Retry) != nil {
 			return
-		case <-time.After(c.schedule.Retry):
 		}
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.MinGap, Waiting: c.hooks.Waiting, Pass: c.pass})
@@ -1490,14 +1490,7 @@ func deleteCheckStateSets(ctx context.Context, tx pgx.Tx, issue string, gone []c
 }
 
 func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
-	wait := c.schedule.Retry
-	for range failures {
-		if wait >= c.schedule.RetryMax {
-			break
-		}
-		wait *= 2
-	}
-	return min(wait, c.schedule.RetryMax)
+	return retry.Backoff{Base: c.schedule.Retry, Cap: c.schedule.RetryMax}.Ceiling(int(failures) + 1)
 }
 
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
