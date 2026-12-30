@@ -20,11 +20,12 @@ export async function readOverviewPage<T>(
   schema: ZodType<T>,
   receipt: Receipt,
   query: Record<string, string>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  headers?: HeadersInit
 ): Promise<T> {
   const params = selectionParams(receipt);
   for (const [key, value] of Object.entries(query)) params.set(key, value);
-  const response = await fetch(`${path}?${params}`, { signal });
+  const response = await fetch(`${path}?${params}`, { signal, headers });
   const json: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = errorSchema.safeParse(json);

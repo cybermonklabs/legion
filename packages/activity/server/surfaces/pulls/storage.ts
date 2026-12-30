@@ -1,7 +1,12 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { PartialWrite, RefreshStep, SurfaceStepContext, WriteGeneration } from "../../model";
 import type { HistoryPart, MergedPullCredit } from "../../model/surface-steps";
-import { unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
+import {
+  checkPinnedPullsReplica,
+  ReplicaCutError,
+  unavailableReplicaStatus,
+  withReplicaScope,
+} from "../../sources/replica";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import {
@@ -693,15 +698,27 @@ export function pullsStep(
       cut: ReadCut,
       signal: AbortSignal,
       context: SurfaceStepContext
-    ): Promise<WriteGeneration | PartialWrite> {
+    ): Promise<PartialWrite> {
+      const { blockedHistorySources, last, resetCheckpoint } = context;
+      const provedHistorySources: string[] = [];
+      if (blockedHistorySources?.length && store.proveReplica) {
+        const proved = await checkPinnedPullsReplica(store.proveReplica, signal).catch(() => {
+          signal.throwIfAborted();
+          return null;
+        });
+        for (const source of blockedHistorySources)
+          if (proved?.has(source)) provedHistorySources.push(source);
+      }
+      const replaceHistory = provedHistorySources.length > 0;
       const observedAt = cut.observedAt ?? cut.to;
       const scope = { from: cut.from, to: cut.to, observedAt };
       const prior = newestScope(context.db, context.last?.generation);
       const canReuse =
         prior !== null &&
-        prior.observedAt === context.last?.observedAt &&
+        prior.observedAt === last?.observedAt &&
         prior.observedAt <= observedAt &&
-        !context.resetCheckpoint;
+        !resetCheckpoint &&
+        !replaceHistory;
       const since = canReuse ? prior.observedAt : null;
       const kept = since === null ? null : keptState(context.db, since);
       const credits: Credit[] = [];
@@ -805,6 +822,11 @@ export function pullsStep(
         )
       );
       const completeFrom = next === undefined ? cut.from : checkpoint(next, cut.from);
+      if (replaceHistory && store.proveReplica) {
+        const proved = await checkPinnedPullsReplica(store.proveReplica, signal);
+        if (provedHistorySources.some((source) => !proved.has(source)))
+          throw new ReplicaCutError("replica status changed during Pulls history replacement");
+      }
       const touched = [...new Set([...load, ...removed, ...recensused])];
       const write: WriteGeneration = (db, generation) => {
         db.run("DELETE FROM pulls_credit");
@@ -826,7 +848,13 @@ export function pullsStep(
         );
         return undefined;
       };
-      return { write, completeFrom, invalidates: true };
+      return {
+        write,
+        completeFrom,
+        invalidates: true,
+        ...(first && { replacesHistory: true as const }),
+        ...(replaceHistory && { provedHistorySources }),
+      };
     },
 
     prepareHistory: withReplicaScope(async function prepareHistory(
@@ -911,7 +939,12 @@ export function pullsStep(
         }
         return undefined;
       };
-      return { write, completeFrom, keepsFrontier: true, unavailableReplicaSources: unavailable };
+      return {
+        write,
+        completeFrom,
+        keepsFrontier: true,
+        ...(store.proveReplica && { proof: { unavailable } }),
+      };
     }, "pullsHistory"),
   };
 }
