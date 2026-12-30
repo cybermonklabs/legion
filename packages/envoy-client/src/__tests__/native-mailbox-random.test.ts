@@ -15,6 +15,7 @@ import {
   statementOf,
 } from "../../test/native/mailbox-order-search";
 import { STATEMENTS, type Statement } from "../../test/native/mailbox-order-statements";
+import { WAIT_CONTROLS } from "../../test/native/mailbox-order-waits";
 
 const FOUND_BEFORE: readonly { readonly name: string; readonly order: readonly Event[] }[] = [
   {
@@ -149,6 +150,7 @@ const NAMED_CONTROLS = [
   ...AHEAD_CONTROLS,
   ...END_CONTROLS,
   ...LOWER_CONTROLS,
+  ...WAIT_CONTROLS,
 ];
 
 describe("rule 4: broken clients that hold or pass a place wrongly", () => {
