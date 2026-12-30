@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -595,10 +595,8 @@
+@@ -580,10 +580,8 @@
  	switch {
  	case a.State == AgentRunning, a.MarkEndedAs != "", a.UnmarkedIn == store, a.MarkStore == store:
  		return true

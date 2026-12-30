@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -563,13 +563,13 @@
+@@ -549,13 +549,13 @@
  	}
  	a = a.leavesSuspending()
  	if a.State == AgentRunning && a.IsMarkOver && a.MarkEndedAs == "" {
@@ -15,4 +15,4 @@
 +	return a.asks()
  }
  
- // leavesSuspending is the first part of each change out of AgentSuspending: nobody writes its open mark after that.
+ func (a Agent) leavesSuspending() Agent {

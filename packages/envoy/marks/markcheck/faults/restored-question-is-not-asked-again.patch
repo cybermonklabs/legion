@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/owner.go
 +++ b/packages/envoy/marks/markcheck/owner.go
-@@ -53,6 +53,9 @@
+@@ -49,6 +49,9 @@
  			e.hasStarted, e.resumes, e.started = false, false, pass
  		}
  	}
@@ -10,7 +10,7 @@
  	if next.IsMarkOver && !e.IsMarkOver {
  		e.over = pass
  	}
-@@ -306,9 +309,6 @@
+@@ -286,9 +289,6 @@
  	change := func(next marks.Agent) bool {
  		return (next.State != e.State || next.ReportID != e.ReportID) && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
  	}

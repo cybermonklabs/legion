@@ -29,9 +29,6 @@ func (c *rigCase) sleepers(sessions ...string) {
 	c.keepsRoles(errMarked, sessions...)
 }
 
-// startedBy asks that the owner starts the agent of each of sessions, and that the end of its mark has this reason. An
-// operator's end, and that of a session, start it, so the owner's record names them, and the owner's own end takes the place
-// of the operator's. Each other reason is the owner's own.
 func (c *rigCase) startedBy(reason string, sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {
@@ -122,7 +119,6 @@ func TestEnds1AnEndStaysUntilItsOwnerIsBack(t *testing.T) {
 	}
 }
 
-// lifetime is the Nats-TTL with which the mark of session was written, empty for none.
 func (c *rigCase) lifetime(session string) string {
 	c.t.Helper()
 	ctx, cancel := c.context()

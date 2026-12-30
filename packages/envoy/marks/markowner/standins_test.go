@@ -31,50 +31,38 @@ var (
 	errRights = errors.New("the owner may not write this key")
 )
 
-// hub is the owner's keys in memory. next holds what the next looks at a key find in place of its value, as from
-// a server that is behind.
 type hub struct {
-	mu       sync.Mutex
-	store    string
-	revision uint64
-	values   map[native.MarkKeyName]marks.Found
-	next     map[native.MarkKeyName][]marks.Found
-	news     map[string]chan markstore.Look
-	isDeaf   bool
-	isDown   bool
-	silent   func(native.MarkKeyName) bool
-	isMute   bool
-	isFull   bool
-	// forbidden is the session whose mark the owner may not write.
-	forbidden string
-	delay     time.Duration
-	// slow is how much longer than delay a look takes.
-	slow time.Duration
-	// slows is slow for one key alone.
-	slows     map[native.MarkKeyName]time.Duration
-	restarts  time.Duration
-	restarted int
-	// refuses is how many of the next calls to set the reader back fail.
-	refuses int
-	// behind is what each next wait for the marks that brings nothing says of their reader.
-	behind []*markstore.Behind
-	// late is how much longer than asked each wait takes.
-	late   time.Duration
-	writes []string
-	// keepsAnswers says that no service runs, so that each answer stays after the end of its mark.
+	mu           sync.Mutex
+	store        string
+	revision     uint64
+	values       map[native.MarkKeyName]marks.Found
+	next         map[native.MarkKeyName][]marks.Found
+	news         map[string]chan markstore.Look
+	isDeaf       bool
+	isDown       bool
+	silent       func(native.MarkKeyName) bool
+	isMute       bool
+	isFull       bool
+	forbidden    string
+	delay        time.Duration
+	slow         time.Duration
+	slows        map[native.MarkKeyName]time.Duration
+	restarts     time.Duration
+	restarted    int
+	refuses      int
+	behind       []*markstore.Behind
+	late         time.Duration
+	writes       []string
 	keepsAnswers bool
 	looked       map[native.MarkKeyName]int
 
-	began    time.Time
-	acts     map[string]int
-	overlaps int
-	// unheard is how many of the next writes of a mark land without an answer.
-	unheard int
-	// overtakes is what another process does right before this one writes a mark.
+	began     time.Time
+	acts      map[string]int
+	overlaps  int
+	unheard   int
 	overtakes func(store string, at markstore.Look, mark native.Mark)
 }
 
-// act is one call of a loop on a session in its turn: a load or a save of its row, or a write of its mark.
 func (h *hub) act(session string) (end func()) {
 	h.mu.Lock()
 	h.acts[session]++
@@ -135,7 +123,6 @@ func (h *hub) Look(ctx context.Context, kind, session string) (markstore.Look, e
 	return markstore.Look{Key: key, Found: found}, nil
 }
 
-// finds has the next looks at key find these in place of its value.
 func (h *hub) finds(key native.MarkKeyName, next ...marks.Found) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -194,7 +181,6 @@ func (h *hub) Restart(context.Context) error {
 	return nil
 }
 
-// put writes data as anybody but the owner does.
 func (h *hub) put(at markstore.Look, data []byte, words string) (uint64, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -222,7 +208,6 @@ func (h *hub) brings(key native.MarkKeyName, found marks.Found) {
 	}
 }
 
-// clears has both services remove their answer to the mark with id, whose end they have found.
 func (h *hub) clears(of native.MarkKeyName, id string) {
 	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
 		of.Kind = kind
@@ -273,31 +258,23 @@ func (h *hub) SetComplete(_ context.Context, store string, at markstore.Look) (u
 	return h.put(at, data, "complete in "+store)
 }
 
-// record is the program's record in memory, and its Records. busy is how many saves the program's own next writes
-// of a row precede. hangs says which calls get no answer, as from a database whose server is gone.
 type record struct {
-	h       *hub
-	mu      sync.Mutex
-	title   string
-	agents  map[string]marks.Agent
-	version map[string]int
-	whys    []string
-	loadErr error
-	// unknown is the error that comes with the sessions.
-	unknown error
-	badRow  string
-	// namesAll has a pass go through the agents at rest too, as through one whose row cannot be read.
-	namesAll bool
-	busy     int
-	hangs    func(call, session string) bool
-	// before runs at the begin of each call, with no lock held, and saveErr is the answer to each save.
-	before  func(call, session string)
-	saveErr error
-	// unanswered is how many of the next saves land without an answer.
-	unanswered int
-	// slow is how long a load takes.
-	slow time.Duration
-	// lateConflict has a call that hangs answer with a conflict once its context has ended.
+	h            *hub
+	mu           sync.Mutex
+	title        string
+	agents       map[string]marks.Agent
+	version      map[string]int
+	whys         []string
+	loadErr      error
+	unknown      error
+	badRow       string
+	namesAll     bool
+	busy         int
+	hangs        func(call, session string) bool
+	before       func(call, session string)
+	saveErr      error
+	unanswered   int
+	slow         time.Duration
 	lateConflict bool
 }
 
@@ -368,7 +345,6 @@ func (r *record) get() marks.Agent {
 	return r.agents[session]
 }
 
-// reportsBack is the record once its agent has given the report for which the record waits.
 func reportsBack(a marks.Agent) marks.Agent { return a.ReportBack(a.ReportID) }
 
 func startsAndReports(a marks.Agent) marks.Agent { return reportsBack(a.Start()) }
@@ -434,10 +410,8 @@ type rig struct {
 	stalled    []uint64
 }
 
-// caughtUp is what the rig keeps of a report that ends.
 const caughtUp = 0
 
-// begins runs test beside a loop that has made its first pass, in time that only passes while all of it waits.
 func begins(t *testing.T, arrange func(*rig), test func(*rig)) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
@@ -534,7 +508,6 @@ func (r *rig) encoded(answer native.Answer) []byte {
 	return data
 }
 
-// passesOnce waits for the next pass.
 func (r *rig) passesOnce() {
 	r.Helper()
 	for before := r.passes; r.passes == before; {
@@ -542,15 +515,12 @@ func (r *rig) passesOnce() {
 	}
 }
 
-// restsAfterALoss is rests once the mark was written again. Both answers are to the one before, whose end the key does not
-// show, and a second look comes before the owner writes that.
 func (r *rig) restsAfterALoss() {
 	r.Helper()
 	r.after(2 * marks.SecondLookAfter)
 	r.rests()
 }
 
-// rests asks that nothing is left of the last suspend by the end of the next pass.
 func (r *rig) rests() {
 	r.Helper()
 	r.after(markowner.PassEvery)
@@ -558,7 +528,6 @@ func (r *rig) rests() {
 	require.Empty(r, r.record.get().EndID())
 }
 
-// wakes has mail wait for each of sessions. The reader brings all of them in one batch.
 func (r *rig) wakes(sessions ...string) {
 	r.Helper()
 	mark := r.record.get().MarkID
@@ -583,7 +552,6 @@ func (r *rig) isComplete() bool {
 	return marks.IsCompleteIn(r.store, r.values[keyOf(native.MarkKindComplete, "")].Data)
 }
 
-// losesTheStore puts an empty store of marks with another identity in the place of the present one.
 func (r *rig) losesTheStore() {
 	r.hub.mu.Lock()
 	defer r.hub.mu.Unlock()
@@ -595,7 +563,6 @@ func (r *rig) losesTheStore() {
 	}
 }
 
-// beside runs another process of the owner beside test.
 func (r *rig) beside(keys markowner.Keys, records markowner.Records, options markowner.Options, test func()) {
 	r.Helper()
 	ctx, stop := context.WithCancel(r.Context())
@@ -610,7 +577,6 @@ func (r *rig) beside(keys markowner.Keys, records markowner.Records, options mar
 	<-done
 }
 
-// removes takes an answer away as its service does, which leaves the number of the removal.
 func (r *rig) removes(kind string) {
 	r.hub.mu.Lock()
 	defer r.hub.mu.Unlock()
@@ -624,7 +590,6 @@ func (r *rig) loses(kind string) {
 	delete(r.values, keyOf(kind, session))
 }
 
-// suspends has the agent suspend, whose mark comes once two looks have found neither answer.
 func (r *rig) suspends() {
 	r.Helper()
 	require.Equal(r, marks.AgentSuspending, r.record.changes(marks.Agent.Suspend).State)
@@ -658,7 +623,6 @@ func (r *rig) asleep(count int) {
 	}
 }
 
-// interrupted is the record as a process reads it that stands still once it has the list for complete.
 type interrupted struct {
 	*hub
 	*record
@@ -674,7 +638,6 @@ func (i *interrupted) Sessions(ctx context.Context) ([]string, error) {
 	return sessions, err
 }
 
-// late is a process that stood still after its first question to the store or the record.
 type late struct {
 	*hub
 	*record

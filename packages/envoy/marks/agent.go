@@ -161,10 +161,8 @@ func (a Agent) isOwedEnd() bool { return a.isMarkOwed() || len(a.OwedEnds) > 0 |
 
 func (a Agent) isMarkOwed() bool { return cmp.Or(a.MarkID, a.OpenID) != "" && !a.IsMarkOver }
 
-// isOperatorOwed reports whether the store has taken no end with a reason of the owner's own since an operator has ended a mark.
 func (a Agent) isOperatorOwed() bool { return a.MarkEndedAs == native.MarkEndOperator && !a.IsMarkOver }
 
-// withoutMark leaves out what the record holds of the last suspend and its mark, and keeps what is owed for others.
 func (a Agent) withoutMark() Agent {
 	without := Agent{State: a.State, OperatorEndedAt: a.OperatorEndedAt, MayHaveAnswers: a.MayHaveAnswers, RestID: a.RestID,
 		OwedEnds: a.OwedEnds, FoundID: a.FoundID, FoundNumber: a.FoundNumber, ReportID: a.ReportID, IsDeleted: a.IsDeleted}
@@ -249,9 +247,6 @@ func (a Agent) nextEnd() (id, reason string) {
 // HasMark reports whether id is that of the agent's mark or of the open one.
 func (a Agent) HasMark(id string) bool { return id != "" && (id == a.MarkID || id == a.OpenID) }
 
-// isEndedBy reports whether end, found under the key of the agent's mark, ends the present suspend: an operator wrote it
-// and nobody has answered it yet, or it is that of one of the record's marks and not the owner's own. The owner ends a mark
-// only once its agent runs. So its own end of the mark of an agent that does not run is from before that.
 func (a Agent) isEndedBy(end native.Mark) bool {
 	if end.Reason == native.MarkEndOperator {
 		return a.IsUnanswered(end)
@@ -259,13 +254,10 @@ func (a Agent) isEndedBy(end native.Mark) bool {
 	return a.isEndOf(end) && !isOwnReason(end.Reason)
 }
 
-// isEndOf reports whether end is one of the agent's marks, ended.
 func (a Agent) isEndOf(end native.Mark) bool {
 	return end.State == native.MarkStateEnded && a.HasMark(end.ID)
 }
 
-// isByAnother reports whether found holds end, which somebody else wrote, an operator apart, and which the owner has not written
-// again: its own ends go by themselves.
 func (f Found) isByAnother(end native.Mark) bool {
 	return end.State == native.MarkStateEnded && !f.Expires && !isOwnReason(end.Reason) && end.Reason != native.MarkEndOperator
 }
@@ -285,7 +277,6 @@ func (a Agent) Notes(found Found, id string) (noted Agent, isNew bool) {
 	return noted, true
 }
 
-// isNews reports whether found holds end, which somebody else wrote and which the record does not owe yet.
 func (a Agent) isNews(found Found, end native.Mark) bool {
 	return found.isByAnother(end) && !slices.Contains(a.OwedEnds, OwedEnd{end.ID, end.Reason})
 }
@@ -305,9 +296,6 @@ func (a Agent) IsUnanswered(end native.Mark) bool {
 // HasOpenMark reports whether the owner may have written the open mark in store and does not know it.
 func (a Agent) HasOpenMark(store string) bool { return a.OpenID != "" && a.OpenStore == store }
 
-// endOver is the id of the end that the owner owes in place of end, by somebody else: that of the record's mark, also where
-// that end has gone by then. Where the record has none, it is the one that end names, since an answer to that mark waits
-// for such an end. Where end names none either, it is id.
 func (a Agent) endOver(end native.Mark, id string) string {
 	if end.ID == native.UndecodableMarkID {
 		end.ID = ""
@@ -542,8 +530,6 @@ func (a Agent) finds(id string, number uint64) Agent {
 	return a.Hears().asks()
 }
 
-// hasFound reports whether found, which stands, is the mark that the record notes beside its own. One that nobody can decode is
-// known by its number, since it has no name.
 func (a Agent) hasFound(id string, found Found) bool {
 	return id == a.FoundID && (id != native.UndecodableMarkID || found.Revision == a.FoundNumber)
 }
@@ -572,7 +558,6 @@ func (a Agent) FoundSuspended() Agent {
 	return a.Hears().asks()
 }
 
-// leavesSuspending is the first part of each change out of AgentSuspending: nobody writes its open mark after that.
 func (a Agent) leavesSuspending() Agent {
 	if a.State == AgentSuspending && a.OpenID != "" {
 		a.MarkID, a.MarkStore, a.OpenID, a.OpenStore = a.OpenID, "", "", ""
@@ -650,8 +635,6 @@ func (a Agent) Start() Agent {
 	return a
 }
 
-// asks has the record wait for a report under an id that it has never used, so no report from before counts, nor one from
-// before the record came back from a backup.
 func (a Agent) asks() Agent {
 	a.ReportID = NewID(rand.Reader)
 	return a
@@ -799,8 +782,6 @@ func (a Agent) stands(id, store string) bool {
 	return a.HasMark(id) && (store == "" || in == store)
 }
 
-// judgeOwedEnd judges for an agent that runs. Whatever OwnEnd refuses, the owner notes a mark that the record does not name,
-// and an end by somebody else.
 func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before *Found) Act {
 	isEnded := isKnown && mark.State == native.MarkStateEnded
 	isStanding := found.Data != nil && !isEnded

@@ -53,7 +53,6 @@ const marksCompleteUsage = `usage: envoy-infra fanout marks complete --owner-is-
     right.
 ` + marksConnectUsage
 
-// lookAgainAfter is how long after its write an operator's end is looked at once more.
 const lookAgainAfter = 10 * time.Second
 
 type marksCall struct {
@@ -169,7 +168,6 @@ func endMarks(ctx context.Context, call marksCall) int {
 	return code
 }
 
-// looksAgain looks once more at the key of a session whose end the store has shown.
 func looksAgain(ctx context.Context, call marksCall, owner, session string) int {
 	reading, err := call.store.Read(ctx, owner, session)
 	if err != nil {

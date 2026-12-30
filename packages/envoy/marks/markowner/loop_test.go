@@ -1221,7 +1221,6 @@ func TestAnOlderEndThatTheServersBringBackIsReplacedInTheNextPass(t *testing.T) 
 	})
 }
 
-// stopsAfterTheWrite has a process write the mark of the present suspend and stop before it notes that the mark stands.
 func (r *rig) stopsAfterTheWrite() (open string) {
 	r.Helper()
 	r.record.mu.Lock()
@@ -1296,7 +1295,6 @@ func TestAnEndOfEitherMarkEndsTheSuspend(t *testing.T) {
 	})
 }
 
-// endsOnceTheAgentRuns asks that the owner's own end follows under id, and then one for each answer that names another mark.
 func (r *rig) endsOnceTheAgentRuns(id, when string) {
 	r.Helper()
 	ids := []string{id}
@@ -1408,7 +1406,6 @@ func TestTheReasonOfSomebodyElsesEndStaysWithItsMark(t *testing.T) {
 	})
 }
 
-// anOperatorEnds is a suspend that an operator ends, whose agent runs again, and what the store held at each step.
 func (r *rig) anOperatorEnds() (operators marks.Found) {
 	r.Helper()
 	r.freezes()

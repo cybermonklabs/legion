@@ -1,14 +1,14 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -65,6 +65,7 @@
- 	store   string
- 	turns   map[string]chan struct{}
- 	first   map[native.MarkKeyName]note
-+	memory  map[string]seen
- 	refused map[string]note
- 	written map[string]write
- 	// sighted is the newest number that this process has seen of each mark and answer in the last two passes, for as long as a
-@@ -773,8 +774,31 @@
+@@ -66,6 +66,7 @@
+ 	store      string
+ 	turns      map[string]chan struct{}
+ 	first      map[native.MarkKeyName]note
++	memory     map[string]seen
+ 	refused    map[string]note
+ 	written    map[string]write
+ 	sighted    map[native.MarkKeyName]sighting
+@@ -729,8 +730,31 @@
  	return now.Sub(first.at) >= l.options.SecondLookAfter
  }
  

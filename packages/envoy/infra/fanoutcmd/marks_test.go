@@ -33,8 +33,7 @@ type hub struct {
 	url, seedFile string
 	conn          *nats.Conn
 	store         *markstore.Store
-	// again is how long after its write the command looks at each key once more.
-	again time.Duration
+	again         time.Duration
 }
 
 func startHub(t *testing.T) hub {

@@ -44,8 +44,6 @@ var ErrUndecodable = fmt.Errorf("its answer is none that this release knows: %w"
 
 var errUnreadable = fmt.Errorf("its value: %w", bus.ErrUnreadableSubject)
 
-// outcome is what came of the work on one mark. unreadable tells of a mark that nobody can read, and is not tried again for
-// that.
 type outcome struct {
 	isUnread, owesWake, isStale bool
 	unreadable, err             error
@@ -62,9 +60,6 @@ func (m *Marks) settle(ctx context.Context, of Name, as class, tells func(error)
 	return done
 }
 
-// owesWake reports whether the owner may still have to hear that mail waits: that was not written, or, for work that a
-// copy has asked for, not judged. Once it is written, whatever else has failed comes after each wake that is owed. Where nobody
-// could read the answer just now, the one that the slice knows says whether it is written, unless the servers have lost it.
 func (w *work) owesWake(as class) bool {
 	if w.isDone {
 		return false
@@ -125,23 +120,18 @@ func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, e
 	return false, w.judges(ctx)
 }
 
-// leavesEnded leaves an answer aside whose mark has ended, and which could not be removed yet. The servers can have lost
-// that end since, and then the mark stands again under its answer.
 func (w *work) leavesEnded() {
 	if w.isOver = w.next.answer.hasEnded(); w.isOver {
 		w.answer, w.isLost = native.Answer{}, false
 	}
 }
 
-// notesEnd keeps that the mark with id has ended, unless the answer is known to be about another one.
 func (w *work) notesEnd(id string) {
 	if w.next.answer.ID == "" || w.next.answer.ID == id {
 		w.next.answer.endedID = id
 	}
 }
 
-// isAbout takes id as the mark that the work is about. That is the one that the answer names for as long as there is one,
-// whatever the store of marks holds, and else the mark that stands.
 func (w *work) isAbout(id string) {
 	if w.id = id; w.known.id != id {
 		w.next.waitsFor, w.next.foundIn = Position{}, w.stores
@@ -158,13 +148,6 @@ func (m *Marks) snapshot(of Name) (known mark, isSilent, isKnown bool) {
 	return mark{}, false, false
 }
 
-// readsAnswer reads what the bucket holds. The answer that the slice knows of takes its place where the read fails, and
-// where the servers have lost it: only an end of its mark says that it goes, and then a slice removes it under a higher
-// number. A wait stays one until then, with its first time, whatever a former owner of the slice or a later release has
-// written over it.
-//
-// A value that cannot be decoded and carries an id is an answer to that mark, which a later release has written. One that
-// carries none can have said that mail waits, so no mark is answered "nothing waits" in its place.
 func (w *work) readsAnswer(ctx context.Context, tells func(error)) (err error) {
 	was := w.known.answer
 	if w.mailKey, err = native.MailKey(w.of.Owner, w.of.Session); err == nil {
@@ -194,7 +177,6 @@ func (w *work) readsAnswer(ctx context.Context, tells func(error)) (err error) {
 	return nil
 }
 
-// keepsAnswer keeps what the bucket has shown.
 func (w *work) keepsAnswer() {
 	was, revision := w.known.answer, max(w.known.answer.revision, w.stored.Revision)
 	switch w.answer.ID {
@@ -231,7 +213,6 @@ func (w *work) judges(ctx context.Context) error {
 	return errors.Join(w.noAnswer, noEnd, notEnded, notJudged, notWritten)
 }
 
-// isForeign reports whether the answer is one of a later release: only its id is known.
 func (w *work) isForeign() bool { return w.answer.ID != "" && w.answer.State == "" }
 
 func (w *work) isAnswered() bool { return w.id != "" && w.answer.ID == w.id }
@@ -302,7 +283,6 @@ func (w *work) judge(ctx context.Context) (isReady bool, err error) {
 	return true, err
 }
 
-// waitsAnyway reports whether mail has to count as waiting whatever the numbers of the copies say.
 func (w *work) waitsAnyway() bool {
 	switch {
 	case w.isUnreadable, w.isSpoiled, !w.isListed():
@@ -318,8 +298,6 @@ func (w *work) isNoneIn(stores Stores) bool {
 	return w.answer.State == native.AnswerStateNone && w.answer.UpTo.Stores == stores.Digest()
 }
 
-// compares compares what the session has handled with its newest copy. What needs no such copy to say that mail waits
-// says so also while the slice does not know it.
 func (w *work) compares(ctx context.Context) (isReady bool, err error) {
 	newest, isKnown := w.slice.Newest(w.of.Session)
 	now := comparison{newest, w.stores, w.list}
@@ -344,9 +322,6 @@ func (w *work) compares(ctx context.Context) (isReady bool, err error) {
 	return true, nil
 }
 
-// mayFreeze reports whether "nothing waits" may be written, on which the owner can freeze the agent. It may not under an
-// operator's word that the owner is gone: that word takes the answers away once the servers lose the mark, and an owner
-// that has come back may not have seen it yet.
 func (w *work) mayFreeze() bool {
 	return !w.next.isHeldBack && w.reading.Store != "" && (w.hasSpoken || w.isLost)
 }
@@ -359,8 +334,6 @@ func (w *work) waits() {
 	w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateWaits, Since: w.now()}
 }
 
-// mailWaits reports whether a reason to wake is known. Two calls can each give one, and a call that hangs holds back no
-// reason that the other one gives.
 func (w *work) mailWaits(ctx context.Context, newest uint64, isKnown, isNew bool) (bool, error) {
 	record, noRecord := w.records.Record(ctx, w.of.Session)
 	switch {
@@ -395,8 +368,6 @@ func (w *work) mailWaits(ctx context.Context, newest uint64, isKnown, isNew bool
 	return doesWait, errors.Join(noRecord, err)
 }
 
-// anyOf asks for all reasons at once, and ends the other calls once one says yes. The error is that of each call that has
-// failed by itself.
 func anyOf(ctx context.Context, reasons ...func(context.Context) (bool, error)) (isAny bool, err error) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -443,8 +414,6 @@ func (w *work) writes(ctx context.Context) error {
 	return nil
 }
 
-// gone removes the answer. Where that fails, an end that names its mark stays true. The end of a list holds in its log
-// alone, and an operator's word in its store, so until then the slice goes on to know the answer.
 func (w *work) gone(ctx context.Context) error {
 	left := w.noAnswer
 	w.isDone = true

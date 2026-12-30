@@ -66,7 +66,6 @@ func TestMarksAreReadAndAnsweredSideBySide(t *testing.T) {
 	})
 }
 
-// starts has the slice start with n other marks, each of which takes a while.
 func (r *rig) starts(n int, takes time.Duration) {
 	for i := range n {
 		other := fmt.Sprintf("ses_%d", i)
@@ -2597,8 +2596,6 @@ func TestAMarkThatIsSetWhileTheLastOneIsClearedAwayIsAnswered(t *testing.T) {
 	})
 }
 
-// lockedSlice asks the marks for something in each method that answers from memory, as a slice does that holds its own
-// lock while it calls them.
 type lockedSlice struct {
 	*fakeSlice
 	asks func()

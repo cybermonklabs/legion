@@ -21,23 +21,19 @@ import (
 
 type entry struct {
 	marks.Agent
-	agent   *agent
-	version int
-	since   time.Time
-	wants   bool
-	// isLeftover says that the row holds what is owed for a session that has no agent.
-	isLeftover bool
-	// isHeld says that the program has suspended the agent for maintenance.
-	isHeld     bool
-	resumes    bool
-	hasStarted bool
-	ids, whys  []string
-	// marked, started and over are the numbers of the owner's passes before its last mark, start and end of a mark.
+	agent                 *agent
+	version               int
+	since                 time.Time
+	wants                 bool
+	isLeftover            bool
+	isHeld                bool
+	resumes               bool
+	hasStarted            bool
+	ids, whys             []string
 	marked, started, over int64
 	frozen                int
 }
 
-// becomes takes the agent's next record. The freeze is one with the change that allows it.
 func (e *entry) becomes(next marks.Agent, pass int64) {
 	if next.MarkID != "" && next.MarkID != e.MarkID {
 		e.ids, e.marked = append(slices.Clip(e.ids), next.MarkID), pass
@@ -59,11 +55,9 @@ func (e *entry) becomes(next marks.Agent, pass int64) {
 	e.Agent = next
 }
 
-// book is an owner's durable record, which each of its processes reads and writes.
 type book struct {
-	mu sync.Mutex
-	of map[string]*entry
-	// unrecorded holds the agents that the runtime lists and the record does not.
+	mu         sync.Mutex
+	of         map[string]*entry
 	unrecorded map[string]*agent
 	versions   int
 }
@@ -82,14 +76,12 @@ func (b *book) sessions() []string {
 	return slices.Sorted(maps.Keys(b.of))
 }
 
-// loses has the owner's agent of session gone, from the record and from the runtime.
 func (b *book) loses(session string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.of, session)
 }
 
-// becomes has the program change the record of session.
 func (b *book) becomes(session string, change func(*entry)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -97,13 +89,11 @@ func (b *book) becomes(session string, change func(*entry)) {
 	b.of[session].version = b.nextVersion()
 }
 
-// nextVersion is one that no row has had, also none that was removed since. A row that is not there reads as version 0.
 func (b *book) nextVersion() int {
 	b.versions++
 	return b.versions
 }
 
-// comesBack has the record come back from a backup, in which session had the row as, or none where as is nil.
 func (b *book) comesBack(session string, as *marks.Agent) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -116,7 +106,6 @@ func (b *book) comesBack(session string, as *marks.Agent) {
 	}
 }
 
-// lists makes a row for each agent that the runtime lists and the record does not have.
 func (b *book) lists() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -139,7 +128,6 @@ func (b *book) forgets(session string, read entry) {
 	b.holds(session, read, func() { delete(b.of, session) })
 }
 
-// holds calls do while the row is the one that was read, so no other process can change it in between.
 func (b *book) holds(session string, read entry, do func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -164,7 +152,6 @@ func (b *book) changes(session string, read entry, change func(*entry)) bool {
 	return true
 }
 
-// owner is one process of an owner: the loop of markowner, and a program that suspends and starts agents.
 type owner struct {
 	*process
 	w       *world
@@ -181,21 +168,16 @@ type owner struct {
 
 	mu      sync.Mutex
 	brought map[string]bool
-	// missed counts the looks at each key that found nothing.
-	missed map[native.MarkKeyName]int64
+	missed  map[native.MarkKeyName]int64
 
 	stalled atomic.Pointer[markstore.Behind]
-	// stalls counts the reports of a reader that stands still.
-	stalls atomic.Int64
-	// conn is the connection that the owner opened last.
-	conn atomic.Pointer[nats.Conn]
+	stalls  atomic.Int64
+	conn    atomic.Pointer[nats.Conn]
 
 	passes, gaps, heard, unread atomic.Int64
 	isOff, hasNoRoom            atomic.Bool
-	// isBlind says that the runtime gives the owner no answer about its agents.
-	isBlind atomic.Bool
+	isBlind                     atomic.Bool
 
-	// isBehind says that each look at complete is answered by a server that is behind: it brings what complete was.
 	isBehind atomic.Bool
 	complete atomic.Pointer[markstore.Look]
 }
@@ -254,7 +236,6 @@ func (o *owner) hasPassed(err error) {
 	}
 }
 
-// reaches holds the whole process at point for as long as a test wants it there.
 func (o *owner) reaches(ctx context.Context, point string) error {
 	o.goesOn()
 	if !o.w.holds.has(o.name + " " + point) {
@@ -293,7 +274,6 @@ func (o *owner) step(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-// decides is what the program asks of its record, and whether the loop has a mark to look at for it at once.
 func (o *owner) decides(session string) bool {
 	e, isOff := o.book.see(session), o.isOff.Load()
 	if e.agent == nil {
@@ -332,9 +312,6 @@ func (o *owner) decides(session string) bool {
 	return false
 }
 
-// compares starts the agent of session where the runtime shows it suspended and the record does not explain that. A start that
-// had no effect is sent again. It returns the row that it has compared. Where another process has changed the row meanwhile,
-// that says nothing about the new one, so it compares that one too.
 func (o *owner) compares(ctx context.Context, session string) (entry, error) {
 	for ctx.Err() == nil {
 		read := o.book.see(session)
@@ -356,7 +333,6 @@ func (o *owner) compares(ctx context.Context, session string) (entry, error) {
 	return entry{}, ctx.Err()
 }
 
-// ownerRecords is the book as one process of the owner reads and writes it.
 type ownerRecords struct{ *owner }
 
 func (r ownerRecords) Sessions(ctx context.Context) (sessions []string, _ error) {
@@ -429,8 +405,6 @@ func (r ownerRow) Save(ctx context.Context, agent marks.Agent, why string) error
 	return nil
 }
 
-// ownerKeys is the owner's side of the marks with the points at which a test can hold it. It notes each write
-// that the store refuses, which the loop takes for no failure.
 type ownerKeys struct{ *owner }
 
 func (k ownerKeys) Store(ctx context.Context) (string, error) {
@@ -451,7 +425,6 @@ func (k ownerKeys) Restart(ctx context.Context) error {
 
 func (k ownerKeys) Changes(ctx context.Context, kind string, wait time.Duration) (markstore.Brought, error) {
 	k.goesOn()
-	// A fetch gives up a moment before its wait is over. On a busy machine a short wait leaves no time for the values.
 	if kind != native.MarkKindMark {
 		return k.side.Changes(ctx, kind, max(wait, time.Second))
 	}
@@ -495,7 +468,6 @@ func (k ownerKeys) Look(ctx context.Context, kind, session string) (markstore.Lo
 	return look, k.hasRead(ctx, look)
 }
 
-// hasRead is reached with a mark that the owner is about to end.
 func (k ownerKeys) hasRead(ctx context.Context, look markstore.Look) error {
 	if k.book.see(look.Key.Session).JudgeMark("", look.Found, nil) != marks.ActEnd {
 		return nil

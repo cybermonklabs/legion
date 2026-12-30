@@ -56,8 +56,6 @@ func (c *rigCase) started(o *owner, sessions ...string) {
 	}
 }
 
-// marksAgain has an owner that had no room for a start mark each session under a second id. A lost mark takes
-// its answers with it, so an owner with room can have started the agent before its next pass.
 func (c *rigCase) marksAgain(o *owner, sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {
@@ -119,8 +117,6 @@ func (c *rigCase) copiesLog() []*jetstream.RawStreamMsg {
 	return held
 }
 
-// putsBack brings the log back with the messages in held under a new identity. A restore is one step to every other
-// part, so a log that another part has written to before the last of them is made anew.
 func (c *rigCase) putsBack(held []*jetstream.RawStreamMsg) {
 	c.t.Helper()
 	ctx, cancel := c.context()
@@ -219,8 +215,6 @@ func (c *rigCase) cannotRead(member int, at key) {
 	c.cluster.AwaitStreamStored(c.t, "$G", at.store, 3, summary.LastSeq)
 }
 
-// found is what a look at key brings. Any server that holds the store answers one, so where a single server cannot read
-// the value, the looks bring it and nothing in turn.
 func (c *rigCase) found(at key, canRead bool) (stored bus.StreamValue) {
 	c.t.Helper()
 	testwait.Eventually(c.t, fmt.Sprintf("a look at %s brings a value: %t", at.name, canRead), func() bool {
@@ -240,7 +234,6 @@ func (c *rigCase) found(at key, canRead bool) (stored bus.StreamValue) {
 	return stored
 }
 
-// misses waits until a look of the owner's own has found nothing at key, and the pass that made it has ended.
 func (c *rigCase) misses(at key) {
 	c.t.Helper()
 	name, isOne := native.ParseMarkKey(at.name)
@@ -968,7 +961,6 @@ func TestLoss12TheRoleServicesStoreIsLostAlone(t *testing.T) {
 	tells()
 }
 
-// reachesBlock writes to the store of marks until its next message goes into block number block of each server.
 func (c *rigCase) reachesBlock(block int) {
 	c.t.Helper()
 	for n := 0; len(c.blocksOf(0, marksStore)) < block; n++ {
@@ -976,8 +968,6 @@ func (c *rigCase) reachesBlock(block int) {
 	}
 }
 
-// blocksOf names the files in which member keeps the messages of store, the oldest first. A store that starts at a number
-// above 1 has none with the number 1.
 func (c *rigCase) blocksOf(member int, store string) []string {
 	c.t.Helper()
 	blocks, err := filepath.Glob(filepath.Join(c.cluster.Servers[member].StoreDir(), "jetstream", "$G", "streams", store, "msgs", "*.blk"))

@@ -1,8 +1,8 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -166,7 +166,7 @@
+@@ -164,7 +164,7 @@
+ func (a Agent) isOperatorOwed() bool { return a.MarkEndedAs == native.MarkEndOperator && !a.IsMarkOver }
  
- // withoutMark leaves out what the record holds of the last suspend and its mark, and keeps what is owed for others.
  func (a Agent) withoutMark() Agent {
 -	without := Agent{State: a.State, OperatorEndedAt: a.OperatorEndedAt, MayHaveAnswers: a.MayHaveAnswers, RestID: a.RestID,
 +	without := Agent{State: a.State, MayHaveAnswers: a.MayHaveAnswers, RestID: a.RestID,

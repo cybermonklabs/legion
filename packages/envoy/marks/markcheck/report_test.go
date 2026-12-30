@@ -27,8 +27,7 @@ const (
 	oldestSeries   = "envoy_marks_oldest_seconds"
 	waitsSeries    = "envoy_marks_mail_waits_seconds"
 	hourRule       = "envoy_marks_copy_unhandled_hour"
-	// hour stands for the hour of the rule, since the tests give promtool one sample a second as one a minute.
-	hour = 8 * time.Second
+	hour           = 8 * time.Second
 )
 
 type report struct {
@@ -89,7 +88,6 @@ func (r *report) falls(series string) (number int) {
 	})
 }
 
-// serves returns the number of the first of the next samples, one a second, that isIt holds for.
 func (r *report) serves(samples int, words string, isIt func(map[string]float64) bool) int {
 	r.t.Helper()
 	for range samples {

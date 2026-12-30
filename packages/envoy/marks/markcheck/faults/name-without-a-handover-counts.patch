@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/reads.go
 +++ b/packages/envoy/marks/markcheck/reads.go
-@@ -374,9 +374,7 @@
+@@ -367,9 +367,7 @@
  		if err != nil {
  			return nil, err
  		}

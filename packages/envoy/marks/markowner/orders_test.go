@@ -33,8 +33,6 @@ func (r *rig) markData(id, state, reason string) []byte {
 	return data
 }
 
-// process is one process of the owner. Its reader of the answers of mail brings only what mail holds, where that is set. asks runs
-// before each question for the store's identity.
 type process struct {
 	*hub
 	mail chan markstore.Look
@@ -83,7 +81,6 @@ func (r *rig) tenMinutes() {
 	}
 }
 
-// endStored is the end that the key of the mark holds.
 func (r *rig) endStored() (id, reason string) {
 	mark, err := native.DecodeMark(r.hub.values[keyOf(native.MarkKindMark, session)].Data)
 	if err != nil || mark.State != native.MarkStateEnded {
@@ -92,7 +89,6 @@ func (r *rig) endStored() (id, reason string) {
 	return mark.ID, mark.Reason
 }
 
-// other runs a second process whose reader of mail brings only what it is given.
 func (r *rig) other() (other *process, loop *markowner.Loop, stop func()) {
 	other = &process{hub: r.hub, mail: make(chan markstore.Look, 10)}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -229,7 +225,6 @@ func TestAnAnswerThatOnlyTheOtherProcessHears(t *testing.T) {
 						time.Sleep(time.Second)
 					}
 				})
-				// Only the process of the rig looks now.
 				_ = r.loop.Look(r.Context(), session)
 				r.after(6 * time.Second)
 				_ = r.loop.Look(r.Context(), session)
@@ -278,7 +273,6 @@ func TestTheOwnerWritesTheEndOfSomebodyElseAgain(t *testing.T) {
 				}
 			}, func(r *rig) {
 				r.after(markowner.PassEvery + 10*time.Second)
-				// Fan-out and the role service read what is there.
 				r.keeps(false)
 				for range 6 {
 					r.after(markowner.PassEvery)
@@ -613,7 +607,6 @@ func TestALookUnderAnEarlierQuestionDoesNotCount(t *testing.T) {
 				r.set(func() {
 					if isNew {
 						r.values[mail] = marks.Found{Data: r.waitsFor(orderD), Revision: 12}
-						// The look that the owner repeats by itself after 5 s misses it.
 						r.next[mail] = make([]marks.Found, 1)
 						r.record.agents[session] = r.record.agents[session].Hears().AsksRest()
 						r.record.version[session]++
@@ -649,7 +642,6 @@ func TestNoFirstMarkBesideAnAnswerThatTheOtherProcessHears(t *testing.T) {
 				})
 				r.set(func() {
 					r.record.before = func(call, _ string) {
-						// The save after two looks at both answers that found none is the one of the first mark.
 						if call != "save" || !isOpening || reached > 0 {
 							return
 						}
@@ -1023,7 +1015,6 @@ func TestAnOperatorsEndThatTheOwnerHasReadCounts(t *testing.T) {
 				}
 				data, err := native.EncodeMark(native.Mark{State: native.MarkStateEnded, ID: m, At: at, Reason: native.MarkEndOperator})
 				require.NoError(r, err)
-				// Nobody but the one that has read the end hears of what the key holds before the first mark is over it.
 				r.set(func() {
 					r.revision++
 					ended := marks.Found{Data: data, Revision: r.revision}
@@ -1283,7 +1274,6 @@ func TestAKeptEndThatIsAnsweredEndsNoLaterSuspend(t *testing.T) {
 			r.news[native.MarkKindMark] <- markstore.Look{Key: mark, Found: r.values[mark]}
 		})
 		r.after(3 * time.Second)
-		// Another process has saved that end and brought the agent to rest, and the program suspends it again.
 		r.set(func() {
 			r.record.saveErr = nil
 			r.record.agents[session] = marks.Agent{OperatorEndedAt: at}

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/marks/markstore"
 )
 
-// sleepers is the record of an owner with many agents, and the owner's keys. Once each agent sleeps, every read of
-// the record and every look takes delay, and the next pass is timed.
 type sleepers struct {
 	*markstore.Owner
 	delay time.Duration
@@ -116,8 +114,6 @@ func (s *sleepers) see(session string) sleeper {
 	return s.rows[session]
 }
 
-// timed returns how long the pass took that began when each agent slept, or 0 while it runs, and how many looks and
-// reads were begun in it so far.
 func (s *sleepers) timed() (took time.Duration, reads int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -657,7 +657,7 @@
+@@ -615,7 +615,7 @@
  			l.goesOn(kind, still)
  		}
  		if behind.Store != "" {

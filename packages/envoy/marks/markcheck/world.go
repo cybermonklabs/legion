@@ -58,24 +58,20 @@ var short = ages{
 }
 
 type world struct {
-	t           *testing.T
-	cluster     *testnats.Cluster
-	seeds       map[string]string
-	admin       *nats.Conn
-	api         bus.JetStreamAPI
-	js          jetstream.JetStream
-	ages        ages
-	holds       *holds
-	marksLimit  int64
-	marksCopies int
-	// firstMark is the first number of the next store of marks, 0 for one that is drawn.
-	firstMark    uint64
-	withoutMarks bool
-	// comparesEachMinute has fan-out compare its answers every ages.minute. Left out, no comparison can hide a wake
-	// that fan-out has missed.
+	t                  *testing.T
+	cluster            *testnats.Cluster
+	seeds              map[string]string
+	admin              *nats.Conn
+	api                bus.JetStreamAPI
+	js                 jetstream.JetStream
+	ages               ages
+	holds              *holds
+	marksLimit         int64
+	marksCopies        int
+	firstMark          uint64
+	withoutMarks       bool
 	comparesEachMinute bool
-	// readsAnew has fan-out read each mark anew after ten comparisons, which hides one too.
-	readsAnew bool
+	readsAnew          bool
 }
 
 const adminName = "admin"
@@ -89,9 +85,6 @@ func startWorld(t *testing.T) *world {
 	return startWorldOn(t, testnats.StartClusterConfigWithSeed)
 }
 
-// startWorldOnDisk keeps the stores of its servers on the disk. testnats keeps those of a cluster in memory, and
-// fails a test whose stores hold more than 16 MiB there. Until the servers have a leader, none answers a request for a
-// stream.
 func startWorldOnDisk(t *testing.T) *world {
 	t.Helper()
 	w := startWorldOn(t, startClusterOnDisk)
@@ -172,7 +165,6 @@ func reconnects(options *nats.Options) error {
 	return nil
 }
 
-// connectsOnce opens the connections of an owner to url, as markstore.Connect asks for them.
 func (w *world) connectsOnce(url, owner string) markstore.Connect {
 	return func(context.Context) (*nats.Conn, error) {
 		return testnats.ConnectSeed(w.t, url, w.seeds[owner], nats.ReconnectBufSize(-1), nats.Timeout(2*time.Second))
@@ -359,10 +351,8 @@ func (h *holds) has(point string) bool {
 	return h.at[point] != nil
 }
 
-// hold stops the first part of a process that comes to point, until release.
 func (w *world) hold(point string) (reached, release func()) { return w.holds.add(w.t, point, false) }
 
-// holdsInTurn holds each of points. next waits until one of them is reached that it has not returned before.
 func (w *world) holdsInTurn(points ...string) (next func() (point string, release func())) {
 	held := map[string]*hold{}
 	for _, point := range points {
@@ -389,8 +379,6 @@ func (w *world) holdsInTurn(points ...string) (next func() (point string, releas
 	}
 }
 
-// holdEach stops each part of a process that comes to point before release. An owner tries an end again, and more than
-// one part of it can.
 func (w *world) holdEach(point string) (reached, release func()) {
 	return w.holds.add(w.t, point, true)
 }
@@ -414,7 +402,6 @@ func (h *holds) add(t *testing.T, point string, isForEach bool) (reached, releas
 	return reached, func() { held.once.Do(func() { close(held.released) }) }
 }
 
-// stops is pass for a call with a deadline of its own, which a process that stands still does not notice.
 func (h *holds) stops(p *process, point string) (isHeld bool, err error) {
 	isHeld = h.has(point)
 	return isHeld, h.pass(p.running, point)
@@ -449,7 +436,6 @@ type process struct {
 	failed map[string]int
 }
 
-// runs starts a loop of the product. It tells failed of each failure.
 func (w *world) runs(loop func(ctx context.Context, failed func(error))) *process {
 	ctx, stop := context.WithCancel(context.Background())
 	p := &process{running: ctx, stop: stop, done: make(chan struct{}), failed: map[string]int{}}
@@ -482,7 +468,6 @@ func (w *world) start(every time.Duration, step func(context.Context) error) *pr
 	return p
 }
 
-// between does change while no step of the process runs. A part that is switched off this way has nothing under way.
 func (p *process) between(change func()) {
 	p.turn.Lock()
 	defer p.turn.Unlock()

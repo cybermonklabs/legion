@@ -29,7 +29,6 @@ type lease struct {
 
 func leaseKey(role string) key { return key{rolesStore, "lease." + role} }
 
-// Each reason for which a soft claim of a role is refused.
 var (
 	errMarked   = errors.New("the mark of its holder counts")
 	errHoldTime = errors.New("the mark of its holder counted a moment ago")
@@ -55,7 +54,6 @@ func (w *world) startRoles(name string) *roles {
 	return w.startRolesOn(name, w.connect(adminName))
 }
 
-// startRolesOn starts a role service that reads the marks over the connection marksOver.
 func (w *world) startRolesOn(name string, marksOver *nats.Conn) *roles {
 	w.t.Helper()
 	r := &roles{w: w, name: name, conn: w.connect(adminName), counted: map[string]time.Time{}, counts: map[string]bool{}}

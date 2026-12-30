@@ -15,39 +15,27 @@ import (
 	"github.com/sjawhar/envoy/marks"
 )
 
-// newer is the name of a mark that is newer than the record, and earlier that of one from long before it.
 const (
 	newer   = "88888888888888888888888888888888"
 	earlier = "99999999999999999999999999999999"
 )
 
-// scene is a record beside what there is while it is read. The record can be one that has come back from a backup. Then the
-// rest is newer, and says nothing of what the record was at any time.
 type scene struct {
-	record marks.Agent
-	// at is what the store holds under the key of the mark, and mail and roles are the marks that the two stored answers are
-	// about, empty for none. One that begins with none says that nothing waits, and each other one that mail does.
-	at          look
-	mail, roles string
-	// isAsleep says that the runtime shows the agent suspended, and isHeld that the program keeps it so for maintenance.
+	record           marks.Agent
+	at               look
+	mail, roles      string
 	isAsleep, isHeld bool
-	// isUnheard says that the agent can sleep under the mark that stands, as far as anybody has heard from it.
-	isUnheard bool
-	// isBrought says that the owner's reader has yet to bring an answer that the record does not account for. It brings each once.
-	isBrought bool
-	// isResting says that a process has found neither answer two times, and is about to save that none is left. The record is
-	// still the one that it has read.
-	isResting bool
+	isUnheard        bool
+	isBrought        bool
+	isResting        bool
 }
 
 func (s scene) String() string {
 	return fmt.Sprintf("%+v\n    key %s, mail %.1s, roles %.1s, asleep %t, held %t, unheard %t, brought %t, resting %t", s.record, s.at.name, s.mail, s.roles, s.isAsleep, s.isHeld, s.isUnheard, s.isBrought, s.isResting)
 }
 
-// none begins the name of an answer that says that nothing waits.
 const none = "="
 
-// sleepsOn reports whether the agent sleeps on the answers that its record has kept, under the mark that they are about.
 func (s scene) sleepsOn() bool {
 	is := s.record
 	on := is.MarkID
@@ -59,12 +47,10 @@ func (s scene) isStanding() bool {
 	return s.at.found.Data != nil && s.at.mark.State != native.MarkStateEnded
 }
 
-// calm is a scene in which nothing is left to do.
 func (s scene) isCalm() bool {
 	return s.sleepsOn() || s.record.IsAtRest() && !s.isStanding() && s.mail == "" && s.roles == "" && (!s.isAsleep || s.record.IsDeleted)
 }
 
-// turn is what one part does. isBad says that it is no part of how a scene comes to rest: a failure, or something new.
 type turn struct {
 	name  string
 	to    scene
@@ -72,12 +58,10 @@ type turn struct {
 	isBad bool
 }
 
-// stage makes the scenes.
 type stage struct {
-	t     *testing.T
-	marks sync.Map
-	none  map[string]marks.Found
-	// resting holds the key of each scene that comes to rest.
+	t       *testing.T
+	marks   sync.Map
+	none    map[string]marks.Found
 	resting sync.Map
 }
 
@@ -90,7 +74,6 @@ func newStage(t *testing.T) *stage {
 	return st
 }
 
-// mark is a value under the key of the mark, at the number of the present one, which the owner has not written.
 func (st *stage) mark(state, id, reason string) look { return st.value(state, id, reason, false) }
 
 func (st *stage) value(state, id, reason string, isOwners bool) look {
@@ -115,8 +98,6 @@ func (st *stage) left(mail, roles string) marks.Left {
 	return marks.Left{Mail: st.none[mail], Roles: st.none[roles]}
 }
 
-// writes puts an end or a mark of the owner's over what a look has found. It lands where that is what the key holds, and then the owner
-// can fail to hear of it, or to note it.
 func (st *stage) writes(s scene, at, value look, noted marks.Agent) (turns []turn) {
 	if at.found.Revision != s.at.found.Revision || (at.found.Data == nil) != (s.at.found.Data == nil) {
 		return []turn{{name: at.name + ": the store refuses " + value.name, to: s}}
@@ -140,7 +121,6 @@ func (st *stage) writes(s scene, at, value look, noted marks.Agent) (turns []tur
 	return []turn{{value.name + " over " + at.name, done, wrong, false}, {value.name + " over " + at.name + ", and not noted", landed, wrong, true}}
 }
 
-// looks are the turns of the owner after one look at the key of the mark that finds at.
 func (st *stage) looks(s scene, at look) (turns []turn) {
 	is := s.record
 	add := func(what string, record marks.Agent, change func(*scene)) {
@@ -246,8 +226,6 @@ func marked(is marks.Agent) marks.Agent {
 	return is.Marked().Start()
 }
 
-// hears are the turns of the owner after one look at an answer, which finds the one that is there or none, and once its reader
-// has brought it.
 func (st *stage) hears(s scene) (turns []turn) {
 	is := s.record
 	for kind, answer := range map[string]string{native.MarkKindMail: s.mail, native.MarkKindRoles: s.roles} {
@@ -285,7 +263,6 @@ func (st *stage) hears(s scene) (turns []turn) {
 	return turns
 }
 
-// unused is a mark that nothing in the scene names.
 func (st *stage) unused(s scene) string {
 	for n := range 6 {
 		if id := idOf(n + 1); !knows(s.record, id) && s.at.mark.ID != id && about(s.mail) != id && about(s.roles) != id {
@@ -296,7 +273,6 @@ func (st *stage) unused(s scene) string {
 	return ""
 }
 
-// others are the turns of the others: the program, the agent and the two services.
 func (st *stage) others(s scene) (turns []turn) {
 	is := s.record
 	add := func(name string, change func(*scene)) *turn {
@@ -360,7 +336,6 @@ func (st *stage) others(s scene) (turns []turn) {
 	return turns
 }
 
-// isCompared reports whether the program compares the record with the runtime before anybody acts by it.
 func (s scene) isCompared() bool {
 	return s.isAsleep && !s.isHeld && !s.record.IsDeleted && (s.record.State == marks.AgentRunning || s.record.State == marks.AgentSuspending)
 }
@@ -379,7 +354,6 @@ func (st *stage) turns(s scene) []turn {
 	return s.guarded(append(turns, st.looks(s, older)...))
 }
 
-// guarded has the store of the records refuse a save of a process whose record is no longer the one that it has read.
 func (s scene) guarded(turns []turn) []turn {
 	for i := range turns {
 		is := s
@@ -390,7 +364,6 @@ func (s scene) guarded(turns []turn) []turn {
 	return turns
 }
 
-// rests lets the scene go on with every part at work and each look finding what is there, and says whether it comes to rest.
 func (st *stage) rests(s scene) (trace []string, isCalm bool) {
 	s.isHeld = false
 	var passed []string
@@ -422,7 +395,6 @@ func (st *stage) rests(s scene) (trace []string, isCalm bool) {
 	return append(trace, s.String()), false
 }
 
-// key tells two scenes apart, in which the marks are named by the order in which they come.
 func (s scene) key() string {
 	is := s.record
 	by := map[string]string{"": "-", native.UndecodableMarkID: "0", newer: "n"}
@@ -457,8 +429,6 @@ func (s scene) key() string {
 	return string(key)
 }
 
-// plain is the record without what no turn of this search asks for: when and where its marks were set, and which end by somebody
-// else it has noted. A value that nobody can decode has another number by now.
 func plain(is marks.Agent) marks.Agent {
 	is.OperatorEndedAt, is.SuspendedAt, is.MarkStore, is.UnmarkedIn = time.Time{}, time.Time{}, "", ""
 	if is.OpenStore != "" {

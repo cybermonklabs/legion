@@ -23,6 +23,7 @@
 //  4. It looks at both answers of each agent that is not at rest. Once its agent runs and its mark is over, the record is
 //     at rest as soon as neither answer is left for sure (marks.Left), and no new suspend takes a mark before that.
 //  5. It has its reader bring every mark from the first one again, once that one has brought all before it or stands still.
+//     Set back earlier, by this process or another, it would never come past its first values.
 //
 // A mark can stand that the record of its agent does not name: an old process has written it late, the servers have lost
 // its end, a server is behind, or the record has come back from before the suspend. In the last case the agent is frozen.
@@ -88,7 +89,8 @@
 // they are about. An answer counts as gone only once a second look, begun marks.SecondLookAfter after the first one, has
 // found the same (marks.Left.Judge). A suspend gets its mark only then. A service that removes its answer leaves the number of
 // that removal for an hour. A look that shows an older number than this process has seen in its last two passes says nothing,
-// from whichever look or reader that one came. So an answer that the servers lose without a word is gone two passes later.
+// from whichever look or reader that one came. So an answer that the servers lose without a word is gone two passes later. The
+// next answer can have a lower number than the lost one, so one that was found since the look began counts whatever its number is.
 //
 // An operator ends the suspend of a session, whatever mark that end names, also before the suspend has one. The record
 // keeps the time of that end before anything goes over it, and owes the owner's own end from then on. So an operator's
@@ -203,43 +205,46 @@ var ErrUnknownState = errors.New("the runtime does not give the state of every a
 // Each answer shows every save that ended before the call began: no cache, no read replica and no snapshot from
 // before the call. An older answer can show an agent that sleeps as one that works, and complete would be written
 // while its mark is missing.
+//
+// Sessions begins a pass. The program first compares its records with its runtime (see "The record and the runtime"). Then it
+// names each session whose agent may not be at rest (marks.Agent.IsAtRest). It names a session whose row cannot be read too,
+// and does not fail for it, since one such row would otherwise stop the pass for every agent. Load of that session fails, which
+// holds complete back and nothing else. Sessions at rest may be among them.
+//
+// Where the runtime does not give the state of every agent, Sessions returns what it has with ErrUnknownState: the pass works
+// on those sessions, and complete stays as it is. With any other error the pass ends.
+//
+// Load reads the record of the agent that has session. One that says that the agent runs or is suspending is compared with the
+// runtime first, and is an error where the runtime does not say (see "The record and the runtime").
+//
+// isKnown is false only where the owner knows that it has no such agent any more and nothing is left to do for one: it has no
+// row for session, and the runtime that runs the agents lists none. The loop then ends a mark that stands for it. A missing row
+// proves nothing by itself, since the record can have come back from before the agent was made. The program then makes a row
+// for an agent that its runtime lists, or answers with an error, and the mark stands. A record that could not be read is an
+// error too. The row of an agent that the owner deletes stays, and is known, until it is at rest (marks.Agent.Delete), also
+// where the runtime lists that agent no more: what the owner owes is in that row alone.
+//
+// row is one that Save makes where isKnown is false: its record is of an agent that the owner deletes, and it holds nothing but
+// what is owed for that session. The loop asks for that where a mark or an answer for such a session is left, since nothing
+// else would lead a later process to it. Its Label is empty. The program starts nothing for it, and removes it once it is at
+// rest.
 type Records interface {
-	// Sessions begins a pass. The program first compares its records with its runtime (see "The record and the runtime").
-	// Then it names each session whose agent may not be at rest (marks.Agent.IsAtRest). It names a session whose row
-	// cannot be read too, and does not fail for it, since one such row would otherwise stop the pass for every agent.
-	// Load of that session fails, which holds complete back and nothing else. Sessions at rest may be among them.
-	//
-	// Where the runtime does not give the state of every agent, Sessions returns what it has with ErrUnknownState: the pass
-	// works on those sessions, and complete stays as it is. With any other error the pass ends.
 	Sessions(ctx context.Context) ([]string, error)
-	// Load reads the record of the agent that has session. One that says that the agent runs or is suspending is compared
-	// with the runtime first, and is an error where the runtime does not say (see "The record and the runtime").
-	//
-	// isKnown is false only where the owner knows that it has no such agent any more and nothing is left to do for one: it
-	// has no row for session, and the runtime that runs the agents lists none. The loop then ends a mark that stands for it.
-	// A missing row proves nothing by itself, since the record can have come back from before the agent was made. The program
-	// then makes a row for an agent that its runtime lists, or answers with an error, and the mark stands. A record that could
-	// not be read is an error too. The row of an agent that the owner deletes stays, and is known, until it is at rest
-	// (marks.Agent.Delete), also where the runtime lists that agent no more: what the owner owes is in that row alone.
-	//
-	// row is one that Save makes where isKnown is false: its record is of an agent that the owner deletes, and it holds nothing
-	// but what is owed for that session. The loop asks for that where a mark or an answer for such a session is left, since
-	// nothing else would lead a later process to it. Its Label is empty. The program starts nothing for it, and removes it once
-	// it is at rest.
 	Load(ctx context.Context, session string) (row Row, isKnown bool, err error)
 }
 
 // Row is the record of one agent as Load read it.
+//
+// Label is what the agent's mark shows to people: the machine and the title. The loop makes both fit for a mark, which holds a
+// limited length and no control characters.
+//
+// Save writes agent in place of what Load read, or returns ErrChanged where the row has changed since, in any field. The loop
+// calls it once at most. why says what the loop found where it starts the agent, gives its suspend up or takes a mark that the
+// record did not name, as "mail: refused: not_owner" or "mark: ended: operator", and is empty otherwise. A program that must
+// act on a new state wakes itself in Save, and calls Loop.Look only after Save has returned.
 type Row interface {
 	Agent() marks.Agent
-	// Label is what the agent's mark shows to people: the machine and the title. The loop makes both fit for a
-	// mark, which holds a limited length and no control characters.
 	Label() (host, title string)
-	// Save writes agent in place of what Load read, or returns ErrChanged where the row has changed since, in
-	// any field. The loop calls it once at most. why says what the loop found where it starts the agent, gives its suspend
-	// up or takes a mark that the record did not name, as "mail: refused: not_owner" or "mark: ended: operator", and is
-	// empty otherwise.
-	// A program that must act on a new state wakes itself here, and calls Loop.Look only after Save has returned.
 	Save(ctx context.Context, agent marks.Agent, why string) error
 }
 

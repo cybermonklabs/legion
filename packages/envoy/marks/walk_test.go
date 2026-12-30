@@ -22,37 +22,22 @@ const (
 	gone  = "a store that was lost"
 )
 
-// truth is what has happened to an agent, whatever its record says of it.
 type truth struct {
-	// isAsleep says that the runtime has suspended the agent. A record that came back from a backup does not say so.
-	isAsleep bool
-	// canStand says that a mark of which the record has known may stand in the store: one was sent, or found, and no end of
-	// the owner's own has been taken since. canBeAnswered says that an answer may be left to such a mark: no two looks have
-	// found none since.
-	canStand, canBeAnswered bool
-	// isMarkSeen says that the record's mark was found standing in the store that is there, isOpenFirst that its open mark is
-	// the only one of a suspend, and isUnheard that the agent has not reported back since a mark was found that the record
-	// did not name.
+	isAsleep                           bool
+	canStand, canBeAnswered            bool
 	isMarkSeen, isOpenFirst, isUnheard bool
-	// isEndTaken says that the store has taken the owner's own end of the record's mark since it was owed last.
-	isEndTaken bool
-	// isRefused says that the store has refused a mark for good, and isEnded that somebody else has ended this suspend: an
-	// operator ends whatever suspend there is until the owner has answered.
-	isRefused, isEnded bool
-	// isOperatorOwed says that an operator has ended a mark, and the store has taken no end with a reason of the owner's own since.
-	isOperatorOwed bool
-	// answered is the time of the last end by an operator that the owner has answered.
-	answered time.Time
+	isEndTaken                         bool
+	isRefused, isEnded                 bool
+	isOperatorOwed                     bool
+	answered                           time.Time
 }
 
 type place struct {
-	record marks.Agent
-	truth  truth
-	// sleptOn is the mark on whose answers the record has frozen the agent.
+	record  marks.Agent
+	truth   truth
 	sleptOn string
 }
 
-// key tells two states apart.
 func (p place) key() string {
 	is, now := p.record, p.truth
 	key := make([]byte, 0, 64)
@@ -78,14 +63,12 @@ func (p place) key() string {
 	return string(key)
 }
 
-// move is a step that a record allows, whatever the truth is. wrong says what it does that no step may do.
 type move struct {
-	name  string
-	to    marks.Agent
-	needs func(truth) bool
-	does  func(*truth)
-	wrong func(truth) string
-	// named is to with its names given anew. Of two moves with one effect, the search needs one: effect names it, where it is set.
+	name   string
+	to     marks.Agent
+	needs  func(truth) bool
+	does   func(*truth)
+	wrong  func(truth) string
 	named  place
 	effect string
 }
@@ -102,27 +85,11 @@ type look struct {
 	mark  native.Mark
 }
 
-// walk searches the states that an owner's record can reach by the changes of marks.Agent, with the looks, refusals, reports
-// and calls of the program below in any order. It applies an act as the loop of marks/markowner does, which has tests of
-// its own.
-//
-// The search ends since the names are given anew after each step: a record names four marks at most and one question, and
-// each store but the present one is one that was lost. The record can owe any number of ends by somebody else, and each change
-// has to keep them, whatever they are. So the search goes on without them, and tries every change of each record that it comes to
-// once more with one that is owed. That holds as long as marks.Agent compares ids and stores for being
-// the same alone. A look can find any mark, so it also finds each one that was forgotten.
-//
-// A record can come back from a backup at any step, beside an agent that sleeps or works by now and whatever a look finds.
-// Then it owes nothing for what it has never known. The program compares it with the runtime before it hands it out, as
-// markowner.Records asks: no act follows from a record that says that the agent runs while that agent sleeps.
 type walk struct {
 	marks, answers []look
-	// none are the answers "nothing waits" to each mark.
-	none map[string]marks.Found
-	// known holds the moves of each record, by its key.
-	known sync.Map
-	// tried holds the key of each record whose changes were tried with one more end that is owed.
-	tried sync.Map
+	none           map[string]marks.Found
+	known          sync.Map
+	tried          sync.Map
 }
 
 func idOf(n int) string { return strings.Repeat(fmt.Sprint(n), 32) }
@@ -153,7 +120,6 @@ func newWalk(t *testing.T) *walk {
 	return w
 }
 
-// named gives the names of a state anew.
 func (w *walk) named(is marks.Agent) place {
 	by := map[string]string{"": "", native.UndecodableMarkID: native.UndecodableMarkID}
 	name := func(id string) string {
@@ -192,7 +158,6 @@ func (w *walk) named(is marks.Agent) place {
 	return place{record: is, sleptOn: sleptOn}
 }
 
-// answered holds the id of each answer that a search has made, by its first byte. A search asks for it millions of times.
 var answered sync.Map
 
 func idIn(answer marks.Found) string {
@@ -206,13 +171,10 @@ func idIn(answer marks.Found) string {
 	return id.(string)
 }
 
-// knows reports whether the record names the mark with id, or has frozen the agent on answers to it.
 func knows(is marks.Agent, id string) bool {
 	return is.HasMark(id) || is.FoundID == id || idIn(is.Mail) == id || idIn(is.Roles) == id || slices.ContainsFunc(is.OwedEnds, func(owed marks.OwedEnd) bool { return owed.ID == id })
 }
 
-// drops says whether a change that proves nothing about the answers to the record's mark leaves it out, or an end by somebody else
-// that the owner has not written again.
 func drops(is, next marks.Agent) string {
 	for _, owed := range is.OwedEnds {
 		if !slices.Contains(next.OwedEnds, owed) {
@@ -225,7 +187,6 @@ func drops(is, next marks.Agent) string {
 	return ""
 }
 
-// another is a mark that the record does not name.
 func another(is marks.Agent) string {
 	for n := range names {
 		if id := idOf(n + 1); !knows(is, id) {
@@ -235,9 +196,6 @@ func another(is marks.Agent) string {
 	return ""
 }
 
-// owing are the states like p in which the owner also owes an end by somebody else: of the record's own mark, of another one, or of
-// one that nobody can name. The end of its own mark gives a suspend up, and each other one does where the suspend has no mark yet. It
-// has none where the record of p was tried before.
 func (w *walk) owing(p place, isChecked bool) (all []place) {
 	if _, isTried := w.tried.LoadOrStore(place{record: p.record, sleptOn: p.sleptOn}.key(), true); isTried || !isChecked {
 		return nil
@@ -290,8 +248,6 @@ func (p place) steps(moves []move) (steps []step) {
 	return steps
 }
 
-// isFit reports whether the program lets anybody act by the record: it compares one that says that the agent runs with the
-// runtime first.
 func isFit(is marks.Agent) func(truth) bool {
 	return func(t truth) bool {
 		return !t.isAsleep || is.IsDeleted || is.State != marks.AgentRunning && is.State != marks.AgentSuspending
@@ -494,9 +450,6 @@ func (w *walk) after(is marks.Agent, at look, act marks.Act, lefts func() []mark
 	return moves
 }
 
-// notes is the record that takes an end by somebody else. The loop takes each one that it has read, whatever its key holds by then. The
-// record of an agent that is away goes on without the mark before the one that has ended, as it does once that one stands: the agent
-// reports back before the owner ends any mark that the record does not name.
 func notes(is marks.Agent, at look, noted marks.Agent) move {
 	wrong := drops(is, noted)
 	if is.State != marks.AgentRunning {
@@ -518,7 +471,6 @@ func isByAnother(at look) bool {
 	return at.mark.State == native.MarkStateEnded && at.mark.Reason == native.MarkEndSession && !at.found.Expires
 }
 
-// spoils says whether an end takes the place of one by somebody else that the owner has not written again, or gives it another reason.
 func spoils(at look, ending marks.Ending) string {
 	if isByAnother(at) && (ending.ID != at.mark.ID || ending.Reason != at.mark.Reason) {
 		return "an end takes the place of one by somebody else that its owner has not written again"
@@ -526,13 +478,10 @@ func spoils(at look, ending marks.Ending) string {
 	return ""
 }
 
-// isAlike reports whether the mark with id is one of those that the record does not know, but for the first of them. They are
-// all alike to it.
 func isAlike(is marks.Agent, id string) bool {
 	return id != "" && id != native.UndecodableMarkID && !knows(is, id) && id != another(is)
 }
 
-// lefts are looks at both answers: one that finds none, and one for each mark that an answer can be about.
 func (w *walk) lefts(is marks.Agent) []marks.Left {
 	lefts := []marks.Left{{}}
 	for id, none := range w.none {
@@ -544,7 +493,6 @@ func (w *walk) lefts(is marks.Agent) []marks.Left {
 	return lefts
 }
 
-// pairs are looks at both answers that can find one, or one each: to one mark or to two, of which the record can know none.
 func (w *walk) pairs(is marks.Agent) []marks.Left {
 	pairs, first, second := w.lefts(is), another(is), ""
 	for n := range names {
@@ -563,8 +511,6 @@ func (w *walk) pairs(is marks.Agent) []marks.Left {
 	return pairs
 }
 
-// endings are the steps that the owner can take for an end over at, by one look at both answers and by two. Those find none, one to the
-// mark at hand, or one to another.
 func endings(is marks.Agent, at look, lefts func() []marks.Left) []marks.Ending {
 	first := is.OwnEnd(at.found, nil, nil)
 	if first.Step != marks.EndNeedsAnswers {
@@ -589,8 +535,6 @@ func endings(is marks.Agent, at look, lefts func() []marks.Left) []marks.Ending 
 
 func isNamedBy(is marks.Agent, id string) bool { return is.HasMark(id) || id != "" && is.FoundID == id }
 
-// isNew reports whether the owner knows nothing of the mark with id, neither from its record nor by an end of it at hand. Its agent
-// can sleep under that mark, unless the owner deletes it.
 func isNew(is marks.Agent, at look, id string) bool {
 	return !is.IsDeleted && !knows(is, id) && (at.mark.State != native.MarkStateEnded || at.mark.ID != id)
 }
@@ -640,8 +584,6 @@ func (w *walk) clears(is marks.Agent, at look) (moves []move) {
 	return moves
 }
 
-// endsTooSoon says whether an end goes out for an agent that sleeps, or over a mark that was found beside the record and for
-// whose agent there is no report yet. Such a mark stays one of those until the report, whatever answer has named it since.
 func endsTooSoon(is marks.Agent) func(truth) string {
 	return func(t truth) string {
 		switch {
@@ -657,7 +599,6 @@ func endsTooSoon(is marks.Agent) func(truth) string {
 	}
 }
 
-// breaks says what the record has lost of the truth, or allows without evidence.
 func (p place) breaks() string {
 	is, now := p.record, p.truth
 	isAsleep := is.State == marks.AgentSuspended || is.State == marks.AgentStarting
@@ -692,21 +633,17 @@ func TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent(t *testing.T) 
 	t.Log(summary)
 }
 
-// recordsOf returns every record that the walk comes to. What a change does wrong is the walk's own test's to say.
 func recordsOf(t *testing.T) []marks.Agent {
 	searched.once.Do(func() { searched.records, _, _ = search(t, false) })
 	require.NotEmpty(t, searched.records, "the search has not ended")
 	return searched.records
 }
 
-// searched is the one search of this process for records, which more than one test uses.
 var searched struct {
 	once    sync.Once
 	records []marks.Agent
 }
 
-// search goes through the whole walk. isChecked says that it ends with the first change that is wrong, and tries each change with one
-// more end that is owed.
 func search(t *testing.T, isChecked bool) (reached []marks.Agent, summary, wrong string) {
 	w := newWalk(t)
 	type came struct{ from, by string }
@@ -775,7 +712,6 @@ func search(t *testing.T, isChecked bool) (reached []marks.Agent, summary, wrong
 	return reached, fmt.Sprintf("%d states with %d records", len(from), len(records)), ""
 }
 
-// sideBySide calls do for each number below n, on every processor.
 func sideBySide(n int, do func(i int)) {
 	var group sync.WaitGroup
 	workers := runtime.GOMAXPROCS(0)

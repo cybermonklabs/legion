@@ -41,28 +41,24 @@ type listEntry struct {
 	StatedLogID string   `json:"stated_log_id"`
 	Ended       bool     `json:"ended"`
 	LeftBy      string   `json:"left_by"`
-	// LeadsTo makes the entry a handover: it names the session that gets the mail of this one.
-	LeadsTo string `json:"leads_to"`
-	// First is the number of the first writing in an entry that is written again for its age. lastList fills it in.
-	First uint64 `json:"first"`
-	// number is the entry's own.
-	number uint64
+	LeadsTo     string   `json:"leads_to"`
+	First       uint64   `json:"first"`
+	number      uint64
 }
 
 type fanout struct {
 	*process
-	w      *world
-	name   string
-	conn   *nats.Conn
-	js     jetstream.JetStream
-	api    bus.JetStreamAPI
-	store  *markstore.Store
-	watch  *fanoutmarks.Watch
-	served *metrics.Registry
-	slices [sliceCount]*slice
-	runs   []*process
-	asked  atomic.Int64
-	// lagging holds each session whose copies stay in line while its slice moves on.
+	w       *world
+	name    string
+	conn    *nats.Conn
+	js      jetstream.JetStream
+	api     bus.JetStreamAPI
+	store   *markstore.Store
+	watch   *fanoutmarks.Watch
+	served  *metrics.Registry
+	slices  [sliceCount]*slice
+	runs    []*process
+	asked   atomic.Int64
 	lagging sync.Map
 }
 
@@ -140,9 +136,8 @@ func (w *world) compareEvery() time.Duration {
 
 type slice struct {
 	*fanout
-	index int
-	marks *fanoutmarks.Marks
-	// answering is the Run of marks.
+	index     int
+	marks     *fanoutmarks.Marks
 	answering *process
 	term      uint64
 
@@ -162,7 +157,6 @@ type slice struct {
 func (s *slice) ownerKey() key  { return key{fanoutStore, fmt.Sprintf("slice.%d", s.index)} }
 func (s *slice) cursorKey() key { return key{fanoutStore, fmt.Sprintf("cursor.%d", s.index)} }
 
-// behindKey holds the place of a session that is behind its slice, and no log where it has caught up.
 func behindKey(session string) key { return key{fanoutStore, "behind." + session} }
 
 func (s *slice) takeOver(ctx context.Context) error {
@@ -244,7 +238,6 @@ func (s *slice) step(ctx context.Context) error {
 	}
 }
 
-// leaves takes the steps of a slice that has lost its partition, in the order that fanoutmarks.Slice asks for.
 func (s *slice) leaves() {
 	s.isLost = true
 	if s.answering == nil {
@@ -318,7 +311,6 @@ func (s *slice) allLists(ctx context.Context) (map[string]listEntry, error) {
 	return lists, err
 }
 
-// sideBySide does act for each number below n, on 32 of them at once.
 func sideBySide(n int, act func(i int) error) error {
 	failures := make([]error, n)
 	slots := make(chan struct{}, 32)
@@ -346,8 +338,6 @@ func lastList(ctx context.Context, api bus.JetStreamAPI, session string) (entry 
 	return entry, err
 }
 
-// chain follows the handovers from session. It returns the session that gets its mail and the number of the newest
-// handover on the way.
 func chain(ctx context.Context, api bus.JetStreamAPI, session string) (end string, newest uint64, err error) {
 	for {
 		entry, err := lastList(ctx, api, session)
@@ -478,7 +468,6 @@ func (s *slice) receivers(subject string) []string {
 	return receivers
 }
 
-// leavesBehind notes message as owed where session is behind, before the slice passes it.
 func (s *slice) leavesBehind(ctx context.Context, session string, message bus.StreamValue) (isBehind bool, err error) {
 	s.mu.Lock()
 	owed := s.owed[session]

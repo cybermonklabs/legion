@@ -65,7 +65,6 @@ type Owner struct {
 	connect Connect
 	buckets map[string]string
 	endTTL  time.Duration
-	// turn is held by the call that reads or replaces present.
 	turn    chan struct{}
 	present *client
 }
@@ -312,7 +311,6 @@ func (o *Owner) reader(ctx context.Context, over *client, bucket string) (jetstr
 	return over.js.Consumer(ctx, "KV_"+bucket, topology.OwnerReaderName(o.name))
 }
 
-// bucketsOf names the store of each kind of key that owner reads, as its fixed readers declare them.
 func bucketsOf(owner string) (map[string]string, error) {
 	readers, err := topology.OwnerReaders("", owner)
 	if err != nil {

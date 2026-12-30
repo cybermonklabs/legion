@@ -101,7 +101,6 @@ func completeWrite(conn *nats.Conn, owner string, complete native.Complete) (key
 	}, nil
 }
 
-// endOf is the end of mark, under unnamed where nobody knows the id of that one.
 func endOf(mark native.Mark, unnamed, reason string, when time.Time) native.Mark {
 	mark.State, mark.ID, mark.Reason, mark.At = native.MarkStateEnded, cmp.Or(mark.ID, unnamed), reason, when
 	return mark

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/roles.go
 +++ b/packages/envoy/marks/markcheck/roles.go
-@@ -113,9 +113,6 @@
+@@ -111,9 +111,6 @@
  		return marks.Unknown, err
  	}
  	standing, mark := reading.Judge(bothOwners)

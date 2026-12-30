@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -353,7 +353,7 @@
+@@ -336,7 +336,7 @@
  	l.mu.Lock()
  	for session, ends := range l.ended {
  		if slices.ContainsFunc(ends, func(end *unsaved) bool { return end.tried.Before(began) }) {

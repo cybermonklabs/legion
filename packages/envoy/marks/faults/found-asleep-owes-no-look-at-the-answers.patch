@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -569,7 +569,7 @@
+@@ -555,7 +555,7 @@
  		a.OpenID = ""
  	}
  	a.State = AgentStarting
@@ -8,4 +8,4 @@
 +	return a.asks()
  }
  
- // leavesSuspending is the first part of each change out of AgentSuspending: nobody writes its open mark after that.
+ func (a Agent) leavesSuspending() Agent {

@@ -30,6 +30,9 @@
 // to its limit. A control repeats the environment of its test, which for a test in parts holds
 // LEGION_GO_TARGET_ARG_COUNT too.
 //
+// A control waits until its limit for what its fault keeps from coming, so the limit is what it costs. Each in _LIMITS is
+// twice the time that its case takes on four processors, and 20 seconds at least.
+//
 // # Times
 //
 // Each time of a part is far shorter than in production, but for what could hide a missed wake. Fan-out judges a mark

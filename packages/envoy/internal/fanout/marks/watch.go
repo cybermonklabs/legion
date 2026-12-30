@@ -24,16 +24,18 @@ type News interface {
 }
 
 // Answers is what a Watch reads of fan-out's bucket.
+//
+// Answered returns each key of the bucket that holds an answer, of every slice, at the bucket's leader: the kind
+// native.MarkKindMail. One that fails is an error and never an empty list, and it ends at the deadline of ctx.
 type Answers interface {
-	// Answered returns each key of the bucket that holds an answer, of every slice, at the bucket's leader: the kind
-	// native.MarkKindMail. One that fails is an error and never an empty list, and it ends at the deadline of ctx.
 	Answered(ctx context.Context) ([]native.MarkKeyName, error)
 }
 
 // Watch follows the store of marks for each slice of one process of fan-out. It keeps the number up to
 // which it has read, so no other process can take a mark from it.
+//
+// AskEvery and ListEvery replace the constants AskEvery and CompareEvery, for a test. They are set before Run.
 type Watch struct {
-	// AskEvery and ListEvery replace the constants AskEvery and CompareEvery, for a test. They are set before Run.
 	AskEvery, ListEvery time.Duration
 
 	news    News

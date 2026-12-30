@@ -43,8 +43,9 @@ type Store interface {
 //
 // Every method but Run says that something has changed. A slice changes its own memory first and calls after that:
 // the other way round, an agent can sleep on until the next comparison.
+//
+// CompareEvery and ReadAnewAfter replace the constants of their names, for a test. They are set before Run.
 type Marks struct {
-	// CompareEvery and ReadAnewAfter replace the constants of their names, for a test. They are set before Run.
 	CompareEvery  time.Duration
 	ReadAnewAfter uint32
 
@@ -53,10 +54,9 @@ type Marks struct {
 	owners marks.Owners
 	now    func() time.Time
 
-	mu       sync.Mutex
-	sessions map[string]map[string]*mark
-	due      [classes]map[Name]struct{}
-	// busy, failed, unread and waiting keep the class in which each mark was due.
+	mu                            sync.Mutex
+	sessions                      map[string]map[string]*mark
+	due                           [classes]map[Name]struct{}
 	busy, failed, unread, waiting map[Name]class
 	comparisons                   uint32
 	hasProgressed                 bool
@@ -65,34 +65,22 @@ type Marks struct {
 	idle                          chan struct{}
 }
 
-// kept is what the slice knows of the answer that the bucket holds for a session. Only a reading of the bucket, or a write to
-// it, puts another answer in its place. A mark that stands or ends says nothing about that, nor does a reading that fails.
 type kept struct {
-	// Answer has its id alone where only a later release can read it, and is empty where the bucket holds none.
 	native.Answer
-	// revision is a number that it had in the bucket at least. A lower one there says that the servers have lost it.
 	revision uint64
-	// isLost says that the last reading of the bucket has shown something else. The slice has yet to put this one back.
-	isLost bool
-	// endedID is the mark whose end the slice has read, while the answer to it could not be removed, or while nobody could say
-	// which mark the answer is about. That stays true however long this fails, and the end can go by its age meanwhile. It is
-	// over once that mark stands again.
-	endedID string
-	// stores are those under which the slice wrote it, or that it saw first with the mark of one that it has read.
-	stores Stores
+	isLost   bool
+	endedID  string
+	stores   Stores
 }
 
-// hasEnded reports whether the end of the answer's own mark is known.
 func (k kept) hasEnded() bool { return k.ID != "" && k.ID == k.endedID }
 
 type mark struct {
-	id        string
-	at        time.Time
-	stands    bool
-	isMissing bool
-	// isHeldBack says that no "nothing waits" may be written, since an operator says that the owner is gone.
-	isHeldBack bool
-	// foundIn are the stores that the slice saw first with this mark.
+	id          string
+	at          time.Time
+	stands      bool
+	isMissing   bool
+	isHeldBack  bool
 	foundIn     Stores
 	answer      kept
 	asks, asked uint64

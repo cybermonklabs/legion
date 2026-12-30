@@ -150,8 +150,6 @@ test_suite(
     ] + [":cases_test_shard_%d" % n for n in _LATER_SHARDS],
 )
 
-# A control waits for what its fault keeps from coming until its limit, so the limit is what it costs. Each is twice the
-# time that its case takes on four processors, and 20 seconds at least.
 _LIMITS = {
     "TestEnds1AnEndStaysUntilItsOwnerIsBack": 25,
     "TestEnds1EndsWhileFanOutIsStopped": 25,

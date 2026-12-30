@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/roles.go
 +++ b/packages/envoy/marks/markcheck/roles.go
-@@ -94,7 +94,7 @@
+@@ -92,7 +92,7 @@
  		return err
  	case standing.Counts():
  		return errMarked

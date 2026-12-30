@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -568,7 +568,10 @@
+@@ -554,7 +554,10 @@
  	if a.OpenStore == "" {
  		a.OpenID = ""
  	}

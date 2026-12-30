@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/owner.go
 +++ b/packages/envoy/marks/markcheck/owner.go
-@@ -345,7 +345,7 @@
+@@ -322,7 +322,7 @@
  			return read, nil
  		}
  		next := read.FoundSuspended()

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/owner.go
 +++ b/packages/envoy/marks/markcheck/owner.go
-@@ -156,7 +156,7 @@
+@@ -144,7 +144,7 @@
  		now = &entry{agent: &agent{session: session}, isLeftover: true}
  		b.of[session] = now
  	}

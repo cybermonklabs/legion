@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markstore/owner.go
 +++ b/packages/envoy/marks/markstore/owner.go
-@@ -215,7 +215,7 @@
+@@ -214,7 +214,7 @@
  		if err = kvpublish.GrantRefusal(over.conn, before, next); err != nil {
  			return Brought{}, &Refused{Op: op, Err: err}
  		}

@@ -35,8 +35,6 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) { wakesBeside(t, busiest) }
 //nolint:paralleltest // it measures times, which another case beside it would change
 func TestWakeTime1AtTenTimesTodaysBusiestHour(t *testing.T) { wakesBeside(t, busiestHour) }
 
-// wakesBeside sends 1,000 sleeping agents one message each over ten seconds, and another 1,000 at once, beside so many messages a second to
-// other sessions.
 func wakesBeside(t *testing.T, beside int) {
 	t.Helper()
 	w := startWorldOnDisk(t)

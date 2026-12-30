@@ -42,7 +42,6 @@ func mailOf(session string) key {
 	return key{Kind: native.MarkKindMail, Owner: owner, Session: session}
 }
 
-// calls is how each stand-in answers a call: it counts it, can hang or fail, and tells the test once it is over.
 type calls struct {
 	mu    sync.Mutex
 	made  map[string]int
@@ -95,7 +94,6 @@ func (c *calls) done(name string) {
 	}
 }
 
-// then has after told of each call that ends from now on.
 func (c *calls) then(after func(call string)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -139,8 +137,7 @@ type fakeSlice struct {
 	looked         []string
 	refuses        int
 	landsUnheard   bool
-	// memory counts the calls that the slice answers from memory.
-	memory atomic.Int64
+	memory         atomic.Int64
 }
 
 func (s *fakeSlice) Stores() marks.Stores {
@@ -174,7 +171,6 @@ func (s *fakeSlice) List(session string) marks.List {
 	return s.list
 }
 
-// lists has session alone state list.
 func (r *rig) lists(session string, list marks.List) {
 	r.slice.mu.Lock()
 	r.slice.lists = map[string]marks.List{session: list}
@@ -294,11 +290,10 @@ func (s *fakeSlice) Write(ctx context.Context, text string, data []byte, revisio
 
 type fakeStore struct {
 	*calls
-	values     map[name]markstore.Value
-	revision   uint64
-	losses     int
-	unreadable bool
-	// isRecovering says that the store was lost, and that its owner has not put its marks right yet.
+	values       map[name]markstore.Value
+	revision     uint64
+	losses       int
+	unreadable   bool
 	isRecovering bool
 	isOwnerGone  bool
 }
@@ -315,7 +310,6 @@ func (s *fakeStore) complete() markstore.Value {
 	return markstore.Value{Data: value, Revision: 1}
 }
 
-// loses has the servers lose the store, which starts empty.
 func (s *fakeStore) loses() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -360,7 +354,6 @@ func (s *fakeStore) put(session string, mark native.Mark) uint64 {
 	return s.revision
 }
 
-// rig runs the marks of one slice in fake time.
 type rig struct {
 	*testing.T
 	slice    *fakeSlice
@@ -393,7 +386,6 @@ func bubble(t *testing.T, body func(r *rig)) {
 	synctest.Test(t, func(t *testing.T) { body(newRig(t)) })
 }
 
-// takesOver puts the marks of the slice's next owner in the place of the present ones. They have not started yet.
 func (r *rig) takesOver() {
 	r.stops()
 	r.marks = marks.New(r.slice, r.slice, r.store, rules.Owners{owner: {}}, r.clock)
@@ -418,14 +410,12 @@ func (r *rig) clock() time.Time {
 	return r.now
 }
 
-// goesOn moves the clock of the answers.
 func (r *rig) goesOn(by time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.now = r.now.Add(by)
 }
 
-// works waits until nothing is left to do now.
 func (r *rig) works() {
 	r.Helper()
 	synctest.Wait()
@@ -440,8 +430,6 @@ func (r *rig) takesFailures() []error {
 	return failures
 }
 
-// passes lets time go by. The lock that total takes orders what the test has changed before the calls that a timer
-// makes meanwhile.
 func (r *rig) passes(by time.Duration) {
 	_, _ = r.slice.total(), r.store.total()
 	time.Sleep(by)
@@ -454,7 +442,6 @@ func (r *rig) worksAgain() {
 	r.works()
 }
 
-// compares lets a comparison of every mark pass.
 func (r *rig) compares() {
 	r.Helper()
 	r.passes(marks.CompareEvery)
@@ -512,7 +499,6 @@ func (r *rig) waits(id string) *native.Answer {
 	return &native.Answer{ID: id, State: native.AnswerStateWaits, Since: r.now}
 }
 
-// next has the owner end the mark of its last suspend, and set the one of the next suspend once the answer is gone.
 func (r *rig) next(id string) {
 	r.Helper()
 	r.ends()
@@ -527,7 +513,6 @@ func (r *rig) arrives() {
 	r.marks.NewestRose(session)
 }
 
-// has gives session its newest copy, and copies is that of the rig's session.
 func (r *rig) has(session string, newest uint64) {
 	r.slice.mu.Lock()
 	defer r.slice.mu.Unlock()
@@ -536,7 +521,6 @@ func (r *rig) has(session string, newest uint64) {
 
 func (r *rig) copies() uint64 { newest, _ := r.slice.Newest(session); return newest }
 
-// frozen has the owner mark the session, and its agent frozen on the answer. The calls until then do not count.
 func (r *rig) frozen() {
 	r.Helper()
 	r.set(first)
@@ -556,7 +540,6 @@ func (r *rig) forgets() {
 	r.slice.looked = nil
 }
 
-// keepsWaking has copies for n other marked sessions come faster than they are worked on, until it is told to stop.
 func (r *rig) keepsWaking(n int, takes time.Duration) (stop func()) {
 	busy := make([]string, n)
 	for i := range busy {
@@ -587,7 +570,6 @@ func (r *rig) ends() {
 	r.marks.MarkChanged(owner, session)
 }
 
-// silent has the store of marks give no answer, and the watch has noticed it.
 func (r *rig) silent() {
 	r.store.hang("read")
 	r.marks.StoreIsSilent()
@@ -605,7 +587,6 @@ func (r *rig) stores(at key, data []byte) {
 	r.slice.values[at] = markstore.Value{Data: data, Revision: r.slice.revision}
 }
 
-// loses has the servers lose what they hold at at, and bring back data, which was there before.
 func (r *rig) loses(at key, data []byte) {
 	r.slice.mu.Lock()
 	defer r.slice.mu.Unlock()
@@ -632,7 +613,6 @@ func (r *rig) hearsWhatIsAnswered() {
 
 var errNoLeader = errors.New("no leader")
 
-// fakeNews gives each of news once, and then nothing new.
 type fakeNews struct {
 	*calls
 	mu       sync.Mutex
@@ -668,7 +648,6 @@ func (n *fakeNews) Read(ctx context.Context, owner, _ string) (markstore.Reading
 	return markstore.Reading{Owner: owner, Store: "marks-1", Complete: markstore.Value{Data: value, Revision: 1}}, err
 }
 
-// storeNews gives what is new in a fakeStore.
 type storeNews struct{ *fakeStore }
 
 func (n storeNews) Since(ctx context.Context, from markstore.Position) (markstore.News, error) {
@@ -701,7 +680,6 @@ func at(number uint64) markstore.Position {
 func ownsAll(string) bool                { return true }
 func owns(only string) func(string) bool { return func(session string) bool { return session == only } }
 
-// looksAt are the sessions whose marks were worked on since the last call.
 func (r *rig) looksAt() []string {
 	r.Helper()
 	r.works()
@@ -713,7 +691,6 @@ func (r *rig) looksAt() []string {
 	return slices.Compact(looked)
 }
 
-// watched runs a watch over news and answers until the test ends.
 func watched(t *testing.T, news marks.News, answers marks.Answers) *marks.Watch {
 	watch := marks.NewWatch(news, answers, rules.Owners{owner: {}}, time.Now)
 	go watch.Run(t.Context(), func(error) {})

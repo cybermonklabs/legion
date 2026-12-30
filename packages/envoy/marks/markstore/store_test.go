@@ -98,7 +98,6 @@ func standsAs(id string) native.Mark {
 	return native.Mark{State: native.MarkStateStands, ID: id, At: time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC), Host: "host", Title: "title"}
 }
 
-// lifetime is the Nats-TTL with which the mark of session was written, empty for none.
 func (r rig) lifetime(t *testing.T, session string) string {
 	t.Helper()
 	key, err := native.MarkKey(owner, session)
@@ -451,7 +450,6 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 	})
 }
 
-// Session a's mark is ended and dated an hour back, and the mark of session b was removed.
 func readingsSayWhen(t *testing.T, r rig) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -476,7 +474,6 @@ func readingsSayWhen(t *testing.T, r rig) {
 		took[session] = times{took[session].at, stored.Time}
 	}
 	same := func(_, answer []byte) []byte { return answer }
-	// The server cannot open what holds the marks, so only its index names them.
 	listedAlone := func(request, answer []byte) []byte {
 		if bytes.Contains(request, []byte("next_by_subj")) {
 			return []byte(`{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`)
@@ -515,7 +512,6 @@ func readingsSayWhen(t *testing.T, r rig) {
 	require.Zero(t, r.read(t, "ses_c").Mark, "a key that is missing")
 }
 
-// times are the time that an end holds and the time at which the store took it.
 type times struct{ at, stored time.Time }
 
 func timesOf(value markstore.Value) times {

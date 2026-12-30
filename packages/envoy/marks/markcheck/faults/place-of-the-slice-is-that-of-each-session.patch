@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/reads.go
 +++ b/packages/envoy/marks/markcheck/reads.go
-@@ -384,9 +384,7 @@
+@@ -377,9 +377,7 @@
  		if _, err := read(ctx, api, behindKey(former), &behind); err != nil {
  			return nil, err
  		}

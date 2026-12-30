@@ -47,7 +47,6 @@ func (w *world) storeCrowd(n int) *crowd {
 	return c
 }
 
-// passesTheLog has each slice of fan-out begin at the end of the log, as one does whose former owner has read it.
 func (w *world) passesTheLog() {
 	w.t.Helper()
 	ctx, cancel := w.context()

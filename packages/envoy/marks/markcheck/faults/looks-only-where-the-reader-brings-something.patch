@@ -1,14 +1,14 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -65,6 +65,7 @@
- 	store   string
- 	turns   map[string]chan struct{}
- 	first   map[native.MarkKeyName]note
-+	brought map[string]bool
- 	refused map[string]note
- 	written map[string]write
- 	// sighted is the newest number that this process has seen of each mark and answer in the last two passes, for as long as a
-@@ -319,6 +320,7 @@
+@@ -66,6 +66,7 @@
+ 	store      string
+ 	turns      map[string]chan struct{}
+ 	first      map[native.MarkKeyName]note
++	brought    map[string]bool
+ 	refused    map[string]note
+ 	written    map[string]write
+ 	sighted    map[native.MarkKeyName]sighting
+@@ -305,6 +306,7 @@
  	store, err := l.keys.Store(ctx)
  	l.mu.Lock()
  	l.isIn(store)
@@ -16,7 +16,7 @@
  	maps.DeleteFunc(l.first, func(_ native.MarkKeyName, first note) bool {
  		return first.left != nil && time.Since(first.at) >= 2*l.options.PassEvery
  	})
-@@ -550,8 +552,15 @@
+@@ -514,8 +516,15 @@
  }
  
  func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string, complete markstore.Look, isNamed bool) error {
@@ -32,7 +32,7 @@
  			return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
  		})
  	}
-@@ -719,6 +728,11 @@
+@@ -675,6 +684,11 @@
  			continue
  		}
  		l.sees(look)

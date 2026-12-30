@@ -44,10 +44,8 @@ func endedAs(t *testing.T, reason, id string) marks.Found {
 	return marks.Found{Data: data, Revision: 7}
 }
 
-// reports is the record once its agent has given the report for which the record waits.
 func reports(agent marks.Agent) marks.Agent { return agent.ReportBack(agent.ReportID) }
 
-// asking is agent with the question of got, which is a new one.
 func asking(t *testing.T, agent, got marks.Agent) marks.Agent {
 	t.Helper()
 	require.NotEmpty(t, got.ReportID)

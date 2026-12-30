@@ -9,12 +9,13 @@ import (
 )
 
 // Measure is what the marks of a slice are like at one moment. A time is zero where there is none.
+//
+// Standing is how many marks stand, and Oldest when the oldest of them was set. WaitsSince is since when mail has waited for
+// the session for which it waits longest, by the answers. Each counts until the end of its mark was read, also without that
+// mark: its agent may be frozen.
 type Measure struct {
-	// Standing is how many marks stand, and Oldest when the oldest of them was set.
-	Standing int
-	Oldest   time.Time
-	// WaitsSince is since when mail has waited for the session for which it waits longest, by the answers. Each counts
-	// until the end of its mark was read, also without that mark: its agent may be frozen.
+	Standing   int
+	Oldest     time.Time
 	WaitsSince time.Time
 }
 

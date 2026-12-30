@@ -20,18 +20,15 @@ import (
 )
 
 type record struct {
-	Owner   string `json:"owner"`
-	Place   uint64 `json:"place"`
-	Mailbox string `json:"mailbox"`
-	// OthersPlace is the place up to which the sessions that replaced this one have handled its mail.
-	OthersPlace uint64 `json:"others_place"`
-	// Unfinished names each session that this one replaced.
+	Owner           string    `json:"owner"`
+	Place           uint64    `json:"place"`
+	Mailbox         string    `json:"mailbox"`
+	OthersPlace     uint64    `json:"others_place"`
 	Unfinished      []string  `json:"unfinished"`
 	StatedRecordsID string    `json:"stated_records_id"`
 	Written         time.Time `json:"written"`
 }
 
-// in returns r with its places in mailbox alone.
 func (r record) in(mailbox string) record {
 	if r.Mailbox != mailbox {
 		r.Place, r.OthersPlace, r.Mailbox = 0, 0, mailbox
@@ -330,8 +327,6 @@ func (r *reads) keeps(ctx context.Context, session string) error {
 	return err
 }
 
-// handsOver has the log lead the mail of former to session once former is gone. The record of session names former before
-// that. The handover repeats an end that former wrote itself.
 func (r *reads) handsOver(ctx context.Context, former, session string) error {
 	entry, err := lastList(ctx, r.api, former)
 	if err != nil || entry.LeadsTo != "" {
@@ -345,7 +340,6 @@ func (r *reads) handsOver(ctx context.Context, former, session string) error {
 	return r.log(ctx, former, entry)
 }
 
-// handledOf returns the place up to which the mail of a replaced session was handled, by itself or by another.
 func handledOf(ctx context.Context, api bus.JetStreamAPI, former string) (uint64, error) {
 	stores, err := present(ctx, api)
 	if err != nil {
@@ -356,7 +350,6 @@ func handledOf(ctx context.Context, api bus.JetStreamAPI, former string) (uint64
 	return max(stored.Place, stored.OthersPlace), err
 }
 
-// unfinished returns each session whose mailbox is not finished for session, as fanoutmarks.Record says it.
 func unfinished(ctx context.Context, api bus.JetStreamAPI, session string, stored record) (names []string, err error) {
 	if len(stored.Unfinished) == 0 {
 		return nil, nil
@@ -421,15 +414,13 @@ type agent struct {
 	session string
 	said    statement
 
-	mu       sync.Mutex
-	isFrozen bool
-	isAway   bool
-	hasMoved bool
-	leaves   bool
-	listID   string
-	starts   int
-	// asked counts the owner's requests for a report, and back is the last one that a heartbeat has followed. question is
-	// the id of the last one in the owner's record.
+	mu          sync.Mutex
+	isFrozen    bool
+	isAway      bool
+	hasMoved    bool
+	leaves      bool
+	listID      string
+	starts      int
 	asked, back int
 	question    string
 	got         []string
@@ -510,7 +501,6 @@ func (a *agent) freezes() {
 	a.atFreeze = slices.Clone(a.got)
 }
 
-// startsAgain starts an agent that is frozen, and nothing where it runs. Its next heartbeat answers question.
 func (a *agent) startsAgain(question string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -521,7 +511,6 @@ func (a *agent) startsAgain(question string) {
 	a.asks(question)
 }
 
-// isAsked makes the next heartbeat of the agent, which runs, the answer to question, unless that is what it was asked last.
 func (a *agent) isAsked(question string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -560,7 +549,6 @@ func (a *agent) lastQuestion() string {
 	return a.question
 }
 
-// lastReport is the question that the agent has answered last, empty until it has answered the last one, and while it sleeps.
 func (a *agent) lastReport() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -606,7 +594,6 @@ func (w *world) standing(owner, session string) (marks.Standing, native.Mark) {
 	return reading.Judge(bothOwners)
 }
 
-// asks makes a test's own read again where a server gives no answer, as while a leader changes.
 func (w *world) asks(read func(ctx context.Context) error) {
 	w.t.Helper()
 	var err error

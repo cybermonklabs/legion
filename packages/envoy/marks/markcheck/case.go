@@ -45,8 +45,6 @@ func begin(t *testing.T, change ...func(*world)) *rigCase {
 	return c
 }
 
-// describe prints what each part has come to, after every case. It never fails one: a case can end without a server or
-// a store.
 func (c *rigCase) describe() {
 	c.t.Logf("ages: %+v", c.ages)
 	for name, p := range map[string]*process{"the read service": c.reads.process, "fan-out": c.fanout.process, "the role service": c.roles.process} {
@@ -138,13 +136,11 @@ func (c *rigCase) runs(session string) {
 	c.ended(session)
 }
 
-// rests waits until both services have found the end of session's mark and its owner has seen that.
 func (c *rigCase) rests(session string) {
 	c.t.Helper()
 	testwait.Eventually(c.t, "nothing is left of the last suspend of "+session, func() bool { return c.owner.book.see(session).IsAtRest() })
 }
 
-// isOver waits until the owner knows that the mark of session is over, and asks that it knew it by pass.
 func (c *rigCase) isOver(session string, pass int64) {
 	c.t.Helper()
 	testwait.Eventually(c.t, "the owner knows that the mark of "+session+" is over", func() bool {
@@ -154,7 +150,6 @@ func (c *rigCase) isOver(session string, pass int64) {
 	require.LessOrEqual(c.t, c.owner.book.see(session).over, pass)
 }
 
-// givesUp has the owner mark session in vain. reason is what an answer told it, "" where nobody answered in time.
 func (c *rigCase) givesUp(session, reason string) {
 	c.t.Helper()
 	before := c.owner.book.see(session)
@@ -247,7 +242,6 @@ func (c *rigCase) changesRecord(session string, change func(*record)) {
 	require.NoError(c.t, err)
 }
 
-// renews has the read service write the list of session again, as it does before the log drops it.
 func (c *rigCase) renews(session string) {
 	c.t.Helper()
 	c.changesRecord(session, func(stored *record) { stored.Written = time.Now().Add(-c.ages.renew) })
@@ -357,8 +351,6 @@ func (c *rigCase) stopsLeader(store string) (restart func()) {
 	return func() { c.cluster.Servers[member].Start(c.t) }
 }
 
-// stopsTheOnlyServerOfTheMarks is for a world with one copy of the store of marks. The store has no leader until
-// restart.
 func (c *rigCase) stopsTheOnlyServerOfTheMarks() (restart func()) {
 	c.t.Helper()
 	restart = c.stopsLeader(marksStore)
@@ -395,7 +387,6 @@ func (c *rigCase) operates(args ...string) string {
 	return string(printed)
 }
 
-// operatorEnds ends the mark of session. The end holds as soon as the command has answered.
 func (c *rigCase) operatorEnds(session string) {
 	c.t.Helper()
 	c.operates("marks", "end", "--look-again-after", "0s", ownerA, session)
@@ -408,7 +399,6 @@ func roleOf(session string) string { return "role-of-" + session }
 
 const claimer = "z9"
 
-// keepsRoles has another session claim the role of each of sessions, and asks for the one reason that a case is about.
 func (c *rigCase) keepsRoles(reason error, sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {
@@ -416,8 +406,6 @@ func (c *rigCase) keepsRoles(reason error, sessions ...string) {
 	}
 }
 
-// holdsRoles asks that the role of each of sessions is kept for a time after its mark has gone, which was at goneAt. A claim
-// that comes after that time shows nothing about it, so one of them has to come before.
 func (c *rigCase) holdsRoles(goneAt func(session string) time.Time, sessions ...string) {
 	c.t.Helper()
 	held := 0
@@ -437,7 +425,6 @@ func (c *rigCase) endedAt(session string) time.Time {
 	return mark.At
 }
 
-// losesRoles asks that the role of each of sessions is kept for its time after the end of its mark, and no longer.
 func (c *rigCase) losesRoles(sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {

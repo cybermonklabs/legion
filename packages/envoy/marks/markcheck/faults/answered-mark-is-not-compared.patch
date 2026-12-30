@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -324,7 +324,7 @@
+@@ -302,7 +302,7 @@
  	newest, isKnown := w.slice.Newest(w.of.Session)
  	now := comparison{newest, w.stores, w.list}
  	isAnswered := w.isAnswered()

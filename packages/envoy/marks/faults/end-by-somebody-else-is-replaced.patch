@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -458,7 +458,7 @@
+@@ -446,7 +446,7 @@
  	goes := Ending{EndGoes, id, reason}
  	isUnanswered := a.isOperatorOwed() && !isOwnReason(mark.Reason)
  	isSame := mark.State == native.MarkStateEnded && mark.ID == id && mark.Reason != native.MarkEndOperator && !a.owesEndOf(id) && !isUnanswered

@@ -20,8 +20,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// counts waits until fan-out has judged this many marks that stand. A wake that must not come cannot come later than
-// that but by a new event.
 func (c *rigCase) counts(standing int) {
 	c.t.Helper()
 	testwait.Eventually(c.t, fmt.Sprintf("fan-out has judged %d marks that stand", standing), func() bool {
@@ -121,8 +119,6 @@ func TestSuspend3AFormerOwnersAnswerIsRefusedAfterTheNewOwners(t *testing.T) {
 	require.Zero(t, c.owner.book.see("a1").frozen)
 }
 
-// takeover is a slice whose former owner is about to write that nothing waits for a1, and whose new owner has copied a
-// message for it and is about to write that mail waits. No comparison of a minute repairs what they write.
 type takeover struct {
 	*rigCase
 	former                    *fanout

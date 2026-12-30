@@ -13,8 +13,7 @@ import (
 )
 
 type result struct {
-	name string
-	// needs are the calls without which the result cannot come. With any other call failing it has to come.
+	name  string
 	needs []string
 	holds func(r *rig) bool
 }

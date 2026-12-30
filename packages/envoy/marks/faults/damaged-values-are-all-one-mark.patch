@@ -1,8 +1,8 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -545,7 +545,7 @@
- // hasFound reports whether found, which stands, is the mark that the record notes beside its own. One that nobody can decode is
- // known by its number, since it has no name.
+@@ -531,7 +531,7 @@
+ }
+ 
  func (a Agent) hasFound(id string, found Found) bool {
 -	return id == a.FoundID && (id != native.UndecodableMarkID || found.Revision == a.FoundNumber)
 +	return id == a.FoundID && true

@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -407,7 +407,7 @@
+@@ -387,7 +387,7 @@
  	switch {
  	case at < 0:
  		l.unheard[key] = append(kept, &unsaved{look, time.Now()})
