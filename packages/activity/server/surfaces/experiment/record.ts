@@ -269,6 +269,7 @@ export function recordRefresh(
 ): RefreshStep {
   return {
     surface: recordSurface,
+    readsStore: false,
     async prepare(cut, signal, { db, generation, budgetEndsAt }): Promise<WriteGeneration> {
       const reader = readers();
       const experiments = readQueue(db, generationMembers(generation));

@@ -151,6 +151,12 @@ export interface RefreshStep {
   /** Publishes only with the Pulls credits it used while preparing. */
   needsPullCredits?: true;
   /**
+   * Set to false when the step reads no store, so the store's replica status says nothing about
+   * its data: the surface keeps no pending store source, and its stored read counts as verified.
+   * A surface reads no store when none of its steps does.
+   */
+  readsStore?: false;
+  /**
    * Reads what the surface needs. `signal` aborts when the refresh stops or when the step passes
    * the budget; let the abort throw. The returned write runs in the publish transaction, in a
    * savepoint of its own: it writes only the surface's own tables, synchronously.
@@ -175,6 +181,10 @@ export interface RefreshStep {
   /** Called after each kept write commits, including history parts within one generation. */
   published?(generation: string): void;
 }
+
+/** True when no step of a surface reads the store. */
+const readsNoStore = (steps: readonly RefreshStep[]) =>
+  steps.every((step) => step.readsStore === false);
 
 /**
  * The time a surface's preparation and write may take together, from the start of the surface
@@ -537,6 +547,20 @@ export function writeSurfaces(
       fail.run(item.surface, observedAt, reason);
     }
   }
+  // A surface that reads no store holds no pending store source, and its stored read, kept or
+  // not, is verified; this also clears what an earlier writer or migration saved for it.
+  if (unavailable !== null)
+    for (const item of ordered)
+      if (readsNoStore(item.steps)) {
+        db.run("DELETE FROM replica_pending_reads WHERE surface = ?", [item.surface]);
+        db.run(
+          `INSERT OR REPLACE INTO surface_replica_reads
+           SELECT surface, generation_id FROM surface_preparations
+           WHERE surface = ?1 AND generation_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM surface_history_unverified WHERE surface = ?1)`,
+          [item.surface]
+        );
+      }
   return kept;
 }
 

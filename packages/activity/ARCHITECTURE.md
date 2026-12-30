@@ -72,7 +72,8 @@ A lagging replica or a response from another backend leaves the saved data, its 
 When status is hidden or ambiguous, a refresh can publish changes with an incomplete-results notice and without a verified replica stamp.
 When a source's status becomes available, the writer replaces the core data with a full read before it clears that source's pending recovery.
 If that read keeps older rows for a held session or an unread classifier revision, the notice follows the saved rows until they are replaced or leave the window.
-Each surface keeps the pending sources for its foreground reads and the notices for its history parts.
+Each surface that reads the store keeps the pending sources for its foreground reads and the notices for its history parts.
+A surface that reads no store, such as the Experiment record, keeps none, and its stored read counts as verified.
 When the foreground check can verify one of those sources, only the owning surface retries from an empty checkpoint.
 That surface removes a history notice when a successful foreground write replaces the saved history and the source stays available through publication.
 When the Activity check still reports a Pulls history source as unavailable, Pulls can check that source using its own policy before and after reading a fresh preparation.
