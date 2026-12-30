@@ -17,7 +17,7 @@ const (
 
 	ciPrepareJob       = "prepare-packages"
 	ciPartJob          = "package-part"
-	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')"
+	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required' || inputs.selection == 'larger' && inputs.build-service)"
 	ciPartCondition    = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
 	ciJoinCondition    = "(!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') && (" + ciReadyCondition + ")"
 )
