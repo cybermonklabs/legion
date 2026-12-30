@@ -171,8 +171,7 @@ var bootOut = map[string]string{
 		"(cmd/dispatch/request_series.go, internal/dispatch/api/declared_routes.go)",
 	"prepareServer: background.PrepareOpenAPI": "renders the OpenAPI document from the route table and serves no request, so none of the handlers this reading follows runs " +
 		"(cmd/dispatch/startup_http.go)",
-	"prepareServices: api.NewSpecForm": "builds the check of a spec's form, whose reads and writes run only as requests arrive (cmd/dispatch/startup_services.go)",
-	"prepareServer: routes.New":        "mounts the HTTP routes, whose handlers write only as requests arrive (internal/dispatch/routes/router.go)",
+	"prepareServer: routes.New": "mounts the HTTP routes, whose handlers write only as requests arrive (internal/dispatch/routes/router.go)",
 }
 
 func bootRepair(what string) string {
