@@ -1405,8 +1405,10 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	proven := m.seesTheEnd() ||
-		m.lastExit != nil && m.lastExit.Generation == command.Generation && m.lastExit.ScopeEnded
+	// The orders of a role come one after another, so no start goes on now. In a pod's own namespaces a
+	// generation without an exit has run no program, and each command of its start has ended with it.
+	ran := m.lastExit != nil && m.lastExit.Generation == command.Generation
+	proven := m.seesTheEnd() || m.namespaced && !ran || ran && m.lastExit.ScopeEnded
 	result := shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: command.ProveScope && proven}
 	m.lastStop = max(m.lastStop, command.Generation)
 	m.requests[command.ID] = request{body: body, result: result}

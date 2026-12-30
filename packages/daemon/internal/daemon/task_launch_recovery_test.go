@@ -1,10 +1,18 @@
 package daemon
 
 import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -69,5 +77,163 @@ func TestTaskLaunchBootAdoptsTheProcessWhoseLocatorWasNotRecorded(t *testing.T) 
 	}
 	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("runtime spawned %d processes, want only the original", len(calls))
+	}
+}
+
+// silentLauncher is the runtime of a pod whose launcher reports neither a process nor an end of the start
+// it was given, as after one that it refused. It answers only a stop.
+type silentLauncher struct {
+	*fake.Runtime
+	mu     sync.Mutex
+	asked  []runtime.Locator
+	answer error
+}
+
+func (r *silentLauncher) TaskScopeEnd(context.Context, runtime.Locator, uint64) (bool, error) {
+	return false, nil
+}
+
+func (r *silentLauncher) StopTaskScope(_ context.Context, loc runtime.Locator, _ uint64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asked = append(r.asked, loc)
+	return r.answer
+}
+
+func (r *silentLauncher) stopped() []runtime.Locator {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.asked)
+}
+
+type outsideStart struct {
+	*issueRig
+	st       *store.Store
+	launcher *silentLauncher
+	launch   store.SavedTaskLaunch
+	loc      runtime.Locator
+	boot     *supervision
+}
+
+// newOutsideStart has a team take a task of another issue. Its claim is in the given state.
+func newOutsideStart(t *testing.T, state supervise.ClaimState, generation uint64) *outsideStart {
+	t.Helper()
+	ctx := t.Context()
+	r := &outsideStart{issueRig: newIssueRig(t), st: taskCustodyTestStore(t)}
+	r.launcher = &silentLauncher{Runtime: r.rt}
+	r.sup.store, r.sup.deps.Store, r.sup.deps.Runtime = r.st, r.st, r.launcher
+	if _, err := r.st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
+		t.Fatal(err)
+	}
+	team, err := r.st.ReserveTaskTake(ctx, custodyTestIssue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Issue: custodyTestIssue, Project: r.project,
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: state, Generation: generation}
+	if err := r.st.AdmitTaskClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	r.launch, err = r.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: "LEGION-210", Task: "build", Attempt: custodyTestAttempt, Launch: 1}, team.TeamRun, c.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.loc = runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: c.Token, Incarnation: runtime.SandboxIncarnation("team-pod", 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "team", PodUID: "team-pod",
+			Container: runtime.IssuePodContainer, Generation: 1, TaskRepository: "example/project"}}
+	if _, err := r.sup.restore(ctx, []supervise.Claim{c}); err != nil {
+		t.Fatal(err)
+	}
+	r.boot = &supervision{log: quietLogger(), supervisor: r.sup, runtime: r.launcher}
+	return r
+}
+
+func (r *outsideStart) bind(ctx context.Context) error {
+	return r.st.BindTaskProcessAt(ctx, r.launch, r.loc)
+}
+
+func (r *outsideStart) saved() (store.SavedTaskLaunch, supervise.Claim) {
+	r.t.Helper()
+	launch, err := r.st.ReadTaskLaunch(r.t.Context(), r.launch.TaskLaunch, r.launch.TeamRun)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	c, found, err := r.st.ReadClaim(r.t.Context(), r.launch.Claim)
+	if err != nil || !found {
+		r.t.Fatalf("read the claim: found %t, %v", found, err)
+	}
+	return launch, c
+}
+
+func TestAnOutsideStartThatItsLauncherRefusedLetsTheTaskGo(t *testing.T) {
+	t.Parallel()
+	r := newOutsideStart(t, supervise.StateLaunching, 1)
+	if err := r.bind(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waiting := waitingLaunches([]claim.Token{r.launch.Claim})
+	r.launcher.answer = errors.New("the launcher did not prove it")
+	if held := r.boot.launchUnfinished(t.Context(), waiting); len(held) != 1 {
+		t.Fatalf("the launcher proved no end, and %d launches still wait, want 1", len(held))
+	}
+	if launch, c := r.saved(); launch.EndedAt != nil || launch.ScopeEnd != nil || c.State != supervise.StateLaunching {
+		t.Fatalf("the launcher proved no end, and the launch = %+v with its claim %s, want both as before", launch, c.State)
+	}
+	r.launcher.answer = nil
+	if held := r.boot.launchUnfinished(t.Context(), waiting); len(held) != 0 {
+		t.Fatalf("the launcher proved the end, and %d launches still wait, want none", len(held))
+	}
+	if launch, c := r.saved(); launch.EndedAt == nil || launch.ScopeEnd == nil || c.State != supervise.StateQueued {
+		t.Errorf("the launcher proved the end, and the launch = %+v with its claim %s, want its end recorded and the claim queued", launch, c.State)
+	}
+	if asked := r.launcher.stopped(); !reflect.DeepEqual(asked, []runtime.Locator{r.loc, r.loc}) {
+		t.Errorf("the launcher was asked for the end of %+v, want %+v once in each pass", asked, r.loc)
+	}
+}
+
+func TestAnOutsideStartThatStillGoesOnIsNotStopped(t *testing.T) {
+	t.Parallel()
+	r := newOutsideStart(t, supervise.StateQueued, 0)
+	m, found := r.sup.Machine(r.launch.Claim)
+	if !found {
+		t.Fatal("the supervisor holds no machine of the claim")
+	}
+	bound, goOn := make(chan struct{}), make(chan struct{})
+	started, recovered := make(chan error, 1), make(chan error, 1)
+	go func() {
+		started <- m.StartTaskProcess(t.Context(), "", func(ctx context.Context, _ uint64, _ string) error {
+			err := r.bind(ctx)
+			close(bound)
+			<-goOn
+			return err
+		})
+	}()
+	select {
+	case <-bound:
+	case err := <-started:
+		t.Fatalf("the start ended before it bound its task: %v", err)
+	}
+	if c := m.View().Claim; !c.UnfinishedLaunch() || c.Generation != 1 {
+		t.Fatalf("control: during the start the claim's view = %s at generation %d, want an unfinished launch at 1", c.State, c.Generation)
+	}
+	go func() {
+		defer close(recovered)
+		_, err := r.boot.recoverUnfinishedTaskProcess(t.Context(), m)
+		recovered <- err
+	}()
+	select {
+	case err := <-recovered:
+		t.Errorf("the recovery ended during the start: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(goOn)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-recovered; err != nil {
+		t.Errorf("the recovery after a good start = %v, want none", err)
+	}
+	if asked := r.launcher.stopped(); len(asked) != 0 {
+		t.Errorf("the recovery stopped %+v, which had just started", asked)
 	}
 }

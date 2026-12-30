@@ -175,6 +175,18 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 			if err != nil {
 				return true, errors.Join(readErr, err)
 			}
+			if stopper, ok := s.runtime.(runtime.TaskScopeStopper); ok && !ended && readErr == nil && !found {
+				// The launcher keeps no exit of a start that it refused, so only its answer to a stop says
+				// that nothing of it is left. The claim's view can show a launch that still goes on. A launch
+				// holds the claim until it is over, so this waits for that and stops no good start.
+				if held := m.Claim(); held.Generation != c.Generation || held.Locator != nil {
+					return true, nil
+				}
+				if err := stopper.StopTaskScope(ctx, expected, c.Generation); err != nil {
+					return true, err
+				}
+				ended = true
+			}
 			if ended {
 				if err := st.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
 					Locator: expected, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now(),

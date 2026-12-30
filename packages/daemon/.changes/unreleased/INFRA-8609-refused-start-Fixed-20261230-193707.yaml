@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A task that runs in the pod of another team starts again after the launcher refused its start.
+    Before, the task stayed held until the pod ended, and nobody was told: the daemon did not ask the
+    launcher, and the launcher did not say that nothing was left of a start that ran no program.
+time: 2026-12-30T19:37:07Z
+custom:
+    Issue: INFRA-8609
