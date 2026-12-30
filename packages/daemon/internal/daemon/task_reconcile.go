@@ -2256,6 +2256,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		TeamRun:        team,
 		Slots:          make([]taskgraph.Slot, 0, len(taskSlots)),
 		SelectedWork:   selectedTaskWork(snapshot),
+		CheckHolds:     publishedCheckHolds(snapshot),
 		AllTasksCancelled: snapshot.Plan != nil && snapshot.Plan.Source == "owner" &&
 			snapshot.Plan.ArtifactID != nil && snapshot.Plan.Version != nil &&
 			snapshot.Plan.Tasks != nil && len(snapshot.Plan.Tasks) == 0 &&
@@ -2524,17 +2525,15 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 			return false
 		}
 	}
-	for _, set := range snapshot.Checks {
-		if !set.Current {
-			continue
-		}
-		for _, check := range set.Checks {
-			if check.State != "yes" {
-				return false
-			}
-		}
-	}
-	return delivered
+	return delivered && !publishedCheckHolds(snapshot)
+}
+
+func publishedCheckHolds(snapshot dispatch.WorkflowSnapshot) bool {
+	return slices.ContainsFunc(snapshot.Checks, func(set dispatch.WorkflowCheckSet) bool {
+		return set.Current && slices.ContainsFunc(set.Checks, func(check dispatch.WorkflowCheck) bool {
+			return check.State != "yes"
+		})
+	})
 }
 
 func taskCloseReportedPull(attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {

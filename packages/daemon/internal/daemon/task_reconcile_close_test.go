@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -270,6 +271,68 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	released.Revision = 20
 	if err := read(released, 20, http.StatusOK, ""); err != nil || len(requests()) != 9 {
 		t.Fatalf("released task with a selected delivered result: error %v, close requests %+v, want one new request", err, requests())
+	}
+}
+
+func TestNeitherAutomaticCloseAsksWhileAPublishedCheckIsNotYes(t *testing.T) {
+	t.Parallel()
+	published := func(state string, current bool) func(*dispatch.WorkflowSnapshot) {
+		return func(s *dispatch.WorkflowSnapshot) {
+			s.Checks[0].Current, s.Checks[0].Checks[0].State = current, state
+		}
+	}
+	for _, path := range []struct {
+		name  string
+		graph bool
+		alone func(*dispatch.WorkflowSnapshot)
+	}{
+		{name: "delivered work", alone: func(*dispatch.WorkflowSnapshot) {}},
+		{name: "task graph", graph: true, alone: func(s *dispatch.WorkflowSnapshot) {
+			s.Attempts[0].PassStands = true
+			s.PullRequests[0].Protected = false
+		}},
+	} {
+		for _, tc := range []struct {
+			name    string
+			publish func(*dispatch.WorkflowSnapshot)
+			want    int
+		}{
+			{name: "a current set at no", publish: published("no", true)},
+			{name: "a current set at yes", publish: published("yes", true), want: 1},
+			{name: "a set at no that is not current", publish: published("no", false), want: 1},
+			{name: "no set", publish: func(s *dispatch.WorkflowSnapshot) { s.Checks = nil }, want: 1},
+		} {
+			t.Run(path.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				snapshot := deliveredSnapshot(closeRequestIssue, path.alone)
+				tc.publish(&snapshot)
+				board := &outboxDispatch{issue: dispatch.Issue{Key: snapshot.Issue, Status: snapshot.Status, LastSeq: snapshot.Revision}}
+				closes := &closeRequests{board: board, answers: []closeAnswer{
+					{answer: dispatch.CloseRecord{Outcome: closedOutcome, Revision: snapshot.Revision + 1}},
+				}}
+				st, records := openOutboxStore(t, isolatedOutboxPool(t)), record.NewStore()
+				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
+				work := &workflowRuntime{bootStore: st, pool: st.Pool(), records: records, engine: engine, dispatchProject: "LEGION",
+					projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1), requestClose: closes.request}
+				if err := work.applyTaskSnapshot(t.Context(), snapshot, nil, nil); err != nil {
+					t.Fatalf("apply the snapshot: %v", err)
+				}
+				runner := &outbox{pool: st.Pool(), records: records, dispatchProject: "LEGION", dispatch: board, requestClose: closes.request,
+					log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatalf("run the outbox: %v", err)
+				}
+				if len(closes.sent) != tc.want {
+					t.Fatalf("close requests = %+v, want %d", closes.sent, tc.want)
+				}
+				graphID := uuid.NewSHA1(closeRequestNamespace, fmt.Appendf(nil, "task/%s/%d", snapshot.Issue, snapshot.Revision)).String()
+				for _, request := range closes.sent {
+					if (request.RequestID == graphID) != path.graph {
+						t.Errorf("close request %+v came from the task graph = %t, want %t", request, !path.graph, path.graph)
+					}
+				}
+			})
+		}
 	}
 }
 

@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The daemon asks Dispatch for no automatic close of an issue while a check that Dispatch
+  publishes for its work has not passed. Its task graph asked for the close of finished work
+  without a look at the checks.
+time: 2026-12-30T04:00:00Z
+custom:
+  Issue: published-check-holds-close

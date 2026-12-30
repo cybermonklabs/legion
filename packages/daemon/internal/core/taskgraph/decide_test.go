@@ -143,3 +143,19 @@ func TestAnUnresolvedOpeningReferenceHoldsDefaultSelection(t *testing.T) {
 		t.Fatalf("decisions after resolving the opening reference = %+v, want a default plan", got)
 	}
 }
+
+func TestAPublishedCheckHoldsTheCloseOfFinishedWork(t *testing.T) {
+	t.Parallel()
+	issue := Issue{Runnable: true, Selected: true, SelectedWork: []TaskSettlement{{Finished: true}, {Cancelled: true}}}
+	for _, allCancelled := range []bool{false, true} {
+		issue.AllTasksCancelled = allCancelled
+		issue.CheckHolds = true
+		if got := Decide(issue); len(got) != 0 {
+			t.Errorf("decisions while a published check holds, all tasks cancelled = %t: %+v, want no close", allCancelled, got)
+		}
+		issue.CheckHolds = false
+		if got := Decide(issue); !reflect.DeepEqual(got, []Action{{Kind: RequestClose}}) {
+			t.Errorf("decisions once no published check holds, all tasks cancelled = %t: %+v, want one close", allCancelled, got)
+		}
+	}
+}

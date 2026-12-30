@@ -522,9 +522,8 @@ Review the changes between those revisions and use the earlier findings to check
 
 An independent review named by the plan supplies a task verdict. Its applicable evidence must stand at merge.
 A missing check result remains unknown.
-For a phase-based review held by GitHub, a CI settlement of the head supplies the check evidence.
-If no settlement reached the daemon, the read that supplies the merge state can also supply it.
-That read must find no check run or commit status still running on the same head.
+Dispatch's own CI record of the reviewed head supplies the check evidence of a review.
+A passing review waits while that record is unread or shows a check run or commit status still running, other than the merge checks that Dispatch writes itself.
 An applicable CI failure reaches the producer immediately, and an already-running check continues and sends its findings to the active fix.
 An ordinary new commit needs new test and review evidence. A forward merge of `main` preserves valid passes, including when that merge required conflict resolution.
 The repository still decides whether it requires a new GitHub approval after a push.
@@ -765,16 +764,13 @@ An own pull request merged before `merging` also keeps those steps.
 An initial code-free root whose work merges through its children still uses its existing empty-commit/pull-request procedure.
 An old pull request approval certifies no changed external evidence.
 
-A next change that opens no pull request can end when every reason it carries is resolved.
-Every reason, including a withdrawn report, still requires a counted verification-results read of the active change's generation.
-The read that created the change belongs to the prior generation and cannot end it.
-A read queued before the change can supply that fresh read if it starts after the change begins.
-A read already in progress when the change begins keeps its earlier generation and cannot end the change.
-Withdrawing a reason of an active change requests that read immediately, without waiting for an unrelated result event.
-A parked change stays parked: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
+A next change that opens no pull request ends when Dispatch closes the issue.
+Legion reads no verification results, so a recorded result or a withdrawn reason ends no change by itself.
+Dispatch reads the standing results when it is asked for the close, and refuses it while an approved check has no standing pass.
+A parked change stays parked: a withdrawal neither restarts it nor requests new work.
 
-A production failure needs a fresh production assessment at the merge the change retained, not just a new read of verification results.
-Recovery also requires a fresh read in the change's generation in which every check the production look runs passes.
+A production failure needs a fresh production assessment at the merge the change retained.
+Recovery also requires that every check the production look runs passes.
 That set must be nonempty; a pass outside it cannot replace those passes or the bound assessment.
 Recording a result for an `after_merge` or `default_branch` Verification check with no `ci_check` requests that assessment while the change remains open.
 The daemon delivers its task to the checking role, using the production-check opening, look ID, pending wake and whole-check bound.
@@ -798,7 +794,7 @@ Redelivery and repeated reads start no assessment loop.
 An old pass, a pass of another merge, or a report naming another assessment or a superseded look proves no recovery.
 The current look can still report after its timeout until another look replaces it.
 
-Once a fresh pass and a fresh verification-results read resolve every carried reason, the change ends in `verifying` at the same generation.
+Once a fresh pass resolves every carried reason and Dispatch closes the issue, the change ends.
 Its own tasks end, but no child's work is cancelled.
 Legacy records with no failure merge or assessment identity cannot establish this no-pull-request recovery; a corrective merge still ends their change normally.
 

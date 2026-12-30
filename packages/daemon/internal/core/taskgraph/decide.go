@@ -31,6 +31,7 @@ type Issue struct {
 	Slots             []Slot
 	SelectedWork      []TaskSettlement
 	AllTasksCancelled bool
+	CheckHolds        bool
 }
 
 type TaskSettlement struct {
@@ -76,7 +77,7 @@ func Decide(issue Issue) []Action {
 			actions = append(actions, action)
 		}
 	}
-	if issue.Runnable && issue.Selected && (issue.AllTasksCancelled || selectedWorkFinished(issue.SelectedWork)) {
+	if issue.Runnable && issue.Selected && !issue.CheckHolds && (issue.AllTasksCancelled || selectedWorkFinished(issue.SelectedWork)) {
 		actions = append(actions, Action{Kind: RequestClose})
 	}
 	return actions

@@ -209,14 +209,18 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A step started again within its entry, as a relaunch on another role profile starts it, raises nothing.
   `recorded_at` moves to a retry's time only where no earlier post can have landed (`attempted_at` is null).
 
-- For a retained phase run, a CI settlement relays conclusions to the workers and moves no issue's phase.
-  A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
+- The daemon takes a check's state from the check sets that Dispatch publishes in the issue's workflow snapshot.
+  It reads neither Dispatch's verification results nor GitHub's CI for one.
+  When a published check says that its CI job failed at the head of an open pull request, the daemon tells one worker, once for that check and head, across restarts too: the first of the implementer, tester and reviewer that holds a task.
 
 - At merge, Dispatch checks standing evidence for every named test and review and an independent pass for each included implementation task, except in the architect-only experiment.
   The merger works on the assigned pull request at its recorded head under the repository's rules.
   Its retro can run alongside it and holds neither the merge nor the close.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
-  The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed, every pull request merged into a protected branch and every current check passed; it reads none of that from GitHub.
+  The daemon asks for that close on two paths: when the issue's workflow snapshot shows every task delivered or passed and every pull request merged into a protected branch, and when its task graph finds the selected work finished or every task cancelled.
+  Neither path asks while a current published set holds a check that is not `yes`.
+  Dispatch removes a head's set once it settles the merge, and no set is no pass: the daemon then asks, and Dispatch decides.
+  The daemon reads none of that from GitHub.
   A defect found after delivery is a new task of the issue's plan.
   Cancellation and manual close convey neither delivery nor a pass.
 
