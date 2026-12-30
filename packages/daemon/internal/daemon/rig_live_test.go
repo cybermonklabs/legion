@@ -194,7 +194,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	migrateTestStore(t, ctx, r.cfg.PostgresDSN, r.st)
 	root := proofCheckoutRoot(t)
 	if opts.dispatch {
-		env := []string{"ENVOY_MACHINE_ID=" + grants.Machine}
+		env := []string{"ENVOY_MACHINE_ID=" + grants.outboxMachine()}
 		if opts.dispatchTokenFile != "" {
 			env = append(env, "ENVOY_URL="+r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE="+opts.dispatchTokenFile)
 		}
