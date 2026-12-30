@@ -419,6 +419,7 @@ go_test_part(
         "testdata/corpus/byte-order-mark-before-a-checked-task.md",
         "testdata/corpus/byte-order-mark-before-a-nul-and-crlf-line-endings.md",
         "testdata/corpus/byte-order-mark-before-front-matter.md",
+        "testdata/corpus/linked-images.md",
         "testdata/corpus/list-nested-33-deep.md",
         "testdata/corpus/mention.md",
         "testdata/corpus/nul-characters.md",
