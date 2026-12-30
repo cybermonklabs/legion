@@ -410,6 +410,7 @@ function CardButton({
         refused={refused}
         type={type}
         variant={look}
+        wrap
         {...marks?.pageChrome}
       >
         {children}
@@ -647,7 +648,7 @@ function ChangeForm({
             : change.error.message}
         </p>
       )}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2 xl:any-pointer-coarse:gap-y-4">
         <CardButton
           look="primary"
           marks={marks}

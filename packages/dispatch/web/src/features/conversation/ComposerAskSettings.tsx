@@ -56,7 +56,7 @@ export function ComposerAskSettings({
         />
       </div>
       <section aria-label="Options" className="space-y-2">
-        <div className="flex items-center justify-between gap-3 xl:any-pointer-coarse:min-h-11">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 xl:any-pointer-coarse:min-h-11">
           <p className={`text-sm font-medium ${textSecondaryOnSurface}`}>Options</p>
           <Button onClick={onAddOption} variant="link">
             Add option
