@@ -86,7 +86,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: &checkout_action actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           fetch-depth: 0
@@ -100,14 +100,15 @@ jobs:
         run: |
           version=$(.github/scripts/release-plan.sh --previous-only legion-v)
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: *checkout_action
         with:
           ref: ${{ needs.image_source.outputs.commit }}
           path: .rollback-source
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - &daemon_go_setup
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/daemon/go.mod
           go-download-base-url: https://go.dev/dl
@@ -141,17 +142,14 @@ jobs:
       contents: read
     steps:
       # GitHub's expression equality ignores case.
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &ref_check
+        run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - &plugin_checkout
+        uses: *checkout_action
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+      - *daemon_go_setup
       - name: Build legion
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
@@ -169,7 +167,7 @@ jobs:
           PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
           LEGION_CONTRACT_ORDER: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).contract_order }}
         run: .github/scripts/release-smoke-legion.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: &upload_archive_action actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: legion-assets-${{ strategy.job-index }}
           path: assets/
@@ -187,14 +185,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - &plugin_checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *ref_check
+      - *plugin_checkout
 
-      - uses: ./.github/actions/setup-bun
+      - &setup_bun
+        uses: ./.github/actions/setup-bun
 
       - &plugin_install
         name: Install dependencies
@@ -218,7 +213,7 @@ jobs:
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh packages/pi-envoy
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: pi-envoy-tarball
           path: packages/pi-envoy/*.tgz
@@ -238,10 +233,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - *ref_check
       - *plugin_checkout
 
-      - uses: ./.github/actions/setup-bun
+      - *setup_bun
 
       - *plugin_install
 
@@ -263,7 +258,7 @@ jobs:
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh packages/pi-legion
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: pi-legion-tarball
           path: packages/pi-legion/*.tgz
@@ -281,10 +276,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - *ref_check
       - *plugin_checkout
 
-      - uses: ./.github/actions/setup-bun
+      - *setup_bun
 
       - *plugin_install
 
@@ -300,7 +295,7 @@ jobs:
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh plugins/pi-dispatch
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: pi-dispatch-tarball
           path: plugins/pi-dispatch/*.tgz
@@ -318,10 +313,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - *ref_check
       - *plugin_checkout
 
-      - uses: ./.github/actions/setup-bun
+      - *setup_bun
 
       - *plugin_install
 
@@ -349,7 +344,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
         run: .github/scripts/release-claude-envoy-check-packed.sh
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: claude-envoy-tarball
           path: packages/claude-envoy/*.tgz
@@ -367,10 +362,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - *ref_check
       - *plugin_checkout
 
-      - uses: ./.github/actions/setup-bun
+      - *setup_bun
 
       - *plugin_install
 
@@ -401,7 +396,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_envoy.version }}
         run: .github/scripts/release-codex-envoy-check-packed.sh
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: codex-envoy-tarball
           path: ${{ runner.temp }}/codex-envoy-tarball/*.tgz
@@ -419,10 +414,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - *ref_check
       - *plugin_checkout
 
-      - uses: ./.github/actions/setup-bun
+      - *setup_bun
 
       - *plugin_install
 
@@ -439,7 +434,7 @@ jobs:
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh plugins/pi-cipher
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: pi-cipher-tarball
           path: plugins/pi-cipher/*.tgz
@@ -457,10 +452,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - *ref_check
       - *plugin_checkout
 
-      - uses: ./.github/actions/setup-bun
+      - *setup_bun
 
       - *plugin_install
 
@@ -481,7 +476,7 @@ jobs:
           .github/scripts/release-check-packed-repository.sh plugins/claude-code-cipher
           tar -xzOf plugins/claude-code-cipher/*.tgz package/.claude-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: claude-code-cipher-tarball
           path: plugins/claude-code-cipher/*.tgz
@@ -499,10 +494,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - *ref_check
       - *plugin_checkout
 
-      - uses: ./.github/actions/setup-bun
+      - *setup_bun
 
       - *plugin_install
 
@@ -523,7 +518,7 @@ jobs:
           .github/scripts/release-check-packed-repository.sh plugins/codex-cipher
           tar -xzOf plugins/codex-cipher/*.tgz package/.codex-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: codex-cipher-tarball
           path: plugins/codex-cipher/*.tgz
@@ -541,10 +536,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - *ref_check
       - *plugin_checkout
 
-      - uses: ./.github/actions/setup-bun
+      - *setup_bun
 
       - *plugin_install
 
@@ -569,7 +564,7 @@ jobs:
           .github/scripts/release-check-packed-repository.sh packages/claude-code-dispatch
           tar -xzOf packages/claude-code-dispatch/*.tgz package/.claude-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: claude-code-dispatch-tarball
           path: packages/claude-code-dispatch/*.tgz
@@ -587,10 +582,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - *ref_check
       - *plugin_checkout
 
-      - uses: ./.github/actions/setup-bun
+      - *setup_bun
 
       - *plugin_install
 
@@ -615,7 +610,7 @@ jobs:
           .github/scripts/release-check-packed-repository.sh plugins/codex-dispatch
           tar -xzOf plugins/codex-dispatch/*.tgz package/.codex-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: codex-dispatch-tarball
           path: plugins/codex-dispatch/*.tgz
@@ -647,7 +642,7 @@ jobs:
       digest: ${{ steps.archive.outputs.digest }}
     steps: &worker_image_steps
       - &worker_workflow_checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *checkout_action
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
@@ -664,7 +659,7 @@ jobs:
             /.github/release-version-args.json
             /.github/scripts/
       - &worker_source_checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *checkout_action
         with:
           ref: ${{ env.RELEASE_SHA }}
           path: .release-source
@@ -724,7 +719,7 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: &docker_build_push docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           DOCKER_BUILD_SUMMARY: 'false'
         with:
@@ -748,7 +743,7 @@ jobs:
           digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
             jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: worker-oci
           path: ${{ runner.temp }}/worker.oci.tar
@@ -832,7 +827,7 @@ jobs:
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - name: Export the worker payload
         if: *has_dist_recipe
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: *docker_build_push
         env:
           DOCKER_BUILD_SUMMARY: 'false'
         with:
@@ -861,14 +856,14 @@ jobs:
             jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
           image=$(.github/scripts/repo-paths.sh dist_image)
           printf 'image=%s\ndigest=%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         if: *has_dist_recipe
         with:
           name: ${{ github.event_name == 'workflow_dispatch' && 'legion-dist-oci' || 'legion-dist' }}
           path: ${{ runner.temp }}/dist.oci.tar
           if-no-files-found: error
           compression-level: 0
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         if: *has_dist_recipe
         with:
           name: legion-dist-inventory
@@ -906,7 +901,7 @@ jobs:
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps: &envoy_image_steps
       - &image_checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *checkout_action
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
@@ -918,13 +913,14 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - &envoy_go_setup
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - uses: ./.github/actions/setup-bun
+      - *setup_bun
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Generate Go contracts
         run: |
@@ -948,7 +944,7 @@ jobs:
           ../../scripts/go-third-party-notices.sh out/THIRD_PARTY_NOTICES ./cmd/listener
           tar czf "legion-envoy-$GOARCH.tar.gz" -C out envoy-listener THIRD_PARTY_NOTICES
         working-directory: packages/envoy
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         if: github.event_name == 'push'
         with:
           name: legion-envoy-${{ matrix.arch }}
@@ -975,14 +971,14 @@ jobs:
           ../../scripts/go-third-party-notices.sh out/merge-bot-check/THIRD_PARTY_NOTICES ./cmd/merge-bot-check
           tar czf "merge-bot-check-$GOARCH.tar.gz" -C out/merge-bot-check merge-bot-check THIRD_PARTY_NOTICES
         working-directory: packages/envoy
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         if: github.event_name == 'push'
         with:
           name: legion-envoy-merge-bot-check-${{ matrix.arch }}
           path: packages/envoy/merge-bot-check-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
       - name: Build the listener image the smoke test runs against
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: *docker_build_push
         env:
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
@@ -999,7 +995,7 @@ jobs:
         run: GITHUB_SHA="$RELEASE_SHA" go test -tags smoke,testhooks -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
       - id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: *docker_build_push
         env:
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
@@ -1013,7 +1009,7 @@ jobs:
           build-args: |
             LEGION_COMMIT=${{ env.RELEASE_SHA }}
       - &upload_archive
-        uses: &upload_archive_action actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: *upload_archive_action
         with: &upload_archive_inputs
           name: ${{ env.OCI_ARTIFACT }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
@@ -1057,7 +1053,7 @@ jobs:
       - *image_checkout
       - *image_buildx
       - name: Build the merge window worker
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: *docker_build_push
         env:
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
@@ -1091,7 +1087,7 @@ jobs:
       - *image_checkout
       - *image_buildx
       - name: Export the merge proofs image with provenance
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: *docker_build_push
         env:
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
@@ -1129,14 +1125,14 @@ jobs:
       OCI_ARTIFACT: intake-receiver-image-oci
       INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ needs.image_source.outputs.commit }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: *checkout_action
         with:
           ref: ${{ env.RELEASE_SHA }}
           path: .release-source
           persist-credentials: false
       - *image_buildx
       - name: Build the receiver image for its smoke check
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: *docker_build_push
         env:
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
@@ -1148,7 +1144,7 @@ jobs:
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
           tags: ${{ env.INTAKE_RECEIVER_IMAGE }}
       # The selected commit supplies the image, not the code and tools that judge it.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: *checkout_action
         with:
           ref: ${{ github.workflow_sha }}
           path: .release-workflow
@@ -1183,7 +1179,7 @@ jobs:
             -args -intake-image-archive "$work/receiver.tar"
           docker run --rm "$INTAKE_RECEIVER_IMAGE" --help
       - name: Export the tested receiver image with provenance
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        uses: *docker_build_push
         env:
           BUILDX_METADATA_PROVENANCE: disabled
           DOCKER_BUILD_SUMMARY: "false"
@@ -1210,21 +1206,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: *checkout_action
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+      - *envoy_go_setup
       - name: Build agent-secrets binaries
         env:
           TAG: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.tag }}
         run: .github/scripts/release-build-agent-secrets.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: agent-secrets-assets
           path: agent-secrets-assets/
@@ -1232,7 +1223,7 @@ jobs:
       - name: Render the Dispatch grant
         run: go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"
         working-directory: packages/envoy
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: legion-envoy-dispatch-grant
           path: ${{ runner.temp }}/dispatch-grant.json
@@ -1253,7 +1244,7 @@ jobs:
       provider_version: ${{ steps.provider.outputs.version }}
     steps:
       - &release_checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: *checkout_action
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
@@ -1299,7 +1290,7 @@ jobs:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
           TARGET: ${{ matrix.target }}
         run: .github/scripts/release-build-envoy-infra.sh "$TARGET"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: envoy-infra-assets-${{ strategy.job-index }}
           path: assets/
@@ -1345,7 +1336,7 @@ jobs:
           tar -C "$layout" --dereference --mode=u+w -cf "$RUNNER_TEMP/nats-hub.oci.tar" .
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "nats-hub image index: $digest"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         with:
           name: nats-hub-oci
           path: ${{ runner.temp }}/nats-hub.oci.tar
@@ -1389,7 +1380,7 @@ jobs:
           digest=$(jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$layout/index.json")
           tar -C "$layout" --dereference --mode=u+w -cf "$RUNNER_TEMP/postgres-fixture.oci.tar" .
           printf 'PostgreSQL fixture image index: %s\n' "$digest"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: *upload_archive_action
         if: *has_postgres_recipe
         with:
           name: postgres-fixture-oci
@@ -1428,7 +1419,7 @@ jobs:
       - if: &has_loadtest_recipe steps.loadtest_recipe.outputs.present == 'true'
         uses: *buildx_action
         with: *buildx_inputs
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: *docker_build_push
         if: *has_loadtest_recipe
         env:
           DOCKER_BUILD_SUMMARY: 'false'
@@ -1443,7 +1434,7 @@ jobs:
           outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
       # The selected source may predate the workflow's smoke test.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: *checkout_action
         if: *has_loadtest_recipe
         with:
           ref: ${{ github.workflow_sha }}
