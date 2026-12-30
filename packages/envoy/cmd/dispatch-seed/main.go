@@ -260,18 +260,18 @@ var laterObjects = []struct {
 	{
 		name: "the view document_block_history", migration: 20261228084004,
 		held: `select to_regclass('public.document_block_history') is not null`,
-		drop: `drop view public.document_block_history`,
+		drop: `drop view if exists public.document_block_history`,
 	},
 	{
 		name: "the view document_block_text_store", migration: 20261229010500,
 		held: `select to_regclass('public.document_block_text_store') is not null`,
-		drop: `drop view public.document_block_text_store`,
+		drop: `drop view if exists public.document_block_text_store`,
 	},
 	{
 		name: "the functions of an owner's queued windows", migration: 20261230112300,
 		held: `select to_regprocedure('public.embedding_queue_windows(text, text)') is not null`,
-		drop: `drop function public.embedding_queue_drop_windows(text, text, text[]);
-			drop function public.embedding_queue_windows(text, text)`,
+		drop: `drop function if exists public.embedding_queue_drop_windows(text, text, text[]);
+			drop function if exists public.embedding_queue_windows(text, text)`,
 	},
 }
 
@@ -292,9 +292,6 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 		if readErr != nil {
 			return readErr
 		}
-		if _, err := database.Pool.Exec(ctx, made); err != nil {
-			return fmt.Errorf("make %s for the seed: %w", later.name, err)
-		}
 		defer func() {
 			dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
@@ -302,6 +299,9 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 				err = errors.Join(err, fmt.Errorf("drop the seed's own copy of %s: %w", later.name, dropErr))
 			}
 		}()
+		if _, err := database.Pool.Exec(ctx, made); err != nil {
+			return fmt.Errorf("make %s for the seed: %w", later.name, err)
+		}
 	}
 	return fill()
 }

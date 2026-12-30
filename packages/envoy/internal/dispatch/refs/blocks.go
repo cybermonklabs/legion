@@ -1292,7 +1292,7 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 // nothing else: no window row, no stamp of embedding_window_states, and nothing of the row but
 // the marker, which it clears only where the marker stands. The window arm calls it under the
 // document owner's lock, which every pass that indexes the document, and so writes its version
-// and its block rows, takes, and for a retired document alone (docs.windowDocument): a retired
+// and its block rows, takes, and for a retired document alone (docs.lockWindowOwner): a retired
 // document takes no new text, so one with neither owes no windows, and no pass indexes it (docs'
 // owedDocuments and indexOwedDocument).
 func SettleUnindexedDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
@@ -1539,7 +1539,7 @@ func DocumentsOwedWindows(ctx context.Context, q store.Queryer, after string, li
 //   - a retired document (artifact_retirements) that holds neither an indexed version nor a
 //     block. A retired document takes no new text, so it owes no windows: the arm settles its
 //     marker under the owner's lock and writes nothing else for it
-//     (SettleUnindexedDocumentWindows, docs.windowDocument). The owed-document arm lists no
+//     (SettleUnindexedDocumentWindows, docs.lockWindowOwner). The owed-document arm lists no
 //     retired document and writes nothing for it (docs' owedDocuments and indexOwedDocument),
 //     so no other pass settles that marker, and a listing that rejected such a row before its
 //     limit would read it again on every pass, since a listing that is not full starts the

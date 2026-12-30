@@ -473,19 +473,13 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	if source.windowless || source.replaced {
 		return false, source.tx.Commit(ctx)
 	}
-	markdown, blocks := source.live, source.liveBlocks
-	switch {
-	case !source.readable:
-		markdown, blocks = source.stored, nil
-	case markdown != source.stored:
-		if err := pmdoc.AdmitDeclared(source.declared, source.stored); err != nil {
-			return false, newerContent(err)
-		}
-		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, source.tx, artifactID, source.stored, markdown, blocks,
-			"dispatch: block index cannot read back a document version; its windows cover no block")
-		if err != nil {
-			return false, err
-		}
+	markdown, blocks, err := source.windowText()
+	var reason lastingRefusal
+	if err != nil && !errors.As(err, &reason) {
+		return false, err
+	}
+	if reason != "" {
+		s.log().Warn("dispatch: a document's windows leave out the blocks that its stored content does not give", "artifact", artifactID, "reason", reason.Error(), "error", LoggedError(err))
 	}
 	if err := refs.WriteDocumentWindows(ctx, source.tx, artifactID, markdown, blocks); err != nil {
 		return false, err
@@ -815,12 +809,15 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 				"artifact", document.id, "error", LoggedError(unreadable))
 		}
 		markdown, blocks = stored, nil
-	case markedAt != nil && markdown != stored:
-		return false, true, nil
-	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown):
-		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
-			"artifact", document.id, "version", version)
-		return false, false, nil
+	default:
+		switch judgeLive(markdown, stored, stamp, declared, markedAt != nil && !owner.Removed) {
+		case liveIsAhead:
+			return false, true, nil
+		case liveIsStray:
+			s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
+				"artifact", document.id, "version", version)
+			return false, false, nil
+		}
 	}
 	if settle != nil {
 		owes, err := refs.StillOwed(queued, tx, *settle)

@@ -3,9 +3,7 @@ package docs
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -37,29 +35,6 @@ func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexed
 		return nil, fmt.Errorf("read the indexed blocks of %s: %w", artifactID, err)
 	}
 	return indexed, nil
-}
-
-func heldVersionBlocks(
-	ctx context.Context,
-	logger *slog.Logger,
-	tx pgx.Tx,
-	artifactID, stored, live string,
-	liveBlocks []pmdoc.BlockOffset,
-	warning string,
-) (string, []pmdoc.BlockOffset, error) {
-	indexRows, err := indexedBlocks(ctx, tx, artifactID)
-	if err != nil {
-		return "", nil, err
-	}
-	held, heldBlocks, err := closedVersionBlocks(stored, live, liveBlocks, indexRows)
-	if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
-		return "", nil, newer
-	}
-	if err != nil {
-		logTo(logger).Warn(warning, "artifact", artifactID, "error", LoggedError(err))
-		return stored, nil, nil
-	}
-	return held, heldBlocks, nil
 }
 
 func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) (string, []pmdoc.BlockOffset, error) {

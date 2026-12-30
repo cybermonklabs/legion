@@ -225,11 +225,21 @@ It lists every document with a version, comment, message and ask, and writes the
 Ordinary indexing goes first in each round, so new edits never wait for the repair.
 A window whose text is unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
 
-An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a settlement is pending, a lock is not free, a read fails, or its content is of a newer build.
+An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a settlement is pending, a lock is not free, the database answers an error, or its content is of a newer build.
 The worker tries it again, every 30 seconds while it settles none.
-Where the comparison of a document's own stored content fails, for example of its latest version with its block rows, no later try can succeed.
-The repair then stores which comparison failed as the owner's `reason`, leaves the windows as they are and does not try that owner again.
-Such an owner keeps its old block IDs until ordinary indexing writes its windows again; its text and its vectors are right.
+
+Some documents cannot be repaired from what they store, and no later try changes that:
+
+- The live document does not decode or is outside the schema, and its index holds blocks.
+
+- The stored text of the latest version does not parse, or a block of its index is not found in it.
+
+- The index is behind, and ordinary indexing refuses the document: its live text is not the latest version, and no settlement is pending.
+
+- A retired document has blocks, but no row says of which version.
+
+The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
+Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
 
 `20261230112100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
 Never delete that record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
@@ -256,6 +266,7 @@ order by count(*) desc;
 ```
 
 A row with no reason is an owner that the repair still tries.
+Ordinary indexing does not touch this list, so it can hold documents that were edited since and are right again: each count is an upper limit.
 
 ### Waiting for the query embedding
 

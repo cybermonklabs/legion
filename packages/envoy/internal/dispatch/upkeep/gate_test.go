@@ -119,6 +119,8 @@ func TestSearchUpkeepGate(t *testing.T) {
 		issue := f.create(t, "Last title before activation", "")
 		olderGone(t, f, older)
 		w, _ := f.worker(t)
+		var output logtest.Buffer
+		w.Logger = slog.New(slog.NewTextHandler(&output, nil))
 
 		foreign, err := pgx.Connect(t.Context(), storetest.Empty(t))
 		must(t, err)
@@ -137,10 +139,8 @@ func TestSearchUpkeepGate(t *testing.T) {
 		}
 
 		activation := async(func() error { return w.Activate(t.Context()) })
-		testwait.Eventually(t, "activation to reach the transaction wait", func() bool {
-			return number(t, f, `select count(*) from pg_stat_activity
-				where datname = current_database() and pid <> pg_backend_pid()
-				  and query like '%virtualxid = any($1)%'`) == 1
+		testwait.Next(t, "the activation to log its wait", output.Stream(), func(line string) bool {
+			return strings.Contains(line, "activation waits for")
 		})
 		const title = "Written with the pre-activation snapshot"
 		exec(t, local, `update issues set title = $1 where key = $2`, title, issue.Key)

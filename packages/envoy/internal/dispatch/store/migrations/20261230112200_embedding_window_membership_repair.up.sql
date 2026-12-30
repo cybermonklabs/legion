@@ -1,4 +1,8 @@
--- Durable membership repair debt, seeded outside migration after earlier window writers drain.
+-- Creates the progress and the list of owners of one repair, which gives the windows that an
+-- earlier writer left stale their current block IDs. The block-index worker fills the list once the
+-- transactions that were open before the migration have ended, and works it off.
+-- embedding_window_membership_owed.reason says why an owner keeps the block IDs that it has. The
+-- triggers refuse a completion while an owner without a reason is listed, and a new owner after it.
 create table embedding_window_membership_repair (
   id boolean primary key default true check (id),
   writers_drained_at timestamptz,

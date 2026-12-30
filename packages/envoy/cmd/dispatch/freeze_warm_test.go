@@ -201,7 +201,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 
 		var barrier refs.WindowMembershipBarrier
 		testwait.Eventually(t, "the membership repair to see every earlier writer end", func() bool {
-			drained, err := refs.DrainWindowMembershipWriters(ctx, database.Pool, &barrier)
+			drained, err := refs.DrainWindowMembershipWriters(ctx, database.Pool, &barrier, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatalf("drain the earlier window writers: %v", err)
 			}
@@ -225,16 +225,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		defer func() { _ = documents.Shutdown(context.Background()) }()
 		var repair docs.WindowMembershipRepair
-		testwait.Eventually(t, "the real consumer to commit the membership repair's completion", func() bool {
-			if _, err := documents.ReconcileWindowMembership(ctx, &repair); err != nil {
-				t.Fatalf("reconcile the fixture's window membership: %v", err)
-			}
-			var completed bool
-			if err := database.Pool.QueryRow(ctx, `select completed_at is not null
-				from embedding_window_membership_repair where id`).Scan(&completed); err != nil {
-				t.Fatalf("read the committed membership completion: %v", err)
-			}
-			return completed
+		storetest.CompleteWindowMembership(t, database, func(ctx context.Context) error {
+			_, err := documents.ReconcileWindowMembership(ctx, &repair)
+			return err
 		})
 		h.Record = record
 		if _, err := h.Warm(ctx, p, "window-membership-repaired"); err != nil {

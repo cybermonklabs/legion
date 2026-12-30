@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -46,30 +48,15 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 func heldBlocksOf(t *testing.T, service *Service, artifactID string) (string, []pmdoc.BlockOffset) {
 	t.Helper()
 	ctx := context.Background()
-	live, liveBlocks, err := service.TextWithBlocks(ctx, artifactID)
+	source, err := service.lockWindowSource(ctx, artifactID, pgx.TxOptions{})
 	if err != nil {
-		t.Fatalf("read the live document %s: %v", artifactID, err)
+		t.Fatalf("lock and read %s: %v", artifactID, err)
 	}
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read of %s's version: %v", artifactID, err)
+	defer source.tx.Rollback(ctx)
+	if source.live == source.stored {
+		t.Fatalf("the live text of %s is its latest version's, want it ahead: %q", artifactID, source.live)
 	}
-	defer tx.Rollback(ctx)
-	if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
-		t.Fatalf("lock the owner of %s: %v", artifactID, err)
-	}
-	var stored string
-	if err := tx.QueryRow(ctx, `
-		select markdown from artifact_versions
-		where artifact_id = $1 and markdown is not null order by number desc limit 1
-	`, artifactID).Scan(&stored); err != nil {
-		t.Fatalf("read the latest version of %s: %v", artifactID, err)
-	}
-	if live == stored {
-		t.Fatalf("the live text of %s is its latest version's, want it ahead: %q", artifactID, live)
-	}
-	markdown, blocks, err := heldVersionBlocks(ctx, nil, tx, artifactID, stored, live, blockOffsetsOf(liveBlocks),
-		"test: cannot read back a document version")
+	markdown, blocks, err := source.windowText()
 	if err != nil {
 		t.Fatalf("render the latest version of %s: %v", artifactID, err)
 	}

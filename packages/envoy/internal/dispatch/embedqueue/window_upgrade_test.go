@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func openWindowUpgradeDatabase(t *testing.T) *store.Store {
@@ -35,22 +34,14 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 		if err := database.MigrateThrough(ctx, before); err != nil {
 			return err
 		}
-		_, err = database.Pool.Exec(ctx, queuedWindowStatementsBeforePreparation)
+		queued, err := store.MigrationText(20261230112300)
+		if err != nil {
+			return err
+		}
+		_, err = database.Pool.Exec(ctx, queued)
 		return err
 	})
 }
-
-const queuedWindowStatementsBeforePreparation = `
-	create function public.embedding_queue_windows(p_kind text, p_owner text)
-	returns table (id text, covers text[], content_hash text) language sql stable as $$
-	  select q.id, q.covers, q.content_hash from public.embedding_queue q
-	  where q.kind = p_kind and split_part(q.id, '#', 1) = p_owner
-	$$;
-	create function public.embedding_queue_drop_windows(p_kind text, p_owner text, p_kept text[]) returns void
-	language sql as $$
-	  delete from public.embedding_queue q
-	  where q.kind = p_kind and split_part(q.id, '#', 1) = p_owner and q.id <> all(p_kept)
-	$$`
 
 func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *testing.T) {
 	t.Parallel()
@@ -305,19 +296,14 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 			service := docs.New(docs.Deps{Store: database, Settle: time.Hour})
 			defer service.Shutdown(ctx)
 			var repair docs.WindowMembershipRepair
-			testwait.Eventually(t, "the real resumable membership consumer to commit completion", func() bool {
-				if _, err := service.ReconcileWindowMembership(ctx, &repair); err != nil {
-					t.Fatalf("reconcile inherited membership: %v", err)
-				}
-				var done bool
-				if err := database.Pool.QueryRow(ctx, `select completed_at is not null
-					and writers_drained_at is not null and seed_kind = 4
-					and not exists (select from embedding_window_membership_owed)
-					from embedding_window_membership_repair where id`).Scan(&done); err != nil {
-					t.Fatalf("read committed membership completion: %v", err)
-				}
-				return done
+			storetest.CompleteWindowMembership(t, database, func(ctx context.Context) error {
+				_, err := service.ReconcileWindowMembership(ctx, &repair)
+				return err
 			})
+			var left int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from embedding_window_membership_owed`).Scan(&left); err != nil || left != 0 {
+				t.Fatalf("the complete repair left %d owners: %v", left, err)
+			}
 			var switchKept bool
 			if err := database.Pool.QueryRow(ctx, `select activated_at = $1
 				and public.search_upkeep_kept_triggers_stand() and (select count(*) = 1 from search_upkeep_switched)

@@ -1,6 +1,8 @@
--- A window invocation can outlive a later compatibility-probe replacement, so every writer must
--- have this body before that replacement deploys.
-
+-- Replaces embedding_windows_enqueue, which writes the windows of one owner, so that a text that
+-- returns gets its current text, hash and block IDs back in the vector's row. A call that is open
+-- during a later replacement of the compatibility probe ends in the body that it began with, so
+-- every process must write through this body before that replacement deploys.
+--
 -- A window's id names its first block alone, so its other blocks can change under the same text.
 -- While legacy rows are authoritative, block-state reads and activation reconciliation take
 -- covers from them.

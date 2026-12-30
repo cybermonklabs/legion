@@ -777,6 +777,7 @@ go_test(
         "websocket_hooks_test.go",
         "websocket_test.go",
         "window_membership_repair_test.go",
+        "window_source_test.go",
         "workspace_room_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",

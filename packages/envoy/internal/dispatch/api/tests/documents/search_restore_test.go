@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testtmp"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type upkeepStage struct {
@@ -40,16 +39,9 @@ func completeSchemaPreparation(t *testing.T, db *store.Store, documents *docs.Se
 	t.Helper()
 	apitest.ApplySearchUpkeep(t, db)
 	var repair docs.WindowMembershipRepair
-	testwait.Eventually(t, "the window membership repair to complete", func() bool {
-		if _, err := documents.ReconcileWindowMembership(t.Context(), &repair); err != nil {
-			t.Fatal(err)
-		}
-		var complete bool
-		if err := db.Pool.QueryRow(t.Context(), `select completed_at is not null
-			from embedding_window_membership_repair where id`).Scan(&complete); err != nil {
-			t.Fatal(err)
-		}
-		return complete
+	storetest.CompleteWindowMembership(t, db, func(ctx context.Context) error {
+		_, err := documents.ReconcileWindowMembership(ctx, &repair)
+		return err
 	})
 	var switched bool
 	if err := db.Pool.QueryRow(t.Context(), `select search_upkeep_has_switched()`).Scan(&switched); err != nil || !switched {

@@ -2,12 +2,15 @@ package refs
 
 import (
 	"context"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToOrdinaryWork(t *testing.T) {
@@ -41,9 +44,16 @@ func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToO
 		t.Fatal("seed ran before writer drain")
 	}
 	var barrier WindowMembershipBarrier
+	var logs logtest.Buffer
+	waits := func(when string, want int) {
+		t.Helper()
+		if got := strings.Count(logs.String(), "repair waits for the transactions"); got != want {
+			t.Fatalf("%s: the wait is logged %d times, want %d: %s", when, got, want, logs.String())
+		}
+	}
 	drain := func(when string, want bool) {
 		t.Helper()
-		drained, err := DrainWindowMembershipWriters(ctx, database.Pool, &barrier)
+		drained, err := DrainWindowMembershipWriters(ctx, database.Pool, &barrier, slog.New(slog.NewTextHandler(&logs, nil)))
 		var recorded bool
 		if readErr := database.Pool.QueryRow(ctx, `select writers_drained_at is not null
 			from embedding_window_membership_repair where id`).Scan(&recorded); readErr != nil {
@@ -64,6 +74,11 @@ func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToO
 		t.Fatal(err)
 	}
 	drain("beside an earlier transaction", false)
+	drain("once more beside the earlier transaction", false)
+	waits("after two tries", 1)
+	if !strings.Contains(logs.String(), " transactions=1") {
+		t.Fatalf("the logged wait names another number of transactions than one: %s", logs.String())
+	}
 	barrier = WindowMembershipBarrier{}
 	drain("after a restart beside the earlier transaction", false)
 	if err := writer.Commit(ctx); err != nil {
@@ -72,6 +87,7 @@ func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToO
 	drain("after the earlier transaction", true)
 	barrier = WindowMembershipBarrier{}
 	drain("after a restart that follows the drain", true)
+	waits("after one restart during the wait", 2)
 	batch, err := SeedWindowMembershipBatch(ctx, database.Pool, 1)
 	if err != nil || batch.Read != 1 || batch.Seeded {
 		t.Fatalf("first page: %+v, %v", batch, err)
