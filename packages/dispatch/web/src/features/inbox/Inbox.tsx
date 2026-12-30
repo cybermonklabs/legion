@@ -1,5 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, innermostModal } from "@legion/design/ui";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -2863,12 +2863,8 @@ function InboxBody({
   // go on the dialog's scope instead.
   const cardScope: KeymapScope = keymapScope === DIALOG_SCOPE ? keymapScope : "ask";
   useKeymapScope(cardScope === "ask" ? "ask" : null);
-  /** Whether the focus is in a dialog the list itself holds - a card's Decline to answer, drawn
-   *  in its row - which, as the innermost dialog, owns the keyboard: Escape closes it before
-   *  anything of the list under it. On the page a dialog's scope masks the list's keys already;
-   *  in the drawer both are the `dialog` scope's, so there the list's keys stand down for it. */
   const inHeldDialog = () => {
-    const modal = closestMatching(document.activeElement, '[aria-modal="true"]');
+    const modal = innermostModal();
     return modal !== null && rowAround(modal) !== null;
   };
   /** The card the Inbox's card keys act on: the selected question's (`answerHand`), but none

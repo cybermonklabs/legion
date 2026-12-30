@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 
-import { holdModal, innermostModal, moveAcrossModal } from "./layers";
+import { holdModal, innermostModal, moveAcrossModal } from "./modals";
 
 const release: (() => void)[] = [];
 

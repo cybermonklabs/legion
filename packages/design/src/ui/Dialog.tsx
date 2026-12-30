@@ -10,9 +10,9 @@ import {
   type PortalContainer,
   type RestoreFocus,
   stopPopupKey,
-  useModalElement,
   usePopupFinalFocus,
 } from "./layers";
+import { useModalElement } from "./modals";
 
 const DialogContext = createContext<{
   modal: boolean;

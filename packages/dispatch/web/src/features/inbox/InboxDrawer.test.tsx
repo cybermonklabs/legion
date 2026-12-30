@@ -8,8 +8,10 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import { requireEventReload } from "../../api/event-compatibility";
 import type { InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { InboxDrawer } from "./InboxDrawer";
@@ -342,6 +344,52 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBe(drawer);
     expect(within(drawer).getByTestId("ask-ask-a")).toBeTruthy();
   } finally {
+    view.unmount();
+    window_.happyDOM.setViewport({ width: was });
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("in the drawer, with a card's Decline dialog open and the focus on the update notice above it, the list answers no key", async () => {
+  const user = userEvent.setup();
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = window_.innerWidth;
+  window_.happyDOM.setViewport({ width: 390 });
+  const asks = [
+    issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] }),
+    issueAsk({ id: "ask-b", question: "Which mirror?" }),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(asks);
+  const getAsk = mockAskReads(asks);
+  const view = renderDrawer();
+  const notice = render(<DeploymentResilience />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(drawer).findByTestId("ask-ask-a");
+    act(() => within(card).getByRole("radio", { name: "Ship" }).focus());
+    await user.keyboard("n");
+    const decline = await screen.findByRole("dialog", { name: "Decline to answer" });
+    await waitFor(() => expect(within(decline).getByLabelText("Note (optional)")).toHaveFocus());
+    act(() => requireEventReload());
+    const reload = screen.getByRole("button", { name: "Reload" });
+    act(() => reload.focus());
+    expect(document.activeElement, "the setup did not reach Reload").toBe(reload);
+
+    for (const id of ["compose", "next", "previous"]) {
+      expect(bindingApplies(DIALOG_SCOPE, id), `the list's ${id} applies`).toBe(false);
+    }
+    await user.keyboard("n");
+    await user.keyboard("j");
+    expect(screen.queryByTestId("compose-dialog")).not.toBeInTheDocument();
+    expect(document.activeElement, "a key moved the focus off Reload").toBe(reload);
+    expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBe(decline);
+  } finally {
+    notice.unmount();
     view.unmount();
     window_.happyDOM.setViewport({ width: was });
     getAsk.mockRestore();

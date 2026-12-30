@@ -4,6 +4,7 @@ import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/re
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -30,6 +31,7 @@ import {
   installChunkFailureRecovery,
   spendChunkReload,
 } from "./DeploymentResilience";
+import { ShortcutHelp } from "./ShortcutHelp";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -649,6 +651,48 @@ test("a notice that comes while a dialog of the design package is open is not hi
     view.unmount();
   }
 });
+
+const DIALOGS: readonly (readonly [string, ReactNode])[] = [
+  [
+    "Rename",
+    <Dialog key="rename" open>
+      <DialogPopup aria-label="Rename">
+        <button type="button">Save</button>
+      </DialogPopup>
+    </Dialog>,
+  ],
+  [
+    "Keyboard shortcuts",
+    <MemoryRouter key="shortcuts">
+      <ShortcutHelp onClose={() => undefined} snapshot={[]} />
+    </MemoryRouter>,
+  ],
+];
+
+for (const [name, dialog] of DIALOGS) {
+  test(`Dismiss pressed in the notice over the dialog ${name} gives the focus to that dialog`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <>
+        <DeploymentResilience />
+        {dialog}
+      </>
+    );
+    try {
+      const opened = screen.getByRole("dialog", { name });
+      await waitFor(() => expect(opened.contains(document.activeElement)).toBe(true));
+      act(() => requireEventReload());
+      const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+      act(() => dismiss.focus());
+      expect(document.activeElement, "the setup did not reach Dismiss").toBe(dismiss);
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("status", { name: "A new version is available" })).toBeNull();
+      expect(document.activeElement).toBe(opened);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("the notice's Reload keeps a page whose save reports input not saved, and a second press reloads", async () => {
   const user = userEvent.setup();

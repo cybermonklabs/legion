@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { Dialog, DialogPopup, Popover, PopoverPopup } from "@legion/design/ui";
+import { Dialog, DialogPopup, innermostModal, Popover, PopoverPopup } from "@legion/design/ui";
 import { cleanup, render, screen } from "@testing-library/react";
 
-import { floatLayer, openPackageDialog } from "./float-layer";
+import { floatLayer } from "./float-layer";
 
 afterEach(cleanup);
 
@@ -81,6 +81,6 @@ test("a dialog of the design package that stays mounted while closed is not an o
     </>
   );
   expect(document.querySelector('[aria-modal="true"]')).not.toBeNull();
-  expect(openPackageDialog()).toBeNull();
+  expect(innermostModal()).toBeNull();
   expect(layersOver("Words in the closed dialog")).toEqual(PAGE);
 });

@@ -28,6 +28,7 @@ import type {
   IssueReferenceSummary,
 } from "../../api/types";
 import { AnchoredPanel } from "../../components/AnchoredPanel";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -684,6 +685,49 @@ test("one Escape closes the card of a reference in an anchored panel, and the ne
     expect(closed).toEqual(["escape"]);
   } finally {
     view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("one Escape closes the card of a reference while the Define panel is open, and the next one the panel", async () => {
+  const getIssue = mockIssues();
+  const define = spyOn(api, "defineWords").mockReturnValue(new Promise(() => undefined));
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const closed: string[] = [];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const view = render(<Harness />);
+  view.rerender(
+    <Harness>
+      <QueryClientProvider client={client}>
+        <DefinePopover
+          column={{ left: 0, right: 800 }}
+          onClose={() => closed.push("define")}
+          place={{ ask_id: "ask-1" }}
+          range={document.createRange()}
+          rect={new DOMRect(40, 40, 80, 20)}
+          retryKey="d"
+          words="lease"
+        />
+      </QueryClientProvider>
+    </Harness>
+  );
+  try {
+    expect(screen.getByRole("dialog", { name: "What “lease” means" })).toBeTruthy();
+    act(() => screen.getByRole("link", { name: "first" }).focus());
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(closed, "one Escape closed the card and the Define panel").toEqual([]);
+    await user.keyboard("{Escape}");
+    expect(closed).toEqual(["define"]);
+  } finally {
+    view.unmount();
+    define.mockRestore();
     getIssue.mockRestore();
   }
 });

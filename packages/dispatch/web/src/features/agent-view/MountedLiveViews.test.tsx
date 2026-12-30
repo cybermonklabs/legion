@@ -9,10 +9,11 @@ import {
   test,
 } from "bun:test";
 import type { AgentInterruptResponse, AgentStreamFrame } from "@legion/contracts";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { disarm } from "../../__tests__/armed-press";
@@ -1032,6 +1033,38 @@ describe("a subagent's transcript in the workspace", () => {
     });
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(closed).toBe(true));
+    expect(childOf(PLANNER)).not.toBeNull();
+  });
+
+  test("Escape with a dialog of the design package open over the view closes the dialog and leaves the subagent open, after a press on the dialog's text", async () => {
+    const child = await oneView();
+    await userEvent.click(await within(child).findByText("The relay passes pages through."));
+    let closed = false;
+    function Rename(): ReactNode {
+      const [open, setOpen] = useState(true);
+      return (
+        <Dialog
+          onOpenChange={(next) => {
+            if (!next) closed = true;
+            setOpen(next);
+          }}
+          open={open}
+        >
+          <DialogPopup aria-label="Rename">
+            <p>Rename the session</p>
+          </DialogPopup>
+        </Dialog>
+      );
+    }
+    render(<Rename />);
+    const dialog = screen.getByRole("dialog", { name: "Rename" });
+    await userEvent.click(within(dialog).getByText("Rename the session"));
+    act(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(closed).toBe(true));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Rename" })).toBeNull());
     expect(childOf(PLANNER)).not.toBeNull();
   });
 
