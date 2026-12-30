@@ -175,7 +175,6 @@ type routeDecl struct {
 	Freshness           Freshness
 	Deadline            Deadline
 	DecisionBlockExempt string
-	GoingExempt         string
 }
 
 var routeDescriptionNumbers = message.NewPrinter(language.English)
@@ -340,11 +339,6 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 	"then the newest version, not the version of this text"
 
 const resultLineMarksText = "The line marks each run of consecutive dropped words with one … in its place."
-
-func goingCatalogueDescription() string {
-	return fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but %s, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: %s. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it.",
-		goingToolsLeftOutNames(), goingToolsLeftOutReasons())
-}
 
 func replyQuoteDescription(field, code string) string {
 	return fmt.Sprintf("Beside %[1]s, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without %[1]s, an empty quote and an occurrence below 0 are each 400 %[2]s, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",

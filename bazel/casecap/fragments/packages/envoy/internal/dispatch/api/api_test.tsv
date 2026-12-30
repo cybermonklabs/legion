@@ -416,7 +416,6 @@
 ["TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead"]	300
 ["TestAGenerationBelowTheNewestIsRefused"]	300
 ["TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber"]	300
-["TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay"]	300
 ["TestAGoingQuestionsWordsCarryTheirTreeOnlyUnderTheHeader"]	300
 ["TestAGoingRequestRecordsItsWindowAndReadsBack"]	300
 ["TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner"]	300
@@ -3984,7 +3983,6 @@
 ["TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumber"]	300
 ["TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt"]	300
 ["TestTheGatesAnswerForAPullRequestDoesNotChangeWhenASiblingOpensOrMerges"]	300
-["TestTheGoingCatalogueIsMountedOnTheServedTable"]	300
 ["TestTheGoingSweepEndsARunOverdueByMoreThanADay"]	300
 ["TestTheGoingSweepEndsARunPastItsWindowOnce"]	300
 ["TestTheGraphListsTheCommentAReplyAnswers"]	300
@@ -4360,11 +4358,9 @@
 ["TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn"]	300
 ["TestTheV2AuthorityGateHoldsEachDeclaredValue"]	300
 ["TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass"]	300
-["TestTheV2CatalogueServesEachArgumentsBounds"]	300
 ["TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest"]	300
 ["TestTheV2ChainReadKeepsTheReadersVisibility"]	300
 ["TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys"]	300
-["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]	300
 ["TestTheV2DocumentListsLeaveARetiredDocumentOutUnlessItsSlugIsNamed"]	300
 ["TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer"]	300
 ["TestTheV2IssueListTakesOwnAsTheV1ListDoes"]	300

@@ -48,7 +48,6 @@ var _ = declareRoute(routeDecl{
 		"does not record named_targets. A token the secrets broker minted for a person's pod acts for its " +
 		"person but does not answer or approve for them: it is 403 PERSON_POD_TOKEN and writes nothing.",
 	Handler:             (*server).answerAsk,
-	GoingExempt:         "an answer records a person's answer to an ask in their name",
 	Successor:           successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:          scopeProject,
 	ID:                  &idRoute{Kind: "ask", NotFound: apicode.NotFound},

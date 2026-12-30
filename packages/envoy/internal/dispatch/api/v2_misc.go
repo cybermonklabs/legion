@@ -346,14 +346,6 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 	return parameters, nil
 }
 
-type goingActionsV2Query struct {
-	pageQuery
-}
-
-func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
-	WriteJSON(w, http.StatusOK, pageOf(s.goingV2.actionsV2, v2Query[goingActionsV2Query](r).pageQuery))
-}
-
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {

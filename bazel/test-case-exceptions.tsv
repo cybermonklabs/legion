@@ -12568,10 +12568,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestADeployFlipsEveryWaitingPullRequestItShipped"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAFileVersionIsAnsweredUnderNoScriptType"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAFootnoteReadLogsAParserRefusalWithoutDocumentText"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAGoingCallerNamesItsRunOnEveryWriteItMakes"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAGoingRelationOutsideBothEdgeFamiliesFails"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAGoingResultCallNamingAProjectFillsNoRoute"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestAKeptAnswerHoldsTheObjectsItsOwnIDsName"]	300	-
@@ -12660,7 +12656,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryArtifactSlugReadsBackAsItsArtifact"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryEnumSitsWhereItsGoFieldPutsIt"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryGETRowNamesItsAsOfKind"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryIDRouteIsNamed"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryMutatingRouteIsClassed"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord"]	300	-
@@ -12718,7 +12713,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheAskReadShapesRegisterEveryAskText"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheBackgroundWaitHoldsForWorkARequestLeftRunning"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheCatalogueIsTheDispatchToolsThatWrite"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheClientLiveFixturesAreFramesTheSocketReads"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheEarlyStopPrintsWhatWholeTextJudgingPrints"]	300	-
@@ -12752,7 +12746,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheV2DecoderRefusesAStateUnionWithAnUnknownState"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheV2DecoderRefusesAnUndeclaredKey"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheV2DecoderRefusesAnUnknownIncludeMember"]	300	-
-//packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheV2GoingTableIsTheSuccessorsOfTheV1Table"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheV2IndexAndDocumentStateTheBoundsOfEveryList"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestWhatTheLegionViewSendsForEachChange"]	300	-
@@ -13184,7 +13177,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_18","go",["TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAGenerationBelowTheNewestIsRefused"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestAGenerationBelowTheNewestIsRefused"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_35","go",["TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_5","go",["TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAGoingQuestionsWordsCarryTheirTreeOnlyUnderTheHeader"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_41","go",["TestAGoingQuestionsWordsCarryTheirTreeOnlyUnderTheHeader"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAGoingRequestRecordsItsWindowAndReadsBack"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_15","go",["TestAGoingRequestRecordsItsWindowAndReadsBack"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner"]]
@@ -16752,7 +16744,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumber"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_29","go",["TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumber"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_35","go",["TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheGatesAnswerForAPullRequestDoesNotChangeWhenASiblingOpensOrMerges"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_25","go",["TestTheGatesAnswerForAPullRequestDoesNotChangeWhenASiblingOpensOrMerges"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestTheGoingCatalogueIsMountedOnTheServedTable"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestTheGoingCatalogueIsMountedOnTheServedTable"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheGoingSweepEndsARunOverdueByMoreThanADay"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_20","go",["TestTheGoingSweepEndsARunOverdueByMoreThanADay"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheGoingSweepEndsARunPastItsWindowOnce"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_19","go",["TestTheGoingSweepEndsARunPastItsWindowOnce"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheGraphListsTheCommentAReplyAnswers"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_27","go",["TestTheGraphListsTheCommentAReplyAnswers"]]
@@ -17128,11 +17119,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_42","go",["TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2AuthorityGateHoldsEachDeclaredValue"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_41","go",["TestTheV2AuthorityGateHoldsEachDeclaredValue"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_46","go",["TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass"]]
-//packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2CatalogueServesEachArgumentsBounds"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_44","go",["TestTheV2CatalogueServesEachArgumentsBounds"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_42","go",["TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2ChainReadKeepsTheReadersVisibility"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_45","go",["TestTheV2ChainReadKeepsTheReadersVisibility"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys"]	300	-
-//packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_4","go",["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2DocumentListsLeaveARetiredDocumentOutUnlessItsSlugIsNamed"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_31","go",["TestTheV2DocumentListsLeaveARetiredDocumentOutUnlessItsSlugIsNamed"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_37","go",["TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer"]]
 //packages/envoy/internal/dispatch/api:api_test	go	["TestTheV2IssueListTakesOwnAsTheV1ListDoes"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_17","go",["TestTheV2IssueListTakesOwnAsTheV1ListDoes"]]

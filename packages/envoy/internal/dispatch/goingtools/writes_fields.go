@@ -29,6 +29,8 @@ const (
 )
 
 const (
+	issuePattern    = "/api/v2/issues/{key}"
+	document        = "/api/v2/artifacts/{id}"
 	askFollower     = "/api/v2/asks/{id}/followers/{session_id}"
 	suggestionState = "/api/v2/comments/{id}/state"
 )
@@ -76,12 +78,12 @@ var fieldWrites = map[string]fieldWrite{
 		class: DocumentEdit, undo: RejectSuggestion, event: "comment.created",
 		routes: []Route{
 			{
-				Method: http.MethodPost, Pattern: Issue + "/comments", Path: map[string]string{"key": "issue"},
+				Method: http.MethodPost, Pattern: issuePattern + "/comments", Path: map[string]string{"key": "issue"},
 				Relations:  []string{"owned_by", "anchored_to", "mentions"},
 				UndoRoutes: []string{http.MethodPut + " " + suggestionState},
 			},
 			{
-				Method: http.MethodPost, Pattern: Document + "/comments", Path: map[string]string{"id": "artifact"},
+				Method: http.MethodPost, Pattern: document + "/comments", Path: map[string]string{"id": "artifact"},
 				Relations: []string{"owned_by", "anchored_to", "mentions"},
 			},
 		},
@@ -89,7 +91,7 @@ var fieldWrites = map[string]fieldWrite{
 	"dispatch_doc_edit": {
 		class: DocumentEdit, undo: NotUndone, event: "artifact.version",
 		routes: []Route{{
-			Method: http.MethodPost, Pattern: Document + "/edits", Path: map[string]string{"id": "artifact"},
+			Method: http.MethodPost, Pattern: document + "/edits", Path: map[string]string{"id": "artifact"},
 			Relations: []string{"mentions", "needs", "serves"},
 		}},
 	},

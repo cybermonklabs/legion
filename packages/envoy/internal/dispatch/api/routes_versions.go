@@ -275,7 +275,6 @@ type routeRow struct {
 	Freshness              Freshness
 	Deadline               Deadline
 	DecisionBlockExempt    string
-	GoingExempt            string
 	Going                  goingapi.Declared
 }
 
@@ -342,7 +341,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
-		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
+		Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	switch {

@@ -206,14 +206,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/going-actions", Status: http.StatusOK,
-			Setup: asAlice(nil),
-		},
-		{
-			Method: http.MethodGet, Pattern: "/going-actions", Name: "a page of it", Status: http.StatusOK,
-			Setup: asAlice(url.Values{"limit": {"2"}, "offset": {"1"}}),
-		},
-		{
 			Method: http.MethodPost, Pattern: "/going-requests", Status: http.StatusCreated,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}

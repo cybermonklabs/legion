@@ -10,10 +10,6 @@
 ["TestADeployFlipsEveryWaitingPullRequestItShipped"]	300
 ["TestAFileVersionIsAnsweredUnderNoScriptType"]	300
 ["TestAFootnoteReadLogsAParserRefusalWithoutDocumentText"]	300
-["TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade"]	300
-["TestAGoingCallerNamesItsRunOnEveryWriteItMakes"]	300
-["TestAGoingRelationOutsideBothEdgeFamiliesFails"]	300
-["TestAGoingResultCallNamingAProjectFillsNoRoute"]	300
 ["TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject"]	300
 ["TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison"]	300
 ["TestAKeptAnswerHoldsTheObjectsItsOwnIDsName"]	300
@@ -102,7 +98,6 @@
 ["TestEveryArtifactSlugReadsBackAsItsArtifact"]	300
 ["TestEveryEnumSitsWhereItsGoFieldPutsIt"]	300
 ["TestEveryGETRowNamesItsAsOfKind"]	300
-["TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument"]	300
 ["TestEveryIDRouteIsNamed"]	300
 ["TestEveryMutatingRouteIsClassed"]	300
 ["TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord"]	300
@@ -160,7 +155,6 @@
 ["TestTheAskReadShapesRegisterEveryAskText"]	300
 ["TestTheBackgroundWaitHoldsForWorkARequestLeftRunning"]	300
 ["TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing"]	300
-["TestTheCatalogueIsTheDispatchToolsThatWrite"]	300
 ["TestTheClientLiveFixturesAreFramesTheSocketReads"]	300
 ["TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest"]	300
 ["TestTheEarlyStopPrintsWhatWholeTextJudgingPrints"]	300
@@ -194,7 +188,6 @@
 ["TestTheV2DecoderRefusesAStateUnionWithAnUnknownState"]	300
 ["TestTheV2DecoderRefusesAnUndeclaredKey"]	300
 ["TestTheV2DecoderRefusesAnUnknownIncludeMember"]	300
-["TestTheV2GoingTableIsTheSuccessorsOfTheV1Table"]	300
 ["TestTheV2IndexAndDocumentStateTheBoundsOfEveryList"]	300
 ["TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem"]	300
 ["TestWhatTheLegionViewSendsForEachChange"]	300

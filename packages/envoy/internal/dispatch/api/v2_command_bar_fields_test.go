@@ -7,9 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 func TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments(t *testing.T) {
@@ -122,43 +120,5 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 		case row.author != "" && (hit.Author == nil || hit.Author.ID != row.author):
 			t.Errorf("the %s hit names the author %+v, want %s, who wrote it", row.kind, hit.Author, row.author)
 		}
-	}
-}
-
-func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	argument := func(fields []toolspec.ToolField, name string) toolspec.ToolField {
-		t.Helper()
-		at := slices.IndexFunc(fields, func(field toolspec.ToolField) bool { return field.Name == name })
-		if at < 0 {
-			t.Fatalf("dispatch_issue_update takes no %s: %+v", name, fields)
-		}
-		return fields[at]
-	}
-	response := dispatchRequest(t, handler, http.MethodGet, goingActionsPath, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", goingActionsPath, response.Code, response.Body.String())
-	}
-	actions := decodeBody[page[goingActionV2]](t, response).Items
-	at := slices.IndexFunc(actions, func(action goingActionV2) bool { return action.Action == "dispatch_issue_update" })
-	if at < 0 {
-		t.Fatalf("GET %s holds no dispatch_issue_update: %s", goingActionsPath, response.Body.String())
-	}
-	request := actions[at].Request
-	bound := func(value *float64) float64 {
-		if value == nil {
-			return -1
-		}
-		return *value
-	}
-	labels := argument(request, "labels_add")
-	if bound(labels.Min) != -1 || bound(labels.Max) != contracts.MaxIssueLabels || labels.Item == nil ||
-		bound(labels.Item.Min) != 1 || bound(labels.Item.Max) != contracts.IssueLabelMax {
-		t.Fatalf("labels_add carries min %v and max %v, each label %+v; want max %d, each label 1 to %d",
-			labels.Min, labels.Max, labels.Item, contracts.MaxIssueLabels, contracts.IssueLabelMax)
-	}
-	if route := argument(request, "route"); route.Min != nil || route.Max != nil {
-		t.Errorf("route, which states no bound, carries min %v and max %v, want neither", route.Min, route.Max)
 	}
 }

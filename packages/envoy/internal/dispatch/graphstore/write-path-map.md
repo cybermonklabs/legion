@@ -556,7 +556,6 @@ One line per file. These judgments concern the #4193 change, not a claim that an
 - `api/coverage.go:50` — Pure read (`getIssueCoverage`, `issueCoverage`, `approvalCoverage`); adds requirement `State` read and excludes `proposed` requirements/checks/plan tasks from gaps.
 - `api/decision_entries.go:170` — Pure read (`decisionEntriesRead`, `decisionEntries`); widens entry/reading filter to `state <> 'gone'` and exposes `state` on `decisionEntry`/`decisionReading`.
 - `api/duplicates.go:96` — Pure read helper (`readDuplicateCandidates`); renames `duplicateGateRollback` to `readRollbackBound` for shared use by read transactions.
-- `api/going_catalogue.go:109` — no direct store mutation: changes action-route metadata and exclusions; `GoingCaller.Run` is forwarded in the HTTP header to the existing target route, whose writer is mapped separately (`api/going_catalogue.go:373-407,593-605,903-912,999-1007`). GET catalogue only returns in-memory actions (`api/going_catalogue.go:843-848`).
 - `api/going_run_header.go:59-113,123-131` — admission/SELECT/context only, no durable write; new gate is in the chain section.
 - `api/handler_errors.go:273-321` — maps typed graphstore errors to HTTP refusals; no SQL or graph mutation.
 - `api/inbox_read.go:521-618` — changed hunk documents common store/pointer/run lock order; the existing inbox marker writer is unchanged.
@@ -575,7 +574,6 @@ One line per file. These judgments concern the #4193 change, not a claim that an
 - `api/references_budget.go:53` *(new)* — Pure read transaction helpers (`inClosureRead`, `inJITOffRead`, `closureBudget`, `setStatementBudget`, `closureBoundHit`); executes only `set local jit = off` / `set_config('statement_timeout', ...)` and rolls back.
 - `api/request_keys.go:444-448,727-756,1306-1328` — new branches fingerprint the run and answer a refused run from an existing key; no new SQL write site, and the refused-run branch claims no key.
 - `api/route_api_v1_going_capability+get.go:1` — unchanged read-only declaration; authenticated handler returns only whether an answerer is configured (`api/route_api_v1_going_capability+get.go:7-15`; `api/going_routes.go:483-487`).
-- `api/route_api_v1_going_catalogue+get.go:1` — unchanged read-only declaration for the in-memory catalogue response (`api/route_api_v1_going_catalogue+get.go:7-15`; `api/going_catalogue.go:843-848`).
 - `api/route_api_v1_issues_{key}_constraints+get.go:1` *(new)* — Pure `GET` route (`readWritesNothing`); confirmed handler `listIssueConstraints` (`api/constraint_routes.go:218-263`) executes only read queries.
 - `api/route_api_v1_issues_{key}_coverage+get.go:1` — Route description update only (`GET`, `readWritesNothing`).
 - `api/route_api_v1_issues_{key}_decisions+get.go:1` — Route description update only (`GET`, `readWritesNothing`).
@@ -585,7 +583,6 @@ One line per file. These judgments concern the #4193 change, not a claim that an
 - `api/route_api_v1_reference-targets+get.go:1` — Route description update only (`GET`, `readWritesNothing`).
 - `api/route_api_v1_schema_blocks+get.go:1` — Route description and response shape (`blockSchemaRead{}`) update only (`GET`, `readWritesNothing`).
 - `api/route_api_v2_block-schema+get.go:1` — Switches `GET /api/v2/block-schema` handler to read-only `s.getBlockSchemaBytes` (`readWritesNothing`).
-- `api/route_api_v2_going-actions+get.go:1` — still GET, inherits the read-only catalogue declaration, and only changes description text; its handler pages an in-memory catalogue (`api/route_api_v2_going-actions+get.go:10-29`; `api/v2_misc.go:405-409`).
 - `api/routes_shapes.go:727` — Comment-only change removing "a pre-rendered schema" from `routeAnswer` doc.
 - `api/schema.go:50` — Pure read (`getBlockSchema`, `getBlockSchemaBytes`); reads `schemanodes.StoreTypesIn` and `refs.LensCatalogue` in a `ReadOnly` `RepeatableRead` transaction.
 - `api/search.go:175` — Pure read SQL; passes explicit `searchRowKinds`/`searchBlockKinds` (`refs.KindsOf`) to `refs.VisibleEnd` so search skips staleness checks on non-standing kinds.

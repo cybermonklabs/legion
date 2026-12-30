@@ -60,7 +60,7 @@ func seedCommandDocument(t *testing.T, w commandWitness) commandDocumentFixture 
 
 func (f commandDocumentFixture) document(t *testing.T) commandDocumentState {
 	t.Helper()
-	path := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact)
+	path := "/api/v2/artifacts/" + f.artifact
 	res := dispatchRequest(t, f.alice, http.MethodGet, path+"?include=text", nil, "")
 	requireCommandStatus(t, "read live spec and its version history count", res, http.StatusOK)
 	got := decodeBody[artifactV2](t, res)
@@ -288,7 +288,7 @@ func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
 		t.Fatalf("suggestion did not record person %q and command run %q: author=%q act=%+v",
 			commandWitnessAlice, plan.Run, posted.Author.ID, posted.Author.Act)
 	}
-	editPath := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
+	editPath := "/api/v2/artifacts/" + f.artifact + "/edits"
 	changed := dispatchRequest(t, f.bob, http.MethodPost, editPath, map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Harbour access notice."}},
 	}, "")
@@ -360,7 +360,7 @@ func TestCommandDocumentChangedAfterApprovalDoesNotPost(t *testing.T) {
 	path, client := f.propose(t, commandDocumentWords, f.suggestChange(t))
 	plan := f.readPlan(t, path)
 	requireCommandStatus(t, "approve the original document plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
-	editPath := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
+	editPath := "/api/v2/artifacts/" + f.artifact + "/edits"
 	edited := dispatchRequest(t, f.alice, http.MethodPost, editPath, map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Harbour access notice."}},
 	}, "")
@@ -425,7 +425,7 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 	}
 
 	const bobText = "Harbour access notice."
-	editPath := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
+	editPath := "/api/v2/artifacts/" + f.artifact + "/edits"
 	edited := dispatchRequest(t, f.bob, http.MethodPost, editPath, map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": bobText}},
 	}, "")

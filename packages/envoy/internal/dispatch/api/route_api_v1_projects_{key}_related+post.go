@@ -24,7 +24,6 @@ var _ = declareRoute(routeDecl{
 		maxJSONRequestBytes>>20, contracts.IssueTitleMax, routeDescriptionNumbers.Sprintf("%d", contracts.IssueTitleMax),
 	),
 	Handler:        (*server).postRelated,
-	GoingExempt:    goingWriteNoToolYet,
 	Successor:      successorIs(http.MethodPost, "/projects/{key}/related-searches"),
 	WriteClass:     scopeProject,
 	DelegationRead: true,

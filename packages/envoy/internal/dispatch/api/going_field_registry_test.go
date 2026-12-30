@@ -69,38 +69,3 @@ func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
 		})
 	}
 }
-
-func TestTheAgentsCatalogueHoldsNoWriteTool(t *testing.T) {
-	t.Parallel()
-	reads := goingtools.Reads()
-	if len(reads) == 0 {
-		t.Fatal("read discovery enumerated nothing")
-	}
-	wantWrite := map[string]bool{}
-	for _, item := range fieldRegistryCases {
-		wantWrite[item.tool] = true
-	}
-	for _, tool := range reads {
-		if wantWrite[tool.Spec.Name] {
-			t.Errorf("agent read discovery exposes field write %s", tool.Spec.Name)
-		}
-		for _, route := range tool.Routes {
-			if route.Method != http.MethodGet {
-				t.Errorf("agent read discovery exposes %s %s", route.Method, route.Pattern)
-			}
-		}
-	}
-	doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
-		t.Fatalf("unapproved field write reached a person route: %s %s", r.Method, r.URL)
-		return nil, nil
-	})
-	for _, item := range fieldRegistryCases {
-		tool, found := goingtools.Lookup(item.tool)
-		if !found {
-			continue
-		}
-		if _, err := candidateReadForTest(t.Context(), doer, item.tool, tool.Spec.Example); err == nil {
-			t.Errorf("candidate reads accepted %s with its declared example", item.tool)
-		}
-	}
-}

@@ -1182,7 +1182,6 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
 	composed := composedRoutes(s.deps.Routes, routes)
-	registerGoingState(s, composed)
 	s.routeIndex = routeIndexEntries(servedAt(apiV1, composed))
 	v2Routes := servedAt(apiV2, routes)
 	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, composed))

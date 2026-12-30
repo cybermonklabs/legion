@@ -13,7 +13,6 @@ var _ = declareRoute(routeDecl{
 	Sight:             sightOpenOnly,
 	Description:       "Resolve a pending machine login by its typed confirmation code, returning its facts.",
 	Handler:           (*server).lookupMachineCredential,
-	GoingExempt:       goingWriteNoToolYet,
 	Successor:         successorIs(http.MethodPost, "/machine-login-lookups"),
 	WriteClass:        scopeDeployment,
 	ApproveOnly:       true,

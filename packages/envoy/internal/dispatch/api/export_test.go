@@ -2,29 +2,14 @@ package api
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
-
-// GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
-// it, empty where it states none.
-func GoingExempt(route Route) string { return route.route.GoingExempt }
-
-// GoingToolsLeftOut is each dispatch tool the catalogue leaves out on purpose (goingToolsLeftOut).
-func GoingToolsLeftOut() []string {
-	tools := make([]string, len(goingToolsLeftOut))
-	for index, left := range goingToolsLeftOut {
-		tools[index] = left.Tool
-	}
-	return tools
-}
 
 // RouteDescription is the description the route's declaration states.
 func RouteDescription(route Route) string { return route.route.Description }
@@ -65,33 +50,6 @@ func MadeUpWrites(t *testing.T, declared map[string]any) (send func(name, body s
 
 // CallerAuth is the auth the route indexes print for a caller rule.
 func CallerAuth(rule Caller) string { return callerRuleAuth(rule) }
-
-// GoingBoundWrites is each tool whose /api/v1 rows of the going table bind a route of routes,
-// sorted, by the "<method> <pattern>" of that route at /api/v1, and each tool whose row names no
-// route of routes there. Every tool of a route shared by two is kept, so a check of the tools is
-// the same whatever order the table's map gives them in.
-func GoingBoundWrites(routes []Route) (bound map[string][]string, unresolved []string) {
-	served := map[RouteRef]apiRoute{}
-	for _, route := range routes {
-		if route.route.Version == apiV1 {
-			served[route.route.ref] = route.route
-		}
-	}
-	bound = map[string][]string{}
-	for _, tool := range slices.Sorted(maps.Keys(goingToolRoutes)) {
-		for _, row := range goingToolRoutes[tool] {
-			route, held := served[row.Route]
-			if !held {
-				unresolved = append(unresolved, tool)
-				continue
-			}
-			if name := route.Method + " " + route.Pattern; !slices.Contains(bound[name], tool) {
-				bound[name] = append(bound[name], tool)
-			}
-		}
-	}
-	return bound, unresolved
-}
 
 func declarationsOf(routes []apiRoute) []routeDecl {
 	var declared []routeDecl
@@ -148,10 +106,4 @@ func ASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(
 // TheStoreAddsNoReachAndNoReadChangesShape is TestTheStoreAddsNoReachAndNoReadChangesShape's walk.
 func TheStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []Route) {
 	theStoreAddsNoReachAndNoReadChangesShape(t, composedRoutes(served, nil))
-}
-
-// TheV2GoingTableIsTheSuccessorsOfTheV1Table is TestTheV2GoingTableIsTheSuccessorsOfTheV1Table's
-// walk.
-func TheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, served []Route) {
-	theV2GoingTableIsTheSuccessorsOfTheV1Table(t, composedRoutes(served, nil))
 }
