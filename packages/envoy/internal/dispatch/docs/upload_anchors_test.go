@@ -511,14 +511,13 @@ func TestAnUploadsVersionHoldsTheTokenOfTheDocumentItWrote(t *testing.T) {
 	for _, test := range []struct {
 		name, upload string
 		anchors      []uploadAnchor
-		unchanged    bool
 	}{
 		{name: "beside a comment", upload: edited, anchors: []uploadAnchor{{MarkComment, "first"}}},
 		{name: "beside an ask", upload: edited, anchors: []uploadAnchor{{MarkAsk, "first"}}},
 		{name: "beside a suggestion", upload: edited, anchors: []uploadAnchor{{MarkSuggestion, "first"}}},
 		{name: "beside two comments, the quote of one gone", upload: edited, anchors: []uploadAnchor{{MarkComment, "second"}, {MarkComment, "third"}}},
 		{name: "with no anchor", upload: edited},
-		{name: "of the text the document holds", upload: seed, anchors: []uploadAnchor{{MarkComment, "first"}}, unchanged: true},
+		{name: "of the text the document holds", upload: seed, anchors: []uploadAnchor{{MarkComment, "first"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -534,10 +533,7 @@ func TestAnUploadsVersionHoldsTheTokenOfTheDocumentItWrote(t *testing.T) {
 			}
 			for _, when := range []string{"after the upload", "after its settlement"} {
 				stored, held := versionTokens(t, service, artifactID, written.Version.Number)
-				if test.unchanged && stored != "" {
-					t.Errorf("%s version %d holds the token %s, want none, since the upload wrote nothing", when, written.Version.Number, stored)
-				}
-				if !test.unchanged && stored != held {
+				if stored != held {
 					t.Errorf("%s version %d holds the token %s, want the one of the document at that version, %s", when, written.Version.Number, stored, held)
 				}
 				markdown, token, err := service.TextWithToken(t.Context(), artifactID)

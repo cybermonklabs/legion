@@ -933,6 +933,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		whole = wholeText{markdown: canonical, schemaVersion: pmdoc.DocumentSince(target), repaired: repairing}
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
+			whole.stamp = renderStampOf(s.logger, artifactID, valid.Node())
 			return nil
 		}
 		type reanchor struct {
