@@ -41,7 +41,6 @@ class DiskCacheFlagsTest(unittest.TestCase):
         self.assertIn("--disk_cache=", WRITER.read_text())
 
     def test_the_writer_builds_the_runner_bound_shards_in_one_part(self):
-        # main-cache-parts.py divide gives them up to 8 parts, each a build, a prune and a clean here.
         text = WRITER.read_text()
         self.assertIn('main-cache-parts.py" build-parts "$selection"', text)
         self.assertNotIn('main-cache-parts.py" divide', text)

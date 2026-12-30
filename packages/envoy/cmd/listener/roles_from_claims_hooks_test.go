@@ -54,7 +54,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 	claimRoles(t, registry, holder, "reviewer", "planner")
 	claimRoles(t, registry, target, "architect")
-	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()})
 
 	js := client.JS()
 	old, err := js.KeyValue(bus.RoleClaimBucket)
