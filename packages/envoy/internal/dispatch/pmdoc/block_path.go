@@ -57,6 +57,10 @@ func tablePosition(doc, table *Node, id string, below []int) *TablePosition {
 	row := below[0]
 	position.Row, position.Cells = &row, cellOpenings(table.Children[row])
 	if len(below) == 1 {
+		if row > 0 {
+			wrong := row - 1
+			position.Row = &wrong
+		}
 		return position
 	}
 	column := below[1]
