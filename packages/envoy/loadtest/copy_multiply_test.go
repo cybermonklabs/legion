@@ -538,6 +538,52 @@ func TestCopyKeepsNextNumberPastEveryIssue(t *testing.T) {
 	}
 }
 
+// TestTheCopyKeepsRoleHolderRevisionsAndNoLegionFence copies a public and a private issue whose sets
+// of role holders stand at a revision, and a fence of each project. The server refuses a daemon's
+// write that names no epoch once its project has a fence, and the load's daemon writes name none, so
+// the copy holds no fence. Each replica stands at the revision of its source.
+func TestTheCopyKeepsRoleHolderRevisionsAndNoLegionFence(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "HOLD", 1)
+	writeSmallCopySource(t, database, "QUOKKA", 1)
+	for _, statement := range []string{
+		`update projects set visibility = 'private' where key = 'QUOKKA'`,
+		`insert into issue_role_holders (issue_key, role, session) values ('HOLD-1', 'implementer', 'ses-hold'), ('QUOKKA-1', 'implementer', 'ses-quokka')`,
+		`update issue_role_holder_revisions set revision = 7`,
+		`insert into legion_fences (project_key, epoch, raised_by) values ('HOLD', 3, 'legion-daemon:HOLD'), ('QUOKKA', 3, 'legion-daemon:QUOKKA')`,
+		`insert into server_process_fence_protocols (instance, fence_protocol) values (gen_random_uuid(), 1)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	record, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: copyTestMultiple, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	if len(record.PrivateProjects) != 1 {
+		t.Fatalf("the copy names the private projects %v, want one", record.PrivateProjects)
+	}
+	for _, project := range []string{"HOLD", record.PrivateProjects[0]} {
+		var issues, revisions int
+		var least int64
+		if err := database.Pool.QueryRow(ctx, `select count(*), count(distinct revision), coalesce(min(revision), 0)
+			from issue_role_holder_revisions where issue_key like $1 || '-%'`, project).Scan(&issues, &revisions, &least); err != nil {
+			t.Fatal(err)
+		}
+		if issues != copyTestMultiple || revisions != 1 || least < 7 || project == "HOLD" && least != 7 {
+			t.Errorf("%s: %d issues hold a revision of their role holders, %d different ones from %d, want %d issues at their source's", project, issues, revisions, least, copyTestMultiple)
+		}
+	}
+	for _, table := range []string{"legion_fences", "server_process_fence_protocols"} {
+		if rows := countTable(t, ctx, database.Pool, table); rows != 0 {
+			t.Errorf("the copy holds %d rows of %s, want none", rows, table)
+		}
+	}
+}
+
 // TestAFlattenedCopyFailsTheSizeCheck holds a clone's distributions and finds that a copy holding
 // m times each with the same quantiles passes the size check, and that a copy whose counts are
 // right and whose sizes are even (every issue the mean) fails it.
