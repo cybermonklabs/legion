@@ -761,7 +761,7 @@ var RowSecurityClasses = RowSecurityList{
 	"project_privacy_preparations": {Class: RowSecurityProject, Placed: projectsOwn},
 	"project_rank_orders":          {Class: RowSecurityProject, Placed: projectsOwn},
 	"project_role_holder_marks":    {Class: RowSecurityProject, Placed: projectsOwn},
-	"projects":                     {Class: RowSecurityProject, Placed: projectsOwn, Key: "key", FixedKeys: "the key is the row's own name, is there from the insert, and searchlabel refuses code that updates it", KeyOrder: []string{"key"}, LockOrder: 20},
+	"projects":                     {Class: RowSecurityProject, Placed: projectsOwn, Key: "key", FixedKeys: "the key is the row's own name, is there from the insert, and a foreign key refuses an update of it once an issue names the project", KeyOrder: []string{"key"}, LockOrder: 20},
 	"question_project_revisions":   {Class: RowSecurityProject, Placed: projectsOwn},
 	"related_checks":               {Class: RowSecurityProject, Placed: "its writer: the project of the text that was checked"},
 	"repo_projects":                {Class: RowSecurityProject, Placed: projectsOwn, Key: "project", KeyOrder: []string{"repo"}, LockOrder: 2200},
@@ -925,6 +925,8 @@ var RowSecurityClasses = RowSecurityList{
 	"search_text_versions":             {Class: RowSecurityLink, NobodyWhen: "t.project_key = '' and " + noneOf(from{rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}), Key: "subject_project", Parents: from{rowOf("projects", "p.key = t.project_key"), lateRowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), lateRowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}, Targets: secondProjectsOf(from{lateRowOf("messages", "t.kind = 'message' and p.id::text = t.id")}), EachTarget: true, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
 	"word_questions":                   {Class: RowSecurityLink, Unfound: "it is the person's own question, and its project places it where its definition is gone", Key: "subject_project", NobodyWhen: "t.person is null and " + noneOf(wordQuestionSources), Parents: wordQuestionSources, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: secondProjectsOf(wordQuestionSources[:2]), EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
+
+	"pull_request_window_check_first_reads": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
 	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Requests: true, Surface: "content"},
@@ -1142,6 +1144,8 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_step_groups":                   {Class: RowSecurityOpen, View: true},
 	"workflow_step_order":                    {Class: RowSecurityOpen},
 	"workflow_task_attempt_inputs":           {Class: RowSecurityOpen},
+	"workflow_task_attempt_keys":             {Class: RowSecurityOpen},
+	"workflow_task_attempt_keys_fill":        {Class: RowSecurityOpen},
 	"workflow_task_attempts":                 {Class: RowSecurityOpen},
 	"workflow_task_carried_heads":            {Class: RowSecurityOpen},
 	"workflow_task_ci_failures":              {Class: RowSecurityOpen},

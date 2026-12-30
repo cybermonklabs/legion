@@ -173,18 +173,13 @@ func (r pullRig) pulls(t *testing.T, consumers string) *sentPulls {
 	return asked
 }
 
-func (r pullRig) names(t *testing.T, consumer jetstream.Consumer) consumerNaming {
-	t.Helper()
-	stream, err := r.js.Stream(testwait.Context(t), notificationStream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return namesOf(consumer, &fixedNaming{js: r.js, stream: stream})
+func (r pullRig) names(consumer jetstream.Consumer) consumerNaming {
+	return namesOf(consumer, &fixedNaming{js: r.js})
 }
 
 func (r pullRig) read(t *testing.T, consumer jetstream.Consumer, take jetstream.MessageHandler) (stop context.CancelFunc, ended <-chan error) {
 	t.Helper()
-	return r.readBy(t, consumer, r.names(t, consumer), take)
+	return r.readBy(t, consumer, r.names(consumer), take)
 }
 
 func (r pullRig) readBy(t *testing.T, consumer jetstream.Consumer, names consumerNaming, take jetstream.MessageHandler) (stop context.CancelFunc, ended <-chan error) {
@@ -667,7 +662,7 @@ func TestAReaderReadsOnAfterAHubThatIsStartingRefusedItsLookup(t *testing.T) {
 	t.Parallel()
 	r := newPullRig(t)
 	consumer := r.consumer(t, time.Minute)
-	names := &lookups{consumerNaming: r.names(t, consumer), answer: func(asked int64) error {
+	names := &lookups{consumerNaming: r.names(consumer), answer: func(asked int64) error {
 		if asked > 2 {
 			return nil
 		}
@@ -694,7 +689,7 @@ func TestAReaderAsksAgainWhenItsConnectionBreaksDuringItsLookup(t *testing.T) {
 	r := newPullRig(t)
 	consumer := r.consumer(t, time.Minute)
 	asking, broken := make(chan struct{}), make(chan struct{})
-	names := &lookups{consumerNaming: r.names(t, consumer), answer: func(asked int64) error {
+	names := &lookups{consumerNaming: r.names(consumer), answer: func(asked int64) error {
 		if asked == 1 {
 			close(asking)
 			<-broken
