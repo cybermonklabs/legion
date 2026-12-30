@@ -145,39 +145,68 @@ func TestAProtectedProjectRefusesEachUnauthorizedStopAndKeepsEachLawfulOne(t *te
 // child's daemon record into verifying, with the issue's own state verifying and a pending close-wait
 // check, as the checker-wait test does on its live rig. That record is the only seeded state: each park
 // is a real write to Dispatch under the writer's own proven session. Each trial holds Dispatch's issue
-// notifications from before the park, withholds the two copies of the park's own event and delivers the
-// others, so no delivered event applies the park and the daemon takes it from its read of Dispatch's
-// current facts. Each trial prints the daemon's lines for the child and fails as inconclusive when that
-// read did not take the park. The controller's park keeps the verification, stopped and with its wait;
-// the ordinary session's park ends it.
+// notifications, has the person edit the child's title, makes the park, and delivers only the two
+// copies of the edit's event. No delivered event applies the park: the edit is no lifecycle event, and
+// the daemon's read of the child for it shows the park in Dispatch's current facts, which the daemon
+// takes there. Each trial prints the daemon's lines for the child that show which route took the park.
+// Where a read of the child's log took the park at its own event first, the trial does not test the
+// read; the subtest then runs a fresh trial, up to six, and judges the first trial whose park the read
+// took. The controller's park keeps the verification, stopped and with its wait; the ordinary session's
+// park ends it.
 func TestOnlyTheCurrentControllersParkKeepsAVerifyingChildStopped(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
 	t.Run("the-current-controllers-park-in-a-protected-project", func(t *testing.T) {
-		p := newProtectedParkRig(t, "verifying")
-		tree := p.trees[0]
-		p.gates(t, tree)
-		p.controller(t, protectedParkControllerA)
-		kept, entered := p.verifyingPark(t, tree, "the current controller "+protectedParkControllerA, protectedParkControllerA, "controller")
-		if kept.Phase != phase.Verifying || kept.Status != "backlog" || !record.VerificationParked(kept) || kept.StoppedBy != tree.child ||
-			kept.CloseWaitSince == nil || !kept.CloseWaitSince.Equal(entered) {
-			t.Fatalf("after the current controller's park, %s stands in %s at %s, stopped by %q, with a close wait since %v; "+
-				"want verifying at backlog, stopped by itself, with its wait since %s: the controller's park keeps the verification stopped",
-				tree.child, kept.Phase, kept.Status, kept.StoppedBy, kept.CloseWaitSince, entered)
-		}
+		protectedParkReadTrials(t, func(t *testing.T) bool {
+			p := newProtectedParkRig(t, "verifying")
+			tree := p.trees[0]
+			p.gates(t, tree)
+			p.controller(t, protectedParkControllerA)
+			kept, entered, read := p.verifyingPark(t, tree, "the current controller "+protectedParkControllerA, protectedParkControllerA, "controller")
+			if !read {
+				return false
+			}
+			if kept.Phase != phase.Verifying || kept.Status != "backlog" || !record.VerificationParked(kept) || kept.StoppedBy != tree.child ||
+				kept.CloseWaitSince == nil || !kept.CloseWaitSince.Equal(entered) {
+				t.Fatalf("after the current controller's park, %s stands in %s at %s, stopped by %q, with a close wait since %v; "+
+					"want verifying at backlog, stopped by itself, with its wait since %s: the controller's park keeps the verification stopped",
+					tree.child, kept.Phase, kept.Status, kept.StoppedBy, kept.CloseWaitSince, entered)
+			}
+			return true
+		})
 	})
 	t.Run("an-ordinary-sessions-accepted-park-in-a-compatibility-project", func(t *testing.T) {
-		p := &protectedParkRig{newAdmittedParkRig(t, "verifying")}
-		tree := p.trees[0]
-		p.setting(t, false)
-		ended, _ := p.verifyingPark(t, tree, "the ordinary session "+admittedParkProven, admittedParkProven, "")
-		if ended.Phase != phase.Done || record.VerificationParked(ended) || ended.Status != "backlog" {
-			t.Fatalf("after the ordinary session's accepted park, %s stands in %s at %s, stopped by %q, in the workflow %t; "+
-				"want it out of verification, at done and backlog: only the controller's park keeps a verification stopped",
-				tree.child, ended.Phase, ended.Status, ended.StoppedBy, record.InWorkflow(ended))
-		}
+		protectedParkReadTrials(t, func(t *testing.T) bool {
+			p := &protectedParkRig{newAdmittedParkRig(t, "verifying")}
+			tree := p.trees[0]
+			p.setting(t, false)
+			ended, _, read := p.verifyingPark(t, tree, "the ordinary session "+admittedParkProven, admittedParkProven, "")
+			if !read {
+				return false
+			}
+			if ended.Phase != phase.Done || record.VerificationParked(ended) || ended.Status != "backlog" {
+				t.Fatalf("after the ordinary session's accepted park, %s stands in %s at %s, stopped by %q, in the workflow %t; "+
+					"want it out of verification, at done and backlog: only the controller's park keeps a verification stopped",
+					tree.child, ended.Phase, ended.Status, ended.StoppedBy, record.InWorkflow(ended))
+			}
+			return true
+		})
 	})
 	t.Logf("wall time %s", time.Since(began))
+}
+
+const protectedParkTrials = 6
+
+func protectedParkReadTrials(t *testing.T, trial func(t *testing.T) bool) {
+	t.Helper()
+	for attempt := 1; attempt <= protectedParkTrials; attempt++ {
+		read := false
+		if !t.Run(fmt.Sprintf("trial-%d", attempt), func(t *testing.T) { read = trial(t) }) || read {
+			return
+		}
+	}
+	t.Fatalf("inconclusive: in each of %d trials the daemon took the park at its own event from Dispatch's log before its read of Dispatch's current facts took it",
+		protectedParkTrials)
 }
 
 func newProtectedParkRig(t *testing.T, names ...string) *protectedParkRig {
@@ -429,7 +458,7 @@ func (p *protectedParkRig) rootResume(t *testing.T, tree admittedParkTree) {
 	}
 }
 
-func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, who, session, wantRole string) (record.Issue, time.Time) {
+func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, who, session, wantRole string) (record.Issue, time.Time, bool) {
 	t.Helper()
 	p.worker(t, tree.child)
 	p.inFlight(t, tree.child)
@@ -442,9 +471,10 @@ func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, wh
 	before := readIssue(t, p.pool, tree.child)
 	t.Logf("before the park, the daemon still records %s in %s at %s, Dispatch status %s, sequence %d, %s after the seed",
 		tree.child, before.Phase, before.Status, before.DispatchStatus, before.LastDispatchSeq, admittedParkQuiet)
-	read := p.issueRead(t, tree.child)
 	workers, launched := p.liveWorkers(tree.child), p.launches(tree.child)
 	since, mark := p.holdDispatch(t), len(p.logs.String())
+	edit := p.personEdit(t, tree.child)
+	read := p.issueRead(t, tree.child)
 	status, answer := p.provenWrite(t, session, http.MethodPatch, "/api/v1/issues/"+tree.child,
 		map[string]any{"status": "backlog", "expected_sequence": read.LastSeq})
 	t.Logf("%s, on a broker token of its own session with proof of possession: PATCH %s from %s to backlog at expected sequence %d = %d %s",
@@ -458,9 +488,11 @@ func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, wh
 		t.Fatalf("premise: the park is %s proven %t to %s with status_role %q, want session:%s proven to backlog with status_role %q",
 			park.actor(), park.Actor.Proven, park.Payload.Status, park.Payload.StatusRole, session, wantRole)
 	}
-	p.withholdPark(t, tree.child, park.Seq, since)
+	p.deliverEditOnly(t, tree.child, edit.Seq, park.Seq, since)
 	p.taken(t, tree.child, park.Seq)
-	p.readRoute(t, tree.child, park.Seq, mark)
+	if !p.readRoute(t, tree.child, park.Seq, mark) {
+		return record.Issue{}, entered, false
+	}
 	p.exits(t, who+"'s park of the verifying child "+tree.child, workers...)
 	got := readIssue(t, p.pool, tree.child)
 	t.Logf("after %s's park at sequence %d, the daemon records %s in %s at %s, stopped by %q, stop mark %+v, close wait since %v, in the workflow %t; %d worker processes ran before the park and none runs",
@@ -470,34 +502,55 @@ func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, wh
 		t.Fatalf("within %s of %s's park, %s moved from %s at %s stopped by %q to %s at %s stopped by %q",
 			admittedParkQuiet, who, tree.child, got.Phase, got.Status, got.StoppedBy, after.Phase, after.Status, after.StoppedBy)
 	}
-	return *got, entered
+	return *got, entered, true
 }
 
-func (p *protectedParkRig) withholdPark(t *testing.T, key string, seq int64, since uint64) {
+func (p *protectedParkRig) personEdit(t *testing.T, key string) admittedParkEvent {
 	t.Helper()
-	split := func(held []*jetstream.RawStreamMsg) (park, rest []*jetstream.RawStreamMsg) {
+	code, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+key,
+		map[string]any{"title": "Open child verifying, retitled before its park"}, signedInAsThePerson)
+	if code != http.StatusOK {
+		t.Fatalf("the person's title edit of %s = %d %s, want 200", key, code, answerNote(answer))
+	}
+	event := p.committed(t, key, "title")
+	p.logEvent(t, key, event)
+	if event.Actor.Kind != "user" || slices.Contains(event.Payload.Changed, "status") {
+		t.Fatalf("premise: the edit is %s changing %v, want a user's edit that changes no status", event.actor(), event.Payload.Changed)
+	}
+	return event
+}
+
+func (p *protectedParkRig) deliverEditOnly(t *testing.T, key string, edit, park int64, since uint64) {
+	t.Helper()
+	split := func(held []*jetstream.RawStreamMsg) (edits, parks []*jetstream.RawStreamMsg, others int) {
 		for _, msg := range held {
-			if decoded := admittedParkDecode(msg.Data); decoded.IssueKey == key && decoded.Seq == seq {
-				park = append(park, msg)
-				continue
+			switch decoded := admittedParkDecode(msg.Data); {
+			case decoded.IssueKey == key && decoded.Seq == edit:
+				edits = append(edits, msg)
+			case decoded.IssueKey == key && decoded.Seq == park:
+				parks = append(parks, msg)
+			default:
+				others++
 			}
-			rest = append(rest, msg)
 		}
-		return park, rest
+		return edits, parks, others
 	}
 	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
-		park, _ := split(p.heldSince(t, since))
-		return len(park) >= 2
+		edits, parks, _ := split(p.heldSince(t, since))
+		return len(edits) >= 2 && len(parks) >= 2
 	}) {
-		t.Fatalf("Dispatch's two copies of %s's event at sequence %d are not both held after stream message %d", key, seq, since)
+		t.Fatalf("Dispatch's two copies of %s's events at sequences %d and %d are not all held after stream message %d", key, edit, park, since)
 	}
 	p.transform(t, nil)
-	park, rest := split(p.heldSince(t, since))
-	subjects := make([]string, 0, len(park))
-	for _, msg := range park {
-		subjects = append(subjects, fmt.Sprintf("%d %s", msg.Sequence, msg.Subject))
+	edits, parks, others := split(p.heldSince(t, since))
+	subjects := func(msgs []*jetstream.RawStreamMsg) string {
+		named := make([]string, 0, len(msgs))
+		for _, msg := range msgs {
+			named = append(named, fmt.Sprintf("%d %s", msg.Sequence, msg.Subject))
+		}
+		return strings.Join(named, ", ")
 	}
-	for _, stored := range rest {
+	for _, stored := range edits {
 		msg := &nats.Msg{Subject: protectedParkNotices + strings.TrimPrefix(stored.Subject, admittedParkHeldPrefix), Data: stored.Data, Header: nats.Header{}}
 		for name, values := range stored.Header {
 			if !strings.EqualFold(name, "Nats-Msg-Id") {
@@ -508,16 +561,19 @@ func (p *protectedParkRig) withholdPark(t *testing.T, key string, seq int64, sin
 			t.Fatalf("deliver held stream message %d on %s: %v", stored.Sequence, msg.Subject, err)
 		}
 	}
-	t.Logf("route: held Dispatch's issue events after stream message %d while the park committed, withheld the %d copies of %s's event at sequence %d (%s), and delivered the other %d in stream order: no delivered event applies the park",
-		since, len(park), key, seq, strings.Join(subjects, ", "), len(rest))
+	t.Logf("route: held Dispatch's issue events after stream message %d; delivered only the %d copies of %s's edit at sequence %d (%s), and withheld the %d copies of its park at sequence %d (%s) and %d other events: no delivered event applies the park",
+		since, len(edits), key, edit, subjects(edits), len(parks), park, subjects(parks), others)
 }
 
-const protectedParkReadLine = "workflow: took a stop from Dispatch's current facts, which no delivered event applied"
+const (
+	protectedParkReadLine = "workflow: took a stop from Dispatch's current facts, which no delivered event applied"
+	protectedParkLogLine  = "issue worker: a stop the worker missed is taken at its own event"
+)
 
-func (p *protectedParkRig) readRoute(t *testing.T, key string, seq int64, mark int) {
+func (p *protectedParkRig) readRoute(t *testing.T, key string, seq int64, mark int) bool {
 	t.Helper()
 	var lines []string
-	unsettled, read := 0, false
+	unsettled, first := 0, ""
 	for _, line := range strings.Split(p.logs.String()[mark:], "\n") {
 		var entry map[string]any
 		if json.Unmarshal([]byte(line), &entry) != nil || entry["issue"] != key {
@@ -528,15 +584,26 @@ func (p *protectedParkRig) readRoute(t *testing.T, key string, seq int64, mark i
 			continue
 		}
 		lines = append(lines, line)
-		read = read || entry["msg"] == protectedParkReadLine && entry["revision"] == float64(seq)
+		switch {
+		case first != "":
+		case entry["msg"] == protectedParkReadLine && entry["revision"] == float64(seq):
+			first = protectedParkReadLine
+		case entry["msg"] == protectedParkLogLine && entry["seq"] == float64(seq):
+			first = protectedParkLogLine
+		}
 	}
 	t.Logf("route: the daemon's lines since the park that name %s, besides %d notifications it could not settle yet:\n\t%s",
 		key, unsettled, strings.Join(lines, "\n\t"))
-	if !read {
-		t.Fatalf("inconclusive: no daemon line %q names %s at revision %d: the park reached the daemon by another route, and the trial needs it taken from a read of Dispatch",
-			protectedParkReadLine, key, seq)
+	switch first {
+	case protectedParkReadLine:
+		t.Logf("route: the daemon took %s's park at sequence %d from its read of Dispatch's current facts, before any route took it at its own event; no delivered event applied it", key, seq)
+		return true
+	case protectedParkLogLine:
+		t.Logf("route: the daemon took %s's park at its own event at sequence %d from Dispatch's log before its read of Dispatch's current facts; this trial does not test the read", key, seq)
+		return false
 	}
-	t.Logf("route: the daemon took %s's park at sequence %d from its read of Dispatch's current facts, not from a delivered event", key, seq)
+	t.Fatalf("inconclusive: no daemon line %q or %q names %s at sequence %d, though the daemon took the park", protectedParkReadLine, protectedParkLogLine, key, seq)
+	return false
 }
 
 func (p *protectedParkRig) verifying(t *testing.T, key string) time.Time {
