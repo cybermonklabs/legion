@@ -809,9 +809,11 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
 
     await user.keyboard("?");
     await user.click(screen.getByRole("heading", { name: "Keyboard shortcuts" }));
-    expect(document.activeElement, "a press on the list's text kept the focus").toBe(document.body);
+    expect(document.activeElement, "a press on the list's text took the focus out of it").toBe(
+      list()
+    );
     await user.keyboard("{Escape}");
-    expect(list(), "Escape with the focus on the page left the list open").toBeNull();
+    expect(list(), "Escape with the focus on the list itself left it open").toBeNull();
     expect(details.hasAttribute("hidden"), "that Escape closed Details under the list").toBe(false);
   } finally {
     view.unmount();
