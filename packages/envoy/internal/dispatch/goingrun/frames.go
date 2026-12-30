@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +14,20 @@ import (
 const frameEnd = "end"
 const framePlan = "plan"
 const frameRow = "row"
+
+var workerFrames = []string{"reply", "text", "call", "block", "replace"}
+
+var serverFrames = []string{framePlan, frameRow, frameEnd}
+
+// WorkerFrame is true where name is one of the event names a worker may write.
+func WorkerFrame(name string) bool {
+	return slices.Contains(workerFrames, name)
+}
+
+// KnownFrame is true where name is one of the event names Dispatch keeps for a run.
+func KnownFrame(name string) bool {
+	return WorkerFrame(name) || slices.Contains(serverFrames, name)
+}
 
 // Frame is an event and its stored sequence. Writers supply Name and Data; the store assigns Sequence.
 type Frame struct {
@@ -86,11 +100,11 @@ func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64
 
 func validateWorkerFrames(frames []Frame) error {
 	for _, frame := range frames {
-		if frame.Name == framePlan || frame.Name == frameRow {
+		if slices.Contains(serverFrames, frame.Name) {
 			return fmt.Errorf("worker frame %q is reserved for what the server stores", frame.Name)
 		}
-		if frame.Name == "" || frame.Name == frameEnd || strings.ContainsAny(frame.Name, "\r\n") || !json.Valid(frame.Data) {
-			return fmt.Errorf("invalid worker frame %q: it must have a non-terminal name and JSON data", frame.Name)
+		if !WorkerFrame(frame.Name) || !json.Valid(frame.Data) {
+			return fmt.Errorf("invalid worker frame %q: it must have a name Dispatch knows and JSON data", frame.Name)
 		}
 	}
 	return nil

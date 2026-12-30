@@ -369,14 +369,22 @@ func (w *changeWork) reply(ctx context.Context, words string) error {
 	return w.show(ctx, "Replied", goingReplyFrame, map[string]string{"text": words})
 }
 
+const (
+	goingModelCallTime      = "MODEL_CALL_TIME"
+	goingModelRefused       = "MODEL_REFUSED"
+	goingModelContentFilter = "MODEL_CONTENT_FILTER"
+	goingModelFailed        = "MODEL_FAILED"
+	goingAgentKilled        = "AGENT_KILLED"
+)
+
 func changeEnding(err error) (state, reason string) {
 	var refusal *agentwire.Error
 	var fault changeplan.ModelFault
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return agentwire.StateFailed, "MODEL_CALL_TIME: the change was not planned in time"
+		return agentwire.StateFailed, goingModelCallTime
 	case errors.As(err, &fault):
-		return agentwire.StateFailed, changeFaultCode(fault.Fault) + ": " + string(fault.Fault)
+		return agentwire.StateFailed, changeFaultCode(fault.Fault)
 	case !errors.As(err, &refusal):
 		return agentwire.StateFailed, agentwire.CodeCallFailed
 	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "":
@@ -384,19 +392,21 @@ func changeEnding(err error) (state, reason string) {
 	case refusal.Code == agentwire.CodeCallBudget, refusal.Code == agentwire.CodeTimeBudget:
 		return agentwire.StateStopped, refusal.Code
 	case refusal.Code == agentwire.CodeCallPanicked:
-		return agentwire.StateFailed, "AGENT_KILLED: planning the change panicked"
+		return agentwire.StateFailed, goingAgentKilled
+	case refusal.Code == agentwire.CodeCallRefused, refusal.Code == agentwire.CodeGrantEnded:
+		return agentwire.StateFailed, refusal.Code
 	}
-	return agentwire.StateFailed, refusal.Code
+	return agentwire.StateFailed, agentwire.CodeCallFailed
 }
 
 func changeFaultCode(fault agentloop.Fault) string {
 	switch fault {
 	case agentloop.FaultTime:
-		return "MODEL_CALL_TIME"
+		return goingModelCallTime
 	case agentloop.FaultRefusal:
-		return "MODEL_REFUSED"
+		return goingModelRefused
 	case agentloop.FaultContentFilter:
-		return "MODEL_CONTENT_FILTER"
+		return goingModelContentFilter
 	}
-	return "MODEL_FAILED"
+	return goingModelFailed
 }
