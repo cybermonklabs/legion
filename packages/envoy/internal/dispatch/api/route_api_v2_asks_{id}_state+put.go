@@ -62,7 +62,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
 			core.ValuePastBoundRefusal, askBlockMissingRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
@@ -79,6 +79,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.ReasonMissingRefusal,
 			core.SpecFormBrokenRefusal,
 		),
-		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
 	}
 })

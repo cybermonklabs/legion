@@ -78,14 +78,18 @@ function followSubagent(path: string, warn: (text: string) => void): SubagentRec
     publish: () => undefined,
     transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
-  const drawing = codexRowDrawing((row, source, place) => {
-    const position = place === undefined ? undefined : { at: place }
-    if (publisher.record(path, row.message, false, row.dispatchMessageId, position)) {
-      rollout.drawn(row, source)
-    }
-  })
-  const opened = Promise.withResolvers<void>()
   const tools = new CodexToolFacts()
+  const drawing = codexRowDrawing(
+    (row, source, place) => {
+      const position = place === undefined ? undefined : { at: place }
+      if (publisher.record(path, row.message, false, row.dispatchMessageId, position)) {
+        rollout.drawn(row, source)
+      }
+    },
+    undefined,
+    (nested) => tools.nested(nested),
+  )
+  const opened = Promise.withResolvers<void>()
   const follower = followTranscript(
     path,
     (line, at) => {
