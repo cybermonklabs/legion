@@ -160,7 +160,6 @@ export function restLanes(turn: Turn): void {
 export function callReceipt(turn: Turn): void {
   if (
     turn.state.mailbox.reading === "none" ||
-    isSignInOwed(turn.state.follows) ||
     turn.state.mailbox.store === undefined ||
     turn.state.end?.sent
   )
@@ -201,12 +200,7 @@ export function callReceipt(turn: Turn): void {
 }
 
 export function callRefusals(turn: Turn): void {
-  if (
-    turn.state.mailbox.reading === "none" ||
-    isSignInOwed(turn.state.follows) ||
-    turn.state.end?.sent
-  )
-    return;
+  if (turn.state.mailbox.reading === "none" || turn.state.end?.sent) return;
   const refusals = paced(turn.state.refusals, (value, messageId) => {
     if (!can(turn, value)) return value;
     const call = send(
@@ -240,7 +234,12 @@ export function callEnds(turn: Turn): void {
     const isSigningIn =
       end.forever &&
       turn.state.attempts.some((attempt) => attempt.kind === "list" && attempt.list.start);
-    if (turn.now < end.sendAt && (isSigningIn || !hostIsDone(turn.state.row) || owed(turn.state))) {
+    const canSend =
+      turn.state.mailbox.reading !== "none" || !end.forever || !isSignInOwed(turn.state.follows);
+    if (
+      turn.now < end.sendAt &&
+      (isSigningIn || !hostIsDone(turn.state.row) || (canSend && owed(turn.state)))
+    ) {
       later(turn, end.sendAt);
       return;
     }
