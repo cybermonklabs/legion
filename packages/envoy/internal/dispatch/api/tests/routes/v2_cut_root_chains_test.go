@@ -4,14 +4,19 @@ package routes_test
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -26,6 +31,56 @@ import (
 const cutChainPageSize = 7
 
 var rrcPages atomic.Int64
+
+var (
+	rrcDB       *store.Store
+	rrcExplains atomic.Int64
+)
+
+// rrcExplain replays one sampled page's statements in a transaction that it
+// rolls back: settings as sent, every other statement under explain analyze.
+func rrcExplain(t *testing.T, target string, handled time.Duration, sent []apitest.SpeedStatement, names map[string]string) {
+	t.Helper()
+	if rrcDB == nil || rrcExplains.Add(1)%9 != 1 {
+		return
+	}
+	ctx := t.Context()
+	tx, err := rrcDB.Pool.Begin(ctx)
+	if err != nil {
+		t.Logf("RRC explain begin: %v", err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	t.Logf("RRC page %s handled in %s; %d statements", target, handled.Round(time.Millisecond), len(sent))
+	for i, statement := range sent {
+		if apitest.TransactionEdge.MatchString(statement.Sql) {
+			continue
+		}
+		if apitest.SettingSelect.MatchString(statement.Sql) {
+			if _, err := tx.Exec(ctx, statement.Sql, statement.Arguments...); err != nil {
+				t.Logf("RRC   %d setting failed: %v", i, err)
+				return
+			}
+			continue
+		}
+		query := apitest.CursorQuery(statement.Sql)
+		var plan []byte
+		began := time.Now()
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+query, statement.Arguments...).Scan(&plan); err != nil {
+			t.Logf("RRC   %d explain of %q failed: %v", i, names[statement.Sql], err)
+			return
+		}
+		var plans []struct {
+			Planning  float64 `json:"Planning Time"`
+			Execution float64 `json:"Execution Time"`
+		}
+		_ = json.Unmarshal(plan, &plans)
+		if len(plans) == 1 {
+			t.Logf("RRC   %d text %q (%d bytes) planning %.1f ms execution %.1f ms; call %s",
+				i, names[statement.Sql], len(query), plans[0].Planning, plans[0].Execution, time.Since(began).Round(time.Millisecond))
+		}
+	}
+}
 
 type cutChainReader struct {
 	name, login, class string
@@ -86,6 +141,7 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 	defer clk.mark("end")
 	ctx := t.Context()
 	database := storetest.Open(t)
+	rrcDB = database
 	clk.mark("storetest.Open")
 	apitest.WriteCutChains(t, database)
 	clk.mark("WriteCutChains")
@@ -199,6 +255,12 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 			phaseClock := rrcStart(t)
 			pages := rrcPages.Load()
 			defer func() { phaseClock.mark("phase end, pages " + strconv.FormatInt(rrcPages.Load()-pages, 10)) }()
+			if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+				profile, err := os.Create(filepath.Join(dir, "rrc-eachreader-"+strconv.FormatBool(phase.stored)+".pprof"))
+				if err == nil && pprof.StartCPUProfile(profile) == nil {
+					defer func() { pprof.StopCPUProfile(); _ = profile.Close() }()
+				}
+			}
 			trace := &testserver.SpeedTrace{}
 			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
 			phaseClock.mark("server")
@@ -376,8 +438,13 @@ func readCutChainKeys(t *testing.T, handler http.Handler, trace *testserver.Spee
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
 		request = request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		began := time.Now()
+		pprof.Do(request.Context(), pprof.Labels("rrc", "eachreader"), func(ctx context.Context) {
+			handler.ServeHTTP(response, request.WithContext(ctx))
+		})
+		handled := time.Since(began)
 		sent, _ := trace.Take()
+		rrcExplain(t, target, handled, sent, names)
 		if response.Code != http.StatusOK {
 			return response
 		}

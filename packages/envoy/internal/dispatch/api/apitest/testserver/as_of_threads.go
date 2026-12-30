@@ -123,6 +123,11 @@ func (r *EventReads) ReadAtTheCut(t *testing.T, handler http.Handler, database *
 			t.Fatalf("explain %s: %v", statement.Sql, err)
 		}
 		plan := explaintest.OnePlan(t, explained)
+		relations := map[string]float64{}
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			relations[scan.Relation] += scan.RowsRead
+		}
+		t.Logf("RRC ReadAtTheCut %s plan relations %v", target, relations)
 		var whole struct {
 			TempWrittenBlocks float64 `json:"Temp Written Blocks"`
 		}
