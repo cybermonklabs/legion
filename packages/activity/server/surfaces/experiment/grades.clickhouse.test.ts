@@ -40,12 +40,11 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
       loaded_at Nullable(Int64), decision_url Nullable(String), grade_failed Nullable(UInt8),
       checked Map(String, Float64), totals Map(String, Float64), evidence Map(String, String)
     ) ENGINE = Memory`);
-    await statement(`CREATE VIEW ${view} AS SELECT * REPLACE (toDateTime64(pushed_at / 1000, 3, 'UTC') AS pushed_at)
-      FROM (SELECT * FROM ${table}
+    await statement(`CREATE VIEW ${view} AS SELECT * FROM ${table}
       WHERE project = {project:String} AND experiment_id = {experiment_id:String} AND (
         (kind = 'coverage' AND covered_from < {until:Int64} AND covered_until > {since:Int64}) OR
         (kind = 'grade' AND pushed_at >= {since:Int64} AND pushed_at < {until:Int64})
-      ))`);
+      )`);
     const attribution = {
       project,
       experiment_id: experiment,
