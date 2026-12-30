@@ -459,6 +459,63 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test("a standalone delivery completes after hook take without managed confirmation", async () => {
+    const directory = inbox()
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      pollMs: 10,
+      queue: async () => undefined,
+      warn: () => undefined,
+    })
+    try {
+      delivery.turnStarted()
+      let done = false
+      const written = delivery
+        .deliver({ content: "standalone-turn", dispatchMessageId: "s1" })
+        .then(() => {
+          done = true
+        })
+      await untilWaiting(directory)
+      expect(done).toBe(false)
+      expect((await takeInbox(directory, "hook")).map(({ item }) => item)).toEqual([
+        { content: "standalone-turn", dispatchMessageId: "s1" },
+      ])
+      await written
+      expect(done).toBe(true)
+    } finally {
+      await delivery.stop()
+    }
+  })
+
+  test("a managed hook confirmation that never confirms blocks delivery", async () => {
+    const directory = inbox()
+    const delivery = createCodexDelivery({
+      inboxDirectory: () => directory,
+      sessionId: () => "session/1",
+      pollMs: 10,
+      managedHookTaken: async () => false,
+      queue: async () => undefined,
+      warn: () => undefined,
+    })
+    try {
+      delivery.turnStarted()
+      let done = false
+      delivery
+        .deliver({ content: "managed-turn", dispatchMessageId: "m1" })
+        .then(() => {
+          done = true
+        })
+      await untilWaiting(directory)
+      expect(done).toBe(false)
+      await takeInbox(directory, "hook")
+      for (let i = 0; i < 5; i++) await settled()
+      expect(done).toBe(false)
+    } finally {
+      await delivery.stop()
+    }
+  })
+
   test("a status line is never queued as a turn: it waits for the hook, idle or not", async () => {
     const directory = inbox()
     const { delivery, queued } = harness(directory)

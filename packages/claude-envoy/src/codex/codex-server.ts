@@ -1807,7 +1807,7 @@ function startCodexThreadRuntime(
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
       managedHookTaken:
-        managedSession === bound.session_id
+        phaseRole !== undefined && managedSession === bound.session_id
           ? async (sessionId, inbox, entry) =>
               sessionId === managedSession &&
               bound.codex_home === process.env["CODEX_HOME"] &&
