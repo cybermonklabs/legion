@@ -6,13 +6,16 @@ import {
   canonicalRole,
   canonicalTopic,
   claimProject,
+  dispatchRecordSubjectParts,
   issueEventKey,
   issueProject,
   legacyTwin,
   parseRoleClaimKey,
   perSessionForm,
+  publicForm,
   roleClaimKey,
   roleProject,
+  splitPrivate,
   subjectProject,
   topicForms,
   underPerSessionFormPrefix,
@@ -21,6 +24,8 @@ import {
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/subject-project.json"), "utf8")
 ) as {
+  privateSubjects: { subject: string; project: string; public: string }[];
+  recordSubjects: { subject: string; project: string; issue: string; type: string }[];
   issueProject: { key: string; project: string; ok: boolean }[];
   roleProject: { role: string; project: string }[];
   subjectProject: { subject: string; project: string; repo: string; ok: boolean }[];
@@ -191,6 +196,26 @@ test("a claim's project is its role's, or the one it asks for when the name has 
       continue;
     }
     expect(answer, `${row.role} asking for ${row.requested}`).toBe(row.project as string);
+  }
+});
+
+test("private wrappers preserve routing identity without becoming topic twins", () => {
+  for (const row of fixture.privateSubjects) {
+    expect(splitPrivate(row.subject), row.subject).toEqual(
+      row.project === "" ? undefined : { project: row.project, subject: row.public }
+    );
+    expect(publicForm(row.subject)).toBe(row.public || row.subject);
+    expect(topicForms(row.subject)).toEqual([row.subject]);
+  }
+});
+
+test("record subjects validate the wrapper and stored project without guessing from the issue key", () => {
+  for (const row of fixture.recordSubjects) {
+    expect(dispatchRecordSubjectParts(row.subject), row.subject).toEqual(
+      row.project === ""
+        ? undefined
+        : { project: row.project, issueKey: row.issue, eventType: row.type }
+    );
   }
 });
 
