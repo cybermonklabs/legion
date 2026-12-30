@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -281,21 +282,16 @@ func TestSelectedWorkflowConcealsAFormerlyVisibleQualifiedNeed(t *testing.T) {
 	}
 	project := core.LegionProjectOfForTest(private.Issue.Key)
 	ctx := t.Context()
-	tx, err := tour.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	actor := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, tour.Database, "make the need's project private", func(tx pgx.Tx) error {
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
+			return err
+		}
+		return nil
+	})
 	apitest.WantStatus(t, "the waiting daemon cannot see the now-private input issue", private.Call(t, http.MethodGet, "/workflow", waiter.Daemon, nil), http.StatusNotFound)
 	for _, reader := range []testserver.TourCaller{waiter.Daemon, testserver.OutageByItsDaemon(t, tour, other.Project(t), nil).As} {
 		snapshot, body := read(reader)
@@ -429,21 +425,16 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 func makeSightProjectPrivate(t *testing.T, tour *testserver.RouteTour, project string) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := tour.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	actor := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, tour.Database, "make the project private", func(tx pgx.Tx) error {
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testing.T) {

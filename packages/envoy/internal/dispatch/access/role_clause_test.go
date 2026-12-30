@@ -22,6 +22,7 @@ func TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre(t *testing.
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `
 		update projects set created_at = '2026-01-01';
+		insert into session_projects_filled default values;
 		insert into agent_sessions (id, project_key, placed_by_broker, person) values
 			('hidden-holder', 'PRIV', true, 'carol@example.com'), ('seen-holder', 'PUB', true, 'alice@example.com');
 		insert into session_projects (session_id, project_key) values ('hidden-holder', 'PRIV'), ('seen-holder', 'PUB') on conflict do nothing;
@@ -46,16 +47,15 @@ func TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre(t *testing.
 	roles := []string{"former-reviewer", "free-reviewer", "hidden-reviewer", "legion-nowhere-worker", "legion-priv-tester", "legion-priv-worker",
 		"legion-pub-worker", "shared-reviewer"}
 	for _, reader := range []struct {
-		name       string
-		viewer     model.Viewer
-		want, past []string
+		name   string
+		viewer model.Viewer
+		want   []string
 	}{
 		{"a full member outside the project", model.Viewer{Person: "alice@example.com", Open: true, AnyPrivate: true, Sees: []string{"PUB"}},
-			[]string{"former-reviewer", "free-reviewer", "legion-nowhere-worker", "legion-pub-worker", "shared-reviewer"},
 			[]string{"former-reviewer", "free-reviewer", "legion-nowhere-worker", "legion-pub-worker", "shared-reviewer"}},
-		{"a full member who sees it", model.Viewer{Person: "carol@example.com", Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}, roles, roles},
+		{"a full member who sees it", model.Viewer{Person: "carol@example.com", Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}, roles},
 		{"a limited member outside it", model.Viewer{Person: "bob@other.example", Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}},
-			[]string{"shared-reviewer"}, []string{}},
+			[]string{"shared-reviewer"}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			asRequest := store.WithViewer(ctx, store.Viewer{Person: reader.viewer.Person, Open: reader.viewer.Open, Sees: reader.viewer.Sees})
@@ -82,8 +82,8 @@ func TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre(t *testing.
 				t.Fatal(err)
 			}
 			defer tx.Rollback(asRequest)
-			if got := read(tx, RoleClause("asked.role", "$1")); !slices.Equal(got, reader.past) {
-				t.Errorf("a read of the past passes the roles %q, want %q", got, reader.past)
+			if got := read(tx, RoleClause("asked.role", "$1")); !slices.Equal(got, reader.want) {
+				t.Errorf("a read of the past passes the roles %q, want %q", got, reader.want)
 			}
 		})
 	}

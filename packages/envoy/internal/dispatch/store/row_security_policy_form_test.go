@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -488,5 +489,61 @@ func TestOnlyARuleForRequestsAsksWhatIsPublic(t *testing.T) {
 		if strings.Contains(rule, "dispatch_privacy_active") {
 			t.Errorf("the rule of %s asks what is private though its reader names no such question: %s", name, rule)
 		}
+	}
+}
+
+// expectedShare is the part of a table's rows that PostgreSQL expects a read without a condition to give reader. The
+// rules of the table's name stand on an empty copy of it for which PostgreSQL counts a hundred thousand rows, since it
+// rounds the rows of a small table up to one.
+func expectedShare(t *testing.T, database *Store, reader formReader, name string, rules []string) float64 {
+	t.Helper()
+	const counted = 100000
+	table := pgx.Identifier{"pg_temp", name}.Sanitize()
+	reader.changes = append(slices.Clone(reader.changes),
+		"create temporary table "+pgx.Identifier{name}.Sanitize()+" (like public."+pgx.Identifier{name}.Sanitize()+")",
+		`do $$ declare field record; begin
+			for field in select attname from pg_attribute where attrelid = '`+table+`'::regclass and attnum > 0 and attnotnull loop
+				execute format('alter table `+table+` alter column %I drop not null', field.attname);
+			end loop; end $$`,
+		"insert into "+table+" default values",
+		fmt.Sprintf("update pg_class set relpages = 1, reltuples = %d where oid = '%s'::regclass", counted, table),
+		"alter table "+table+" enable row level security",
+		"grant select on "+table+" to "+RequestRole)
+	for number, rule := range rules {
+		reader.changes = append(reader.changes, fmt.Sprintf("create policy rule_%d on %s using (%s)", number, table, rule))
+	}
+	var plan []byte
+	asFormReader(t, database, reader, func(tx pgx.Tx) {
+		if err := tx.QueryRow(t.Context(), "explain (format json) select from "+table).Scan(&plan); err != nil {
+			t.Fatalf("explain a read of %s: %v", name, err)
+		}
+	})
+	var read []struct {
+		Plan struct {
+			Rows float64 `json:"Plan Rows"`
+		}
+	}
+	if err := json.Unmarshal(plan, &read); err != nil || len(read) != 1 {
+		t.Fatalf("read the plan of %s: %v\n%s", name, err, plan)
+	}
+	return read[0].Plan.Rows / counted
+}
+
+// TestPostgresExpectsAReaderToSeeRowsOfEveryTable: PostgreSQL does not know what a rule's functions answer, so it
+// guesses. Where it guesses that hardly a row passes, it reads and sorts all rows of a project for its newest fifty.
+func TestPostgresExpectsAReaderToSeeRowsOfEveryTable(t *testing.T) {
+	t.Parallel()
+	const least = 0.05
+	database := openPolicyFormStore(t)
+	reader := formReaders()[0]
+	for _, rule := range projectRulesOf(t, database) {
+		if share := expectedShare(t, database, reader, rule.table(), []string{rule.installed, notARequest}); share < least {
+			t.Errorf("PostgreSQL expects %s to see %.2f%% of the rows under the rule of %v, want at least %.0f%%", reader.name, 100*share, rule.policies, 100*least)
+		}
+	}
+	control, projects := RowSecurityClasses["messages"], requestRowViewer.Projects+"::text[]"
+	contained := fmt.Sprintf("%q = any (%s) and %q <@ %s", control.KeyColumn(), projects, control.TargetColumn(), projects)
+	if share := expectedShare(t, database, reader, "messages", []string{contained}); share >= least {
+		t.Errorf("control: under a rule that only compares lists of projects PostgreSQL expects %.2f%% of the messages, so this test would miss it", 100*share)
 	}
 }

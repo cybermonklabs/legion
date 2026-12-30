@@ -252,7 +252,7 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	}
 	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
 		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
-	ranges := downRanges(migrations, 8)
+	ranges := downRanges(migrations, 16)
 	if len(ranges) == 0 {
 		t.Fatal("the loaded migration set contains no down files")
 	}

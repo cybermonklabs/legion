@@ -588,8 +588,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_lock_going_inputs": {
 		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueClaim, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages, catalogueGoing},
-		Calls: ownerCalls(`select public.dispatch_lock_going_inputs('` + catalogueGoingRequestID + `', array['issue', 'document', 'ask', 'comment', 'message'],
-			array['CAT-1', '` + catalogueArtifactID + `', '` + catalogueAskID + `', '` + catalogueCommentID + `', '` + catalogueMessageID + `'],
+		Calls: ownerCalls(`select public.dispatch_lock_going_inputs('` + catalogueGoingRequestID + `', array['issue', 'document', 'ask', 'comment', 'message', 'session'],
+			array['CAT-1', '` + catalogueArtifactID + `', '` + catalogueAskID + `', '` + catalogueCommentID + `', '` + catalogueMessageID + `', 'cat-session'],
 			array['` + catalogueStatusCommentID + `']::uuid[], array['` + catalogueDirectMessageID + `']::uuid[])`),
 	},
 	"dispatch_read_issue_rank_revision": {
@@ -650,11 +650,16 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_role_held_hidden": {
 		Rows: []string{
-			catalogueProject, catalogueSession,
+			catalogueProject, catalogueUnseenProject,
+			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT'), ('cat-older', 'CATUNSEEN')`,
+			`insert into public.session_projects_filled default values on conflict do nothing`,
 			`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				values ('role', 'cat-role', 'held_by', 'session', 'cat-session', now(), '{"kind":"session","id":"cat-session"}', 1)`,
+				values ('role', 'cat-role', 'held_by', 'session', 'cat-older', now(), '{"kind":"session","id":"cat-older"}', 1)`,
 		},
-		Calls: ownerCalls(`select public.dispatch_role_held_hidden('cat-role', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`),
+		Calls: ownerCalls(
+			`select public.dispatch_role_held_hidden('cat-role', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.dispatch_role_held_hidden('cat-role', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+		),
 	},
 	"dispatch_search_builtin_candidates": {
 		Rows: catalogueSearched,
