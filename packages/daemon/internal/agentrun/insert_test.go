@@ -677,10 +677,6 @@ func TestASteeredResultThatTheProgramTakesIntoAnotherTurnGoesInOnce(t *testing.T
 		r.launch()
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
-			if turn.Prompt == nil {
-				turn.Write(result)
-				return agentruntest.Outcome{}
-			}
 			<-turn.Steers()
 			return agentruntest.Outcome{}
 		}
