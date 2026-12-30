@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -55,6 +56,26 @@ func settle(t *testing.T, database *store.Store) {
 	})
 	stopTree()
 	testwait.Receive(t, "the display tree fill to stop", treeStopped)
+	upkeepCtx, stopUpkeep := context.WithCancel(ctx)
+	upkeepStopped := make(chan struct{})
+	go func() {
+		defer close(upkeepStopped)
+		upkeep.Run(upkeepCtx, upkeep.Config{Leases: storetest.RawLeases(t, database.Pool)})
+	}()
+	testwait.Until(t, "the search upkeep's activation and marks", func() (bool, bool) {
+		for _, name := range []string{"search_upkeep", "search_upkeep_marks"} {
+			n, err := workNamed(t, name).Owed(ctx, database.Pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n != 0 {
+				return false, false
+			}
+		}
+		return true, true
+	})
+	stopUpkeep()
+	testwait.Receive(t, "the search upkeep to stop", upkeepStopped)
 	for {
 		batch, err := refs.SeedOneSourceBatch(ctx, database.Pool, 1000, text.Origins{}, clock.Real())
 		if err != nil {
@@ -104,6 +125,8 @@ var owe = map[string][]string{
 		using hnsw (embedding vector_cosine_ops) where embedding is not null`},
 	"text_tree_rebuild":              {`update text_tree_rebuild set done = false`},
 	"search_items_queue":             {`insert into search_items_queue (kind, item_id) values ('issue', 'BOOT-1')`},
+	"search_upkeep":                  {`update search_upkeep_state set activated_at = null`},
+	"search_upkeep_marks":            {`insert into search_upkeep_marks (source, kind, key, items) values ('count', 'issue', 'm', 1)`},
 	"search_coverage_deltas":         {`insert into search_coverage_deltas (kind, model, matched, dead, items) values ('issue', 'm', true, false, 1)`},
 	"refs_forms_owed":                {`insert into refs_forms_owed (kind, id) values ('comment', gen_random_uuid())`},
 	"refs_decisions_forms_owed":      {`insert into refs_decisions_forms_owed (kind, id) values ('comment', gen_random_uuid())`},

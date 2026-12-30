@@ -453,7 +453,7 @@ cmd_replay_prepare() {
       .fixture_preparation.ran == true and .fixture_preparation.seed_dump_sha256 == $sha and
       .fixture_preparation.events_changed == 1 and .fixture_preparation.project == "LINUX" and
       .fixture_preparation.person == "person-seed"' "$rec" >/dev/null; then
-    stack_seed_check "$db"
+    stack_template_check "$db"
     touch_prepared "$rec"
     note "prepared template $db for this build (envoy-dispatch from $BUILD_COMMIT) exists; reused"
     return 0
@@ -505,6 +505,8 @@ SQL
   wait_block_index_backfill "$db" "$seed_sha" "$log" 3600
   local backfill_seconds=$((SECONDS - backfill_started))
   note "block-index backfill done after $backfill_seconds s"
+  loadgen seed-finish -pg "$(seed_database_url "$db")" -only search_upkeep ||
+    die "the search upkeep's first count on $db did not end (above), so $db is no template; see $log"
   wait_quiet "$db" "$log"
   stop_one dispatch
   trap - EXIT
@@ -577,7 +579,7 @@ cmd_reset_replay() {
   seed_sha=$(jq -r .seed_dump_sha256 "$rec")
   { [ -f "$restored" ] && [ "$(jq -r .seed_dump_sha256 "$restored")" = "$seed_sha" ]; } ||
     die "prepared template $db was made from seed dump $seed_sha, not the restored one; run stack.sh replay-prepare"
-  stack_seed_check "$db"
+  stack_template_check "$db"
   local last=$REPLAY_DIR/last-reset.json
   rm -f -- "$last"
   stop_one dispatch
