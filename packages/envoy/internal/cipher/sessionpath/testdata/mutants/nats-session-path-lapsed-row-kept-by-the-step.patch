@@ -8,9 +8,9 @@
  	tag, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at)
  		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()
 -		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'`+
--		overARowThatCountsAsNone, session, newLink())
+-		overARowThatCountsAsNone, session, logindb.NewID())
 +		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'
-+		on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at, used_at = excluded.used_at where not `+counts, session, newLink())
++		on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at, used_at = excluded.used_at where not `+counts, session, logindb.NewID())
  	if err != nil {
  		return Changed{}, false, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)
  	}
