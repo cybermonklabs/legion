@@ -63,6 +63,7 @@ import {
   claudeOtherModeAfterTheUpgrade,
   claudeRetryWithItsOwnKey,
 } from "./host-records-claude-later-copies";
+import { claudeRetriedThenStopped, claudeStoppedOnItsLine } from "./host-records-claude-retry-stop";
 import { claudeKilledAfterAcceptBeforeNote } from "./host-records-claude-accepted-before-note";
 import { claudeKilledAfterAcceptedCommand } from "./host-records-claude-accepted-command";
 import { claudeDelayedCommand } from "./host-records-command-delay-claude";
@@ -998,6 +999,8 @@ export class Scenarios {
       "retry-with-its-own-key": claudeRetryWithItsOwnKey,
       "late-while-dispatch-is-away": claudeLateWhileDispatchIsAway,
       "other-mode-after-the-upgrade": claudeOtherModeAfterTheUpgrade,
+      "retried-then-stopped": claudeRetriedThenStopped,
+      "stopped-on-its-line": claudeStoppedOnItsLine,
     }[schedule.name.replace(BY_BRIDGE, "")];
     if (later !== undefined) {
       await this.inOwnSessions(() => later(this, dir, !schedule.name.endsWith(BY_BRIDGE)));
