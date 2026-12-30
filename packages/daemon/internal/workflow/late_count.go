@@ -98,7 +98,7 @@ func (e *Engine) applyCommittedFinals(ctx context.Context, tx pgx.Tx, count reco
 
 func (e *Engine) writeLateAnswers(ctx context.Context, tx pgx.Tx, count record.LateCount, spans []launchSpan) (bool, string, error) {
 	setModel, answers, reason := countStep(spans)
-	if answers == nil {
+	if answers == nil || count.Issue != "" {
 		return false, reason, nil
 	}
 	write := count.Record
