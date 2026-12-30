@@ -137,8 +137,13 @@ fn without_the_guard_a_signal_ends_a_look() {
     if !observer::can_notify() {
         return println!("not tried: no signal ends a call that a tracer watches");
     }
-    let is_ended = |_| said(&["ended", "0", "14"], Way::Notify, &[13 /* rt_sigaction */]).0 != "false";
-    assert!((0..100).any(is_ended), "no look was ended, so the tests above say nothing");
+    // The second one sets its handler while signals come already.
+    for words in [&["ended", "0", "14"][..], &["hears", "early"]] {
+        let alone = said(words, Way::None, &[]).0;
+        let ended = (0..100).map(|_| said(words, Way::Notify, &[13 /* rt_sigaction */]).0).find(|now| *now != alone);
+        println!("{words:?} without the guard: {ended:?}, and {alone:?} alone");
+        assert!(ended.is_some(), "{words:?}: no look was ended, so the tests above say nothing");
+    }
 }
 
 /// The end of a process is heard once, by whoever waits for it first, and then nobody waits for it again. The quickest of five,

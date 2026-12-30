@@ -95,6 +95,9 @@ struct Loaded {
     first: Option<Answer>,
 }
 
+/// Waits until it is known whether a guess holds, and gives that ([`Engine::behind`]).
+pub type Gate<'a> = Box<dyn FnOnce() -> Result<bool> + 'a>;
+
 /// The engine, for one directory in which work is done.
 pub struct Engine<'a> {
     world: World,
@@ -173,6 +176,10 @@ pub struct Engine<'a> {
     is_beside: bool,
     /// Whether an output of a settled unit was gone or another one then.
     is_old: bool,
+    /// What says whether the guess holds with which this run began, until that was asked ([`Engine::behind`]).
+    gate: Option<Gate<'a>>,
+    /// Whether [`Engine::look_back`] was called.
+    looks_back: bool,
 }
 
 /// The moment that a run named for its look at something ([`Asked::AsOf`]).
@@ -449,7 +456,9 @@ impl<'a> Engine<'a> {
         };
         let Ready { today, stamps, .. } = ready;
         world.remember(stamps);
-        store.clean(world.root())?;
+        if !store.is_shut() {
+            store.clean(world.root())?;
+        }
         Ok(Self {
             world,
             store,
@@ -496,7 +505,54 @@ impl<'a> Engine<'a> {
             is_careful: false,
             is_beside: false,
             is_old: false,
+            gate: None,
+            looks_back: false,
         })
+    }
+
+    /// The same for a run that begins on a guess, as that the project is what the last run saw, while somebody finds out
+    /// whether that holds. The run looks, asks and decides meanwhile, and does nothing that stays: it calls `gate` once, right
+    /// before the first unit starts, the first output is put back or taken away, or the first byte goes to the store.
+    ///
+    /// `gate` waits until it is known, and gives whether the guess holds. Then all that the run looked at is looked at again,
+    /// since whoever loads a project can write in it. Where the guess does not hold, or something is another thing now, the
+    /// run ends with an error for which [`Error::starts_over`] is true. Store and project are then what they were.
+    ///
+    /// It is for a run that has the project for itself ([`World::lock`]): a claim is seen by another run before the gate opens.
+    pub fn behind(
+        world: World,
+        store: Store,
+        plugin: Option<&'a mut dyn Plugin>,
+        maker: Maker,
+        ready: Ready,
+        gate: Gate<'a>,
+    ) -> Result<Self> {
+        world.keep_all();
+        store.shut();
+        let mut engine = Self::with(world, store, plugin, maker, ready)?;
+        engine.gate = Some(gate);
+        Ok(engine)
+    }
+
+    /// Has to come before anything that stays ([`Engine::behind`]). It costs nothing once the gate is open.
+    pub fn pass(&mut self) -> Result<()> {
+        let Some(gate) = self.gate.take() else {
+            // The store stays shut where the gate did not open, and a result that is told after that would be told of nothing.
+            return self.store.may_write();
+        };
+        let _span = profile::Span::new(profile::Class::Start);
+        if !gate()? {
+            return Err(Error::guessed_wrong("the project is not what this run began with"));
+        }
+        let _span = profile::Span::new(profile::Class::Look);
+        if let Some(path) = self.world.found_another(true, |_| false) {
+            return Err(Error::guessed_wrong(format!("{} changed while the project was loaded", path.display())));
+        }
+        if !self.looks_back {
+            self.world.keep_none();
+        }
+        self.store.unshut();
+        self.store.clean(self.world.root())
     }
 
     /// The store.
@@ -526,6 +582,7 @@ impl<'a> Engine<'a> {
     /// Writes what is not written yet: records, and the layers.
     pub fn close(&mut self) -> Result<()> {
         let _span = profile::Span::new(profile::Class::Give);
+        self.pass()?;
         self.flush()?;
         self.close_lists()?;
         self.store.keep_uses()?;
@@ -664,6 +721,36 @@ impl<'a> Engine<'a> {
             }
         }
         None
+    }
+
+    /// Has a run in which something ran or was put back look once more at all that it had looked at, and decide all once more
+    /// where something else is there and no unit said that it wrote there ([`Engine::saw_another`]). A host that does not call
+    /// this has the next run decide that. It is for a host whose units write where they do not say so, and that can run a unit
+    /// twice in one run: an edit of the user during the run looks the same.
+    pub fn look_back(&mut self) {
+        self.looks_back = true;
+    }
+
+    /// Begins a pass of a run ([`Engine::look_back`]).
+    pub(crate) fn begin_pass(&self) {
+        if self.looks_back {
+            self.world.keep_all();
+        }
+    }
+
+    /// A path at which this run looked and something else is now, or was in between, while none of the units that did something
+    /// says that it made or wrote anything there. A unit can write where it does not say so: compile-time code of a language
+    /// that renames a file, or a program that it runs. Whoever read there before that was decided, or ran, on what was there
+    /// before, and nothing else shows it before the next run. An edit of somebody else during the run is seen too. `None`
+    /// where nobody asked for it.
+    pub fn saw_another(&mut self, did: &BTreeSet<&str>) -> Option<PathBuf> {
+        if !self.looks_back {
+            return None;
+        }
+        let _span = profile::Span::new(profile::Class::Confirm);
+        self.moved();
+        let says = |makers: &Makers, path: &Path| makers.around(path).into_iter().any(|unit| did.contains(unit));
+        self.world.found_another(false, |path| says(&self.made, path) || says(&self.touched, path))
     }
 
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
@@ -1334,6 +1421,39 @@ impl<'a> Engine<'a> {
         Ok(units)
     }
 
+    /// The units whose newest result rests on something that the engine sees as another thing today: a file, a directory,
+    /// a right, a variable.
+    ///
+    /// It asks the plug-in nothing. So a unit of which only an answer of the plug-in is another one is not named, and one
+    /// that has no result yet is not named either, since it has nothing that can rest on anything.
+    ///
+    /// This is for the order in which units are decided, and it decides nothing: no unit is given out before all that it
+    /// needs and all that it reads from is decided, whatever is named here. An order can never keep anything wrongly.
+    pub fn what_changed<'u>(&mut self, units: impl Iterator<Item = &'u str>) -> Result<Vec<String>> {
+        let _span = profile::Span::new(profile::Class::Look);
+        // What it finds is found as a decision finds it, with the looks that the decisions then take: they ask no more
+        // for it, and nothing is looked at twice.
+        let at = self.begin_looks()?;
+        self.today.begin(at, self.ended(), &self.world, &self.store.facts);
+        let newest = units.filter_map(|unit| Some((unit, self.store.records(unit).first()?.clone())));
+        let newest: Vec<(&str, Rc<Record>)> = newest.collect();
+        // Records share lists, and most of what a unit rests on stands in lists that thousands of them share.
+        let mut lists: Set<*const NoteNo> = Set::default();
+        let notes = newest.iter().flat_map(|(_, record)| record.notes.iter());
+        let notes = notes.filter(|list| lists.insert(list.as_ptr())).flat_map(|list| list.iter().copied());
+        let notes: Vec<NoteNo> = notes.filter(|note| self.engine_answers(*note)).collect();
+        let (mut states, mut asked) = (self.states_now(), Vec::new());
+        let found = self.find_notes(&mut states, &mut asked, notes);
+        let is_another = |note: &NoteNo| states[*note as usize] == State::Fails && self.engine_answers(*note);
+        let rests_on = |record: &Rc<Record>| record.notes.iter().flat_map(|list| list.iter()).any(is_another);
+        let changed = newest.iter().filter(|(_, record)| rests_on(record));
+        let changed: Vec<String> = changed.map(|(unit, _)| (*unit).to_owned()).collect();
+        self.keep_states(states, asked);
+        found?;
+        profile::note("units_changed", changed.len() as u64);
+        Ok(changed)
+    }
+
     /// Which of these units hold. All that they need is settled. Each answer is found within this call, so after all that
     /// they need was settled: an answer that came before is asked again, or its layer is looked at again.
     ///
@@ -1727,24 +1847,7 @@ impl<'a> Engine<'a> {
         let records = candidates.iter().flat_map(|candidate| &candidate.records);
         let records = records.filter(|(record, excluded)| excluded.is_none() && !record.notes.is_empty());
         let records: Vec<&Record> = records.map(|(record, _)| &**record).collect();
-        let mut states = std::mem::take(&mut self.states);
-        let looks = self.world.looks_number();
-        if self.states_of != looks {
-            match self.states_of.and_then(|of| self.world.gone_since(of)) {
-                Some(gone) => {
-                    let facts = &self.store.facts;
-                    let gone: Set<QuestionNo> = gone.iter().filter_map(|one| facts.questions.find(one)).collect();
-                    for (note, state) in facts.notes.all().iter().zip(&mut states) {
-                        if *state != State::NotAsked && gone.contains(&note.question) {
-                            *state = State::NotAsked;
-                        }
-                    }
-                }
-                None => states.clear(),
-            }
-            self.states_of = looks;
-        }
-        states.resize(self.store.facts.notes.len(), State::NotAsked);
+        let mut states = self.states_now();
         let mut asked = Vec::new();
         let all = records.iter().flat_map(|record| record.notes.iter()).flat_map(|list| list.iter());
         let is_open = |note: &NoteNo| states[*note as usize] == State::NotAsked;
@@ -1771,16 +1874,43 @@ impl<'a> Engine<'a> {
                 holds && *place < record.notes.len()
             });
         }
-        // What the engine found with looks that it keeps stays so in the next turn.
+        self.keep_states(states, asked);
+        self.ask_askers(candidates, &looks)?;
+        self.look_at_views(candidates, &looks)?;
+        Ok(looks)
+    }
+
+    /// What each note comes to by the looks of now. What was found with these looks in an earlier turn stays found.
+    fn states_now(&mut self) -> Vec<State> {
+        let mut states = std::mem::take(&mut self.states);
+        let looks = self.world.looks_number();
+        if self.states_of != looks {
+            match self.states_of.and_then(|of| self.world.gone_since(of)) {
+                Some(gone) => {
+                    let facts = &self.store.facts;
+                    let gone: Set<QuestionNo> = gone.iter().filter_map(|one| facts.questions.find(one)).collect();
+                    for (note, state) in facts.notes.all().iter().zip(&mut states) {
+                        if *state != State::NotAsked && gone.contains(&note.question) {
+                            *state = State::NotAsked;
+                        }
+                    }
+                }
+                None => states.clear(),
+            }
+            self.states_of = looks;
+        }
+        states.resize(self.store.facts.notes.len(), State::NotAsked);
+        states
+    }
+
+    /// Keeps these states for the turns that come: what the engine found with looks that it keeps stays found.
+    fn keep_states(&mut self, mut states: Vec<State>, asked: Vec<NoteNo>) {
         for note in asked {
             if !self.today.is_steady(self.store.facts.notes.get(note).question) {
                 states[note as usize] = State::NotAsked;
             }
         }
         self.states = states;
-        self.ask_askers(candidates, &looks)?;
-        self.look_at_views(candidates, &looks)?;
-        Ok(looks)
     }
 
     /// Whether the engine answers the question of this note itself.
@@ -2013,6 +2143,7 @@ impl<'a> Engine<'a> {
 
     /// Forbids the result of this record, and of each that has the same result for the same answers.
     pub fn withdraw(&mut self, record: &Record, why: &str) -> Result<()> {
+        self.pass()?;
         let ids: BTreeSet<String> = self.store.same(record).iter().map(|one| one.first().to_owned()).collect();
         for id in ids {
             self.store.withdraw(&Withdrawal::Record { id, why: why.to_owned() })?;
@@ -2433,6 +2564,9 @@ impl<'a> Engine<'a> {
             Placing::Unplaced(unplaced) => return Ok(Err(Err(unplaced))),
             Placing::Puts(puts) => puts,
         };
+        if !puts.is_empty() {
+            self.pass()?;
+        }
         // The plug-in hears of it before the first write, so that what it writes beside an output is there whatever
         // kills this program after.
         if !puts.is_empty()
@@ -2515,6 +2649,9 @@ impl<'a> Engine<'a> {
             }
             left.retain(|(path, _)| !stay.contains(&at(path)));
         }
+        if !left.is_empty() {
+            self.pass()?;
+        }
         let mut gone = 0;
         for (path, content) in left {
             gone += usize::from(self.clear(&path, &content).map_err(|(_, error)| error).on(&path)?);
@@ -2545,6 +2682,7 @@ impl<'a> Engine<'a> {
 
     /// Asks the plug-in to run these units. Gives the number of the request.
     pub fn start(&mut self, units: Vec<(String, Why)>) -> Result<u64> {
+        self.pass()?;
         // The units can write anything: no look from before serves a later decision, nor what they read ([`Engine::hold`]).
         self.moved();
         self.runs = false;
@@ -3342,6 +3480,9 @@ impl<'a> Engine<'a> {
 
     /// Writes the records that wait, as they are.
     fn write(&mut self) -> Result<()> {
+        if !self.pending.is_empty() {
+            self.pass()?;
+        }
         let mut records = std::mem::take(&mut self.pending);
         let is_of_run = |record: &Record| record.of.is_none() && record.complete == Complete::Yes;
         let ended: Vec<&str> = records.iter().filter(|one| is_of_run(one)).map(|one| one.unit.as_str()).collect();
