@@ -17,7 +17,8 @@ import (
 
 // copySettledCursors move each cursor that production's server holds near its newest row to the
 // copy's newest row. Left where the clone holds them, the consumers would read every replica's
-// events as new ones during the window.
+// events as new ones during the window. The version pass's sweep goes by document id instead, so an
+// unfinished one starts again: a replica's id can sort before the cursor.
 var copySettledCursors = []struct{ what, sql string }{
 	{"the suggestion outcome sweep's cursor", `update suggestion_outcome_cursor set event_id = (select max(id) from events)`},
 	{"the Legion facts consumer's cursors", `update issue_facts_cursor c
@@ -25,6 +26,7 @@ var copySettledCursors = []struct{ what, sql string }{
 		from (select 'events' as name, (select max(id) from events) as position
 			union all select o.name, (select max(id) from legion_observations) from (values ('legion_observations'), ('legion_observations_ahead')) o (name)) newest
 		where c.name = newest.name and newest.position is not null`},
+	{"the version pass's unfinished sweep", `update artifact_version_pass_sweep set after_artifact = null where finished_at is null`},
 }
 
 var copyServerCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -76,6 +78,12 @@ func settleDocuments(ctx context.Context, tx pgx.Tx) error {
 		versions_through = coalesce((select max(v.number) from artifact_versions v where v.artifact_id = r.artifact_id), 0)`); err != nil {
 		return fmt.Errorf("say through which update and version each retired document is retired: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `update doc_room_state s set head = coalesce(
+			(select c.ceiling from doc_checkpoints c where c.artifact_id = s.artifact_id),
+			(select max(u.version) from doc_updates u where u.artifact_id = s.artifact_id), 0)
+		where not s.removed`); err != nil {
+		return fmt.Errorf("name the version each document's room history stands at: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `update search_text_versions_spec m set spec_vector_bytes = pg_column_size(av.search)
 		from search_text_versions v join artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
 		where v.kind = 'issue' and v.id = m.id and v.event_seq = m.event_seq and m.spec_vector = 'version'
@@ -97,6 +105,13 @@ func settlePersonAnswers(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("keep each person's answers and replies: %w", err)
 		}
+	}
+	return nil
+}
+
+func settleWorkflowSteps(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select workflow_sync_step(id) from workflow_nodes where kind = 'step'`); err != nil {
+		return fmt.Errorf("order each task's runs: %w", err)
 	}
 	return nil
 }

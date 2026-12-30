@@ -44,6 +44,7 @@ func TestEachRepositoryColumnOfAPrivateRowMakesItsRepositoryPrivate(t *testing.T
 	database := storetest.Open(t)
 	ctx := context.Background()
 	private := writeRepoRuleSource(t, ctx, database)
+	writeTaskWorkflow(t, database, "RPRIV", "planted")
 	s := readOwnedSchema(t, ctx, database)
 
 	type planted struct{ table, column, repo string }

@@ -443,6 +443,9 @@ func finishPrivateData(ctx context.Context, database *store.Store, renamed []str
 	if err := fixOwedSettles(ctx, database.Pool); err != nil {
 		return err
 	}
+	if err := forgetMissingFacts(ctx, database.Pool); err != nil {
+		return err
+	}
 	return forgetProductionSignIns(ctx, database.Pool)
 }
 
@@ -458,6 +461,13 @@ func fixOwedSettles(ctx context.Context, pool *store.Pool) error {
 			parent_verification_owed = case when parent_verification_owed is not null then `+copyOwedToken+` end
 		where basis_owed <> `+copyOwedToken+` or parent_verification_owed <> `+copyOwedToken); err != nil {
 		return fmt.Errorf("name the settles production owes by the copy's own token: %w", err)
+	}
+	return nil
+}
+
+func forgetMissingFacts(ctx context.Context, pool *store.Pool) error {
+	if _, err := pool.Exec(ctx, `update merge_window_passes set missing_facts = null where missing_facts is not null`); err != nil {
+		return fmt.Errorf("forget the facts production's merge window waited for: %w", err)
 	}
 	return nil
 }

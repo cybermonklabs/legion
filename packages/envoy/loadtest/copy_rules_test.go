@@ -292,11 +292,15 @@ func requireServersSearchItems(t *testing.T, ctx context.Context, database *stor
 	if _, err := database.Pool.Exec(ctx, `truncate search_items cascade`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update search_items_fill set kind = '', id = '', done = false, completed_at = null`); err != nil {
-		t.Fatal(err)
+	if _, err := database.Pool.Exec(ctx, `create table search_items_fill as
+		select true as singleton, '' as kind, '' as id, false as done, null::timestamptz as completed_at`); err != nil {
+		t.Fatalf("give the server's fill the progress row it reads: %v", err)
 	}
 	if _, err := database.FillSearchItems(ctx); err != nil {
 		t.Fatalf("fill search_items as the server does: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `drop table search_items_fill`); err != nil {
+		t.Fatal(err)
 	}
 	server := searchItemRows(t, ctx, database.Pool)
 	for id, row := range server {
@@ -317,10 +321,10 @@ func requireServersSearchItems(t *testing.T, ctx context.Context, database *stor
 // several workers and shard by shard. A stopped copy goes on at the shards left, with the table's
 // indexes still dropped, and writes them side by side: while another transaction holds an item of
 // one shard, the copy writes every other. At its end the rows are those the server's fill writes
-// over the same copy, the BM25 counts of a long item among them, the indexes are the ones the clone
-// held, and the fill is recorded done. The term statistics are those the server's refresh writes,
-// and, on the newer ones, the word counts those that its triggers count as the server's fill
-// writes the rows, with no project left to walk.
+// over the same copy, the BM25 counts of a long item among them, and the indexes are the ones the
+// clone held. The term statistics are those the server's refresh writes, and, on the newer ones, the
+// word counts those that its triggers count as the server's fill writes the rows, with no project
+// left to walk.
 func TestTheCopyWritesTheSearchItemsTheServersFillWrites(t *testing.T) {
 	t.Parallel()
 	for _, schema := range copySchemas {
@@ -372,9 +376,6 @@ func requireCopyWritesServersSearch(t *testing.T, database *store.Store, wordsKe
 	}
 	requireWritten := func(when string) {
 		t.Helper()
-		if done, err := store.SearchItemsFillDone(ctx, database.Pool); err != nil || !done {
-			t.Errorf("%s the search items fill is done %t, %v", when, done, err)
-		}
 		if got := indexes(); got != indexesBefore {
 			t.Errorf("%s search_items has the indexes\n%s\nwant\n%s", when, got, indexesBefore)
 		}
@@ -745,8 +746,7 @@ func TestCopyMultipliesRowsThatAConstraintWouldRefuse(t *testing.T) {
 // advancing root issue (with no parent), its child and grandchild, and an unrelated issue at
 // multiple 3 leaves priority_members equal to the recursive walk (graphcensus.CensusPriorityMembers)
 // and gives each replica of the root its own row (own true) and each replica of the child and
-// grandchild its inherited row (inherited true), matching the source's counts times 3, while
-// keeping the priority_members_fill singleton row intact.
+// grandchild its inherited row (inherited true), matching the source's counts times 3.
 func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -872,14 +872,6 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 				r, rUnrelated, own, inherited)
 		}
 	}
-
-	if fillRows := countTable(t, ctx, database.Pool, "priority_members_fill"); fillRows != 1 {
-		t.Errorf("priority_members_fill holds %d rows after the copy, want 1", fillRows)
-	}
-	if _, err := database.FillPriorityMembers(ctx); err != nil {
-		t.Fatalf("FillPriorityMembers after copy: %v", err)
-	}
-	requireBootWorkSettled(t, ctx, database.Pool, "priority_members_fill")
 }
 
 // TestTheCopyLeavesTheOneSourceWorkOwed copies a source whose one source seed committed its owed

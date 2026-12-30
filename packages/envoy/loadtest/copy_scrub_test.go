@@ -255,6 +255,18 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 				now(), '{"kind":"user","id":"alice"}', 0, 'PRIVDB')`, []any{proseHex}},
 		{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('interaction', '3d1f6c2a-7b4e-4f0a-9c8d-2e5b6a7f8091', 'words', 'value', $1, now(), '{"kind":"user","id":"alice"}', 0, true)`, []any{proseHex}},
+		{`with results as (
+				insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+				select $1, $1, $2::uuid, 'k1', 1, '', '', repeat('a', 40), 'fail', '{"kind":"user","id":"alice"}' from generate_series(1, 2) returning id)
+			insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by)
+			select max(id::text)::uuid, min(id::text)::uuid, 'again', '{}', '{}', '{"kind":"user","id":"alice"}' from results`, []any{privDBIssue.Key, privArtID}},
+		{`with plan as (
+				insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('plan', 'b7c1d2e3-5f60-4a71-8b92-0c1d2e3f4a5b', 'plan', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0) returning kind, id),
+			owner as (
+				insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				select kind, id, 'part_of', 'issue', $1, now(), '{"kind":"user","id":"alice"}', 0 from plan)
+			insert into workflow_plan_cancellation_answers (plan_id, plan_version, request_body, answer, event_id) select id, 1, '{}', '{}', 0 from plan`, []any{privDBIssue.Key}},
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
 			t.Fatalf("plant private marker (%s): %v", stmt.sql, err)

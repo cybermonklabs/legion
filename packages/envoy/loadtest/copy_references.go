@@ -23,8 +23,9 @@ import (
 )
 
 var copyBranchColumns = map[string][]string{
-	"pull_request_heads": {"head_ref", "base_ref", "commit_keys_base"},
-	"pull_request_texts": {"head_ref", "base_ref"},
+	"pull_request_heads":          {"head_ref", "base_ref", "base_sha_ref", "commit_keys_base"},
+	"pull_request_texts":          {"head_ref", "base_ref"},
+	"workflow_task_pull_requests": {"original_branch"},
 }
 
 var copyBranchInputs = map[string][]string{
