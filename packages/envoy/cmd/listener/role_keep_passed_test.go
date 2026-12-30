@@ -101,7 +101,7 @@ func (p *passedLane) keep(t *testing.T, source, key string) keptRoleCopy {
 func (p *passedLane) keepFrom(t *testing.T, origin, source, key string) keptRoleCopy {
 	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+p.lane.role, key)
-	item.Source, item.SourceEventID = source, key
+	item.Source, item.SourceEventID, item.Payload = source, key, `{"key":"INFRA-1"}`
 	kept, err := keepRoleMessage(p.cfg, p.lane.role, item, bus.ForwardKeep(origin, bus.Keep{}))
 	if err != nil {
 		t.Fatalf("keep %s: %v", key, err)
