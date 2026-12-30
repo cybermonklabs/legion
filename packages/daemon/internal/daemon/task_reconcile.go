@@ -440,6 +440,17 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if err != nil {
 		return err
 	}
+	if recipient != nil {
+		moved, err := q.doneMovedBeforeNotice(ctx, *recipient, fact.Seq)
+		if err != nil {
+			return err
+		}
+		if moved > 0 {
+			q.work.log.Info("issue worker: a stop notice after a move of a done issue that its record has not taken waits for that move",
+				"issue", fact.Issue, "event_id", id, "seq", fact.Seq, "by", fact.By, "move", moved, "recorded", recipient.LastDispatchSeq)
+			return nil
+		}
+	}
 	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
 	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
 	// stop already holds the issue at a known event (StopSeq > 0), the notice raises that event to its
@@ -469,6 +480,31 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		return err
 	}
 	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
+}
+
+func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient record.Issue, seq int64) (int64, error) {
+	if !recipient.Behind(seq - 1) {
+		return 0, nil
+	}
+	shown, err := store.ReadOnly(ctx, q.work.pool, "read the status Dispatch shows of the recipient of a stop notice", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		rows, err := q.work.records.DispatchIssuesOf(ctx, tx, []string{recipient.Key})
+		if err != nil || len(rows) == 0 {
+			return record.StopShownStatus(recipient, nil), err
+		}
+		return record.StopShownStatus(recipient, &rows[0]), nil
+	})
+	if err != nil || shown != record.DoneStatus {
+		return 0, err
+	}
+	log, err := q.work.dispatch.EventsAfter(ctx, recipient.Key, recipient.LastDispatchSeq)
+	if err != nil {
+		return 0, fmt.Errorf("read the event log of %s after %d for a move before its stop notice at %d: %w", recipient.Key, recipient.LastDispatchSeq, seq, err)
+	}
+	moved, err := intake.NewestStatusChangeUpTo(log, seq-1)
+	if err != nil || moved == nil || moved.Status == record.DoneStatus {
+		return 0, err
+	}
+	return moved.Seq, nil
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
