@@ -1,6 +1,6 @@
 -- Stored messages a second, and their size, by subject family.
 --
--- Parameters: window_start and window_end, the window; stream, the stream read (schemas.md).
+-- Parameters: window_start and window_end, the window; stream, the stream read.
 -- Answers one row for each subject family: the messages the stream stored in the window, by each
 -- message's stored time, and the sum of their data bytes. Messages a second are messages over the
 -- window's seconds, 86,400 for a day.

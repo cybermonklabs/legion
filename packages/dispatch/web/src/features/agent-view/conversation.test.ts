@@ -315,11 +315,12 @@ describe("the live conversation", () => {
       [result, call],
     ]) {
       const state = applyFrames(EMPTY_CONVERSATION, frames);
-      expect(toThreadMessages(state)[0]?.content).toEqual([
+      expect<unknown>(toThreadMessages(state)[0]?.content).toEqual([
         {
           argsText: "{}",
           isError: true,
           result: "nope",
+          tool: { kindSent: false, status: "failed" },
           toolCallId: "c1",
           toolName: "bash",
           type: "tool-call",
@@ -356,6 +357,7 @@ describe("the live conversation", () => {
       isError: false,
       result: undefined,
       title: "Run the unit tests",
+      tool: { kindSent: false, status: "in_progress" },
       toolCallId: "c1",
       toolName: "bash",
       type: "tool-call",
@@ -1352,10 +1354,19 @@ describe("a part of a type the view does not know", () => {
     expect<unknown>(applyFrames(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
     expect<unknown>(mergeReplay(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
     expect<unknown>(mergeHistory(EMPTY_CONVERSATION, [mixed]).messages).toEqual([kept.message]);
-    expect(toThreadMessages(applyFrames(EMPTY_CONVERSATION, [mixed]))[0]?.content).toEqual([
-      { text: "Here is the chart.", type: "text" },
-      { argsText: "{}", isError: false, toolCallId: "c1", toolName: "read", type: "tool-call" },
-    ]);
+    expect<unknown>(toThreadMessages(applyFrames(EMPTY_CONVERSATION, [mixed]))[0]?.content).toEqual(
+      [
+        { text: "Here is the chart.", type: "text" },
+        {
+          argsText: "{}",
+          isError: false,
+          tool: { kindSent: false, status: "in_progress" },
+          toolCallId: "c1",
+          toolName: "read",
+          type: "tool-call",
+        },
+      ]
+    );
   });
 
   test("still refuses a message with a known part that is malformed, or a part with no type", () => {
@@ -1370,5 +1381,106 @@ describe("a part of a type the view does not know", () => {
       const frame = { ...mixed, message: { ...mixed.message, parts: [text, image, part] } };
       expect(applyFrames(EMPTY_CONVERSATION, [frame]).messages).toEqual([]);
     }
+  });
+});
+
+describe("what a tool call carries beside its arguments", () => {
+  const call = (fields: Record<string, unknown>) => ({
+    kind: "message",
+    message: {
+      at: 10,
+      id: "a10",
+      parts: [{ argsText: "{}", toolCallId: "c1", toolName: "bash", type: "tool-call", ...fields }],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  });
+  const result = (fields: Record<string, unknown>) => ({
+    kind: "tool-result",
+    result: { at: 20, isError: false, output: "", toolCallId: "c1", toolName: "bash", ...fields },
+    seq: 2,
+    v: 1,
+  });
+  const toolOf = (frames: unknown[]) => {
+    const content = toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))[0]?.content;
+    const part = Array.isArray(content) ? content[0] : undefined;
+    return typeof part === "object" && part !== null && "tool" in part ? part.tool : undefined;
+  };
+
+  test("keeps a view only when the call names a kind this view knows and the view is of that kind", () => {
+    expect(toolOf([call({ view: { command: "ls", kind: "execute" } })])).toEqual({
+      kindSent: false,
+      status: "in_progress",
+    });
+    expect(toolOf([call({ kind: "survey", view: { command: "ls", kind: "execute" } })])).toEqual({
+      kindSent: true,
+      status: "in_progress",
+    });
+    expect(
+      toolOf([call({ kind: "execute", startedAt: 5, view: { kind: "read", path: "notes.md" } })])
+    ).toEqual({ kind: "execute", kindSent: true, startedAt: 5, status: "in_progress" });
+    expect(
+      toolOf([
+        call({ kind: "execute", view: { command: "ls", kind: "execute" } }),
+        result({ view: { kind: "edit", diff: { files: [] } } }),
+      ])
+    ).toEqual({
+      call: { command: "ls", kind: "execute" },
+      kind: "execute",
+      kindSent: true,
+      status: "completed",
+    });
+  });
+
+  test("reads the status and times of a call that names no kind, or one this view does not know", () => {
+    expect(toolOf([call({ startedAt: 5, status: "pending" })])).toEqual({
+      kindSent: false,
+      startedAt: 5,
+      status: "pending",
+    });
+    expect(
+      toolOf([call({ kind: "survey", startedAt: 5 }), result({ endedAt: 9, status: "incomplete" })])
+    ).toEqual({ endedAt: 9, kindSent: true, startedAt: 5, status: "incomplete" });
+  });
+
+  test("takes the result's own end status, else failed or completed from its error flag", () => {
+    expect(toolOf([call({ kind: "execute" }), result({ status: "incomplete" })])).toEqual({
+      kind: "execute",
+      kindSent: true,
+      status: "incomplete",
+    });
+    expect(toolOf([call({ kind: "execute" }), result({ isError: true })])).toEqual({
+      kind: "execute",
+      kindSent: true,
+      status: "failed",
+    });
+    expect(
+      toolOf([call({ kind: "execute", status: "pending" }), result({ status: "running" })])
+    ).toEqual({ kind: "execute", kindSent: true, status: "completed" });
+    expect(toolOf([call({ kind: "execute", status: "pending" })])).toEqual({
+      kind: "execute",
+      kindSent: true,
+      status: "pending",
+    });
+  });
+
+  test("drops a broken field alone", () => {
+    expect(
+      toolOf([
+        call({ kind: "execute", startedAt: "soon", status: "busy", view: { kind: "execute" } }),
+        result({
+          endedAt: Number.NaN,
+          status: "completed",
+          view: { exitCode: 2, kind: "execute" },
+        }),
+      ])
+    ).toEqual({
+      kind: "execute",
+      kindSent: true,
+      result: { exitCode: 2, kind: "execute" },
+      status: "completed",
+    });
   });
 });

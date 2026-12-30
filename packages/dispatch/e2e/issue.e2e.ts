@@ -549,7 +549,11 @@ test("Back keeps a pending question visible while the previous document's ask re
       await releaseStaleEveryRead.promise;
       await route.fulfill({ response: snapshot });
     });
-    const pending = await createAsk(issue.key, { question: "Who will publish the notes?" }, session);
+    const pending = await createAsk(
+      issue.key,
+      { question: "Who will publish the notes?" },
+      session
+    );
     const pendingCard = needsYouCards(page).getByTestId(`ask-${pending.id}`);
     await expect(pendingCard).toBeVisible();
     const staleRows = await staleEveryRead.promise;
@@ -583,7 +587,9 @@ test("Back keeps a pending question visible while the previous document's ask re
     await answeredCard.getByRole("button", { exact: true, name: "Answer" }).click();
     expect((await written).ok()).toBe(true);
     await freshSpecRead;
-    const staleResponse = page.waitForResponse((response) => isEveryAskRead(new URL(response.url())));
+    const staleResponse = page.waitForResponse((response) =>
+      isEveryAskRead(new URL(response.url()))
+    );
     releaseStaleEveryRead.resolve();
     const stale = await staleResponse;
     expect(stale.status()).toBe(200);
@@ -642,8 +648,7 @@ test("a later-started document read keeps the pending question that an earlier r
   const page = await alice.newPage();
   const traffic = watchApiRequests(page);
   const listPath = `/api/v1/issues/${issue.key}/asks`;
-  const isList = (url: URL) =>
-    url.pathname === listPath && url.searchParams.get("state") === "all";
+  const isList = (url: URL) => url.pathname === listPath && url.searchParams.get("state") === "all";
   const isWhole = (url: URL) =>
     isList(url) && !url.searchParams.has("document") && !url.searchParams.has("thread");
   const isSpec = (url: URL) =>
@@ -758,8 +763,12 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
   });
   const plan =
     anchorDocument === "plan"
-      ? (await createIssueArtifact(issue.key, { content: "The rollout is ready.", name: "plan.md" }))
-          .artifact
+      ? (
+          await createIssueArtifact(issue.key, {
+            content: "The rollout is ready.",
+            name: "plan.md",
+          })
+        ).artifact
       : undefined;
   const question = await createAsk(
     issue.key,
@@ -767,7 +776,10 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
       anchor:
         anchorDocument === undefined
           ? undefined
-          : { artifact: plan?.slug ?? "spec", quote: plan ? "rollout is ready" : "ready for review" },
+          : {
+              artifact: plan?.slug ?? "spec",
+              quote: plan ? "rollout is ready" : "ready for review",
+            },
       options: [{ label: "Ship" }, { label: "Hold" }],
       question: "Ship the reviewed release?",
     },
@@ -811,26 +823,29 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
 
     let tookSpec = false;
     let tookWhole = false;
-    await page.route((url) => isSpec(url) || isWhole(url), async (route) => {
-      const url = new URL(route.request().url());
-      if (isSpec(url) && !tookSpec) {
-        tookSpec = true;
-        specStarted.resolve();
-        await readSpec.promise;
-      } else if (isWhole(url) && !tookWhole) {
-        tookWhole = true;
-        const response = await route.fetch();
-        expect(response.status()).toBe(200);
-        wholeSnapshot.resolve(await response.json());
-        await releaseWhole.promise;
-        await route.fulfill({ response });
-        return;
-      } else {
-        await route.fulfill({ json: { message: "Later ask read unavailable" }, status: 422 });
-        return;
+    await page.route(
+      (url) => isSpec(url) || isWhole(url),
+      async (route) => {
+        const url = new URL(route.request().url());
+        if (isSpec(url) && !tookSpec) {
+          tookSpec = true;
+          specStarted.resolve();
+          await readSpec.promise;
+        } else if (isWhole(url) && !tookWhole) {
+          tookWhole = true;
+          const response = await route.fetch();
+          expect(response.status()).toBe(200);
+          wholeSnapshot.resolve(await response.json());
+          await releaseWhole.promise;
+          await route.fulfill({ response });
+          return;
+        } else {
+          await route.fulfill({ json: { message: "Later ask read unavailable" }, status: 422 });
+          return;
+        }
+        await route.fulfill({ response: await route.fetch() });
       }
-      await route.fulfill({ response: await route.fetch() });
-    });
+    );
 
     await createAsk(issue.key, { question: "Has the release schedule changed?" }, session);
     await specStarted.promise;
@@ -1205,6 +1220,42 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     const valueTop = await top(routeRow.locator("dd"));
     expect(Math.abs(nameTop - valueTop)).toBeLessThan(20);
     await expect(pageFits()).resolves.toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a cold load of the spec, and a tap that opens the picker before one that leaves it
+test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab above keeps its own edge", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "One line.", title: "Tap the picker" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    const picker = listTrigger(page, "Version");
+    await expect(picker).toBeVisible();
+    const box = await picker.boundingBox();
+    if (box === null) throw new Error("the version picker is not drawn");
+    await page.touchscreen.tap(box.x + box.width / 2, box.y - 6);
+    await expect(picker).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(picker).toHaveAttribute("aria-expanded", "false");
+
+    const over = page.getByRole("tab", { name: "Decisions" });
+    const tab = await over.boundingBox();
+    if (tab === null) throw new Error("the Decisions tab is not drawn");
+    const left = Math.max(tab.x, box.x);
+    const right = Math.min(tab.x + tab.width, box.x + box.width);
+    expect(right, "the Decisions tab stands over the picker").toBeGreaterThan(left);
+    expect(tab.y + tab.height).toBeLessThanOrEqual(box.y);
+    await page.touchscreen.tap((left + right) / 2, tab.y + tab.height - 1);
+    await expect(over).toHaveAttribute("aria-selected", "true");
   } finally {
     await context.close();
   }

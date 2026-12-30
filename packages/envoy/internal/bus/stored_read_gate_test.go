@@ -218,6 +218,41 @@ func TestThePositionOfASessionWithNoConsumerWaitsItsTurnAmongTheReadsByNumber(t 
 	}
 }
 
+func TestAReadSentBeforeTheReadsResumeHoldsNoneAfterIt(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	client, requests := readsInHand(t, WithClock(fake), WithRequestWait(storedMessageWait))
+	ctx := testwait.Context(t)
+	began, turn := fake.Now(), fake.Now().Add(storedReadStep)
+	first := beginReads(ctx, client, 1, 1)
+	testwait.Receive(t, "the first read by number", requests)
+	second := beginReads(ctx, client, 2, 2)
+	fake.AwaitArmedAt(t, "the second read's turn", turn)
+	fake.Set(turn)
+	testwait.Receive(t, "the second read by number", requests)
+	fake.Set(began.Add(storedMessageWait))
+	if err := testwait.Receive(t, "the end of the first read", first); !errors.Is(err, ErrStoredReadUnanswered) {
+		t.Fatalf("the first read, which got no answer, ended with %v, want %v", err, ErrStoredReadUnanswered)
+	}
+	client.ResumeStoredReads()
+	fake.Set(turn.Add(storedMessageWait))
+	if err := testwait.Receive(t, "the end of the second read", second); !errors.Is(err, ErrStoredReadUnanswered) {
+		t.Fatalf("the second read, which got no answer, ended with %v, want %v", err, ErrStoredReadUnanswered)
+	}
+	resumed := beginReads(ctx, client, 3, 3)
+	select {
+	case request := <-requests:
+		answerRead(t, request)
+	case err := <-resumed:
+		t.Fatalf("a read after the reads resumed ended unsent with %v, since one sent before got no answer", err)
+	case <-ctx.Done():
+		t.Fatal("a read after the reads resumed was neither sent nor refused")
+	}
+	if err := testwait.Receive(t, "the end of the read after the reads resumed", resumed); err != nil {
+		t.Errorf("the read after the reads resumed: %v", err)
+	}
+}
+
 func TestAReadHoldsTheOthersWhereTheServerMayStillWorkOnIt(t *testing.T) {
 	t.Parallel()
 	ended, end := context.WithCancel(context.Background())

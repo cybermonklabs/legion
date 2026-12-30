@@ -6,7 +6,7 @@ import type {
   OAuthSeed,
   RepositoryArrival,
 } from "./fake-github-oauth";
-import { harnessPorts } from "./harness-ports";
+import { harnessPorts, noFakeGithubPort } from "./harness-ports";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
@@ -81,10 +81,28 @@ export async function seedFakeGithub(repos: Record<string, FakeGithubRepo>): Pro
   await recordRepositoryIds(Object.keys(repos));
 }
 
+async function repositoriesOfFakeGithub(
+  names: readonly string[],
+  port: number,
+  variable: string
+): Promise<FakeGithubRequests["repositories"]> {
+  try {
+    return (await fakeGithubRequests()).repositories;
+  } catch (cause) {
+    const where = port === 0 ? `${variable} is unset` : `nothing answers on 127.0.0.1:${port}`;
+    throw new Error(
+      `the repository ids of ${names.join(", ")} come from the fake GitHub (e2e/fake-github.ts), and ${where}. A run with no fake GitHub sets ${variable}=${noFakeGithubPort}.`,
+      { cause }
+    );
+  }
+}
+
 export async function recordRepositoryIds(names: readonly string[]): Promise<void> {
   if (process.env.PLAYWRIGHT_BASE_URL || names.length === 0) return;
+  const { port, variable } = harnessPorts().fakeGithub;
+  if (port === noFakeGithubPort) return;
   const wanted = new Set(names.map((name) => name.toLowerCase()));
-  const statements = Object.entries((await fakeGithubRequests()).repositories)
+  const statements = Object.entries(await repositoriesOfFakeGithub(names, port, variable))
     .filter(([name, { app_readable }]) => app_readable && wanted.has(name.toLowerCase()))
     .map(
       ([

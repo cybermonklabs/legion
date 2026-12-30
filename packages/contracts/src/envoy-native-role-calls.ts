@@ -10,12 +10,15 @@ import {
 } from "./envoy-native-roles";
 import { type AgentInputRefusalCase, roleMailboxSubject } from "./envoy-native-subjects";
 import {
+  checked,
   compareBytes,
   DIGEST_HEX_LENGTH,
   isDigestHex,
+  number,
+  objectText,
   pageTake,
+  quoted,
   textBytes,
-  wholeNumberText,
 } from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
@@ -173,13 +176,6 @@ const PAGE_FIELDS = ["next", "more", "gap_at", "copies"] as const;
 const HOLDER_FIELDS = ["project", "role", "session", "client_instance_id", "holder_epoch"] as const;
 const DIGEST = `${DIGEST_HEX_LENGTH} lowercase hexadecimal characters`;
 
-const quoted = (value: string): string => JSON.stringify(value);
-const number = (value: bigint | number): string => wholeNumberText(value, JSON_SEQUENCE_MAX);
-
-function object(fields: readonly (readonly [name: string, text: string])[]): string {
-  return `{${fields.map(([name, text]) => `"${name}":${text}`).join(",")}}`;
-}
-
 const PROTOCOL = ["protocol", String(ROLE_CALL_PROTOCOL)] as const;
 
 function nameTexts(name: RoleName) {
@@ -198,12 +194,10 @@ function resultTexts(result: string) {
 }
 
 function unavailableText(answer: RoleCallUnavailable): string {
-  return object([...resultTexts(answer.result), ["retry_after_ms", number(answer.retry_after_ms)]]);
-}
-
-function checked(text: string, decode: (body: string) => unknown): string {
-  decode(text);
-  return text;
+  return objectText([
+    ...resultTexts(answer.result),
+    ["retry_after_ms", number(answer.retry_after_ms)],
+  ]);
 }
 
 function readRequest(
@@ -283,7 +277,7 @@ export function decodeRoleClaimRequest(body: string | Uint8Array): RoleClaimRequ
 
 export function encodeRoleClaimRequest(request: RoleClaimRequest): string {
   const { previous_session_id: previous, if_epoch: epoch } = request;
-  const text = object([
+  const text = objectText([
     PROTOCOL,
     ...nameTexts(request),
     ["client_instance_id", quoted(request.client_instance_id)],
@@ -326,7 +320,7 @@ export function encodeRoleClaimAnswer(answer: RoleClaimAnswer): string {
   if (answer.result === "refused" && "holder" in answer && answer.holder !== undefined) {
     fields.push(["holder", roleLeaseHolderText(answer.holder)]);
   }
-  return checked(object([...resultTexts(answer.result), ...fields]), decodeRoleClaimAnswer);
+  return checked(objectText([...resultTexts(answer.result), ...fields]), decodeRoleClaimAnswer);
 }
 
 export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchupRequest {
@@ -335,7 +329,7 @@ export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchup
 }
 
 export function encodeRoleCatchupRequest(request: RoleCatchupRequest): string {
-  const text = object([PROTOCOL, ...heldTexts(request), ["after", number(request.after)]]);
+  const text = objectText([PROTOCOL, ...heldTexts(request), ["after", number(request.after)]]);
   return checked(text, decodeRoleCatchupRequest);
 }
 
@@ -354,7 +348,7 @@ function readCopy(reader: RecordReader): RoleMailCopy {
 }
 
 function copyText(copy: RoleMailCopy): string {
-  return object([
+  return objectText([
     ["copy", quoted(copy.copy)],
     ["seq", number(copy.seq)],
     ["first_at", number(copy.first_at)],
@@ -394,7 +388,7 @@ export function decodeRoleCatchupAnswer(body: string | Uint8Array): RoleCatchupA
 }
 
 function pageText(page: Extract<RoleCatchupAnswer, { result: "page" }>): string {
-  return object([
+  return objectText([
     ...resultTexts(page.result),
     ["next", number(page.next)],
     ["more", String(page.more)],
@@ -409,7 +403,7 @@ export function encodeRoleCatchupAnswer(answer: RoleCatchupAnswer): string {
       ? pageText(answer)
       : answer.result === "unavailable"
         ? unavailableText(answer)
-        : object(resultTexts(answer.result));
+        : objectText(resultTexts(answer.result));
   return checked(text, decodeRoleCatchupAnswer);
 }
 
@@ -468,7 +462,7 @@ export function decodeRoleReceiptRequest(body: string | Uint8Array): RoleReceipt
 }
 
 export function encodeRoleReceiptRequest(request: RoleReceiptRequest): string {
-  return checked(object(receiptTexts(request)), decodeRoleReceiptRequest);
+  return checked(objectText(receiptTexts(request)), decodeRoleReceiptRequest);
 }
 
 export function decodeRoleRefuseRequest(body: string | Uint8Array): RoleRefuseRequest {
@@ -478,11 +472,14 @@ export function decodeRoleRefuseRequest(body: string | Uint8Array): RoleRefuseRe
 
 export function encodeRoleRefuseRequest(request: RoleRefuseRequest): string {
   const { kind, case: refusalCase } = request.reason;
-  const reason = object([
+  const reason = objectText([
     ["kind", quoted(kind)],
     ...(refusalCase === undefined ? [] : [["case", quoted(refusalCase)] as const]),
   ]);
-  return checked(object([...receiptTexts(request), ["reason", reason]]), decodeRoleRefuseRequest);
+  return checked(
+    objectText([...receiptTexts(request), ["reason", reason]]),
+    decodeRoleRefuseRequest
+  );
 }
 
 export function decodeRoleReleaseRequest(body: string | Uint8Array): RoleReleaseRequest {
@@ -491,7 +488,7 @@ export function decodeRoleReleaseRequest(body: string | Uint8Array): RoleRelease
 }
 
 export function encodeRoleReleaseRequest(request: RoleReleaseRequest): string {
-  const text = object([PROTOCOL, ...heldTexts(request), ["mode", quoted(request.mode)]]);
+  const text = objectText([PROTOCOL, ...heldTexts(request), ["mode", quoted(request.mode)]]);
   return checked(text, decodeRoleReleaseRequest);
 }
 
@@ -505,7 +502,9 @@ export function decodeRoleEndAnswer(body: string | Uint8Array): RoleEndAnswer {
 
 export function encodeRoleEndAnswer(answer: RoleEndAnswer): string {
   const text =
-    answer.result === "unavailable" ? unavailableText(answer) : object(resultTexts(answer.result));
+    answer.result === "unavailable"
+      ? unavailableText(answer)
+      : objectText(resultTexts(answer.result));
   return checked(text, decodeRoleEndAnswer);
 }
 
@@ -519,7 +518,7 @@ export function decodeRoleHoldersRequest(body: string | Uint8Array): RoleHolders
 
 export function encodeRoleHoldersRequest(request: RoleHoldersRequest): string {
   const after = request.after === null ? "null" : quoted(request.after);
-  return checked(object([PROTOCOL, ["after", after]]), decodeRoleHoldersRequest);
+  return checked(objectText([PROTOCOL, ["after", after]]), decodeRoleHoldersRequest);
 }
 
 function readHeldBy(reader: RecordReader): RoleHeldBy {
@@ -539,7 +538,7 @@ function compareNames(a: RoleName, b: RoleName): number {
 }
 
 function heldByText(held: RoleHeldBy): string {
-  return object([
+  return objectText([
     ["project", quoted(held.project)],
     ["role", quoted(held.role)],
     ["session", quoted(held.session)],
@@ -572,7 +571,7 @@ export function encodeRoleHoldersAnswer(answer: RoleHoldersAnswer): string {
   if (answer.result === "unavailable") {
     return checked(unavailableText(answer), decodeRoleHoldersAnswer);
   }
-  const text = object([
+  const text = objectText([
     ...resultTexts(answer.result),
     ["next", answer.next === null ? "null" : quoted(answer.next)],
     ["listener_serves_all", String(answer.listener_serves_all)],

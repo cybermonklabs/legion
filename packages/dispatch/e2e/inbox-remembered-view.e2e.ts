@@ -722,7 +722,8 @@ test("while Done's second page of dismissed threads is out, the Project list say
         request.url().includes("/api/v1/me/replies") &&
         new URL(request.url()).searchParams.has("cursor")
     );
-    await more.click();
+    await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+    await page.keyboard.press("Enter");
     await held;
     const options = await openField(page, "project");
     await page.getByRole("combobox", { name: "Search project" }).fill("REVD");

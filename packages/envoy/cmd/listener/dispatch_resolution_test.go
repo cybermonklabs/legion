@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -273,6 +274,95 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 	}
 }
 
+func TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn(t *testing.T) {
+	t.Parallel()
+	const reason = "The words of this reason belong to one issue."
+	rig := newPrivateRig(t)
+	database := migratedDispatchDatabase(t)
+	dispatch, broker, background := dispatchMux(t, database, "", nil, nil, nil)
+	send := func(method, path string, body map[string]any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		dispatch.ServeHTTP(response, dispatchRequest(t, method, path, body, rigUserHeader, rigHuman))
+		requireStatus(t, response, status, method+" "+path)
+		return response
+	}
+	for _, project := range []string{"ALPHA", "PRIV"} {
+		send(http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}, http.StatusCreated)
+	}
+	create := func(project, title, parent string) string {
+		t.Helper()
+		body := map[string]any{"project": project, "title": title, "parent": parent, "force": true}
+		return decodeRigBody[struct{ Key string }](t, send(http.MethodPost, "/api/v1/issues", body, http.StatusCreated)).Key
+	}
+	parent := create("PRIV", "Private parent", "")
+	child := create("ALPHA", "Public child", parent)
+	if result, err := database.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'PRIV'`, rigHuman); err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("make the parent's project private in Dispatch: %v (%v)", result, err)
+	}
+	rig.makePrivate(t, "PRIV")
+	limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	markerSubject := contracts.DispatchIssueSubject("ALPHA", child, "issue.marker")
+	topics := []string{
+		contracts.DispatchIssueSubject("ALPHA", child, "issue.closed"),
+		contracts.DispatchIssueSubject("ALPHA", child, "issue.updated"),
+		markerSubject,
+	}
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "one-project subscription")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
+	runOutboxThrough(t, rig.harness, database, broker, rig.harness.client, background.RelayIntent)
+	send(http.MethodPut, "/api/v2/issues/"+parent+"/state", map[string]any{"state": "done", "reason": reason, "include_children": true}, http.StatusOK)
+
+	read := func(frame relayedFrame) (int64, string, model.IssueEventPayload) {
+		t.Helper()
+		event := struct {
+			ID      int64
+			Type    string
+			Payload model.IssueEventPayload
+		}{}
+		if err := json.Unmarshal([]byte(frame.item.Payload), &event); err != nil {
+			t.Fatalf("decode the child's event: %v", err)
+		}
+		return event.ID, event.Type, event.Payload
+	}
+	moves := map[string]int64{}
+	for len(moves) < 2 {
+		frame := testwait.Receive(t, "the child's move at the session that may read both issues", allowed.frames)
+		id, kind, payload := read(frame)
+		if payload.Reason == nil || *payload.Reason != reason || payload.Cause == nil ||
+			*payload.Cause != (model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: parent}) {
+			t.Errorf("%s reached the session that may read both issues without the reason and its issue: %s", kind, frame.msg.Data)
+		}
+		moves[kind] = id
+	}
+	for kind, id := range moves {
+		testwait.Until(t, "outbox publication of "+kind+" on all subjects", func() (bool, bool) {
+			done := publishedEventAt(t, database, id) != nil
+			return done, done
+		})
+	}
+	marker, _ := rig.storeEvent(t, markerSubject)
+	shown := map[string]int64{}
+	for {
+		frame := testwait.Receive(t, "one-project frames through the marker", limited.frames)
+		if frame.item.EventID == marker.EventID {
+			break
+		}
+		id, kind, payload := read(frame)
+		shown[kind] = id
+		if payload.Key != child || payload.Status != "done" {
+			t.Errorf("%s reached the one-project session without the child's own move: %s", kind, frame.msg.Data)
+		}
+		if whole := fmt.Sprintf("%v %s", frame.msg.Header, frame.msg.Data); strings.Contains(whole, reason) || strings.Contains(whole, parent) {
+			t.Errorf("%s gives the one-project session the reason or its private issue: %s", kind, whole)
+		}
+	}
+	if !maps.Equal(shown, moves) {
+		t.Errorf("the one-project session received the events %v, want the same as the other session: %v", shown, moves)
+	}
+}
+
 const (
 	rigMachineID         = "test-machine"
 	rigHuman             = "alice"
@@ -362,6 +452,7 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 
 func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
+	machineID := "dispatch-" + id.New()
 	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
 	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(dedupeCache.Stop)
@@ -385,6 +476,8 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 		deferredUnplaceable:    newUnplaceableDeferrals(dispatchRigAgentWait),
 		roleKeepDrains:         newRoleKeepGuards(),
 		followedWakes:          &followedWakeMemo{},
+		reports:                newTestReportKeeper(t, d.delivery.clk()),
+		undecided:              newUndecidedMessages(&firstReadiness{}),
 		clock:                  d.delivery.clock,
 		now:                    time.Now,
 		publishDeadLetter:      d.client.PublishStoredAs,
@@ -412,13 +505,9 @@ func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func
 	}
 	relays.setOwned(true)
 	d.consumers = delivery
-	durable := "listener-dispatch-" + id.New()
-	subscription, err := startListenerSubscription(t.Context(), d.client, durable, jetStreamDeliveryHandler(config), nil)
-	if err != nil {
-		t.Fatalf("bind the listener's durable consumer: %v", err)
-	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	d.consumer = durable
+	rig := startReceiverRigOnHeldLeaseClock(t, d.client.Conn.ConnectedUrl(), machineID, "pod-a", jetStreamDeliveryHandler(config), testReceiveTiming(), testLeaseTiming())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	d.receiver = rig.receiver
 	return logs
 }
 
@@ -1043,7 +1132,6 @@ func (rig *dispatchRig) agentWakesStored(t *testing.T, sessionID string) []bus.S
 }
 
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
-	t.Parallel()
 	rig := newDispatchRigOn(t, rigClock{fake: clocktest.New(time.Now())})
 
 	for _, tc := range []struct {
@@ -1093,7 +1181,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 		})
 		ctx := testwait.Context(t)
 		testwait.Until(t, "the listener's durable to acknowledge the copy queued for "+tc.session, func() (string, bool) {
-			info, err := rig.warm.client.JS().ConsumerInfo(bus.Stream, rig.warm.consumer, natsgo.Context(ctx))
+			info, err := rig.warm.client.JS().ConsumerInfo(bus.Stream, rig.warm.receiver.consumer, natsgo.Context(ctx))
 			if err != nil {
 				return "consumer info: " + err.Error(), false
 			}
