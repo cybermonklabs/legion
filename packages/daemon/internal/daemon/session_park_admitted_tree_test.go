@@ -398,7 +398,7 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		podLoadSettle: idleRigFastPodLoadSettle,
 		noWakeJitter:  true,
 		configure: func(cfg *config.Config) {
-			cfg.AdmissionCap = 4 * len(names)
+			cfg.AdmissionCap, cfg.PodUpdateGrace = 4*len(names), 30*time.Minute
 			if options.tokenBroker {
 				cfg.DispatchTokenBroker = true
 			}
@@ -442,7 +442,7 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 			noWakeJitter:  true,
 			listenerName:  "idlerigother",
 			configure: func(cfg *config.Config) {
-				cfg.AdmissionCap = 4 * len(options.grandchildren)
+				cfg.AdmissionCap, cfg.PodUpdateGrace = 4*len(options.grandchildren), 30*time.Minute
 			},
 			launchTools: launchTools,
 			BeforeBoot: func(r *idleWakeRig) {
