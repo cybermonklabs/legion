@@ -327,10 +327,24 @@ func (s *server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 	if !ok {
 		return false
 	}
-	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
-		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		s.writeRefreshed(w, r, http.StatusOK, stored, answer)
+	answer, ok := s.readGoingRunWithPlan(w, r, id, caller)
+	if !ok {
+		return false
 	}
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	var held struct {
+		Recipients *model.WriteRecipients `json:"write_recipients"`
+	}
+	if json.Unmarshal(stored, &held) != nil || held.Recipients == nil {
+		WriteJSON(w, http.StatusOK, answer)
+		return false
+	}
+	WriteJSON(w, http.StatusOK, recipientJSON{body: encoded, recipients: s.replayedWriteRecipients(r.Context(), held.Recipients)})
 	return false
 }
 
