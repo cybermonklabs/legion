@@ -44,13 +44,10 @@ func (boxUnderAMachine) listed(holders ...google.GoogleEntry) func(*identities) 
 
 func (b boxUnderAMachine) restarted(t *testing.T, holders ...google.GoogleEntry) *exchangeFixture {
 	t.Helper()
-	id, config := b.identities, b.config
-	b.listed(holders...)(&id)
-	config.Registry, config.MachineCredentials, config.PersonSignIns = id.registry(t), recordCredential, b.record
-	return &exchangeFixture{identities: id, config: config, fixture: newFixtureOn(t, b.dsn, func(c *oauth.Config) {
-		c.Exchange = config
+	return b.replicaWith(t, func(c *oauth.Config) {
+		c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, b.record
 		b.configure(c)
-	})}
+	}, b.listed(holders...))
 }
 
 func (b boxUnderAMachine) requireHolder(t *testing.T) {
@@ -72,6 +69,13 @@ func (f *fixture) requireHeld(t *testing.T, token string, want bool) {
 	}
 	if got := batch[0]; got.Err != nil || !got.Answer.Active || got.Answer.Held != want || got.Answer.Person != "" {
 		t.Errorf("the batch introspection of the box's token = %+v, %v; want it active, held %t and naming no person", got.Answer, got.Err, want)
+	}
+}
+
+func requireMember(t *testing.T, body map[string]any, want any) {
+	t.Helper()
+	if stated, _ := body["authority"].(map[string]any); stated == nil || stated["member"] != want {
+		t.Errorf("the rights of the box's token are %v, want the word member %v", body["authority"], want)
 	}
 }
 
@@ -112,9 +116,10 @@ func TestABoxUnderAMachineOfNoPersonAsksNothingOfDispatch(t *testing.T) {
 		name          string
 		holder        google.GoogleEntry
 		losesItsEntry bool
+		member        any
 	}{
-		{"an-entry-that-names-nobody", google.GoogleEntry{Account: adasMachine.Account, Service: adasMachine.Service}, false},
-		{"no-entry-any-more", adasMachine, true},
+		{"an-entry-that-names-nobody", google.GoogleEntry{Account: adasMachine.Account, Service: adasMachine.Service}, false, "full"},
+		{"no-entry-any-more", adasMachine, true, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -125,7 +130,11 @@ func TestABoxUnderAMachineOfNoPersonAsksNothingOfDispatch(t *testing.T) {
 			}
 			b.dispatch.hold(person)
 			before := b.dispatch.standIn.Calls()
-			broker.requireHeld(t, broker.exchanged(t, b.boxTrade(t, signInMachine, b.session), b.key), false)
+			form := b.boxTrade(t, signInMachine, b.session)
+			form.Set(oauthwire.FormMember, "true")
+			status, body := broker.exchange(t, form, b.key)
+			broker.requireHeld(t, accessTokenOf(t, status, body), false)
+			requireMember(t, body, row.member)
 			b.requireHolder(t)
 			if asked := b.dispatch.standIn.Calls() - before; asked != 0 {
 				t.Errorf("the trade and its introspections asked Dispatch %d questions, want none", asked)
@@ -161,9 +170,7 @@ func TestAPanesNameIsJudgedByThePersonOfItsRegistration(t *testing.T) {
 			token := accessTokenOf(t, status, body)
 			b.requireHolder(t)
 			broker.requireHeld(t, token, false)
-			if stated, _ := body["authority"].(map[string]any); stated == nil || stated["member"] != nil {
-				t.Errorf("the rights of the box's token are %v, want rights with no word member: no sign-in can compare it", body["authority"])
-			}
+			requireMember(t, body, nil)
 
 			b.dispatch.hold(person)
 			broker.requireHeld(t, token, true)
@@ -176,9 +183,7 @@ func TestAPanesNameIsJudgedByThePersonOfItsRegistration(t *testing.T) {
 func TestALapsedNameOfAPersonsMachineIsJudgedByThatPerson(t *testing.T) {
 	t.Parallel()
 	b := newBoxUnder(t, adasMachine)
-	if _, err := b.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() - interval '1 minute' where session = $1`, b.session); err != nil {
-		t.Fatalf("lapse the hold on the name: %v", err)
-	}
+	b.lapses(t, b.session)
 	token := b.exchanged(t, b.boxTrade(t, signInMachine, b.session), b.key)
 	b.requireHolder(t)
 	b.requireHeld(t, token, false)

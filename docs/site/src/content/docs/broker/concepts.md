@@ -2238,6 +2238,9 @@ Where a machine holds the name, the trade and those tokens are held to the Dispa
 person that machine acts for: the person its exchange entry names or, for a name it took in a pane's
 trade, the person of the pane's registration, whatever becomes of the entry.
 Where that is nobody, the broker asks Dispatch nothing, and no hold reaches the trade or its tokens.
+All this keeps the name only for as long as its binding stands, which is until 90 days after the last
+token minted under the name has expired; then the next claim takes the name, also while the person is
+held.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
 Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
 person's own token minted before a hold can; it writes nothing there.
@@ -2246,9 +2249,10 @@ alike, so a hold that ends finds the box still enrolled; what the key admits is 
 instead, and each use refuses a held person, and one the hold cannot decide.
 The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
 and declared handovers keep the rules above.
-A name whose holder's hold has run out while that holder's enrollment of it is still live is
-renewed for the holder by such a trade, not taken by the trader, until the sweep deletes the
-lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim takes it.
+A name whose binding has run out while its holder's enrollment of it is still live is renewed for the
+holder by such a trade, not taken by the trader, unless Dispatch holds the person, until the sweep
+deletes the lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim
+takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
 lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
