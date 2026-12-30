@@ -108,12 +108,15 @@ module suspended_marks_small {
       ops: x.ops.keys().mapBy(t => if (Set("P", "Q").contains(t)) { val op = ops.get(t)
         { ...op, id: place(ids, op.id), was: named(op.was), mark: { ...op.mark, id: place(ids, op.mark.id), word: word(op.mark) } } } else S::IDLE) }
   }
-  action becomes(x: S::World): bool = all { x != S::w, S::w' = plain(x) }
+  // suspended_marks_small_form goes through the same steps in the full form, to compare the two.
+  pure val WHOLE = "whole"
+  action becomes(x: S::World): bool = all { x != S::w, S::w' = if (x.scene == WHOLE) x else plain(x) }
 
   // It begins with an agent at work, or with one that sleeps, which a search by chance seldom reaches.
+  pure val starts: Set[S::World] = Set(S::ready, { ...S::settle(S::suspend(S::ready, "P")), silent: S::ready.silent }).map(x => { ...x, scope: Set("a") })
   action init = {
-    nondet start = Set(S::ready, { ...S::settle(S::suspend(S::ready, "P")), silent: S::ready.silent }).oneOf()
-    S::w' = plain({ ...start, scope: Set("a"), scene: "small" })
+    nondet start = starts.oneOf()
+    S::w' = plain({ ...start, scene: "small" })
   }
   // The owner's processes are alike, so the one that begins an act is always called P. While P is within an act,
   // the other one can take its name, and with it its turn to begin.
@@ -154,7 +157,16 @@ module suspended_marks_small {
     val after = S::restsWell({ ...S::w, isDeaf: isDeaf })
     all { after.broken != Set(), becomes(after) }
   }
-  action step = any {
+  // An order has one loss at most, and each loss is of one of four kinds.
+  action losesTheStore = all { S::w.losses < 1, becomes(S::lose(S::w, Set("marks"))) }
+  action losesTheLastMark = all { S::w.losses < 1, becomes(S::loseQuietly(S::w, "a")) }
+  action damagesTheMark = all { S::w.losses < 1, becomes(S::damage(S::w, "a")) }
+  action losesTheRecord = {
+    nondet st = Set("running", "suspending").oneOf()
+    nondet isDozing = Set(false, true).oneOf()
+    all { S::w.losses < 1, becomes(S::restoreRecord(S::w, "a", st, isDozing)) }
+  }
+  action stepWithoutALoss = any {
     { nondet t = Set("P", "Q").oneOf()
       any { becomes(S::advance(S::w, t)), becomes(S::drop(S::w, t)) } },
     ownerDoes("P"),
@@ -168,15 +180,10 @@ module suspended_marks_small {
     claims,
     becomes(S::through(S::operatorEnds(S::w, "a"), "O")),
     becomes(S::expireEnd(S::w, "a")),
-    all { S::w.losses < 1, becomes(S::lose(S::w, Set("marks"))) },
-    all { S::w.losses < 1, becomes(S::loseQuietly(S::w, "a")) },
-    all { S::w.losses < 1, becomes(S::damage(S::w, "a")) },
-    { nondet st = Set("running", "suspending").oneOf()
-      nondet isDozing = Set(false, true).oneOf()
-      all { S::w.losses < 1, becomes(S::restoreRecord(S::w, "a", st, isDozing)) } },
     becomes(S::doze(S::w, "a")),
     rests,
   }
+  action step = any { stepWithoutALoss, losesTheStore, losesTheLastMark, damagesTheMark, losesTheRecord }
 
   val holdsAtEachStep = S::w.broken == Set()
   // The same, for the planted faults that break it in a scripted run. The whole search does not run those again.
@@ -192,4 +199,109 @@ module suspended_marks_small {
     S::isOnAnotherValue(S::w, S::w.ops.get(p)) and S::isUnsaved(S::w, "a"))
   observation asleepAgainstItsRecord = S::frozen(S::w, "a") and S::isAtRest(S::w.records.get("a"))
   observation frozenAfterTheLoss = S::w.losses > 0 and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
+}
+
+// Each of the four instances below lets one kind of loss happen, and has every other step. An order has one loss at most, so what the four
+// go through is together what suspended_marks_small goes through.
+
+// The store of marks is lost.
+module suspended_marks_small_store {
+  import suspended_marks as S from "./suspended_marks"
+  import suspended_marks_small as small
+
+  action init = small::init
+  action step = any { small::stepWithoutALoss, small::losesTheStore }
+  val holdsAtEachStep = small::holdsAtEachStep
+  observation lossHappens = S::w.losses > 0
+  observation bothWriteOneRepair = small::bothWriteOneRepair
+}
+
+// The servers lose the last mark without a word.
+module suspended_marks_small_mark {
+  import suspended_marks as S from "./suspended_marks"
+  import suspended_marks_small as small
+
+  action init = small::init
+  action step = any { small::stepWithoutALoss, small::losesTheLastMark }
+  val holdsAtEachStep = small::holdsAtEachStep
+  observation lossHappens = S::w.losses > 0
+  observation endAboutToBeLostUnsaved = small::endAboutToBeLostUnsaved
+}
+
+// Nobody can decode the mark any more.
+module suspended_marks_small_damage {
+  import suspended_marks as S from "./suspended_marks"
+  import suspended_marks_small as small
+
+  action init = small::init
+  action step = any { small::stepWithoutALoss, small::damagesTheMark }
+  val holdsAtEachStep = small::holdsAtEachStep
+  observation lossHappens = S::w.losses > 0
+}
+
+// A record of the owner comes back from before the suspend.
+module suspended_marks_small_record {
+  import suspended_marks as S from "./suspended_marks"
+  import suspended_marks_small as small
+
+  action init = small::init
+  action step = any { small::stepWithoutALoss, small::losesTheRecord }
+  val holdsAtEachStep = small::holdsAtEachStep
+  observation lossHappens = S::w.losses > 0
+}
+
+// The search takes the short form for the full one. Here the steps of the small instance go through the full form, and each state is compared
+// with its short form.
+module suspended_marks_small_form {
+  import suspended_marks as S from "./suspended_marks"
+  import suspended_marks_small as small
+
+  action init = {
+    nondet start = small::starts.oneOf()
+    S::w' = { ...start, scene: small::WHOLE }
+  }
+  action step = small::step
+
+  // Once every part runs, both break the same properties, with a reader of the owner that works and with one that stands still. So does a
+  // claim of the role.
+  pure def ends(x: S::World, isDeaf: bool): Set[str] = S::restsWell({ ...x, isDeaf: isDeaf }).broken
+  pure def claimed(x: S::World): Set[str] = S::through(S::claim(S::goSilent(x, "a"), "a"), "claim").broken
+  val endsAlike = {
+    val short = small::plain(S::w)
+    Set(false, true).forall(isDeaf => ends(S::w, isDeaf) == ends(short, isDeaf)) and claimed(S::w) == claimed(short)
+  }
+
+  // What each step of the small instance leads to, with each of its choices.
+  pure def nexts(x: S::World): Set[(str, S::World)] = {
+    val r = x.records.get("a")
+    val P = x.ops.get("P")
+    val Q = x.ops.get("Q")
+    val marks = small::lost(x).union(Set(S::NO_MARK, x.marks.get("a"))).union(
+      if (r.found > 0) Set({ ...S::NO_MARK, st: "stands", id: small::EARLIER, gen: 1, rev: small::OLD }) else Set())
+    Set(("P goes on", S::advance(x, "P")), ("Q goes on", S::advance(x, "Q")), ("P stops", S::drop(x, "P")), ("Q stops", S::drop(x, "Q")),
+      ("asks the store", S::askStore(x, "P")), ("completes", S::advance(S::completes(x, "P"), "P")), ("suspends", S::suspend(x, "P")),
+      ("gives up", S::giveUp(x, "P")), ("starts the agent", S::startAgent(x, "P")), ("sees the agent", S::seeAgent(x, "P")),
+      ("compares the agent", S::compareAgent(x, "P")),
+      ("fan-out looks", S::through(S::look(S::lookAt(x, "F", Set("a")), "F", "a"), "F")),
+      ("the role service looks", S::through(S::judge(S::lookAt(x, "R", Set("a")), "a"), "judge")),
+      ("signs in", S::copy(S::through(S::signIn(x, "a"), "sign"), "F")), ("handles", S::handle(x, "a")), ("reports", S::report(x, "a")),
+      ("the operator ends it", S::through(S::operatorEnds(x, "a"), "O")), ("the end goes", S::expireEnd(x, "a")), ("sleeps", S::doze(x, "a")))
+      .union(marks.map(seen => ("looks at the mark", S::advance(S::lookAtMark(x, "P", seen), "P"))))
+      .union(x.oldMail.get("a").union(Set(S::NO_ANSWER, x.mail.get("a"))).map(seen => ("looks at the mail", S::through(S::lookAtAnswer(x, "P", "mail", seen), "P"))))
+      .union(x.oldRoles.get("a").union(Set(S::NO_ANSWER, x.roles.get("a"))).map(seen => ("looks at the roles", S::through(S::lookAtAnswer(x, "P", "roles", seen), "P"))))
+      .union(Set("mail", "roles").map(key => ("hears of an answer", S::through(S::deliver(x, "P", key), "P"))))
+      .union(if (P.kind != "idle") Set(("changes turn", { ...x, ops: x.ops.set("P", Q).set("Q", P),
+        knows: x.knows.set("P", x.knows.get("Q")).set("Q", x.knows.get("P")) })) else Set())
+      .union(if (x.sends < 1) Set(("a message comes", S::copy(S::publish(x, "a"), "F"))) else Set())
+      .union(if (x.losses < 1) Set(("the store is lost", S::lose(x, Set("marks"))), ("the mark is lost", S::loseQuietly(x, "a")), ("the mark is damaged", S::damage(x, "a")))
+        .union(tuples(Set("running", "suspending"), Set(false, true)).map(((st, isDozing)) => ("the record is lost", S::restoreRecord(x, "a", st, isDozing)))) else Set())
+  }
+  // The steps from one form that no step from the other one matches. What changes nothing in the short form needs no match. A step that the
+  // short form lacks could hide a fault, and one that it adds could only show a fault that is none.
+  pure def unmatched(x: S::World, y: S::World): Set[str] = {
+    val known = nexts(y).map(n => small::plain(n._2)).union(Set(small::plain(x)))
+    nexts(x).filter(n => not(known.contains(small::plain(n._2)))).map(n => n._1)
+  }
+  val lacksNoStep = unmatched(S::w, small::plain(S::w)) == Set()
+  val addsNoStep = unmatched(small::plain(S::w), S::w) == Set()
 }
