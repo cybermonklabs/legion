@@ -43,12 +43,6 @@ const abortsUnanswered = knownMisses(
     project: "stub-phone",
     request: "GET //stub/api/v1/search?q=astrolabe",
     row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
-  },
-  {
-    project: "stub-phone",
-    request:
-      "POST //stub/api/v1/search-records/39b0877a-9a1c-49d9-af22-e4ab623f4c8b/opened-hits body:d827a102ce8b5feef78c657cd57e02bd3af683acab5b5abfc7c1a5c500b84b09",
-    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
   }
 );
 
