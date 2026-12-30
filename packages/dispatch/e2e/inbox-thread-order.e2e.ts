@@ -26,9 +26,8 @@ import {
 } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
-import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
-import { verticalOrder } from "./threads-order";
+import { expand, verticalOrder } from "./threads-order";
 import { asUser } from "./users";
 
 type Order = "newest" | "oldest";
@@ -67,6 +66,7 @@ interface Drawn {
 interface Seeded {
   readonly askId: string;
   readonly commentId: string;
+  readonly commentKey: string;
   readonly messageId: string;
 }
 
@@ -118,7 +118,12 @@ async function seedThreads(): Promise<Seeded> {
 
   await markThreadRead(comment.id, commentReplies[3]?.created_at ?? "");
   await markThreadRead(message.id, messageReplies[0]?.created_at ?? "");
-  return { askId: ask.id, commentId: comment.id, messageId: message.id };
+  return {
+    askId: ask.id,
+    commentId: comment.id,
+    commentKey: commentIssue.key,
+    messageId: message.id,
+  };
 }
 
 function parts(thread: Drawn): Record<string, Locator> {
@@ -132,24 +137,24 @@ function parts(thread: Drawn): Record<string, Locator> {
   thread.replies.forEach((line, index) => {
     named[`reply-${index + 1}`] = thread.scope.getByText(line).first();
   });
+  named.box = thread.box;
   return named;
 }
 
-function placesIn(thread: Drawn, order: Order): string[] {
+function newestLast(thread: Drawn): string[] {
   const root = thread.root === undefined ? [] : ["root"];
   const choices = thread.choices?.map((_, index) => `option-${index + 1}`) ?? [];
   const replies = thread.replies.map((_, index) => `reply-${index + 1}`);
-  return [...root, ...choices, ...(order === "oldest" ? replies : replies.reverse())];
+  return [...root, ...choices, ...replies, "box"];
 }
 
-async function expectOrder(thread: Drawn, order: Order): Promise<void> {
+async function expectNewestLast(thread: Drawn, what: string): Promise<void> {
   await expect
-    .poll(() => verticalOrder(parts(thread)), { message: `${thread.name}, ${order}` })
-    .toEqual(placesIn(thread, order));
-  await expect(thread.box, `${thread.name}, ${order}: its box`).toBeVisible();
+    .poll(() => verticalOrder(parts(thread)), { message: `${thread.name}, ${what}` })
+    .toEqual(newestLast(thread));
   expect(
     await thread.box.evaluate((box) => box.closest("[data-held-foot]") !== null),
-    `${thread.name}, ${order}: its box stands in the foot held at the column's bottom`
+    `${thread.name}, ${what}: its box stands in the foot held at the column's bottom`
   ).toBe(true);
 }
 
@@ -160,13 +165,23 @@ async function expectFoldOpen(thread: Drawn): Promise<void> {
   ).toHaveAttribute("aria-expanded", "true");
 }
 
+async function openConversation(thread: Drawn): Promise<void> {
+  const line = thread.scope.locator("[data-held-foot] [data-foot-line]");
+  if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
+  await expect(line, `${thread.name}: its conversation is open`).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+}
+
 async function openFold(thread: Drawn): Promise<void> {
   const count = thread.folded;
+  await openConversation(thread);
   await thread.scope
     .getByRole("button", { name: `Show ${count} earlier ${count === 1 ? "reply" : "replies"}` })
     .click();
   await expectFoldOpen(thread);
-  await expectOrder(thread, "oldest");
+  await expectNewestLast(thread, "unfolded");
 }
 
 async function scrollPositions(
@@ -188,10 +203,13 @@ async function switchBothWays(
   thread: Drawn,
   item?: Locator
 ): Promise<void> {
-  const boxes = { pane: paneScroller(page) };
+  const boxes = {
+    pane: paneScroller(page),
+    replies: thread.scope.locator("[data-held-foot] [data-foot-replies]"),
+  };
   const before = await scrollPositions(page, boxes);
   const expectAfterSwitch = async (order: Order) => {
-    await expectOrder(thread, order);
+    await expectNewestLast(thread, `Thread order on ${order}`);
     await expectFoldOpen(thread);
     expect(await scrollPositions(page, boxes), `the scroll after ${order}`).toEqual(before);
     expect(
@@ -215,20 +233,18 @@ async function switchBothWays(
   await scriptClick(trigger);
   await expect(menu).toHaveCount(0);
 
-  const itemOrder = item?.getByRole("button", { name: /Thread order/ });
-  if (
-    itemOrder !== undefined &&
-    (await settledValue("the open item's own Thread order control", () => itemOrder.count())) > 0
-  ) {
-    for (const order of orders) {
-      await scriptClick(itemOrder);
-      await expectAfterSwitch(order);
-    }
+  if (item !== undefined) {
+    await expect(
+      item.getByRole("button", { name: /Thread order/ }),
+      `${thread.name}: the open item draws no Thread order of its own`
+    ).toHaveCount(0);
   }
 }
 
 // SLOW(>=2s): twelve long replies seeded over three threads, then both orders read part by part
-test("the thread order switch reorders the open thread with no reload", async ({ browser }) => {
+test("in the Inbox an open item keeps its newest reply last above the box whatever the thread order, with no reload, and the issue page still follows the View menu's Thread order", async ({
+  browser,
+}) => {
   test.slow();
   const seeded = await seedThreads();
   const alice = await asUser(browser, "alice");
@@ -296,7 +312,7 @@ test("the thread order switch reorders the open thread with no reload", async ({
       await page.setViewportSize({ height: 900, width });
       for (const [row, drawn] of paneThreads) {
         const thread = { ...drawn, name: `${drawn.name} at ${width} px` };
-        await test.step(`reorder ${thread.name} from another tab`, async () => {
+        await test.step(`switch the order under ${thread.name} from another tab`, async () => {
           await selectRow(page, row);
           const view = readingViewOf(page, row);
           await expect(inboxList(page)).toBeHidden();
@@ -320,6 +336,26 @@ test("the thread order switch reorders the open thread with no reload", async ({
       await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();
       await expect(order.getByRole("radio", { name: "Newest first" })).toBeVisible();
       await expect(options).toBeVisible();
+    });
+
+    await test.step("the View menu's Thread order still turns the issue page's thread around", async () => {
+      const trigger = await displayTrigger(writer);
+      const menu = writer.getByRole("dialog", { name: "View" });
+      await trigger.click();
+      await displayChoice(menu, "Thread order", "newest").click();
+      await trigger.click();
+      await expect(menu).toHaveCount(0);
+      await writer.goto(`/issues/${seeded.commentKey}/conversation`);
+      const card = writer.locator(`[data-turn="comment:${seeded.commentId}"]`);
+      await expect(card).toBeVisible();
+      await expand(card);
+      const replies = card.getByRole("list", { name: "Replies" }).getByRole("listitem");
+      await expect(replies).toHaveCount(6);
+      expect(await replies.allTextContents()).toEqual(
+        replyLines("Comment", 6)
+          .reverse()
+          .map((line) => expect.stringContaining(line))
+      );
     });
   } finally {
     await alice.close();
