@@ -459,12 +459,16 @@ You give these inputs:
 | The Auth Proxy's image, ServiceAccount and Admin API address, and the runner's compute class | `--sql-proxy-*`, `--runner-compute-class` |
 | The build under test and the layout of its servers: production's is three web servers and two workers | `--dispatch-commit`, `--layout split --api-replicas 3 --worker-replicas 2` |
 | The saved mix, its hour, and the multiples that bring it to the rate to prove | `--mix`, `--mix-hour`, `--rate-multiple`, `--session-multiple` |
+| Optional: the minute factors of that hour, from `loadgen mix-fetch -schedule-hours`, and the minute at which the load starts | `--schedule`, `--schedule-start-minute` |
 | The rest of `up`'s and `replay-mix`'s flags, as in [step 2 of the ten-times run](#ten-times-run) | `up_flags`, `replay_flags` |
 | This harness's commit | `--harness-commit` |
 | The requirement that no GitHub event of the delivery intake is lost in a failover, as the result is to name it, and the merge that gives it to the build, or `none` | `--intake-requirement`, `--intake-merge` |
 
 The run takes no `--probe`: the writes of the access probe are not in its journal.
 So the copy must hold no private project, as for every replay without `--probe`; `cluster.sh probe-visibility` makes its probe projects public.
+
+With `--schedule` the load follows the hour's minutes, and without it the load runs at the hour's mean.
+The run refuses a schedule without 60 factors whose mean is 1, before it starts anything.
 
 1. Let every other run in the namespace end.
 2. Start the run.
@@ -509,6 +513,8 @@ So the copy must hold no private project, as for every replay without `--probe`;
 3. Read the exit status: 0 passed, 3 failed, 4 not judged, and 1 no verdict, or a pass of which a file did not reach the Job's log.
    Post *failover.md*.
    Compare its offered requests/s with the rate that the run had to prove; the verdict does not hold it to one.
+   With `--schedule`, that rate is what the load offered over its whole window.
+   The report also gives the time that the load ran and the time planned, the minutes in which it sent, and the minute in which the failover began: its factor, the requests/s offered and the writes/s acknowledged in it, without the run's own probes.
 4. To judge a run again, give `loadgen failover-match` the directory of its files, packed or not, where both instances and an Auth Proxy can be reached; `./stack.sh loadgen failover-match -h` describes its flags.
    Both instances must still be there: `--keep-earlier` keeps the clone until `--delete-after`.
    Judge it before the failed-over instance restarts again: a match on a database that has started once more is not judged, though a write that it finds missing still fails the run.
@@ -523,6 +529,9 @@ It is not judged where the two paths and the match saw more than one new start, 
 A web server serves again with the first read and the first write that it answers after its last failed probe, so one that answers and fails again is not back yet.
 The load must offer requests until every server has served again and the time after it is over.
 A run whose load stopped offering them before that is not judged, though its last requests may have been answered later.
+
+A schedule can make the load as low as nothing, so the servers' return is read from the run's own probes: one write a second to each web server, whatever the load does.
+With a schedule the run is also not judged where the schedule offered less than one write in a minute between the one in which the failover began and the one in which the load after the servers' return ended.
 
 The run looks for each acknowledged write by what only that write left: the event that its answer names, with the request's marker or the server's own time in it, and its row.
 The server commits that event with the row.
@@ -555,14 +564,18 @@ Two controls run each time.
 The same match on the clone made before the load must miss a write of each route that stores one.
 On the database with one comment added twice, it must count one doubled write.
 
-Two targets run the program on a Postgres 18 of their own, and CI runs neither.
+Five targets run the program on a Postgres 18 of their own, and CI runs none of them.
 The drill runs it whole, with two Dispatch processes and an immediate stop and a restart in place of the failover, and then with each fault that it must find.
 Its Postgres runs without `fsync`, so a pass says nothing about a machine that loses power or about Cloud SQL.
-The other one checks what the program refuses before the load:
+Another one checks what the program refuses before the load.
+The last three run it with a schedule: over its whole window, with no load in the failover's minute, and with a database that goes away again after the servers' return:
 
 ```bash
 bazel test //packages/envoy/loadtest:loadtest_failover_drill_test
 bazel test //packages/envoy/loadtest:loadtest_failover_refusals_test
+bazel test //packages/envoy/loadtest:loadtest_failover_schedule_test
+bazel test //packages/envoy/loadtest:loadtest_failover_schedule_idle_test
+bazel test //packages/envoy/loadtest:loadtest_failover_schedule_later_test
 ```
 
 ## The GitHub fake and the results check
