@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,7 +33,7 @@ const introspectionRead = "GET /api/v2/me/invocations/{id}"
 
 func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()
-	table := testserver.ReadOnlyTable()
+	table := apptest.Table(true)
 	read := futureIntrospectionRead()
 	check := testserver.IntrospectionRoute(t, table, apitest.IntrospectionCheck)
 
@@ -148,7 +150,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("refusal-codes", func(t *testing.T) {
-		_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+		_, document := testserver.ReadOpenAPI(t, app.RenderOpenAPI, core.ApiV2ForTest)
 		operation := func(path string) apitest.OpenAPIOperationForTest {
 			row, exists := document.Paths[path]["get"]
 			if !exists || row.RefusalCodes == nil {

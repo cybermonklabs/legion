@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -94,7 +95,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 	rows := make([]core.ApiRouteForTest, 0)
 	writeDBs := map[string]string{}
 	leftOut := map[string]bool{}
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.Table(true) {
 		if route.Method != http.MethodGet || (route.Pattern != "/api/v1" && !strings.HasPrefix(route.Pattern, "/api/v1/")) {
 			continue
 		}
@@ -187,7 +188,7 @@ func openV1AnswersDB(t *testing.T, dsn string) *store.Store {
 func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	t.Helper()
 	state := v1AnswerState{Keys: apitest.NewDriveKeys(t)}
-	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false)
+	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
 	apitest.SeedPeople(t, world.Raw, apitest.DrivePerson)
 	state.Machine = world.MintTokensUntil(t, time.Now().Add(30*24*time.Hour))
 	for i := range apitest.V1SampleSize {
@@ -260,7 +261,8 @@ func readV1AnswerState(t *testing.T, statePath string) v1AnswerState {
 
 func replayV1World(t *testing.T, dsn string, state v1AnswerState) *testserver.DriveWorld {
 	t.Helper()
-	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false)
+	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
+	world.Rows = testserver.GetRowsOf(apptest.Table(true))
 	world.StageMachineTokens(state.Machine)
 	world.PersonalReadOnly, world.PersonalWriter = state.PersonalReadOnly, state.PersonalWriter
 	world.Github.ServeDriveResults(state.ResultIssues)
@@ -565,7 +567,7 @@ func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, 
 					credentials = append(credentials, sends...)
 				}
 			}
-			if !apitest.SendsItsRow(testserver.GetRows(), route.Pattern, target.path) {
+			if !apitest.SendsItsRow(world.Rows, route.Pattern, target.path) {
 				t.Fatalf("%s: filled target %s goes to a different row", row, target.path)
 			}
 			for _, credential := range credentials {

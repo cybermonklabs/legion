@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type contentWriteOperation struct {
@@ -63,9 +63,8 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 		}
 		documents[version] = document
 	}
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
 	declared, bodies := 0, 0
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range apptest.Table(true) {
 		name := route.Method + " " + route.Pattern
 		operation, held := documents[route.Version].Paths[route.Pattern][strings.ToLower(route.Method)]
 		if !route.WritesContent {

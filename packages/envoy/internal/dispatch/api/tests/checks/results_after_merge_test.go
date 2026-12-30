@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -33,7 +34,7 @@ func TestAfterMergeResultsUseTheRepositoryTokenSourceWithoutAnAppKey(t *testing.
 	t.Parallel()
 	var refuse atomic.Bool
 	var refused atomic.Int32
-	rig := testserver.NewAfterMergeRigWithSource(t, func(_ context.Context, owner, repo string) (string, int64, time.Time, error) {
+	options, github := testserver.AfterMergeGitHubOptions(t, func(_ context.Context, owner, repo string) (string, int64, time.Time, error) {
 		if owner != "acme" || repo != "widgets" {
 			return "", 0, time.Time{}, fmt.Errorf("unexpected result repository %s/%s", owner, repo)
 		}
@@ -43,6 +44,12 @@ func TestAfterMergeResultsUseTheRepositoryTokenSourceWithoutAnAppKey(t *testing.
 		}
 		return apitest.AfterMergeReadToken, 77, time.Now().Add(time.Hour), nil
 	})
+	options.Register = apptest.RegisterModules
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+	if deps.GitHub != nil {
+		t.Fatal("the results token source enabled the App client")
+	}
+	rig := &testserver.AfterMergeRig{Handler: handler, Database: database, Served: served, Github: github}
 	issue := rig.Issue(t, "A merged change with a results-only GitHub reader", apitest.AfterMergeChecks)
 	apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, issue, "main", apitest.AfterMergeM)
 	rig.Github.Carry("main", apitest.AfterMergeM, apitest.AfterMergeC0, apitest.AfterMergeC1)
