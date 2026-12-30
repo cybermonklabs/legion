@@ -1156,6 +1156,7 @@ go_test(
         "receive_stop_test.go",
         "receive_subscription_refused_test.go",
         "receive_test.go",
+        "recipient_verdict_hooks_test.go",
         "recipient_verdict_test.go",
         "recipients_bench_test.go",
         "recipients_copy_behind_test.go",
