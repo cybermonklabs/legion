@@ -708,6 +708,8 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 	s.commitHooks.afterForkPointPosition.Store(&hook)
 }
 
+// OnColdForkDecodedForTest sets the hook coldFork runs once it has decoded the document's stored
+// update and before it installs the fork. rebuildFork does not run it. nil clears it.
 func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
 	if hook == nil {
 		s.commitHooks.afterColdForkDecoded.Store(nil)

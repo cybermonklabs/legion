@@ -292,9 +292,9 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	return s.coldFork(ctx, write, stored, deletes)
 }
 
-func (s *Service) noteDocumentOpen(ctx context.Context, artifactID string) (open bool) {
-	open = s.srv.GetDoc(artifactID) != nil
-	accesslog.EditOf(ctx).FoundDocument(open)
+func (s *Service) noteDocumentOpen(ctx context.Context, artifactID string) *crdt.Doc {
+	open := s.srv.GetDoc(artifactID)
+	accesslog.EditOf(ctx).FoundDocument(open != nil)
 	return open
 }
 
@@ -502,14 +502,17 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	var treeErr error
 	var unstored []byte
 	behind, stale := false, false
-	loaded := func() {}
-	if !s.noteDocumentOpen(ctx, artifactID) {
-		loaded = sync.OnceFunc(accesslog.EditOf(ctx).Load())
+	open := s.noteDocumentOpen(ctx, artifactID)
+	loaded := sync.OnceFunc(accesslog.EditOf(ctx).Load())
+	if open == nil {
 		defer loaded()
 	}
 	err = s.whileRoomLoads(ctx, artifactID, func() error {
 		return s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-			loaded()
+			// The open document can close before Apply reads it, and then Apply loads another.
+			if doc != open {
+				loaded()
+			}
 			if s.closeStaleRoom(artifactID, s.instanceOf(doc), deletes) {
 				stale = true
 				return

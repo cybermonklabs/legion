@@ -2195,11 +2195,17 @@ func (tx editTx) Rollback(ctx context.Context) error {
 	return tx.Tx.Rollback(ctx)
 }
 
+// An edit waits for this read, and only its request line uses the answer.
+const storedHistoryStatementTimeout = 250 * time.Millisecond
+
 const storedHistoryBytesStatement = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
 
 func (s *Server) noteStoredHistory(ctx context.Context, onLine accesslog.Edit, artifactID string) {
 	var bytes int64
-	if err := s.Deps.Store.Pool.QueryRow(ctx, storedHistoryBytesStatement, artifactID).Scan(&bytes); err != nil {
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, storedHistoryStatementTimeout)
+	batch.Queue(storedHistoryBytesStatement, artifactID).QueryRow(func(row pgx.Row) error { return row.Scan(&bytes) })
+	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		if ctx.Err() == nil {
 			s.Log().Warn("dispatch: read the size of an edited document's stored history for its request line", "artifact", artifactID, "error", docs.LoggedError(err))
 		}

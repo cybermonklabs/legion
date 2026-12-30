@@ -56,6 +56,7 @@ The line of a `POST` to a document's `edits` route also has these fields:
   A write that commits during that wait is not in it.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
+`edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.
 An edit of an open document usually loads nothing.
 A true `edit_document_open` beside an `edit_load_ms` means that a later read needed the stored history: the open copy was behind the database, or it closed in between.
 The load and the wait for the other processes are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.

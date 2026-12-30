@@ -584,6 +584,9 @@
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
 //     shared pool, whose sessions opened after the role-default migration start at the role's
 //     default, and the fill pass on the display tree pool, at TextTreeStatementTimeout.
+//   - 250 ms, storedHistoryStatementTimeout: the size of an edited document's stored history
+//     (api/core/artifacts.go, noteStoredHistory). The edit waits for it, and only the edit's
+//     request line uses it: past the bound the edit goes on, and the line has no such field.
 //
 // The index of a whole version of a document runs under a bound of its own, since its reads and
 // writes grow with the version's blocks: a 150,000-block version's settlement measured its
