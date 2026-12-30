@@ -286,7 +286,7 @@ func newBacklogStopRig(t *testing.T, people bool) *backlogStopRig {
 	t.Cleanup(end)
 	w.life = life
 	w.bootStore = openOutboxStore(t, pool)
-	queue, err := newTaskIssueQueue(w, tasks, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, tasks, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, tasks, nil)
 	})
 	if err != nil {
@@ -572,7 +572,7 @@ func TestBacklogStopATodoClearsOnlyAStopItsWriterMayClear(t *testing.T) {
 				records: record.NewStore(), log: quietLogger()}
 			queue := &taskIssueQueue{work: work}
 			hint := intake.IssueHint{Issue: tc.key, Kind: "issue.updated", Event: 401, Revision: 15, Lifecycle: true}
-			if _, err := queue.applyLifecycle(ctx, snapshot, hint); err != nil {
+			if _, err := queue.applyLifecycle(ctx, snapshot, hint, queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			var by, actor string

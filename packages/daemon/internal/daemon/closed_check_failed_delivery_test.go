@@ -28,14 +28,15 @@ import (
 )
 
 const (
-	lateFailProject   = "LEGION"
-	lateFailReceipt   = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
-	lateFailHead      = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
-	lateFailCheck     = "verify-doc"
-	lateFailCloseID   = 40
-	lateFailCloseSeq  = 7
-	lateFailResultID  = 41
-	lateFailResultSeq = 8
+	lateFailProject      = "LEGION"
+	lateFailReceipt      = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
+	lateFailHead         = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
+	lateFailCheck        = "verify-doc"
+	lateFailCloseID      = 40
+	lateFailCloseSeq     = 7
+	lateFailCloseRequest = "ebdda92b-6eba-4bfc-b08e-890681975db9"
+	lateFailResultID     = 41
+	lateFailResultSeq    = 8
 )
 
 type lateFailEvent struct {
@@ -53,7 +54,7 @@ func lateFailVerifiedClose(key, parent string, at time.Time) lateFailEvent {
 	return lateFailEvent{ID: lateFailCloseID, IssueKey: key, Seq: lateFailCloseSeq, Type: "issue.closed", Notify: true, CreatedAt: at,
 		Actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)},
 		Payload: map[string]any{"key": key, "status": "done", "title": key, "parent": parent, "labels": []string{"legion"}, "closed_at": at,
-			"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}}
+			"close": map[string]string{"disposition": "verified", "request_id": lateFailCloseRequest}}}
 }
 
 func lateFailRecorded(key string, at time.Time) lateFailEvent {
@@ -79,14 +80,21 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if req.Method == http.MethodGet {
-			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok {
-				if key, ok = strings.CutSuffix(key, "/workflow"); ok {
-					for _, snapshot := range snapshots {
-						if snapshot.Issue == key {
-							_ = json.NewEncoder(w).Encode(snapshot)
-							return
-						}
-					}
+			for _, snapshot := range snapshots {
+				issueRoute := "/api/v2/issues/" + snapshot.Issue
+				switch {
+				case req.URL.Path == issueRoute+"/workflow":
+					_ = json.NewEncoder(w).Encode(snapshot)
+					return
+				case req.URL.Path == issueRoute && req.URL.Query().Get("exclude") == "artifacts" && snapshot.Parent != nil:
+					_ = json.NewEncoder(w).Encode(map[string]any{"key": snapshot.Issue, "project": snapshot.Project,
+						"status": snapshot.Status, "parent": snapshot.Parent.Issue, "last_seq": snapshot.Revision,
+						"labels": []string{dispatch.LegionLabel}})
+					return
+				case req.URL.Path == issueRoute+"/close" && snapshot.Parent != nil && snapshot.Status == record.DoneStatus:
+					_ = json.NewEncoder(w).Encode(map[string]any{"state": "closed", "disposition": "verified",
+						"close_sequence": lateFailCloseSeq, "close_request_id": lateFailCloseRequest, "revision": snapshot.Revision})
+					return
 				}
 			}
 			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.URL.Query().Has("ids") {
@@ -114,7 +122,7 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 	engine := workflow.New(records, workflow.Config{Project: lateFailProject, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	work := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: lateFailProject, engine: engine,
 		log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

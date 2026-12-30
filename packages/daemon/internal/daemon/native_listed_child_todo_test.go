@@ -47,7 +47,7 @@ func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any)
 	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 2,
 		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
 	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
-		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func (r listedTodoRig) listed() {
 // todoEvent is the person's todo of the child, delivered to the issue worker as its own event.
 func (r listedTodoRig) todoEvent() {
 	r.t.Helper()
-	if _, err := r.queue.applyLifecycle(r.t.Context(), r.todo, nativeLifecycleHint(writeChild, 2)); err != nil {
+	if _, err := r.queue.applyLifecycle(r.t.Context(), r.todo, nativeLifecycleHint(writeChild, 2), r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the person's todo of %s: %v", writeChild, err)
 	}
 }

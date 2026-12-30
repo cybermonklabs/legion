@@ -24,20 +24,57 @@ var listedProofPerson = dispatch.Actor{Kind: "user", ID: "a-person"}
 
 type listedProofSnapshots struct {
 	dispatch.TaskIssueClient
-	mu       sync.Mutex
-	snapshot dispatch.WorkflowSnapshot
+	mu         sync.Mutex
+	snapshot   dispatch.WorkflowSnapshot
+	descendant dispatch.WorkflowSnapshot
+	reads      map[string]int
+	applied    map[string]int
 }
 
 func (s *listedProofSnapshots) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.reads == nil {
+		s.reads = make(map[string]int)
+	}
+	s.reads[issue]++
+	if issue == s.descendant.Issue {
+		return s.descendant, nil
+	}
 	return s.snapshot, nil
+}
+
+func (s *listedProofSnapshots) apply(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.applied == nil {
+		s.applied = make(map[string]int)
+	}
+	s.applied[snapshot.Issue]++
+	return nil
+}
+
+func (s *listedProofSnapshots) counts(issue string) (reads, applied int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads[issue], s.applied[issue]
 }
 
 func (s *listedProofSnapshots) at(seq int64, handed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.snapshot.Revision, s.snapshot.Labeled = seq, handed
+}
+
+type listedProofBoard struct {
+	*eventLogDispatch
+}
+
+func (b listedProofBoard) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	if err := b.logErrs[issue]; err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return storedEventsPage(issue, after, b.logs[issue])
 }
 
 type listedProofRig struct {
@@ -48,59 +85,46 @@ type listedProofRig struct {
 	logs  *syncBuffer
 }
 
-type listedProofHistory struct {
-	*eventLogDispatch
-}
-
-func (b listedProofHistory) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
-	if err := b.logErrs[key]; err != nil {
-		return dispatch.EventPage{}, err
-	}
-	return storedEventsPage(key, after, b.logs[key])
-}
-
 type listedProofApply struct {
-	hint intake.IssueHint
-	err  error
+	issue string
+	err   error
 }
 
-func observeListedProofTasks(t *testing.T, queue *taskIssueQueue, logs *syncBuffer) func(...intake.IssueHint) {
+func observeListedProofTasks(t *testing.T, queue *taskIssueQueue, logs *syncBuffer) func(want int) {
 	t.Helper()
 	results := make(chan listedProofApply, 32)
 	apply := queue.apply
-	queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		err := apply(ctx, snapshot, hint)
-		result := listedProofApply{hint: hint, err: err}
+	queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		err := apply(ctx, snapshot)
+		result := listedProofApply{issue: snapshot.Issue, err: err}
 		select {
 		case results <- result:
 		default:
-			t.Errorf("the task result buffer is full: hint=%+v error=%v", hint, err)
+			t.Errorf("the task result buffer is full: %+v", result)
 		}
 		return err
 	}
 	var seen []listedProofApply
-	return func(want ...intake.IssueHint) {
+	return func(want int) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, 30*time.Second, time.Second))
 		defer cancel()
-		for _, hint := range want {
+		for range want {
 			select {
 			case result := <-results:
 				seen = append(seen, result)
-				if result.hint != hint || result.err != nil {
-					t.Fatalf("the listing task returned hint=%+v error=%v, want hint=%+v with no error; received=%+v\n%s",
-						result.hint, result.err, hint, seen, logs.String())
+				if result.issue != writeChild || result.err != nil {
+					t.Fatalf("the listing's task returned %+v, want one of %s with no error; received=%+v\n%s", result, writeChild, seen, logs.String())
 				}
 			case <-ctx.Done():
-				t.Fatalf("the listing task did not finish hint=%+v: %v; received=%+v\n%s", hint, ctx.Err(), seen, logs.String())
+				t.Fatalf("the listing finished %d of %d tasks: %v; received=%+v\n%s", len(seen), want, ctx.Err(), seen, logs.String())
 			}
 		}
 		for {
 			select {
 			case result := <-results:
 				seen = append(seen, result)
-				t.Errorf("the listing completed an unexpected task: hint=%+v error=%v; received=%+v\n%s",
-					result.hint, result.err, seen, logs.String())
+				t.Errorf("the listing completed an unexpected task %+v; received=%+v\n%s", result, seen, logs.String())
 			default:
 				return
 			}
@@ -117,7 +141,7 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 	putOutboxIssue(t, w.pool, w.records, child)
 	snaps := &listedProofSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo",
 		Revision: child.LastDispatchSeq, Labeled: child.HandedOver, Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}}
-	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, snaps, snaps.apply)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +152,10 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 	queue.life, queue.ready, queue.lifecycleHandlers = life, ready, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.taskIssues, w.life = queue, life
 	return listedProofRig{t: t, w: w, queue: queue, snaps: snaps, logs: logs}
+}
+
+func (r listedProofRig) serveNumberedHistory() {
+	r.w.dispatch = listedProofBoard{r.w.dispatch.(*eventLogDispatch)}
 }
 
 func lingeringProofRoot() record.Issue {
@@ -156,7 +184,7 @@ func listedProofNotice(seq, bySeq int64) json.RawMessage {
 func (r listedProofRig) notice(seq int64) {
 	r.t.Helper()
 	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1000 + seq, Revision: seq}
-	if err := r.queue.applyStopReached(r.t.Context(), hint); err != nil {
+	if err := r.queue.applyStopReached(r.t.Context(), hint, r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the notice at %d of the stop of %s that reached %s: %v", seq, listedProofSource, writeChild, err)
 	}
 }
@@ -236,7 +264,7 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 				listedProofMove(5, listedProofPerson, "todo", true),
 			}
 			r := newListedProofRig(t, log, child, lingeringProofRoot())
-			r.w.dispatch = listedProofHistory{r.w.dispatch.(*eventLogDispatch)}
+			r.serveNumberedHistory()
 			if tc.walked {
 				r.mark(writeChild)
 				if tc.heldAt > 0 {
@@ -256,9 +284,9 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 
 			r.listing(4, true)
 			if tc.walked && tc.notice {
-				applied(intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1003, Revision: 3})
+				applied(1)
 			} else {
-				applied()
+				applied(0)
 			}
 			got := r.child()
 			if got.Tree != writeRoot || got.Generation != before.Generation || got.StoppedBy != listedProofSource ||
@@ -281,7 +309,7 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 			}
 
 			r.listing(5, true)
-			applied(nativeLifecycleHint(writeChild, 5))
+			applied(1)
 			got = r.child()
 			if got.StoppedBy != "" || got.StopSeq != 0 || got.Tree != writeChild || got.Generation != before.Generation+1 ||
 				got.ReadmittedGeneration != got.Generation || got.ReadmittedSeq != 5 {
@@ -293,7 +321,128 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 	}
 }
 
+// TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook checks that the worker takes
+// the listed child's stored stop once. The first listing wakes its unheld descendant for its own
+// read. The second listing offers neither the taken notice nor another descendant read.
 func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing.T) {
+	t.Parallel()
+	const descendant = "CAPTURE-872"
+	recordedChild := func(key, parent, rank string) record.Issue {
+		return record.Issue{Key: key, Tree: writeRoot, Project: "CAPTURE", Title: key, Parent: &parent, Phase: phase.Done,
+			Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: rank, LastDispatchSeq: 2,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	}
+	log := []json.RawMessage{
+		listedProofMove(2, listedProofPerson, "todo", false),
+		listedProofNotice(3, 9),
+		listedProofMove(4, listedProofPerson, "todo", true, "labels"),
+	}
+	r := newListedProofRig(t, log, recordedChild(writeChild, writeRoot, "B"), lingeringProofRoot(), recordedChild(descendant, writeChild, "C"))
+	r.serveNumberedHistory()
+	r.snaps.descendant = dispatch.WorkflowSnapshot{Issue: descendant, Project: "CAPTURE", Open: true, Status: "todo",
+		Revision: 2, Parent: &dispatch.WorkflowTaskReference{Issue: writeChild, TaskKey: "default/child"}}
+	r.mark(writeChild)
+	notice := &countedIssueEventBoard{Client: r.w.dispatch, event: intake.IssueHint{Issue: writeChild, Event: 1003}}
+	r.w.dispatch = notice
+
+	r.listing(4, true)
+	wakes, descendantApplied := r.snaps.counts(descendant)
+	_, childApplied := r.snaps.counts(writeChild)
+	if wakes == 0 || notice.reads != 1 || childApplied != 1 || descendantApplied != 1 {
+		t.Fatalf("first listing at 4 read %s %d times, looked up the notice at 3 %d times, and applied %d child and %d descendant snapshots, want a wake, one notice read, and one application for each issue",
+			descendant, wakes, notice.reads, childApplied, descendantApplied)
+	}
+
+	r.listing(4, true)
+	again, moreDescendant := r.snaps.counts(descendant)
+	_, moreChild := r.snaps.counts(writeChild)
+	if again != wakes || notice.reads != 1 || moreChild != childApplied || moreDescendant != descendantApplied {
+		t.Fatalf("second listing at 4 read %s %d times (%d before), looked up the notice at 3 %d times (1 before), and applied %d child and %d descendant snapshots (1 each before), want no extra work",
+			descendant, again, wakes, notice.reads, moreChild, moreDescendant)
+	}
+	if got := r.child(); got.StoppedBy != listedProofSource || got.LastDispatchSeq != 2 || got.Generation != 2 {
+		t.Fatalf("%s after the second listing at 4 = stopped by %q, cursor %d, generation %d; want it held by %s at generation 2 with its cursor at 2",
+			writeChild, got.StoppedBy, got.LastDispatchSeq, got.Generation, listedProofSource)
+	}
+}
+
+func TestAStopNoticeLeavesAnIndependentRootAbleToReopenFromItsListing(t *testing.T) {
+	t.Parallel()
+	log := []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+		issueEvent(writeChild, 4, "message.created", listedProofPerson, map[string]any{"body": "a note"}),
+		listedProofMove(5, listedProofPerson, "todo", false),
+		listedProofNotice(6, 9),
+		listedProofMove(7, listedProofPerson, "todo", false, "title"),
+	}
+	child := closedWriteChild()
+	child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
+	child.ReadmittedSeq, child.ReadmittedGeneration = 2, child.Generation
+	r := newListedProofRig(t, log, child)
+	r.serveNumberedHistory()
+
+	r.listing(7, false)
+	id := intake.DispatchEventID(1006)
+	taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.listing(7, false)
+	afterSecond := r.child()
+	for range 3 {
+		r.listing(7, false)
+	}
+	reads, _ := r.snaps.counts(writeChild)
+	if !taken[id] || afterSecond.Phase == phase.Done || reads < 1 || reads > 3 {
+		t.Fatalf("%s took the stop on the first listing: %t, phase after the second listing: %s, snapshot reads after five listings: %d; want the notice taken, the issue reopened, and one to three reads",
+			writeChild, taken[id], afterSecond.Phase, reads)
+	}
+}
+
+func TestAStopNoticeInACycleOfStoredParentsDoesNotRereadItsRecipient(t *testing.T) {
+	t.Parallel()
+	log := []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+		issueEvent(writeChild, 4, "message.created", listedProofPerson, map[string]any{"body": "a note"}),
+		listedProofMove(5, listedProofPerson, "in_progress", false),
+		listedProofNotice(6, 9),
+	}
+	child := closedWriteChild()
+	child.DispatchStatus, child.LastDispatchSeq = record.DoneStatus, 3
+	r := newListedProofRig(t, log, child)
+	r.serveNumberedHistory()
+	tag, err := r.w.pool.Exec(t.Context(), `update issues set parent = $2 where key = $1`, writeRoot, writeChild)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the parent cycle: updated %d rows, error %v", tag.RowsAffected(), err)
+	}
+	r.snaps.snapshot.Revision, r.snaps.snapshot.Status = 6, "in_progress"
+	r.snaps.descendant = dispatch.WorkflowSnapshot{
+		Issue: writeRoot, Project: "CAPTURE", Open: true, Status: "in_progress", Labeled: true, Revision: 1,
+	}
+
+	done := make(chan error, 1)
+	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}
+	if !r.queue.offer(t.Context(), hint, func(err error) { done <- err }) {
+		t.Fatal("the issue worker refused the notice at 6")
+	}
+	if err := testwait.Receive(t, "the issue worker to handle the notice at 6", done); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the worker to finish the wake or read the recipient again", func() bool {
+		reads, _ := r.snaps.counts(writeChild)
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return reads > 1 || len(r.queue.issues) == 0
+	})
+	reads, _ := r.snaps.counts(writeChild)
+	otherReads, _ := r.snaps.counts(writeRoot)
+	if reads != 1 || otherReads != 1 {
+		t.Fatalf("one notice read its recipient %s %d times and the other issue %s %d times; want one read each",
+			writeChild, reads, writeRoot, otherReads)
+	}
+}
+
+func TestAListingSettlesTheNoticeOfAHeldChildOnceAndKeepsItsRetainedWork(t *testing.T) {
 	t.Parallel()
 	const sibling = "CAPTURE-872"
 	parent := writeRoot
@@ -327,7 +476,7 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 			t.Fatal(err)
 		}
 	}
-	r.w.dispatch = listedProofHistory{r.w.dispatch.(*eventLogDispatch)}
+	r.serveNumberedHistory()
 	processed := func() bool {
 		t.Helper()
 		taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{intake.DispatchEventID(1003)})
@@ -376,11 +525,11 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 	}
 	applied := observeListedProofTasks(t, r.queue, r.logs)
 	r.listing(4, true)
-	applied(intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1003, Revision: 3})
+	applied(1)
 	requireTaken()
 	after := retained(writeChild, true)
 	r.listing(4, true)
-	applied()
+	applied(0)
 	requireTaken()
 	if retained(writeChild, true) != after {
 		t.Fatal("the repeated listing changed durable state after the original notice settled")

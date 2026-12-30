@@ -387,11 +387,11 @@ func (w *workflowRuntime) recordListedPriorities(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
-func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
 	if !hint.Priority || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return nil
 	}
-	issue, err := w.readTaskIssueFact(ctx, hint)
+	issue, err := w.readTaskIssueFact(ctx, hint, readEvent)
 	if err != nil {
 		return err
 	}
@@ -411,8 +411,8 @@ func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot di
 	})
 }
 
-func (w *workflowRuntime) readTaskIssueFact(ctx context.Context, hint intake.IssueHint) (intake.DispatchIssue, error) {
-	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+func (w *workflowRuntime) readTaskIssueFact(ctx context.Context, hint intake.IssueHint, readEvent taskIssueEventRead) (intake.DispatchIssue, error) {
+	fact, err := intake.ReadTaskIssueFact(ctx, readEvent, hint)
 	if err != nil {
 		return intake.DispatchIssue{}, err
 	}
@@ -467,7 +467,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, record
 	if snapshot.Parent == nil {
 		return snapshot.Revision > fact.Seq, nil
 	}
-	reopen, err := w.taskIssues.readTaskChildReopen(ctx, snapshot)
+	reopen, err := w.taskIssues.readTaskChildReopen(ctx, snapshot, w.dispatch.IssueEvent)
 	if err != nil || reopen == nil {
 		return false, err
 	}

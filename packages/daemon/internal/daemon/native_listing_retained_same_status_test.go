@@ -85,7 +85,7 @@ func TestASameStatusListingThatMovesAChildWaitsForTheExclusiveTreePass(t *testin
 				listedProofMove(7, listedProofPerson, "todo", tc.handed, "labels"),
 			}
 			r := newListedProofRig(t, log, tc.child, tc.root)
-			r.w.dispatch = listedProofHistory{r.w.dispatch.(*eventLogDispatch)}
+			r.w.dispatch = listedProofBoard{r.w.dispatch.(*eventLogDispatch)}
 			r.listOnly(7, tc.handed, writeChild)
 			got := r.child()
 			if !r.retainedWork().Settle || got.Tree != writeRoot || got.Generation != tc.child.Generation || got.ReadmittedSeq != 0 ||

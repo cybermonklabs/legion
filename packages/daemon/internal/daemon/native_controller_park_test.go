@@ -80,7 +80,7 @@ func TestNativeControllerStatusParksAndResumesAVerifyingChild(t *testing.T) {
 			admission := admit.New(records, engine, 1, project, quietLogger())
 			work := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: project, engine: engine,
 				log: quietLogger(), now: time.Now}
-			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}

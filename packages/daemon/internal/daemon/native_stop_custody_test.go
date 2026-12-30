@@ -54,7 +54,7 @@ func nativeStopQueue(t *testing.T, pool *store.Pool, records record.Store, board
 			w.engine = engine
 		}
 	}
-	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 				}},
 				snapshots: map[string]*dispatch.WorkflowSnapshot{key: shown},
 			}
-			if _, err := nativeStopQueue(t, pool, records, board, engine).applyLifecycle(ctx, *shown, nativeLifecycleHint(key, 2)); err != nil {
+			if _, err := nativeStopQueue(t, pool, records, board, engine).applyLifecycle(ctx, *shown, nativeLifecycleHint(key, 2), board.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, key); got.StoppedBy != key {
@@ -158,7 +158,7 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 			board.events[1000+seq] = nativeStatusMove(key, seq, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "todo", nil)
 			*shown = dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: seq}
 			queue := nativeStopQueue(t, pool, records, board)
-			if _, err := queue.applyLifecycle(ctx, *shown, nativeLifecycleHint(key, seq)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, *shown, nativeLifecycleHint(key, seq), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, key); (got.StoppedBy == "") != tc.clears {
@@ -207,7 +207,7 @@ func TestANativeControllersParkOfAVerifyingChildKeepsItsVerificationAndReleasesI
 	queue := nativeStopQueue(t, pool, records, board, engine)
 	snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Status: "backlog", Revision: 2,
 		Parent: &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "default/child"}}
-	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(child, 2)); err != nil {
+	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(child, 2), queue.work.dispatch.IssueEvent); err != nil {
 		t.Fatal(err)
 	}
 
@@ -259,7 +259,7 @@ func TestNativePremarkingPassesThroughAClosedChildToItsOpenGrandchild(t *testing
 	}
 	queue := nativeStopQueue(t, pool, records, board)
 	snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "backlog", Revision: 2}
-	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 2)); err != nil {
+	if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 2), queue.work.dispatch.IssueEvent); err != nil {
 		t.Fatal(err)
 	}
 	if got := readIssue(t, pool, root).StoppedBy; got != root {

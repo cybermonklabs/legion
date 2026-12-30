@@ -125,7 +125,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, log: quietLogger(), issueReconcileWake: make(chan struct{}, 1)}
 	offered := make(chan error, 1)
-	w.taskIssues, err = newTaskIssueQueue(w, client, func(ctx context.Context, read dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	w.taskIssues, err = newTaskIssueQueue(w, client, func(ctx context.Context, read dispatch.WorkflowSnapshot) error {
 		err := w.launchSelectedTask(ctx, read, read.Tasks[0])
 		offered <- err
 		return err

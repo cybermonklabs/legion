@@ -60,7 +60,7 @@ func TestAChildReopenProofCannotCrossItsParentTaskBinding(t *testing.T) {
 		log:             map[string][]json.RawMessage{writeChild: history}, snapshot: &served}}
 	w.dispatch = board
 	queue, err := newTaskIssueQueue(w, nativeRecoverySnapshots{snapshot: &served},
-		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

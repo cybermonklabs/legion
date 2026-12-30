@@ -257,7 +257,7 @@ func TestASessionsTodoResumesARootOnlyUnderATaskOfAnotherProject(t *testing.T) {
 			admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
 			queue.work.engine = engine
-			if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 3)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 3), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, root).StoppedBy; got != tc.held {
@@ -613,7 +613,7 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 					w.engine = workflow.New(w.records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 					w.admission = admit.New(w.records, w.engine, 2, "CAPTURE", quietLogger())
 					queue, err := newTaskIssueQueue(w, nativeRecoverySnapshots{snapshot: &snapshot},
-						func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+						func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -814,7 +814,7 @@ func (r *parentRootOrderRig) reconstruct() {
 	r.w.engine = workflow.New(r.w.records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	r.w.admission = admit.New(r.w.records, r.w.engine, 2, "CAPTURE", quietLogger())
 	q, err := newTaskIssueQueue(r.w, nativeRecoverySnapshots{snapshot: &r.snapshot},
-		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1373,7 +1373,7 @@ func TestNativeIndependentRootOrderedOwnWriteEntries(t *testing.T) {
 			recover := func() error {
 				if !tc.listed {
 					return r.queue.applyRootParent(t.Context(), r.snapshot, intake.IssueHint{
-						Issue: writeChild, Kind: "issue.updated", Event: 1004, Revision: 4, ParentChanged: true})
+						Issue: writeChild, Kind: "issue.updated", Event: 1004, Revision: 4, ParentChanged: true}, r.w.dispatch.IssueEvent)
 				}
 				got := readIssue(t, r.w.pool, writeChild)
 				return r.w.applyStoppedTodo(t.Context(), got, r.board.logs[writeChild], 4)

@@ -56,20 +56,13 @@ func TestASingleNativeListingAppliesAHoldingNoticeAndTheLaterTodo(t *testing.T) 
 			r := newHeldChildRig(t, tc.log, 5, walked)
 			r.w.bootStore = openOutboxStore(t, r.w.pool)
 			plans := &heldChildPlans{heldChildSnapshots: r.snaps}
-			r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+			r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 				return r.w.applyTaskSnapshot(ctx, snapshot, plans, nil)
 			}
 			applied := observeListedProofTasks(t, r.queue, r.logs)
 			r.held("after the walk", writeRoot, 0)
 			r.listing(7)
-			first, last := nativeLifecycleHint(writeChild, 6), intake.IssueHint{
-				Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1007, Revision: 7,
-			}
-			if tc.resumes {
-				first, last = intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6},
-					nativeLifecycleHint(writeChild, 7)
-			}
-			applied(first, last)
+			applied(2)
 			if tc.resumes {
 				r.resumed("after one listing at 7", 7)
 				return

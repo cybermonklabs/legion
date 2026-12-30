@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
 	w := q.work
 	if !hint.ParentChanged || hint.Lifecycle || !snapshot.Open || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return nil
@@ -21,7 +21,7 @@ func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.
 	if handled, err := q.catchUpIndependentRoot(ctx, snapshot, snapshot.Revision); handled || err != nil {
 		return err
 	}
-	issue, err := w.readTaskIssueFact(ctx, hint)
+	issue, err := w.readTaskIssueFact(ctx, hint, readEvent)
 	if err != nil {
 		return err
 	}

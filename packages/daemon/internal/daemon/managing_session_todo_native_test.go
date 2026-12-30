@@ -63,7 +63,7 @@ func (r *nativeChildRig) deliver(seq int64, event json.RawMessage, status string
 	r.dispatch.issue = childAt(status, revision)
 	snapshot := dispatch.WorkflowSnapshot{Issue: doorChild, Project: "LEGION", Open: status != record.DoneStatus, Status: status,
 		Revision: revision, Parent: &dispatch.WorkflowTaskReference{Issue: doorRoot, TaskKey: "default/child"}}
-	if _, err := r.queue.applyLifecycle(r.t.Context(), snapshot, nativeLifecycleHint(doorChild, seq)); err != nil {
+	if _, err := r.queue.applyLifecycle(r.t.Context(), snapshot, nativeLifecycleHint(doorChild, seq), r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the native worker's apply of %s at %d: %v", doorChild, seq, err)
 	}
 	r.drain()

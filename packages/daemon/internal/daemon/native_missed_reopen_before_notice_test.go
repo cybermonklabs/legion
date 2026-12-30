@@ -105,7 +105,7 @@ func newMissedOrderRig(t *testing.T, open bool, history []json.RawMessage) misse
 	board.log[writeRoot] = []json.RawMessage{nativeStatusMove(writeRoot, 1, listedProofPerson, "in_progress", nil)}
 	w.dispatch = orders
 	queue, err := newTaskIssueQueue(w, orders,
-		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func (r missedReopenRig) forgetNotice(seq int64) {
 func (r missedReopenRig) takeNoticeAlone(seq int64) {
 	r.t.Helper()
 	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1000 + seq, Revision: seq}
-	if err := r.queue.applyStopReached(r.t.Context(), hint); err != nil {
+	if err := r.queue.applyStopReached(r.t.Context(), hint, r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("take the stop notice at %d before the events it follows: %v", seq, err)
 	}
 	if !r.processed(seq) {
@@ -751,7 +751,7 @@ func TestAMissedTodoReopensAClosedChildOnlyForTheStopAfterIt(t *testing.T) {
 			r := newListedProofRig(t, log, record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent,
 				Phase: phase.Done, Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "B", LastDispatchSeq: 3,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-			r.w.dispatch = listedProofHistory{r.w.dispatch.(*eventLogDispatch)}
+			r.w.dispatch = listedProofBoard{r.w.dispatch.(*eventLogDispatch)}
 			wantBy, wantGeneration, wantReadmitted := "", uint64(2), int64(0)
 			if tc.reopened {
 				wantBy, wantGeneration, wantReadmitted = listedProofSource, 3, 5
