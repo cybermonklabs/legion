@@ -490,20 +490,13 @@ func mutatedFiles(t *testing.T, canonical map[string][]byte) map[string][]byte {
 	return files
 }
 
-// specCorpus is each spec file of the repository: those of .dispatch/spec, the directory that
-// specresults.Dir names, and those of testdata.
+// specCorpus is each spec file of the spec testdata: that of specgraph and that of spec-check.
+// testdata/nodes/models-check.yaml holds the shapes of .dispatch/spec, the directory that
+// specresults.Dir names, that no other file of testdata holds, so that an edit of the
+// repository's spec runs no test of this package.
 func specCorpus(t *testing.T) map[string][]byte {
 	t.Helper()
 	files := map[string][]byte{}
-	repository := readFiles(t, "../../../../../.dispatch/spec")
-	for name, data := range repository {
-		if strings.HasSuffix(name, FileSuffix) {
-			files[".dispatch/spec/"+name] = data
-		}
-	}
-	if len(files) == 0 {
-		t.Fatal("../../../../../.dispatch/spec holds no spec file: the corpus would not hold the repository's spec")
-	}
 	for _, dir := range []string{"testdata", "../../../cmd/spec-check/testdata"} {
 		err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() || !strings.HasSuffix(path, FileSuffix) {
@@ -605,6 +598,8 @@ func TestTheReaderReadsEachSpecFileAsBefore(t *testing.T) {
 		}
 		sets[dir][name] = data
 	}
+	// The files that the printer writes, with texts long enough for printsAsIs to stand in for.
+	sets["canonical"] = canonicalFiles(t)
 	// Two of the 16 files of notes.MaxFileSize bytes of the check of a spec directory at
 	// notes.MaxSetSize; the probe of INFRA-9347 timed all 16.
 	sets["padding"] = map[string][]byte{}
@@ -641,7 +636,7 @@ func TestTheReaderReadsEachSpecFileAsBefore(t *testing.T) {
 		}
 		problems += len(judged)
 	}
-	if sets[".dispatch/spec/"] == nil || problems == 0 {
-		t.Errorf("the sets are %q with %d problems: want .dispatch/spec/ among them and a problem of a set of testdata", slices.Sorted(maps.Keys(sets)), problems)
+	if sets["testdata/nodes/"]["models-check.yaml"] == nil || problems == 0 {
+		t.Errorf("the sets are %q with %d problems: want testdata/nodes/models-check.yaml among them and a problem of a set of testdata", slices.Sorted(maps.Keys(sets)), problems)
 	}
 }

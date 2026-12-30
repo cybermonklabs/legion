@@ -1,0 +1,25 @@
+---
+type: requirement
+id: formal-models-deep-checks-pass
+kind: behavior
+text:
+  - The formal models' deep checks pass on main.
+---
+type: check
+id: airlock-deep-t-one-structure
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock T1_structure
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: A successful rewrite keeps the method, query, body, header order and header names after it removes the Cipher-Repository header, and leaves the unlisted headers unchanged.
+procedure_text:
+  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
+  - The build must pass, and the proof must use no axiom outside the allowed list.
+failing_example:
+  - A rewrite that forwards the Cipher-Repository header.
+  - A rewrite that adds the real value to the method.
+  - A rewrite that gives a header that the kind does not list the value of an earlier header of that name.
