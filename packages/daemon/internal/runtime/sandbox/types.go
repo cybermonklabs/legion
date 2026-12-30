@@ -72,20 +72,23 @@ type MetadataEndpoint struct {
 type Lattice struct {
 	Server       string
 	Repositories []string
+	Issues       []string
 	UseSystemCA  bool
 	systemCAFile string
 }
 
-func (l *Lattice) selects(repo string) bool {
+func (l *Lattice) selectsRepository(repo string) bool {
 	return l != nil && slices.ContainsFunc(l.Repositories, func(named string) bool { return strings.EqualFold(named, repo) })
 }
 
 func (c SandboxConfig) latticeWorkspace(issue, repo string, scoped bool) *Lattice {
+	lattice := c.Lattice
 	kept := c.Of(issue) == SandboxMicroVM && c.MicroVM != nil && c.MicroVM.KeepVolume
-	if scoped || kept || !c.Lattice.selects(repo) {
+	if scoped || kept || !lattice.selectsRepository(repo) ||
+		(len(lattice.Issues) > 0 && !slices.Contains(lattice.Issues, issue)) {
 		return nil
 	}
-	return c.Lattice
+	return lattice
 }
 
 type Virtual struct {

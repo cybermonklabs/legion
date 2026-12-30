@@ -1060,6 +1060,8 @@ var nestedKeys = []memberGroup{
 			Description: "The Lattice HTTPS origin (`https://host` or `https://host:port`)."},
 		{Name: "repositories", Default: "`[]`", RequiredBy: "no",
 			Description: "Repositories in `owner/name` form, each named once and compared without regard to case."},
+		{Name: "issues", Default: "all issues in `repositories`", RequiredBy: "no",
+			Description: "A nonempty list of exact issue keys, each named once. Each issue must also belong to a listed repository to use Lattice."},
 		{Name: "ca", Default: "ConfigMap `lattice-client`", RequiredBy: "no",
 			Description: "Set `system` to trust the daemon's certificate bundle at `/etc/ssl/certs/ca-certificates.crt`. If omitted, the daemon uses one PEM certificate authority from `ca.crt` in the `lattice-client` ConfigMap."},
 	}},

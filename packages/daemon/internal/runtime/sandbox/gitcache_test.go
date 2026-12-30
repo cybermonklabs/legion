@@ -303,6 +303,50 @@ func TestAReplacementInLatticeModeDoesNotWaitForARepositoryCache(t *testing.T) {
 	}
 }
 
+func TestReplacementCacheChecksUseTheLatticeIssueSelection(t *testing.T) {
+	t.Parallel()
+	spec := rootSpec(t)
+	sibling := childSpec(t)
+	g := newRig(t, nil, withOptions(func(opts *Options) {
+		opts.Sandbox.Lattice = latticeFor(spec.Repository)
+		opts.Sandbox.Lattice.Issues = []string{spec.Issue}
+	}))
+	for _, check := range []func(string, ghrepo.Repository) error{
+		g.r.IssueRepositoryCacheWait,
+		func(issue string, repo ghrepo.Repository) error {
+			return g.r.CheckIssueRepositoryCache(g.ctx, issue, repo)
+		},
+	} {
+		if err := check(spec.Issue, spec.Repository); err != nil {
+			t.Errorf("selected issue %s waits for an unused cache: %v", spec.Issue, err)
+		}
+		if err := check(sibling.Issue, spec.Repository); err == nil || !strings.Contains(err.Error(), spec.Repository.String()) {
+			t.Errorf("checkout issue %s accepted a missing cache for %s: %v", sibling.Issue, spec.Repository, err)
+		}
+	}
+}
+
+func TestTheCacheSweepKeepsTheCacheForAPartlySelectedRepository(t *testing.T) {
+	t.Parallel()
+	spec := rootSpec(t)
+	g := newRig(t, nil, withOptions(func(opts *Options) {
+		opts.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{spec.Repository} }
+		opts.Sandbox.Lattice = latticeFor(spec.Repository)
+		opts.Sandbox.Lattice.Issues = []string{spec.Issue}
+	}))
+	if err := g.r.EnsureRepositoryCache(g.ctx, spec.Repository); err != nil {
+		t.Fatal(err)
+	}
+	cacheStored(g, spec.Repository)
+	if err := g.r.SweepRepositoryCaches(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	cache := g.sandbox(CacheSandboxName(testProject, spec.Repository))
+	if cache == nil || cache.Annotations[annotationCacheUnusedAt] != "" {
+		t.Errorf("the sweep did not retain the cache for future checkout issues of %s", spec.Repository)
+	}
+}
+
 func TestTheCacheSweepUsesTheLivePodsWorkspaceMode(t *testing.T) {
 	t.Parallel()
 	spec := rootSpec(t)

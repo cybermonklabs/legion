@@ -5,6 +5,8 @@ body: |-
   Issue pods can use a plain Lattice workspace. Set `runtime.kubernetes.sandbox.lattice.server` to
   the Lattice HTTPS origin and list the repositories in
   `runtime.kubernetes.sandbox.lattice.repositories`.
+  Set `runtime.kubernetes.sandbox.lattice.issues` to opt in named issues within the configured
+  repositories. Other issues in those repositories keep Git checkouts and their repository cache.
   New issue pods for those repositories use Lattice unless they keep a microVM volume.
   Live pods keep the workspace mode they started with.
   Set `ca.crt` in the `lattice-client` ConfigMap in the runtime namespace and allow the daemon's

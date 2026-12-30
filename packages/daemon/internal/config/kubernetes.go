@@ -159,6 +159,7 @@ type MetadataConfig struct {
 type LatticeConfig struct {
 	Server       string
 	Repositories []string
+	Issues       []string
 	UseSystemCA  bool
 }
 
@@ -897,6 +898,19 @@ func readLattice(value *yaml.Node, virtual *VirtualConfig) (*LatticeConfig, erro
 			}
 			seen[name] = index
 		}
+	}
+	const issuesKey = latticeKey + ".issues"
+	if issues := fields["issues"]; issues != nil {
+		block.Issues, err = readIssueKeys(issues, issuesKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case len(block.Issues) == 0 && namesKey(value, "issues"):
+		return nil, fmt.Errorf("%s must be omitted or name at least one issue", issuesKey)
+	case len(block.Issues) > 0 && len(block.Repositories) == 0:
+		return nil, fmt.Errorf("%s requires at least one repository in %s.repositories", issuesKey, latticeKey)
 	}
 	if len(block.Repositories) > 0 {
 		if block.Server == "" {

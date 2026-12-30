@@ -97,18 +97,19 @@ func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.
 	}
 }
 
-func TestSandboxOptionsCarryTheLatticeServerAndRepositories(t *testing.T) {
+func TestSandboxOptionsCarryTheLatticeSelection(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 	const server = "https://lattice.example:8443"
 	repositories := []string{"Acme/Widgets", "Example/Gadgets"}
-	cfg.Runtime.Kubernetes.Sandbox.Lattice = &config.LatticeConfig{Server: server, Repositories: repositories}
+	issues := []string{"LEGION-208", "LEGION-209"}
+	cfg.Runtime.Kubernetes.Sandbox.Lattice = &config.LatticeConfig{Server: server, Repositories: repositories, Issues: issues}
 	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := opts.Sandbox.Lattice; got == nil || got.Server != server || !slices.Equal(got.Repositories, repositories) {
-		t.Fatalf("the sandbox runtime receives Lattice settings %+v, want server %s and repositories %v", got, server, repositories)
+	if got := opts.Sandbox.Lattice; got == nil || got.Server != server || !slices.Equal(got.Repositories, repositories) || !slices.Equal(got.Issues, issues) {
+		t.Fatalf("the sandbox runtime receives Lattice settings %+v, want server %s, repositories %v and issues %v", got, server, repositories, issues)
 	}
 }
 

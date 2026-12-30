@@ -903,7 +903,7 @@ type cacheSweepWork struct {
 
 func (r *Runtime) cacheSweepSet() []ghrepo.Repository {
 	live := r.cacheRepositories()
-	if lattice := r.sandboxConfig.Lattice; lattice != nil && len(lattice.Repositories) > 0 {
+	if lattice := r.sandboxConfig.Lattice; lattice != nil && len(lattice.Repositories) > 0 && len(lattice.Issues) == 0 {
 		checkouts := map[string]bool{}
 		for _, obj := range r.pods.GetStore().List() {
 			pod := obj.(*corev1.Pod)
@@ -915,7 +915,7 @@ func (r *Runtime) cacheSweepSet() []ghrepo.Repository {
 			}
 		}
 		live = slices.DeleteFunc(slices.Clone(live), func(repo ghrepo.Repository) bool {
-			return lattice.selects(repo.String()) && !checkouts[strings.ToLower(repo.String())]
+			return lattice.selectsRepository(repo.String()) && !checkouts[strings.ToLower(repo.String())]
 		})
 	}
 	cached := slices.Clip(live)

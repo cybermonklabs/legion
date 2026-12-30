@@ -25,6 +25,14 @@ func TestTheLoaderRefusesAnInvalidLatticeSelection(t *testing.T) {
 		{"boolean CA source", "{ca: false}", "", "ca", ""},
 		{"duplicate repository", "{server: 'https://lattice.example', repositories: [acme/widgets, Acme/Widgets]}", "", "repositories", "once"},
 		{"invalid repository", "{server: 'https://lattice.example', repositories: [acme/widgets/extra]}", "", "repositories", `"owner/name"`},
+		{"empty issues", "{server: 'https://lattice.example', repositories: [acme/widgets], issues: []}", "", "issues", ""},
+		{"null issues", "{server: 'https://lattice.example', repositories: [acme/widgets], issues: null}", "", "issues", ""},
+		{"scalar issues", "{server: 'https://lattice.example', repositories: [acme/widgets], issues: LEGSMOKE-7}", "", "issues", ""},
+		{"numeric issue", "{server: 'https://lattice.example', repositories: [acme/widgets], issues: [7]}", "", "issues", ""},
+		{"invalid issue", "{server: 'https://lattice.example', repositories: [acme/widgets], issues: [widgets]}", "", "issues", ""},
+		{"duplicate issue", "{server: 'https://lattice.example', repositories: [acme/widgets], issues: [LEGSMOKE-7, LEGSMOKE-7]}", "", "issues", ""},
+		{"issues without repositories", "{server: 'https://lattice.example', issues: [LEGSMOKE-7]}", "", "issues", "repositories"},
+		{"issues with empty repositories", "{server: 'https://lattice.example', repositories: [], issues: [LEGSMOKE-7]}", "", "issues", "repositories"},
 		{"selected virtual issue", "{server: 'https://lattice.example', repositories: [acme/widgets]}",
 			"{issues: [LEGSMOKE-9], git_cache: 'https://git-cache.example'}", "repositories", "runtime.kubernetes.sandbox.virtual"},
 		{"selected virtual repository", "{server: 'https://lattice.example', repositories: [acme/widgets]}",
@@ -73,6 +81,18 @@ func TestTheLoaderReadsTheLatticeCASource(t *testing.T) {
 				t.Fatalf("LoadForValidation read the Lattice block as %+v, want system trust %t", got, tc.system)
 			}
 		})
+	}
+}
+
+func TestTheLoaderAcceptsLatticeIssueSelection(t *testing.T) {
+	t.Parallel()
+	const settings = "    sandbox:\n      lattice: {server: 'https://lattice.example:8443', repositories: [Acme/Widgets], issues: [LEGSMOKE-7, LEGSMOKE-9]}\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+settings), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Runtime.Kubernetes.Sandbox.Lattice; got == nil || !reflect.DeepEqual(got.Issues, []string{"LEGSMOKE-7", "LEGSMOKE-9"}) {
+		t.Fatalf("LoadForValidation did not keep the issue selection: %+v", got)
 	}
 }
 

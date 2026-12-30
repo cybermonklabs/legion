@@ -106,7 +106,7 @@ func TestNoIdentityWithoutTheKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			tc.apply(r)
 			checkGolden(t, name, manifestOf(t, r, tc.spec))
-			lattice := tc.sandbox.Lattice.selects(tc.spec.Repository.String())
+			lattice := tc.sandbox.latticeWorkspace(tc.spec.Issue, tc.spec.Repository.String(), tc.spec.KeepIssueVolume) != nil
 			for _, v := range podOf(t, r, tc.spec).Volumes {
 				if v.Projected == nil || v.Name == workloadIdentityTokenVolume {
 					continue
