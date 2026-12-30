@@ -25,6 +25,7 @@ use crate::name::Place;
 use crate::races::{Beside, Change};
 use crate::{Got, mem};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -382,6 +383,31 @@ struct Line {
     lasts: bool,
     /// How many processes had been made when it was read.
     made: u64,
+    /// The call of this thread for which it was last found to hold ([`Serving`]).
+    call: u64,
+}
+
+thread_local! {
+    /// The call that this thread of the recorder serves now, or 0.
+    static SERVED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A call of the work while a thread of the recorder serves it. The thread that made it waits until that is over, so where that
+/// one is has to be asked only once for all that the call uses.
+pub struct Serving;
+
+impl Serving {
+    /// `call` is a number that no other call of this work has, and not 0.
+    pub fn new(call: u64) -> Self {
+        SERVED.set(call);
+        Self
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        SERVED.set(0);
+    }
 }
 
 /// How many lines are kept at most. A program can make and end threads without end, and nobody says that they are gone.
@@ -617,7 +643,7 @@ impl Spans {
         if !self.by_family {
             return UNKNOWN;
         }
-        if let Some(by) = self.line(tid).program {
+        if let Some(by) = self.line_of_call(tid).program {
             return by;
         }
         let by = mem::runs(tid).map_or(UNKNOWN, |path| self.users.program(path));
@@ -970,10 +996,32 @@ impl Spans {
         }
         self.lines.get(&tid).is_some_and(|line| match line.chain.first() {
             _ if line.is_open => false,
-            // The thread can have ended, and its number be that of another process or of a thread there.
-            Some(who) if line.lasts => mem::is_of(tid, *who),
+            // The thread can have ended, and its number be that of another process or of a thread there. That of the first
+            // thread is free only once the whole process has ended, and then this line is gone by now.
+            Some(who) if line.lasts => tid == *who || mem::is_of(tid, *who),
             _ => line.made == self.made,
         })
+    }
+
+    /// Where a thread is, for one of the things that its call uses.
+    fn line_of_call(&mut self, tid: i32) -> &Line {
+        let call = SERVED.get();
+        let is_known = |line: &Line| line.call == call && !line.is_open && (line.lasts || line.made == self.made);
+        if call == 0 || !self.lines.get(&tid).is_some_and(is_known) {
+            self.line(tid);
+            if let Some(line) = self.lines.get_mut(&tid) {
+                line.call = call;
+            }
+        }
+        &self.lines[&tid]
+    }
+
+    /// Something else than a use rests on where this thread is now. A thread can be ended in the middle of its call, and what it
+    /// did not do any more is no doing of its unit, while a use too many harms nobody.
+    pub fn asks_anew(&mut self, tid: i32) {
+        if let Some(line) = self.lines.get_mut(&tid) {
+            line.call = 0;
+        }
     }
 
     fn line(&mut self, tid: i32) -> &Line {
@@ -1076,7 +1124,7 @@ impl Spans {
         if let Some(target) = self.starting.get(&tid) {
             return *target;
         }
-        let line = self.line(tid);
+        let line = self.line_of_call(tid);
         if let Some(target) = line.target {
             return target;
         }
@@ -1339,7 +1387,37 @@ mod tests {
             three.end_middle();
             comes_to(&mut spans, last, &mem::parents(last).iter().map(|(who, _)| *who).collect::<Vec<_>>());
             assert!(!spans.lines[&last].chain.contains(&middle));
+            assert!(!spans.holds(middle), "anybody can get its number now");
         }
+    }
+
+    /// Whose the uses of one call are is asked once. The number of its thread can be that of another one in the next call, and
+    /// a doing counts only while the thread is there.
+    #[test]
+    fn where_a_thread_is_holds_for_its_call_and_for_no_other() {
+        let (three, mut spans) = (Three::new(), Spans::new(None, true, "process".to_owned()));
+        let [top, middle, last] = three.pids;
+        spans.begins(top);
+        spans.line(last);
+        spans.targets.push(Target::default());
+        let other = spans.targets.len() - 1;
+        // What is kept of the thread is of one that had its number before.
+        let old = Line { target: Some(other), call: 7, ..spans.lines[&last].clone() };
+        let mut asked = |served: Option<u64>, old: Line, between: &dyn Fn(&mut Spans)| {
+            let _serving = served.map(Serving::new);
+            spans.lines.insert(middle, old);
+            between(&mut spans);
+            spans.target(middle) == other
+        };
+        assert!(asked(Some(7), old.clone(), &|_| ()), "in the call for which it was asked");
+        assert!(!asked(Some(8), old.clone(), &|_| ()), "in the next one");
+        assert!(!asked(None, Line { call: 0, ..old.clone() }, &|_| ()), "in no call");
+        assert!(!asked(Some(7), old.clone(), &|spans| spans.asks_anew(middle)), "for a doing");
+        assert!(!asked(Some(7), old.clone(), &|spans| spans.reaps(top)), "where another thread changed all lines");
+        assert!(!asked(Some(7), Line { is_open: true, ..old.clone() }, &|_| ()), "where a program is asked for");
+        let rests_on_others = Line { lasts: false, ..old };
+        assert!(asked(Some(7), rests_on_others.clone(), &|spans| spans.made = rests_on_others.made));
+        assert!(!asked(Some(7), rests_on_others, &|spans| spans.made += 1), "where a process was made since");
     }
 
     #[test]

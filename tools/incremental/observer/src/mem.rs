@@ -309,8 +309,33 @@ pub fn link_end(p: &[u8]) -> Vec<u8> {
     at
 }
 
+/// How the kernel runs a program's file, by what is at the start of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// By the program that its `#!` line names. `None` where that is no whole path.
+    Script(Option<Vec<u8>>),
+    /// Through the loader that it names, where it names one. An error where nobody could read that.
+    Elf(Result<Option<Vec<u8>>, ()>),
+    /// Only the kernel's own settings explain it.
+    Other,
+}
+
+/// The same for the file at a path. `None` where nobody can read it.
+pub fn format(path: &[u8]) -> Option<Format> {
+    let head = head(path)?;
+    Some(if let Some(line) = head.strip_prefix(b"#!") {
+        let line = line.split(|byte| *byte == b'\n').next().unwrap_or(b"");
+        let mut words = line.split(|byte| *byte == b' ' || *byte == b'\t').filter(|word| !word.is_empty());
+        Format::Script(words.next().filter(|word| word.starts_with(b"/")).map(<[u8]>::to_vec))
+    } else if head.starts_with(b"\x7fELF") {
+        Format::Elf(elf_loader(path, &head))
+    } else {
+        Format::Other
+    })
+}
+
 /// The start of a program's file.
-pub fn head(p: &[u8]) -> Option<Vec<u8>> {
+fn head(p: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     // Only a file can be a program. A FIFO would keep the recorder waiting for somebody who writes to it.
@@ -328,7 +353,7 @@ pub fn head(p: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The loader that a dynamic program names (PT_INTERP), which the kernel opens itself.
-pub fn elf_loader(p: &[u8], head: &[u8]) -> Result<Option<Vec<u8>>, ()> {
+fn elf_loader(p: &[u8], head: &[u8]) -> Result<Option<Vec<u8>>, ()> {
     use std::os::unix::fs::FileExt;
     let num = |at: usize, n: usize| -> Result<u64, ()> {
         let mut v = [0u8; 8];

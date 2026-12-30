@@ -15,11 +15,13 @@
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
 use crate::guard::Guard;
-use crate::mem::Whose;
+use crate::mem::{Format, Whose};
 use crate::name::Place;
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
-use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
+use crate::span::{
+    By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Serving, Spans, UNKNOWN, WRITE, right,
+};
 use crate::{Ask, Digest, Fact, Got, Raced, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::borrow::Cow;
@@ -34,6 +36,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
 const RESOLVE_IN_ROOT: u64 = 0x10;
+/// How many files' formats are kept at most.
+const FORMATS: usize = 4096;
 /// The first port that everybody may take.
 const FIRST_FREE_PORT: &[u8] = b"/proc/sys/net/ipv4/ip_unprivileged_port_start";
 /// Why a socket gets no port where the kernel is to pick one.
@@ -158,6 +162,8 @@ pub struct World {
     cache: Mutex<Cache>,
     /// The files that were read, until the client takes them.
     read: Mutex<Vec<Digest>>,
+    /// How the kernel runs each program's file ([`World::format`]).
+    formats: Mutex<HashMap<Stamp, Format>>,
     mark: Option<Mark>,
     /// How many calls stopped.
     pub calls: AtomicU64,
@@ -202,6 +208,7 @@ impl World {
             st: Mutex::new(state),
             cache: Mutex::new(Cache::open(settings.cache.as_deref(), settings.known.clone())),
             read: Mutex::default(),
+            formats: Mutex::default(),
             settings,
             given,
             calls: AtomicU64::new(0),
@@ -357,10 +364,16 @@ impl State {
         there
     }
 
+    /// Whose doing it is what this thread does now.
+    fn does(&mut self, tid: i32) -> usize {
+        self.spans.asks_anew(tid);
+        self.spans.target(tid)
+    }
+
     /// Who a thread is: whose use it is what it does, and which program it runs. `None` where it ended before the kernel made
     /// its call, so that it did nothing.
     fn doer(&mut self, tid: i32) -> Option<Doer> {
-        let span = self.spans.target(tid);
+        let span = self.does(tid);
         (span != GONE).then(|| Doer { span, program: self.spans.program(tid) })
     }
 
@@ -1083,8 +1096,7 @@ impl World {
     /// A program starts: its file, and the files that the kernel opens for it with no call of the process to see, which are
     /// the interpreter of a script and the loader of a dynamic program.
     fn exec(&self, tid: i32, path: &[u8]) {
-        self.program(tid, path, 0);
-        if !answer::stat(path, true).is_ok_and(|there| answer::runs(there.st_mode)) {
+        if !self.program(tid, path, 0).is_some_and(answer::runs) {
             return;
         }
         // They are inputs of whoever asks for the program, and of the program itself, which can be of another family.
@@ -1096,39 +1108,53 @@ impl World {
         }
     }
 
-    fn program(&self, tid: i32, path: &[u8], depth: u32) {
+    fn program(&self, tid: i32, path: &[u8], depth: u32) -> Option<u32> {
         self.content(tid, path);
         self.right_at(tid, path, RUN);
-        let Some(head) = mem::head(path) else { return }; // not there, or refused: the look says so
-        let has_rights = |there: stat64| there.st_mode & (S_ISUID | S_ISGID) != 0 || answer::has_capabilities(path);
-        if answer::stat(path, true).is_ok_and(has_rights) {
+        let there = answer::stat(path, true).ok()?;
+        let mode = there.st_mode;
+        let Some(format) = self.format(path, &there) else { return Some(mode) }; // refused: the look says so
+        if mode & (S_ISUID | S_ISGID) != 0 || answer::has_capabilities(path) {
             // The filter needs no_new_privs, and that takes these rights away, so the work may go another way than it goes
             // when nobody watches.
             self.gap_at(tid, "program", path, "it ran without the rights that its file gives");
         }
-        if let Some(line) = head.strip_prefix(b"#!") {
-            let line = line.split(|byte| *byte == b'\n').next().unwrap_or(b"");
-            let mut words = line.split(|byte| *byte == b' ' || *byte == b'\t').filter(|word| !word.is_empty());
-            match words.next() {
-                Some(word) if word.starts_with(b"/") && depth < 5 => self.program(tid, word, depth + 1),
-                _ => {
-                    self.gap_at(tid, "program", path, "its #! line names no whole path");
-                }
+        match format {
+            Format::Script(Some(by)) if depth < 5 => drop(self.program(tid, &by, depth + 1)),
+            Format::Script(_) => self.gap_at(tid, "program", path, "its #! line names no whole path"),
+            Format::Elf(Ok(Some(loader))) => {
+                self.content(tid, &loader);
+                self.right_at(tid, &loader, RUN);
             }
-        } else if head.starts_with(b"\x7fELF") {
-            match mem::elf_loader(path, &head) {
-                Ok(Some(loader)) => {
-                    self.content(tid, &loader);
-                    self.right_at(tid, &loader, RUN);
-                }
-                Ok(None) => {}
-                Err(()) => {
-                    self.gap_at(tid, "program", path, "its loader could not be read");
-                }
-            }
-        } else {
-            self.gap_at(tid, "program", path, "a format that only the kernel's own settings explain");
+            Format::Elf(Ok(None)) => {}
+            Format::Elf(Err(())) => self.gap_at(tid, "program", path, "its loader could not be read"),
+            Format::Other => self.gap_at(tid, "program", path, "a format that only the kernel's own settings explain"),
         }
+        Some(mode)
+    }
+
+    /// How the kernel runs this file, which is `there`. Each start of a program asks for it, and it is the same as long as the
+    /// stamp is: that moves with the content, as for a digest.
+    fn format(&self, path: &[u8], there: &stat64) -> Option<Format> {
+        let formats = || self.formats.lock().unwrap_or_else(|held| held.into_inner());
+        let stamp = answer::stamp(there);
+        if let Some(format) = formats().get(&stamp) {
+            return Some(format.clone());
+        }
+        // One that changed just now can change once more and keep its stamp. So its age counts before anybody reads it.
+        let is_steady = mem::age_ms(stamp.ctime) >= 20 && !answer::is_made_up(path);
+        let format = mem::format(path)?;
+        if is_steady
+            && !matches!(format, Format::Elf(Err(())))
+            && answer::stat(path, true).is_ok_and(|now| answer::stamp(&now) == stamp)
+        {
+            let mut all = formats();
+            if all.len() >= FORMATS {
+                all.clear();
+            }
+            all.insert(stamp, format.clone());
+        }
+        Some(format)
     }
 
     fn peer(&self, call: &Call, at: u64, len: u64) {
@@ -1390,7 +1416,7 @@ impl World {
     /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
     /// read.
     pub fn take(&self, call: &Call) {
-        self.calls.fetch_add(1, Relaxed);
+        let _serving = Serving::new(self.calls.fetch_add(1, Relaxed) + 1);
         self.surely(call, || self.read(call));
     }
 
@@ -1724,7 +1750,7 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_listen => {
-                let by = self.state().spans.target(tid);
+                let by = self.state().does(tid);
                 self.bound(call, by, None); // a socket that no bind named: the kernel picks its address
                 // Several can have an address until one of them listens, and then the others are refused.
                 let inode = mem::socket_inode(tid, args[0] as i32);
@@ -1830,7 +1856,7 @@ impl World {
 
     /// The work gives a socket an address.
     fn bind(&self, call: &Call, peer: Option<Peer>) {
-        let by = self.state().spans.target(call.tid);
+        let by = self.state().does(call.tid);
         match &peer {
             Some(Peer::Unix(path)) => {
                 // The call makes the path, and it is refused where anything is there.
@@ -2827,6 +2853,35 @@ mod tests {
         }
         std::fs::remove_file(&at).unwrap();
         println!("it changed and kept its stamp {kept_its_stamp} times of 40");
+    }
+
+    /// A file is read once for all starts of its program, and again when it is another one, whatever its size and its time say.
+    #[test]
+    fn how_the_kernel_runs_a_file_is_what_stands_in_it_now() {
+        let world = World::new(Settings::default(), &[], String::new());
+        let at = std::env::temp_dir().join(format!("observer-format-{}", std::process::id()));
+        let path = at.as_os_str().as_encoded_bytes();
+        let runs = || match world.format(path, &answer::stat(path, true).unwrap()) {
+            Some(Format::Script(Some(by))) => String::from_utf8(by).unwrap(),
+            other => format!("{other:?}"),
+        };
+        let kept = || world.formats.lock().unwrap().len();
+        let grows_old = || std::thread::sleep(std::time::Duration::from_millis(40));
+        std::fs::write(&at, "#!/bin/one -x\n").unwrap();
+        assert_eq!((runs().as_str(), kept()), ("/bin/one", 0), "it can still change and keep its stamp");
+        grows_old();
+        assert_eq!((runs().as_str(), kept()), ("/bin/one", 1));
+        let then = std::fs::metadata(&at).unwrap().modified().unwrap();
+        std::fs::write(&at, "#!/bin/two -x\n").unwrap();
+        std::fs::File::options().write(true).open(&at).unwrap().set_modified(then).unwrap();
+        assert_eq!(runs(), "/bin/two", "the same size and the same time");
+        grows_old();
+        assert_eq!((runs().as_str(), kept()), ("/bin/two", 2));
+        world.formats.lock().unwrap().values_mut().for_each(|format| *format = Format::Other);
+        assert_eq!(runs(), "Some(Other)", "nobody reads it once more");
+        std::fs::remove_file(&at).unwrap();
+        assert!(world.format(b"/proc/self/exe", &answer::stat(b"/proc/self/exe", true).unwrap()).is_some());
+        assert_eq!(kept(), 2, "what the kernel makes up is never kept");
     }
 
     /// What a call gave counts for whoever made it, also where its thread is gone by then and nobody can ask whose it was.
