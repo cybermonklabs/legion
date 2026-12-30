@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -693,7 +695,7 @@ func issueKeyBodyRows() []issueKeyRow {
 			answered(patch, "folded_into", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", fromStep("", pathIssueProject), only(map[string]any{
 				"status": "done", "folded_into": "$", "fold_reason": "The other issue holds this work.", "expected_sequence": 1,
 			})),
-			refused(patch, "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"})),
+			valid(refused(patch, "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"}))),
 			refused("POST /api/"+version+"/issues/{key}/results", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			refused("POST /api/"+version+"/issues/{key}/results/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			answered("POST /api/"+version+"/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
@@ -727,9 +729,6 @@ func issueKeyBodyRows() []issueKeyRow {
 	selected := func(fields map[string]any) func(map[string]any, string) {
 		return setting(map[string]any{"tasks": []any{apitest.WithFields(map[string]any{"id": "check", "role": "tester", "merges": false}, fields)}})
 	}
-	imported := func(field string, value any) func(map[string]any, string) {
-		return setting(map[string]any{field: value})
-	}
 	for _, version := range []string{"v1", "v2"} {
 		plans := "PUT /api/" + version + "/issues/{key}/plans/{id}"
 		rows = append(rows,
@@ -740,15 +739,15 @@ func issueKeyBodyRows() []issueKeyRow {
 	rows = append(rows,
 		valid(answered(take, "team_issue", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", outsideTakeBase, setting(map[string]any{"team_issue": "$"}))),
 		valid(answered(take, "dependency_inputs[].issue", http.StatusConflict, "RUN_REPORT_CONFLICT", fromStep("", pathIssueProject), setting(map[string]any{"dependency_inputs": []any{map[string]any{"issue": "$", "task_key": "work", "attempt": uuid.NewString()}}}))),
-		valid(answered(taskImport, "plan.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("plan.issue", "$"))),
-		valid(refused(taskImport, "plan.tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported("plan.tasks.0.child_issue", "$"))),
-		valid(refused(taskImport, "plan.tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported("plan.tasks.0.needs", []any{"dispatch://$/tasks/default/work"}))),
-		valid(answered(taskImport, "plan.tasks[].qualified_needs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported("plan.tasks.0.qualified_needs.0.issue", "$"))),
+		valid(answered(taskImport, "plan.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, setting(map[string]any{"plan.issue": "$"}))),
+		valid(refused(taskImport, "plan.tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, setting(map[string]any{"plan.tasks.0.child_issue": "$"}))),
+		valid(refused(taskImport, "plan.tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, setting(map[string]any{"plan.tasks.0.needs": []any{"dispatch://$/tasks/default/work"}}))),
+		valid(answered(taskImport, "plan.tasks[].qualified_needs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, setting(map[string]any{"plan.tasks.0.qualified_needs.0.issue": "$"}))),
 		valid(answered(taskImport, "plan.tasks[].qualified_needs[].reference", http.StatusBadRequest, "PLAN_INPUT", taskImportBase,
-			imported("plan.tasks.0.qualified_needs.0.reference", "dispatch://$/tasks/default/work"))),
-		valid(refused(taskImport, "plan.tasks[].dependency_inputs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, imported("plan.tasks.0.dependency_inputs.0.issue", "$"))),
-		valid(answered(taskImport, "attempts[].report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.0.report.issue", "$"))),
-		valid(answered(taskImport, "attempts[].prepared_placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, imported("attempts.1.prepared_placement.place_key", "$"))),
+			setting(map[string]any{"plan.tasks.0.qualified_needs.0.reference": "dispatch://$/tasks/default/work"}))),
+		valid(refused(taskImport, "plan.tasks[].dependency_inputs[].issue", http.StatusBadRequest, "PLAN_INPUT", taskImportBase, setting(map[string]any{"plan.tasks.0.dependency_inputs.0.issue": "$"}))),
+		valid(answered(taskImport, "attempts[].report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, setting(map[string]any{"attempts.0.report.issue": "$"}))),
+		valid(answered(taskImport, "attempts[].prepared_placement.place_key", http.StatusConflict, "RUN_REPORT_CONFLICT", taskImportBase, setting(map[string]any{"attempts.1.prepared_placement.place_key": "$"}))),
 		valid(answered(taskImport+"/continuation", "attempt.report.issue", http.StatusConflict, "RUN_REPORT_CONFLICT", taskContinuationBase, setting(map[string]any{"attempt.report.issue": "$"}))),
 	)
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -940,7 +939,7 @@ func taskContinuationBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRo
 	issue := tour.Issue(t)
 	project := projectOfKey(t, issue.Key)
 	request := testserver.OutageByItsDaemon(t, tour, project, nil)
-	continuation := testserver.PrepareTaskContinuation(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: request.As}, "session-earlier-tester", true, true)
+	continuation := testserver.PrepareTaskContinuation(t, testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: request.As}, "session-earlier-tester", testserver.TesterPassed)
 	request.Path, request.Body = map[string]string{"key": issue.Key}, continuation.Body(continuation.Attempt)
 	return project, request
 }
@@ -957,6 +956,37 @@ func outsideTakeBase(t *testing.T, tour *testserver.RouteTour, _ core.ApiRouteFo
 	return projectOfKey(t, taker.Issue.Key), testserver.TourRequest{
 		Path: map[string]string{"key": issue.Key, "task": "work"}, As: taker.Daemon,
 		Body: apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "work"), "acme/source", "implementer"),
+	}
+}
+
+func outsideTakeSourceBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	_, request := outsideTakeBase(t, tour, route)
+	return pathIssueProject(request), request
+}
+
+// byAFullMember is the tour's own request of a task release, sent by a signed-in person who is a full
+// member while no project is private, so nothing hides the path's issue from them.
+func byAFullMember(fields map[string]any) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
+	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+		t.Helper()
+		const login = "alice"
+		project, request := fromStep("", pathIssueProject)(t, tour, route)
+		var private int
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from projects where visibility = 'private'`).Scan(&private); err != nil {
+			t.Fatalf("count the private projects: %v", err)
+		}
+		member, err := access.MemberKind(t.Context(), tour.Database.Pool, login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if private != 0 || member != model.MemberFull {
+			t.Fatalf("%s is a %q member and %d projects are private, want a full member and none", login, member, private)
+		}
+		body := tourBodyMap(t, request.Body)
+		setting(fields)(body, "")
+		request.As, request.Body = testserver.TourPerson(login), body
+		return project, request
 	}
 }
 
@@ -1042,9 +1072,9 @@ func issueKeyPathRows() []issueKeyRow {
 		onBase("PUT /api/v2/issues/{key}/workflow/import", http.StatusForbidden, "PROJECT_SCOPE", taskImportBase),
 		onBase("PUT /api/v2/issues/{key}/workflow/import/continuation", http.StatusForbidden, "PROJECT_SCOPE", taskContinuationBase),
 		onBase("POST /api/v2/issues/{key}/tasks/{task}/take", http.StatusForbidden, "PROJECT_SCOPE", fromStep("", pathIssueProject)),
-		row("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, keyAnd("task", "work"), fixed(map[string]any{}))),
-		row("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, keyAnd("task", "work"),
-			fixed(map[string]any{"release_id": uuid.NewString(), "ended": []any{}}))),
+		onBase("POST /api/v2/issues/{key}/tasks/{task}/take", http.StatusForbidden, "PROJECT_SCOPE", outsideTakeSourceBase),
+		onBase("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(nil)),
+		onBase("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND", byAFullMember(map[string]any{"verified_team_stop": true})),
 		onBase("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusForbidden, "PROJECT_SCOPE", waitBase),
 		onBase("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", http.StatusForbidden, "PROJECT_SCOPE", waitAcknowledgementBase),
 		row("PUT /api/v1/issues/{key}/role-holders", http.StatusNotFound, "ISSUE_NOT_FOUND", on(agent, key, func(unborn string) any {
