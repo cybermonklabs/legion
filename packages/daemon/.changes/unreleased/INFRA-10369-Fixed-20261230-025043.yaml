@@ -1,7 +1,7 @@
 kind: Fixed
 body: >-
-  The daemon replays missed repository cache notices after reconnecting. If retained history is lost,
-  the affected caches refresh on use after any active GitHub rate-limit hold ends.
+  The daemon checks retained repository cache notices on reconnect and reports gaps.
+  A missed notice leaves the cached commit or default branch in place until its normal expiry.
 time: 2026-12-30T02:50:43Z
 custom:
   Issue: INFRA-10369

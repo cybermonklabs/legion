@@ -71,8 +71,9 @@ notifications.github.<owner>.<repo>.body                     a pull request, rev
 
 With `ENVOY_GITHUB_REPOSITORY_CACHE=on`, the webhook listener also publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
 The payload names the repository and either the exact branch that moved or the repository's GitHub ID.
-Each Legion project daemon receives this subject through a dedicated durable consumer and replays retained notices after reconnecting.
-A notice makes the affected cache entry due for a GitHub read on its next use.
+Each Legion project daemon subscribes for live notices, which make the matching cache entry due for a GitHub read on its next use.
+It also acknowledges retained notices through a dedicated JetStream consumer and reports confirmed gaps.
+Retained notices lack the new commit or default branch, so entries affected only by a missed notice keep their normal expiry.
 While the setting is unset, nothing is published there, and the daemon learns of the change when what it knows is old enough to be checked again: 30 minutes for the head of a branch, and 24 hours for a repository's default branch or a new name.
 
 An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
