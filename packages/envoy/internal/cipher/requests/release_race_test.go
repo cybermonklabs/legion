@@ -15,6 +15,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -906,4 +908,310 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 			})
 		}
 	})
+}
+
+const legacyTokenPodProof = "original-pod-proof"
+
+type legacyTokenScene struct {
+	m                        *Machine
+	fixed                    *clocktest.Fake
+	hardEnd                  time.Time
+	replaced                 atomic.Bool
+	reads                    atomic.Int32
+	givenBack, wrongGiveBack atomic.Int32
+	capture                  *logtest.Recorder
+	enrollment, grant        string
+}
+
+type legacyTokenAnswer struct {
+	release Release
+	err     error
+}
+
+func newLegacyTokenScene(t *testing.T, beforeAnswer func(int32)) *legacyTokenScene {
+	t.Helper()
+	const (
+		issuer       = "https://central.issuer.example"
+		roster       = "engineering@example.com"
+		account      = "system:serviceaccount:engineering:agent-session"
+		podName      = "original-legacy-pod"
+		podUID       = "original-pod-uid"
+		audience     = "legacy-pod-audience"
+		workerReader = "fixture-worker-reader"
+	)
+	start := time.Now()
+	cutover := start.Add(-time.Hour)
+	s := &legacyTokenScene{fixed: clocktest.New(start), hardEnd: cutover.Add(7 * 24 * time.Hour)}
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+workerReader {
+			t.Error("worker request did not use the broker's existing reader")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/authentication.k8s.io/v1/tokenreviews":
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "TokenReview", "status": map[string]any{
+				"authenticated": true, "audiences": []string{audience}, "user": map[string]any{
+					"username": account, "extra": map[string][]string{
+						"authentication.kubernetes.io/pod-name": {podName}, "authentication.kubernetes.io/pod-uid": {podUID},
+					},
+				},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/engineering/pods/"+podName:
+			s.reads.Add(1)
+			uid := podUID
+			if s.replaced.Load() {
+				uid = "replacement-pod-uid"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Pod", "metadata": map[string]string{"name": podName, "namespace": "engineering", "uid": uid}, "status": map[string]string{"phase": "Running"}})
+		default:
+			t.Errorf("unexpected worker request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(worker.Close)
+	m := newSingleTokenFixture(t, true, false, beforeAnswer).broker(t)
+	s.m = m
+	s.capture = captureRecords(m)
+	m.GiveBacks = map[string]GiveBack{policy.TypeGoogleServiceAccount: func(_ context.Context, name, value, _ string) {
+		s.givenBack.Add(1)
+		if name != "GCP_FIRST" || value != "minted-1" {
+			s.wrongGiveBack.Add(1)
+		}
+	}}
+	m.Issuers = []oidc.NamedIssuer{{Name: "central", URL: issuer}}
+	groups := groupstest.New()
+	groups.Set(roster, fixtureOperator)
+	m.Persons = &enroll.Service{}
+	m.Persons.Store, m.Persons.Issuers = m.Store, m.Issuers
+	m.Persons.Pod = legacySpendProof(func(_ context.Context, token string) (identity.PodClaims, error) {
+		if token != legacyTokenPodProof {
+			return identity.PodClaims{}, errors.New("unexpected projected token")
+		}
+		return identity.PodClaims{Issuer: "central", Subject: account, PodUID: podUID}, nil
+	})
+	m.Persons.Persons = &podperson.Persons{
+		Issuer: "central", Audiences: []string{audience}, Rosters: map[string]string{"engineering": roster},
+		Domain: "example.com", Groups: groups, Now: s.fixed.Now,
+		Workers: map[string]podperson.ManagedWorker{"central": {
+			Settings: podperson.ManagedSettings{Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutover},
+			Worker:   &podperson.APIServer{URL: worker.URL, HTTP: worker.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: workerReader})},
+		}},
+	}
+	pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: account}
+	enrollment, key := pod.enrollAs(t, m.Store, podUID, issuer)
+	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set legacy_pod_created_at=$2 where id=$1`, enrollment, cutover.Add(-time.Hour)); err != nil {
+		t.Fatalf("make the enrollment a legacy Pod's: %v", err)
+	}
+	s.enrollment = enrollment
+	s.grant = approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
+	return s
+}
+
+func (s *legacyTokenScene) release(t *testing.T) <-chan legacyTokenAnswer {
+	done := make(chan legacyTokenAnswer, 1)
+	go func() {
+		release, err := s.m.Values(t.Context(), s.grant, s.enrollment, ReleaseCall{PodToken: legacyTokenPodProof})
+		done <- legacyTokenAnswer{release, err}
+	}()
+	return done
+}
+
+func (s *legacyTokenScene) waitsBehind(t *testing.T, held <-chan pgx.Tx, done <-chan legacyTokenAnswer, what string) pgx.Tx {
+	t.Helper()
+	var tx pgx.Tx
+	select {
+	case tx = <-held:
+	case got := <-done:
+		t.Fatalf("the release answered %v before its mint held %s", got.err, what)
+	}
+	pid := tx.Conn().PgConn().PID()
+	var early *legacyTokenAnswer
+	if waited := testwait.Until(t, "the release to wait for "+what+", or answer", func() (bool, bool) {
+		select {
+		case a := <-done:
+			early = &a
+			return false, true
+		default:
+		}
+		return true, len(storetest.LockWaitersBehind(t, s.m.Store.Pool, pid)) > 0
+	}); !waited {
+		t.Fatalf("the release answered %v before it waited for %s", early.err, what)
+	}
+	return tx
+}
+
+func (s *legacyTokenScene) check(t *testing.T, got legacyTokenAnswer, refused bool, what string) {
+	s.m.WaitGiveBacks()
+	rows := len(grantUsedDetails(t, s.m, s.grant))
+	logged := 0
+	for _, record := range releasedRecords(t, s.capture) {
+		if record["grant"] == s.grant {
+			logged++
+		}
+	}
+	var tokens int
+	var confirmed bool
+	if err := s.m.Store.Pool.QueryRow(t.Context(), `select count(*), coalesce(bool_and(released), false) from google_account_live_tokens where account=$1`, singleTokenAccount).Scan(&tokens, &confirmed); err != nil {
+		t.Fatalf("read the account's token records: %v", err)
+	}
+	if !refused {
+		if got.err != nil || got.release.Values["GCP_FIRST"] != "minted-1" {
+			t.Errorf("the original Pod's release after %s = %v, %v; want minted-1", what, got.release.Values, got.err)
+		}
+		if rows != 1 || logged != 1 || s.givenBack.Load() != 0 || tokens != 1 || !confirmed {
+			t.Errorf("the original Pod's release after %s wrote %d grant.used rows, logged %d %q lines, gave back %d tokens and left %d token records (released %t); want one row, one line, no give-back and one released record", what, rows, logged, ReleasedMessage, s.givenBack.Load(), tokens, confirmed)
+		}
+		return
+	}
+	if !errors.Is(got.err, ErrGrantNotLive) || len(got.release.Values) != 0 {
+		t.Errorf("release after %s = %v, %v; want ErrGrantNotLive and no value", what, got.release.Values, got.err)
+	}
+	if rows != 0 {
+		t.Errorf("release refused after %s wrote %d grant.used rows; want none", what, rows)
+	}
+	if logged != 0 {
+		t.Errorf("release refused after %s logged %d %q lines; want none", what, logged, ReleasedMessage)
+	}
+	if s.givenBack.Load() != 1 || s.wrongGiveBack.Load() != 0 || tokens != 0 {
+		t.Errorf("release refused after %s gave back %d tokens (%d unexpected) and left %d token records; want its one token given back and none left", what, s.givenBack.Load(), s.wrongGiveBack.Load(), tokens)
+	}
+}
+
+// TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck: a legacy Pod's release of a one-live-token
+// name mints its token, and its audit transaction then meets a table lock that another transaction
+// holds:
+//   - a SHARE lock of the account token table, which the release's lock of the token's row
+//     passes and its confirmation's update does not, while the grant ends;
+//   - a SHARE lock of the audit table, which its grant.used insert does not pass, while the Pod
+//     stays the original, is replaced by one of the same name, or the legacy owner's hard deadline
+//     passes.
+//
+// The release waits for that lock holding no lock of the grants table or the policy head, so
+// outside its audit transaction, and then reads the grant, the Pod and the deadline again: the
+// original Pod's release hands the token over once the lock is free, and every other one answers
+// ErrGrantNotLive, writes no grant.used row, logs no released line, gives the token back and
+// clears the reservation. In the last row no lock is held: the token's confirmation runs on until
+// the grant has ended, and the release refuses the same way, since grant.used is written only while
+// the grant is live.
+func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
+	t.Parallel()
+	const (
+		tokenTable = `lock table google_account_live_tokens in share mode`
+		auditTable = `lock table audit in share mode`
+	)
+	for _, c := range []struct {
+		name, hold                   string
+		end, replace, deadline, slow bool
+	}{
+		{name: "token update, grant end", hold: tokenTable, end: true},
+		{name: "audit insert, original pod", hold: auditTable},
+		{name: "audit insert, same name replacement", hold: auditTable, replace: true},
+		{name: "audit insert, legacy hard deadline", hold: auditTable, deadline: true},
+		{name: "slow token update, grant end", end: true, slow: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var s *legacyTokenScene
+			held := make(chan pgx.Tx, 1)
+			s = newLegacyTokenScene(t, func(n int32) {
+				if n != 1 {
+					return
+				}
+				ctx := context.Background()
+				if c.end {
+					if _, err := s.m.Store.Pool.Exec(ctx, `update grants set expires_at=clock_timestamp()+interval '3 seconds' where id=$1`, s.grant); err != nil {
+						t.Errorf("shorten the grant: %v", err)
+						return
+					}
+				}
+				if c.hold == "" {
+					return
+				}
+				tx, err := s.m.Store.Pool.Begin(ctx)
+				if err != nil {
+					t.Errorf("open the lock's holder: %v", err)
+					return
+				}
+				t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+				if _, err := tx.Exec(ctx, c.hold); err != nil {
+					t.Errorf("take the lock: %v", err)
+					return
+				}
+				held <- tx
+			})
+			if c.slow {
+				for _, statement := range []string{
+					`create sequence slow_confirm_done`,
+					`create function slow_confirm() returns trigger language plpgsql as $$
+					begin
+						while clock_timestamp() <= (select expires_at from grants where id = new.grant_id) loop
+							perform pg_sleep(0.02);
+						end loop;
+						perform nextval('slow_confirm_done');
+						return new;
+					end $$`,
+					`create trigger slow_confirm before update on google_account_live_tokens for each row
+						when (new.released and not old.released) execute function slow_confirm()`,
+				} {
+					if _, err := s.m.Store.Pool.Exec(t.Context(), statement); err != nil {
+						t.Fatalf("slow the token's confirmation down: %v", err)
+					}
+				}
+			}
+			done := s.release(t)
+			var lookups int32
+			if c.hold != "" {
+				tx := s.waitsBehind(t, held, done, "the held table lock")
+				pid := tx.Conn().PgConn().PID()
+				outside := false
+				for until := testwait.Now().Add(5 * time.Second); !outside && testwait.Now().Before(until); {
+					waiters := storetest.LockWaitersBehind(t, s.m.Store.Pool, pid)
+					var inside bool
+					if err := s.m.Store.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks where pid = any($1) and granted
+						and relation in ('grants'::regclass, 'policy_head'::regclass))`, waiters).Scan(&inside); err != nil {
+						t.Fatalf("read the locks the waiting release holds: %v", err)
+					}
+					if outside = len(waiters) > 0 && !inside; !outside {
+						testwait.Pause(10 * time.Millisecond)
+					}
+				}
+				if !outside {
+					t.Errorf("the release waited behind %q inside its audit transaction, holding a lock of the grants table or the policy head", c.hold)
+				}
+				lookups = s.reads.Load()
+				switch {
+				case c.replace:
+					s.replaced.Store(true)
+				case c.deadline:
+					s.fixed.Set(s.hardEnd)
+				case c.end:
+					testwait.Until(t, "the grant to end while the release waits", func() (struct{}, bool) {
+						var ended bool
+						if err := s.m.Store.Pool.QueryRow(t.Context(), `select clock_timestamp() > expires_at from grants where id=$1`, s.grant).Scan(&ended); err != nil {
+							t.Fatalf("read the grant's end: %v", err)
+						}
+						return struct{}{}, ended
+					})
+				}
+				if err := tx.Commit(t.Context()); err != nil {
+					t.Fatalf("free the table: %v", err)
+				}
+			}
+			got := testwait.Receive(t, "the release to answer", done)
+			if c.slow {
+				var ran bool
+				if err := s.m.Store.Pool.QueryRow(t.Context(), `select is_called from slow_confirm_done`).Scan(&ran); err != nil {
+					t.Fatalf("read whether the token's confirmation ran past the grant's end: %v", err)
+				}
+				if !ran {
+					t.Fatalf("the release answered %v before its token's confirmation ran past the grant's end", got.err)
+				}
+			}
+			s.check(t, got, c.end || c.replace || c.deadline, "the "+c.name)
+			if c.replace && s.reads.Load() == lookups {
+				t.Error("the release refused the replacement Pod without reading the Pod after its wait")
+			}
+		})
+	}
 }
