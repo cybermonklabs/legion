@@ -583,6 +583,19 @@ fn a_unit_says_who_changed_only_rights_beside_it() {
     assert!(a.gaps.iter().any(|gap| gap.starts_with("raced: ")), "{:?}", a.gaps);
 }
 
+/// Both only write to one file, each by its own name for it. No look of the one is at the other's name, and still the file is not
+/// what one of them alone leaves.
+#[test]
+fn a_unit_that_only_wrote_to_a_file_says_who_wrote_to_it_by_another_name() {
+    let mut cases = Cases::new("pairs-wrote");
+    let apart = "a write r/d1/z 1; b link r/d1/z r/d1/v; a append r/d1/z 1";
+    let [a, _] = cases.case(&lines(apart), true);
+    assert!(a.is_kept(0), "a second name alone changes nothing in the file: {:?} {:?}", a.gaps, a.broken[0]);
+    let [a, _] = cases.case(&lines(&format!("{apart}; b write r/d1/v 2")), true);
+    assert_eq!(a.alone[0].as_ref(), Some(&a.saw), "it saw the other one, so this shows nothing of who only writes");
+    assert!(a.gaps.iter().any(|gap| gap.starts_with("raced: ")), "{:?}", a.gaps);
+}
+
 /// Each of them makes sure that a directory is there, and it was there before. So nobody raced. That the process which made it
 /// found nothing there is a question of its own.
 #[test]
@@ -625,6 +638,8 @@ fn units_that_find_what_they_left_are_kept() {
         "a new r/l/a; b new r/d1/b; a stat r/d1/a; b stat r/ll/b; a remove r/d1/a; b remove r/d1/b",
         "a mkdir r/a; a new r/a/z; b mkdir r/b; b new r/b/z; a list r/a; a remove r/a/z; a rmdir r/a; b remove r/b/z; b rmdir r/b",
         "both stat r/d1/x|stat r/d1/x; both read r/l/x|read r/l/x; both list r/d1|list r/ll",
+        // The two are names of one file, and it changes the rights itself of which it was told by the other name.
+        "a may r/d1/x; a chmod 444 r/d1/y; b stat r/d1/f",
     ] {
         for (unit, end) in ["a", "b"].iter().zip(cases.case(&lines(orders), true)) {
             assert_eq!(end.alone[0].as_ref(), Some(&end.saw), "{unit} saw the other one: {orders:?}");
