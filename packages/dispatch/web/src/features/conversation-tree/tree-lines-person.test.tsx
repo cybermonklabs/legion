@@ -228,27 +228,50 @@ function rewrite(view: View, key: string, words: string): void {
   act(() => view.result.current.leave(key));
 }
 
-test("an edit that got no answer is tried again later under its first key", async () => {
-  const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
-  try {
-    const alice = open("alice");
-    const key = await storedLine(alice.view, "The line.");
-    state.answer = lost;
-    rewrite(alice.view, key, "The line, in other words.");
-    await waitFor(() => expect(sent).toHaveLength(2));
-    state.answer = () => Promise.resolve({ id: "c1" });
-    await waitFor(() => expect(sent).toHaveLength(3), { timeout: 5_000 });
-    expect(sent[2]).toEqual(sent[1] as Sent);
-    await waitFor(() =>
-      expect(alice.view.result.current.lines[0]?.savedText).toBe("The line, in other words.")
-    );
-    await rest(50);
-    expect(sent).toHaveLength(3);
-    alice.view.unmount();
-  } finally {
-    restore();
-  }
-});
+for (const [what, answer] of [
+  ["got no answer", lost],
+  ["met its own earlier send, still running", refused(409, "KEY_IN_FLIGHT")],
+] as const) {
+  test(`a new line that ${what} is tried again later under its first key`, async () => {
+    const { restore, sent, state } = server(answer);
+    try {
+      const alice = open("alice");
+      writeOne(alice.view, "The line.");
+      await waitFor(() => expect(sent).toHaveLength(1));
+      state.answer = () => Promise.resolve({ id: "c1" });
+      await waitFor(() => expect(sent).toHaveLength(2), { timeout: 5_000 });
+      expect(sent[1]).toEqual(sent[0] as Sent);
+      await waitFor(() =>
+        expect(alice.view.result.current.lines[0]?.stored).toEqual({ id: "c1", kind: "comment" })
+      );
+      alice.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  test(`an edit that ${what} is tried again later under its first key`, async () => {
+    const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+    try {
+      const alice = open("alice");
+      const key = await storedLine(alice.view, "The line.");
+      state.answer = answer;
+      rewrite(alice.view, key, "The line, in other words.");
+      await waitFor(() => expect(sent).toHaveLength(2));
+      state.answer = () => Promise.resolve({ id: "c1" });
+      await waitFor(() => expect(sent).toHaveLength(3), { timeout: 5_000 });
+      expect(sent[2]).toEqual(sent[1] as Sent);
+      await waitFor(() =>
+        expect(alice.view.result.current.lines[0]?.savedText).toBe("The line, in other words.")
+      );
+      await rest(50);
+      expect(sent).toHaveLength(3);
+      alice.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
 
 for (const [what, answer] of [
   ["got no answer", lost],

@@ -2,7 +2,7 @@ import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants
 import { useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api, isUnauthorized, type WriteRequest } from "../../api/client";
+import { ApiError, api, isKeyInFlight, isUnauthorized, type WriteRequest } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
 import type { AssembledTree } from "./assemble";
 import {
@@ -71,7 +71,7 @@ function refusedOutright(error: unknown): boolean {
     error.status < 500 &&
     error.status !== 408 &&
     error.status !== 429 &&
-    error.code !== "IDEMPOTENCY_KEY_IN_FLIGHT"
+    !isKeyInFlight(error)
   );
 }
 

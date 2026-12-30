@@ -1823,6 +1823,9 @@ test("API client reaches every remaining documented endpoint", async () => {
         replies: [],
       });
     }
+    if (request.path === "/api/v1/artifacts/artifact-1/text") {
+      return Response.json({ markdown: "", version: 1 });
+    }
     return Response.json({});
   });
   const api = createApiClient(stub.fetch);
