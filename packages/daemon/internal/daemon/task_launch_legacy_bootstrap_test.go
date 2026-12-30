@@ -151,6 +151,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		refused      bool
 		admission    string
 		worker       bool
+		over         string
 	}{
 		{name: "first_import", delivery: true},
 		{name: "continuation", continuation: true, delivery: true},
@@ -170,6 +171,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "deleted_sandbox_with_forecast_absent", delivery: true, release: "no_forecast"},
 		{name: "deleted_sandbox_before_release_interruption", continuation: true, delivery: true, release: "interrupted"},
 		{name: "deleted_sandbox_before_an_unrelated_release", delivery: true, release: "superseded"},
+		{name: "first_import_with_a_deleted_sandbox_before_release_interruption", delivery: true, release: "interrupted"},
 		{name: "first_import_of_an_issue_waiting_for_admission", delivery: true, admission: "waits"},
 		{name: "first_import_of_an_issue_out_of_admission", delivery: true, admission: "out"},
 		{name: "non_native", retired: true},
@@ -179,6 +181,12 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "left_sandbox", unproved: "left"},
 		{name: "left_sandbox_without_release_mark", unproved: "left_unmarked"},
 		{name: "earlier_generation", unproved: "earlier"},
+		// The release listed the claim it stopped and deleted the Sandbox, but the claim no longer holds the release's
+		// mark, so the release's evidence no longer speaks for its process.
+		{name: "deleted_sandbox_after_the_claim_lost_its_release_mark", unproved: "unmarked"},
+		// The issue left the workflow, so the claim is over: the import ends no process of an over claim.
+		{name: "deleted_sandbox_of_an_over_claim", over: "claim"},
+		{name: "deleted_sandbox_of_a_claim_the_store_marks_over", over: "stored"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -214,6 +222,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			}
 			const repository = "acme/widgets"
 			current := owner
+			if tc.unproved == "unmarked" {
+				current.ProjectReleaseStopped = false
+			}
 			if tc.live == "advanced" || tc.live == "replaced" || tc.release != "" {
 				current.State, current.ProjectReleaseStopped = supervise.StateIdle, false
 				current.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: owner.Token, Incarnation: "1234:5678",
@@ -401,6 +412,35 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 				return forecast.starts(owner.Token)
 			}
+			if tc.over != "" {
+				// A queued claim of an issue that left the workflow is over (claims_over_in).
+				if _, err := st.Pool().Exec(ctx, `update issues set status = 'done' where key = $1`, owner.Issue); err != nil {
+					t.Fatal(err)
+				}
+				var over bool
+				if err := st.Pool().QueryRow(ctx, `select over from claims where token = $1`, owner.Token).Scan(&over); err != nil || !over {
+					t.Fatalf("the premise: the stored claim %s is over: %t, %v", owner.Token, over, err)
+				}
+				want, writes := store.ErrTaskWorkflowImportSourceChanged, int32(1)
+				if tc.over == "claim" {
+					if err := machine.Handle(ctx, supervise.OverMoved{Claim: owner.Token}); err != nil {
+						t.Fatal(err)
+					}
+					if c := machine.Claim(); !supervise.ClaimOver(&c) {
+						t.Fatalf("the premise: the machine of %s reads its claim over: state %s, over %t", owner.Token, c.State, c.Over)
+					}
+					// The import reads the over claim and waits before it writes to Dispatch.
+					want, writes = errReleasedImportWaits, 0
+				}
+				err := w.prepareTaskWorkflow(ctx, owner.Issue)
+				if !errors.Is(err, want) || imports.Load() != writes {
+					t.Fatalf("the import of an over claim's captured launch = %v with %d writes, want %v with %d", err, imports.Load(), want, writes)
+				}
+				if old, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt); err != nil || found {
+					t.Fatalf("the import ended the captured launch of an over claim: %+v, found %t, %v", old, found, err)
+				}
+				return
+			}
 			if tc.live != "" {
 				for range 2 {
 					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
@@ -453,8 +493,12 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 				return
 			}
+			wantReleased := owner.ProjectReleased()
+			if tc.unproved == "unmarked" {
+				wantReleased = false
+			}
 			if got := machine.Claim(); starts() != 0 || got.Generation != current.Generation || got.LastStartRow != owner.LastStartRow ||
-				got.ProjectReleased() != owner.ProjectReleased() || got.Session != owner.Session {
+				got.ProjectReleased() != wantReleased || got.Session != owner.Session {
 				t.Errorf("the bare restart advanced before pending task custody: starts %d, generation %d, start row %d, session %q",
 					starts(), got.Generation, got.LastStartRow, got.Session)
 			}
