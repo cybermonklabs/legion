@@ -160,25 +160,47 @@ func TestAFailoverRunRefusesWhatItCannotJudgeBeforeTheLoad(t *testing.T) {
 		args[slices.Index(args, name)+1] = value
 		return args
 	}
+	held := t.TempDir()
+	if err := os.WriteFile(filepath.Join(held, journalAcknowledgedFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beside := with(own, "-out", held)
+	scheduled := func(change func(*mixScheduleDocument), flags ...string) []string {
+		document := scheduleOf(time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC), 2)
+		change(&document)
+		text, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "schedule.json")
+		if err := os.WriteFile(path, text, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return slices.Concat(load, []string{"-mix", mixFixtureFile, "-mix-hour", "22", "-duration", "1h", "-schedule", path}, flags)
+	}
 	for name, c := range map[string]struct {
 		own, load []string
 		want      string
 	}{
-		"no instance":              {with(own, "-instance", ""), load, "required: -instance"},
-		"an instance off prefix":   {with(own, "-instance", "main"), load, "scratch-"},
-		"production's address":     {with(own, "-prod-address", "192.0.2.7"), load, "production"},
-		"no worker":                {with(own, "-workers", "0"), load, "-workers must be more than 0"},
-		"no proxy image":           {with(own, "-proxy-image", ""), load, "required: -proxy-image"},
-		"a web server twice":       {append(slices.Clone(own), "-web", "web-0=http://127.0.0.1:2"), load, "given twice"},
-		"another load":             {own, with(load, "-source", "synthetic"), "-source mix"},
-		"no rate multiple":         {own, with(load, "-rate-multiple", ""), "needs -rate-multiple"},
-		"the load's own end":       {own, append(slices.Clone(load), "-window-end-file", dsn), "-window-end-file"},
-		"the access probe":         {own, append(slices.Clone(load), "-probe", "both"), "-probe"},
-		"a warm-up that is none":   {own, append(slices.Clone(load), "-warmup", "soon"), "the load's -warmup"},
-		"load flags without a --":  {append(slices.Clone(own), "stray"), load, `"stray" is no flag`},
-		"no web server's commit":   {with(own, "-harness-commit", ""), load, "required: -harness-commit"},
-		"no word about the intake": {with(own, "-intake-merge", ""), load, "required: -intake-merge"},
-		"no requirement to name":   {with(own, "-intake-requirement", ""), load, "required: -intake-requirement"},
+		"a schedule of 59 factors":      {beside, scheduled(func(d *mixScheduleDocument) { d.Factors = d.Factors[:59] }), "factors holds 59 minutes, not 60"},
+		"a schedule whose mean is 2":    {beside, scheduled(func(d *mixScheduleDocument) { d.Factors = slices.Repeat([]float64{2}, 60) }), "factors[0] is 2, not"},
+		"a schedule that ends too soon": {beside, scheduled(func(*mixScheduleDocument) {}, "-schedule-start-minute", "1"), "would cross the end of source minute 59"},
+		"another run's journal":         {beside, scheduled(func(*mixScheduleDocument) {}), "holds the journal of another run"},
+		"no instance":                   {with(own, "-instance", ""), load, "required: -instance"},
+		"an instance off prefix":        {with(own, "-instance", "main"), load, "scratch-"},
+		"production's address":          {with(own, "-prod-address", "192.0.2.7"), load, "production"},
+		"no worker":                     {with(own, "-workers", "0"), load, "-workers must be more than 0"},
+		"no proxy image":                {with(own, "-proxy-image", ""), load, "required: -proxy-image"},
+		"a web server twice":            {append(slices.Clone(own), "-web", "web-0=http://127.0.0.1:2"), load, "given twice"},
+		"another load":                  {own, with(load, "-source", "synthetic"), "-source mix"},
+		"no rate multiple":              {own, with(load, "-rate-multiple", ""), "needs -rate-multiple"},
+		"the load's own end":            {own, append(slices.Clone(load), "-window-end-file", dsn), "-window-end-file"},
+		"the access probe":              {own, append(slices.Clone(load), "-probe", "both"), "-probe"},
+		"a warm-up that is none":        {own, append(slices.Clone(load), "-warmup", "soon"), "the load's -warmup"},
+		"load flags without a --":       {append(slices.Clone(own), "stray"), load, `"stray" is no flag`},
+		"no web server's commit":        {with(own, "-harness-commit", ""), load, "required: -harness-commit"},
+		"no word about the intake":      {with(own, "-intake-merge", ""), load, "required: -intake-merge"},
+		"no requirement to name":        {with(own, "-intake-requirement", ""), load, "required: -intake-requirement"},
 	} {
 		if err := runFailover(slices.Concat(c.own, []string{"--"}, c.load)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: the run answered %v, want %q", name, err, c.want)
@@ -201,6 +223,13 @@ func TestAFailoverRunRefusesWhatItCannotJudgeBeforeTheLoad(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "out", journalAcknowledgedFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a refused run left a journal: %v", err)
 	}
+}
+
+func scheduleOf(hour time.Time, first int64) mixScheduleDocument {
+	d := mixScheduleDocument{Schema: mixScheduleSchema, Hour: hour, Source: mixScheduleSource{Complete: true}, Counts: slices.Repeat([]int64{2}, 60)}
+	d.Counts[0] = first
+	d.derive()
+	return d
 }
 
 var failoverTestStart = time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)
@@ -423,6 +452,120 @@ func TestTheFailoverVerdictAndItsExitStatus(t *testing.T) {
 	}
 }
 
+func scheduleFailover(t *testing.T, r *failoverRecord, later string, minutes ...mixScheduleMinute) {
+	t.Helper()
+	rows, err := json.Marshal(minutes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"load": {"schedule": {"name": "schedule-2026-12-29T06.json", "sha256": "5c", "hour": "2026-12-29T06:00:00Z", "start_minute": 0, `+
+		`"planned_ns": 3600000000000, "window_start": "2026-12-29T06:29:50Z", "write_share": 0.25, "minutes_sent": 60, "probe_nonce": 123456789, "minutes": `+string(rows)+`}}, `+
+		`"later_failures": [`+later+`]}`), r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hourOffering(offered map[int]int64) []mixScheduleMinute {
+	minutes := make([]mixScheduleMinute, 60)
+	for i := range minutes {
+		n, given := offered[i]
+		if !given {
+			n = 2400
+		}
+		minutes[i] = mixScheduleMinute{Minute: i, Factor: float64(n) / 2400, Seconds: 60, Offered: n, Sent: n}
+	}
+	return minutes
+}
+
+// The hour of the load opens at 06:29:50, so its minute 30 holds the failover at 07:00:00 and its
+// minute 32 the end of the load after it at 07:02:40.
+func TestAScheduledFailoverIsJudgedByTheWritesItsMinutesOffered(t *testing.T) {
+	t.Parallel()
+	well := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true})
+	gone := probesOf(probeSpan{-2, 2, true}, probeSpan{2, 200, false})
+	whole := windowRecord{EndedBy: windowEndedByDuration, End: time.Date(2026, 12, 29, 7, 29, 50, 0, time.UTC)}
+	for name, c := range map[string]struct {
+		server  []failoverProbe
+		offered map[int]int64
+		window  windowRecord
+		later   string
+		verdict string
+		why     []string
+	}{
+		"writes in each minute":                              {server: well, window: whole, verdict: failoverPassed},
+		"a low factor that still offers a write":             {server: well, offered: map[int]int64{30: 4}, window: whole, verdict: failoverPassed},
+		"less than one write in the failover's minute":       {server: well, offered: map[int]int64{30: 3}, window: whole, verdict: failoverNotJudged, why: []string{"30 (factor 0.00125)"}},
+		"none in the last minute of the load after it":       {server: well, offered: map[int]int64{32: 0}, window: whole, verdict: failoverNotJudged, why: []string{"32 (factor 0)"}},
+		"none before the failover, and none after that load": {server: well, offered: map[int]int64{29: 0, 33: 0}, window: whole, verdict: failoverPassed},
+		"no write offered, and a server that stays away":     {server: gone, offered: map[int]int64{30: 0}, window: whole, verdict: failoverFailed, why: []string{"web server web-0", "30 (factor 0)"}},
+		"a load that ends before its hour": {server: well, window: windowRecord{EndedBy: endedByFile, End: time.Date(2026, 12, 29, 7, 2, 42, 0, time.UTC)},
+			verdict: failoverNotJudged, why: []string{"32m52s", "1h0m0s"}},
+		"a load that was stopped within its hour": {server: well, verdict: failoverNotJudged, why: []string{"1h0m0s"}},
+		"a server that fails again within the hour": {server: well, window: whole, later: `{"name": "web server web-0", "failed_probes": 3, "first": "2026-12-29T07:20:00Z", "last": "2026-12-29T07:20:02Z"}`,
+			verdict: failoverNotJudged, why: []string{"web server web-0", "07:20:00", "07:20:02"}},
+	} {
+		r := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, c.server)
+		r.Load.Window = c.window
+		scheduleFailover(t, r, c.later, hourOffering(c.offered)...)
+		r.judge()
+		if r.Verdict != c.verdict {
+			t.Errorf("%s: %s (failed: %v, not judged: %v), want %s", name, r.Verdict, r.Failures, r.Unjudged, c.verdict)
+		}
+		said := strings.Join(slices.Concat(r.Failures, r.Unjudged), "\n")
+		for _, why := range c.why {
+			if !strings.Contains(said, why) {
+				t.Errorf("%s: the verdict's reasons are %q, want them to name %q", name, said, why)
+			}
+		}
+	}
+}
+
+func TestAScheduledFailoverNamesItsMinutesFactorAndRates(t *testing.T) {
+	t.Parallel()
+	const probeNonce = 123456789
+	var writes []journalWrite
+	add := func(status int, marker string, seconds ...float64) {
+		for _, at := range seconds {
+			writes = append(writes, journalWrite{Status: status, Marker: marker, Sent: *failoverSecond(at - 0.5), Answered: *failoverSecond(at)})
+		}
+	}
+	add(http.StatusCreated, markerTag(probeNonce-1, 1), -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40, 45)
+	add(http.StatusCreated, "", -10.001, 50)
+	add(http.StatusServiceUnavailable, "", 12)
+	add(http.StatusCreated, markerTag(probeNonce, 1), 1, 2, 3, 4)
+	r := recordOf(failoverTimes{OperationRead: failoverSecond(120), Operation: operationAt(20)}, 20, probesOf(probeSpan{-2, 2, true}, probeSpan{2, 40, false}, probeSpan{40, 200, true}))
+	scheduleFailover(t, r, "", hourOffering(map[int]int64{30: 3000})...)
+	r.moments(writes)
+	text, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Load struct {
+			Schedule struct {
+				Failover struct {
+					Minute       int     `json:"minute"`
+					Factor       float64 `json:"factor"`
+					Offered      float64 `json:"offered_per_s"`
+					Acknowledged float64 `json:"acknowledged_writes_per_s"`
+				} `json:"failover_minute"`
+			} `json:"schedule"`
+		} `json:"load"`
+	}
+	if err := json.Unmarshal(text, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if got := saved.Load.Schedule.Failover; got.Minute != 30 || got.Factor != 1.25 || got.Offered != 50 || got.Acknowledged != 0.2 {
+		t.Errorf("the failover's minute reads as %+v, want source minute 30, factor 1.25, 50 requests/s offered and 0.2 writes/s acknowledged", got)
+	}
+	report := r.markdown()
+	for _, want := range []string{"source minute 30", "factor 1.25", "0.20 writes/s", "60 of the 60 minutes", "1h0m0s"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the report does not say %q:\n%s", want, report)
+		}
+	}
+}
+
 func TestAnAcknowledgedPersonalWriteIsNotJudgedWithoutItsPerson(t *testing.T) {
 	t.Parallel()
 	_, route, _ := strings.Cut(failoverThreadReadRoute, " ")
@@ -475,5 +618,46 @@ func TestTheFailoverRecordReadsTheLoadsOfferedRate(t *testing.T) {
 		if r.readLoad(unreadable); r.record.Load.SummaryError == "" {
 			t.Errorf("the summary %s reads as %+v with no error", unreadable, r.record.Load)
 		}
+	}
+}
+
+func TestAScheduledLoadIsReadByWhatItsMinutesOffered(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "summary.json")
+	text, err := json.Marshal(map[string]any{"requests": requestsSummary{SentPerS: 9}, "warmup": warmupRecord{End: *failoverSecond(0)},
+		"window": windowRecord{EndedBy: windowEndedByDuration, End: *failoverSecond(90)},
+		"mix": map[string]any{"entries": []mixEntryRecord{{PerSecond: 30, Offered: 600}, {Kind: kindWrite, PerSecond: 10, Offered: 300}},
+			"schedule": mixScheduleRecord{StartMinute: 10, Minutes: []mixScheduleMinute{{Minute: 10, Factor: 0.375, Seconds: 60, Offered: 900, Sent: 880}, {Minute: 11, Seconds: 30}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, text, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &failoverRun{lg: newLogger("failover", os.Stderr), record: &failoverRecord{}}
+	if err := json.Unmarshal([]byte(`{"load": {"schedule": {"start_minute": 10, "planned_ns": 90000000000}}}`), r.record); err != nil {
+		t.Fatal(err)
+	}
+	r.readLoad(path)
+	if r.record.Load.SummaryError != "" || r.record.Load.OfferedPerS != 10 {
+		t.Errorf("the load reads as %+v, want the 900 requests of its 90 s as 10 requests/s offered, not the hour's mean of 40", r.record.Load)
+	}
+	saved, err := json.Marshal(r.record.Load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var load struct {
+		Schedule struct {
+			WindowStart time.Time           `json:"window_start"`
+			WriteShare  float64             `json:"write_share"`
+			MinutesSent int                 `json:"minutes_sent"`
+			Minutes     []mixScheduleMinute `json:"minutes"`
+		} `json:"schedule"`
+	}
+	if err := json.Unmarshal(saved, &load); err != nil {
+		t.Fatal(err)
+	}
+	if got := load.Schedule; !got.WindowStart.Equal(failoverTestStart) || got.WriteShare != 0.25 || got.MinutesSent != 1 || len(got.Minutes) != 2 || got.Minutes[1].Offered != 0 {
+		t.Errorf("the schedule reads as %+v, want its window from %s, a quarter of writes and one of its two minutes sent", got, failoverTestStart)
 	}
 }
