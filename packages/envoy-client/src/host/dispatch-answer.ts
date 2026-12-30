@@ -91,7 +91,7 @@ export async function sendDispatchAnswer({
       if (refused || error instanceof DispatchWriteLandedError) {
         const text = unstoredAnswerNotice(delivery, result, refused ? (unsettled ?? error) : error);
         if (text !== undefined) {
-          await tell({ id: `answer-lost:${attempt}`, text, beforeRecord: true });
+          setTimeout(() => void tell({ id: `answer-lost:${attempt}`, text, beforeRecord: true }), 2_000);
         }
         return refused ? { kind: "refused", error } : { kind: "stored" };
       }
