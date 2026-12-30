@@ -73,10 +73,10 @@ func (state *transactionSchema) check() error {
 	return nil
 }
 
-// UnderWriteSchema judges what a write rests on under one schema, and answers that schema. Inside
+// JudgeUnderSchema judges what a write rests on under one schema, and answers that schema. Inside
 // UnderTransactionSchema it judges once: the write that an install overtakes runs again, and the
 // judgment with it.
-func UnderWriteSchema[T any](ctx context.Context, judge func(pmdoc.Schema) (T, error)) (T, pmdoc.Schema, error) {
+func JudgeUnderSchema[T any](ctx context.Context, judge func(pmdoc.Schema) (T, error)) (T, pmdoc.Schema, error) {
 	state := transactionSchemaOf(ctx)
 	if state == nil {
 		return pmdoc.UnderOneSchema(ctx, judge)

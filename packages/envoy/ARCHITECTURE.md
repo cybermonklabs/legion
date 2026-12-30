@@ -183,7 +183,7 @@ The three share one module, which pins their dependency versions, and one image;
   A real database commit attempt is final, even if its response is lost.
   So the callback keeps nothing of an overtaken attempt in a variable that outlives the attempt.
   The callback holds every refusal and every read that block content decides: the checks of a close, the blocks of a selected plan, and the approval that the source of a taken task needs.
-  Such a judgment runs once for each run of the callback (`docs.UnderWriteSchema`), so nothing but the callback repeats it.
+  Such a judgment runs once for each run of the callback (`docs.JudgeUnderSchema`), so nothing but the callback repeats it.
   No block schema changes what GitHub answers, so a close and a plan selection read GitHub once and share the answers between their repeats.
   Each other question of a request to GitHub keeps its first answer, an error included (`core.FirstAnswer`); a merge gate round reads GitHub again when it repeats.
   Background item and document indexes use the same transaction fence for one attempt alone: an overtaken attempt writes nothing, leaves the work owed for the next tick and counts no failure.

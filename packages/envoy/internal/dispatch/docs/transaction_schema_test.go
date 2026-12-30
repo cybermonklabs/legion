@@ -69,7 +69,7 @@ func TestTheStepThatOwnsAWriteRepeatsTheJudgmentItRestsOn(t *testing.T) {
 		var judged pmdoc.Schema
 		step := func(ctx context.Context) (_ struct{}, err error) {
 			steps++
-			_, judged, err = UnderWriteSchema(ctx, func(pmdoc.Schema) (struct{}, error) {
+			_, judged, err = JudgeUnderSchema(ctx, func(pmdoc.Schema) (struct{}, error) {
 				if judgments++; judgments == 1 {
 					return struct{}{}, pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1))
 				}

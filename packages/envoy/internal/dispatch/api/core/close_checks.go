@@ -257,7 +257,7 @@ func (s *Server) ReadProjectedCloseChecks(
 		facts = newGitHubFacts()
 		ctx = WithGitHubFacts(ctx, facts)
 	}
-	read, schema, err := docs.UnderWriteSchema(ctx, func(pmdoc.Schema) (*CloseCheckRead, error) {
+	read, schema, err := docs.JudgeUnderSchema(ctx, func(pmdoc.Schema) (*CloseCheckRead, error) {
 		return s.readCloseChecksUnderSchema(ctx, key, edit, readOnly, projection)
 	})
 	if err != nil || read == nil {
