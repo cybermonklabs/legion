@@ -215,7 +215,6 @@ func compareItems(a, b item) int {
 
 func (r *runner) reconcileHeld(ctx context.Context, held []item) error {
 	slices.SortFunc(held, compareItems)
-	held = slices.Compact(held)
 	for logged := false; len(held) != 0; {
 		var still []item
 		for page := range slices.Chunk(held, r.reconcileLimit()) {
