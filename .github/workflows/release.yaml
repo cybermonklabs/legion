@@ -120,8 +120,7 @@ jobs:
           name: legion-assets-${{ strategy.job-index }}
           path: assets/
           if-no-files-found: error
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   pi_envoy_build:
     needs: plan_and_reserve
@@ -1194,7 +1193,8 @@ jobs:
     outputs:
       provider_version: ${{ steps.provider.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &release_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
@@ -1202,7 +1202,8 @@ jobs:
         run: |
           version=$(jq -er .version packages/envoy/infra/aws-provider/pins.json)
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - &infra_go_setup
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/envoy/infra/go.mod
           go-download-base-url: https://go.dev/dl
@@ -1212,8 +1213,7 @@ jobs:
         run: go -C packages/envoy/infra vet -tags natslive ./...
       - name: Unit test envoy-infra
         run: go -C packages/envoy/infra test ./...
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
+      - *credential_tripwire
 
   # Each target builds in a job of its own: one cross build takes most of a runner's cores.
   infra_build:
@@ -1231,16 +1231,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: packages/envoy/infra/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+      - *release_checkout
+      - *infra_go_setup
       - uses: ./.github/actions/install-pulumi
         if: matrix.target == 'linux/amd64'
       - name: Build the infrastructure archives, and smoke-test them on linux/amd64
@@ -1272,10 +1264,7 @@ jobs:
     outputs:
       digest: ${{ steps.archive.outputs.digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
+      - *release_checkout
       - uses: ./.github/actions/setup-bazel
         with:
           restore-repository-cache: 'false'
@@ -1432,10 +1421,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
           test "$RELEASE_SHA" = "$GITHUB_SHA"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          persist-credentials: false
+      - *release_checkout
       - uses: ./.github/actions/setup-bazel
       - name: Test PostgreSQL bootstrap and both extensions
         run: |
