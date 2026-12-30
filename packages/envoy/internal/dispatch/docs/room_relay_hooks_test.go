@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -295,12 +294,7 @@ func TestABusyRoomDoesNotBlockRelayedDeliveryToAnotherRoom(t *testing.T) {
 	otherAlice := other.openReader(t, pair.serverA, "alice")
 	otherBob := other.openReader(t, pair.serverB, "bob")
 	awaitRelayRoom(t, pair.taskB, other.artifactID)
-	instance := pair.taskB.instanceOf(pair.taskB.srv.GetDoc(pair.artifactID))
-	if err := awaitCatchUp(testwait.Context(t), instance); err != nil {
-		t.Fatal(err)
-	}
-	release := sync.OnceFunc(func() { instance.catchUp.Release(1) })
-	testcleanup.Add(t, release)
+	release := holdCatchUpLock(t, pair.taskB, pair.artifactID)
 
 	editAsBrowser(t, pair.taskA, pair.artifactID, alice, "First.\n\nSecond.\n\nThe busy room's edit.\n")
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)

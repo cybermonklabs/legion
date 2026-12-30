@@ -25,6 +25,8 @@ type roomInstance struct {
 
 	refusedAppendClose atomic.Uint32
 
+	catchUpTurn *semaphore.Weighted
+
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
 	delivery   roomDelivery
@@ -133,6 +135,8 @@ func (load *roomLoad) start(deletes int64) *roomInstance {
 		cursor:    roomCursor{through: load.head, generation: load.generation, deletes: deletes},
 		committed: roomHeadWatermark{generation: load.generation, head: load.head},
 		catchUp:   semaphore.NewWeighted(1),
+
+		catchUpTurn: semaphore.NewWeighted(1),
 	}
 	for _, reservation := range load.reservations {
 		if reservation.generation != load.generation {

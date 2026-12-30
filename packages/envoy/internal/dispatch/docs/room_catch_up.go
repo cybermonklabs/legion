@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -124,15 +125,15 @@ func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, 
 	return bounds, rows, nil
 }
 
-// catchUpRoomFromPool never waits for the lock of the room's catch-ups and for a connection at once.
-// The callers that wait for one busy room would otherwise hold the few connections that every other
-// room needs, and a settlement, which waits for that lock inside its transaction, would wait for a
-// connection too.
 func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
 	}
+	if err := lockCatchUp(ctx, instance.catchUpTurn); err != nil {
+		return 0, err
+	}
+	defer instance.catchUpTurn.Release(1)
 	for {
 		conn, err := rooms.Acquire(ctx)
 		if err != nil {
@@ -147,7 +148,7 @@ func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, 
 			})
 		}
 		conn.Release()
-		if err := awaitCatchUp(ctx, instance); err != nil {
+		if err := lockCatchUp(ctx, instance.catchUp); err != nil {
 			return 0, err
 		}
 		instance.catchUp.Release(1)
@@ -159,7 +160,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	if err := awaitCatchUp(ctx, instance); err != nil {
+	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
 		return 0, err
 	}
 	defer instance.catchUp.Release(1)
@@ -168,8 +169,8 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	})
 }
 
-func awaitCatchUp(ctx context.Context, instance *roomInstance) error {
-	if err := instance.catchUp.Acquire(ctx, 1); err != nil {
+func lockCatchUp(ctx context.Context, lock *semaphore.Weighted) error {
+	if err := lock.Acquire(ctx, 1); err != nil {
 		return fmt.Errorf("wait for the room's other catch-up: %w", err)
 	}
 	return nil
