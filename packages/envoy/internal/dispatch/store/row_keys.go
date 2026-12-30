@@ -139,8 +139,10 @@ func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent str
 	return below(parent, rows, nil)
 }
 
-func (l RowSecurityList) fillStatement(name string) (string, error) {
-	return l.keyStatement(name, l.fillRows(name), false)
+func (l RowSecurityList) batchStatement(name string) (string, error) {
+	aliases, strayed := l.comparedRow(name)
+	return l.keyStatementAnswering(name, l.fillRows(name), false, "returning "+aliases+strayed+" as strayed",
+		"(select count(*) from stale), (select count(*) from changed), (select count(*) from changed where strayed)")
 }
 
 func (l RowSecurityList) fillRows(name string) string {
@@ -158,8 +160,16 @@ func (l RowSecurityList) fillRows(name string) string {
 	for _, on := range follows {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
-	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared +
-		`) and coalesce(t.ctid, t.ctid) = t.ctid and coalesce(t.ctid, t.ctid, t.ctid) = t.ctid`
+	waits := ""
+	if name == "going_request_sources" {
+		waits = " and not (" + unnamedHolderWaits + ")"
+	}
+	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `)` + waits +
+		` and ` + plannedAsFewRows("t")
+}
+
+func plannedAsFewRows(t string) string {
+	return strings.ReplaceAll("coalesce(t.ctid, t.ctid) = t.ctid and coalesce(t.ctid, t.ctid, t.ctid) = t.ctid", "t.ctid", t+".ctid")
 }
 
 func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
@@ -179,6 +189,41 @@ func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
 }
 
 var rowAlias = regexp.MustCompile(`\b[pt]\.`)
+
+type followerStatements struct {
+	walk, fill string
+	next       string
+}
+
+func (l RowSecurityList) followers(name string) (statements followerStatements, found bool, err error) {
+	if name == "events" {
+		return followerStatements{}, false, nil
+	}
+	waits, follows := l.ownSources(name)
+	conditions := slices.Clone(follows)
+	for _, on := range waits {
+		conditions = append(conditions, "("+on+") and ("+l.unfilledRow(name, "t")+")")
+	}
+	if len(conditions) == 0 {
+		return followerStatements{}, false, nil
+	}
+	aliases, strayed := l.comparedRow(name)
+	returning := "returning " + aliases + "held.id::text, " + strayed + " as strayed"
+	const answer = "(select count(*) from stale), array(select id from changed), (select count(*) from changed where strayed)"
+	if statements.walk, err = l.keyStatementAnswering(name, l.fillRows(name), false, returning, answer); err != nil {
+		return followerStatements{}, false, err
+	}
+	rows := "select t.ctid as row_place, t.* from public." + name + " t where t.id = any($3::uuid[])"
+	if statements.fill, err = l.keyStatementAnswering(name, rows, false, returning, answer); err != nil {
+		return followerStatements{}, false, err
+	}
+	for index, on := range conditions {
+		conditions[index] = "select t.id from public." + name + " p join public." + name + " t on " + on +
+			" where p.id = any($1::uuid[]) and t.ctid < $2::tid and t.id > $3::uuid"
+	}
+	statements.next = "select array(select id::text from (" + strings.Join(conditions, " union ") + ") following order by following.id limit $4)"
+	return statements, true, nil
+}
 
 func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, error) {
 	return l.keyStatementAnswering(name, rows, copying, "", "count(*) from stale")

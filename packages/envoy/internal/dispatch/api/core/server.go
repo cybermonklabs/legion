@@ -913,6 +913,16 @@ func (s *Server) RecordedActor(r *http.Request, caller model.Actor, present bool
 	return caller.Recorded(), nil
 }
 
+func (s *Server) judgedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
+	if !present {
+		var err error
+		if caller, err = s.JudgedSessionActor(r, caller, supplied); err != nil {
+			return model.Actor{}, err
+		}
+	}
+	return caller.Recorded(), nil
+}
+
 // credentialProvesSession is whether the request's credential proved a session of its own - a
 // broker-issued token, which the broker binds to one session - rather than a caller that must
 // name its session in the body.
@@ -961,6 +971,17 @@ func actScopes(credential *model.Credential) []string {
 // names a person is held to: it may not name a session that acts for another person
 // (refuseSessionOfAnotherPerson).
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := s.JudgedSessionActor(r, authenticated, supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if err := s.recordNamedSession(r.Context(), authenticated, actor.ID); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+func (s *Server) JudgedSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
 	// The id is left as sent: it names the writer.
@@ -1363,6 +1384,10 @@ func (s *Server) actingPersonOf(w http.ResponseWriter, r *http.Request, actor mo
 				}
 			}
 			session = named
+			if err := s.recordNamedSession(r.Context(), actor, session); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return model.Actor{}, false
+			}
 		}
 	}
 	personWithCredential := personActor(actor, session)
@@ -1423,6 +1448,14 @@ func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 			s.WriteHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
+	}
+	caller, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	if err := s.recordNamedSession(r.Context(), caller, named); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return model.Actor{}, false
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
 	act := *actor.Act
@@ -1841,7 +1874,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a boundedTransaction context it sets
+// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {

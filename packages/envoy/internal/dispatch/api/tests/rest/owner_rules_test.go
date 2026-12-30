@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -32,11 +33,12 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		{"/owner-rule-declared", []store.OwnerRule{rule}, nil},
 	} {
 		var got error
+		var heard atomic.Int64
 		var roles []string
 		made := testserver.MadeUpRow()
 		made.Versions, made.Pattern, made.OwnerRules = core.OnlyV2ForTest, row.pattern, row.rules
 		made.Handler = func(w http.ResponseWriter, r *http.Request) {
-			ctx := store.WithViewer(r.Context(), store.Viewer{})
+			ctx := testserver.ExpectUndeclaredRules(store.WithViewer(r.Context(), store.Viewer{}), &heard)
 			readRole := func(tx pgx.Tx) error {
 				var role string
 				err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role)
@@ -63,6 +65,9 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		}
 		if !errors.Is(got, row.want) {
 			t.Errorf("%s: the owner read answered %v, want %v", row.pattern, got, row.want)
+		}
+		if refused := heard.Load(); refused != 0 != (row.want != nil) {
+			t.Errorf("%s: the run's guard heard of %d refusals, want one: %t", row.pattern, refused, row.want != nil)
 		}
 		switch {
 		case len(roles) == 0 || roles[0] != store.RequestRole:

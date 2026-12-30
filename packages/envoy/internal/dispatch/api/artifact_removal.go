@@ -65,7 +65,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bounded, cancel := boundedTransaction(r.Context())
+	bounded, cancel := core.BoundedTransaction(r.Context())
 	defer cancel()
 	r = r.WithContext(bounded)
 	ctx := r.Context()
@@ -165,6 +165,11 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
@@ -178,11 +183,6 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err))
 			return
 		}
-	}
-	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
 	}
 	event, err := s.AppendCausingEvent(ctx, tx, core.OwnerForArtifact(artifact).Event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},
