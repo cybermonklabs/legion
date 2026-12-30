@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -167,7 +168,7 @@ func TestEachHeartbeatIsAnsweredOnceAcrossRenewalsOfTheLogins(t *testing.T) {
 		}
 		r.awaitAtRest(t)
 		r.advance(t, r.untilRenewal())
-		require.Less(t, r.clock.Now().Sub(signedIn), natsgrant.ShortestCalloutLife(natsgrant.MailLoginLife), "the hub can end the logins before renewal %d", renewal)
+		require.Less(t, r.clock.Now().Sub(signedIn), natscred.ShortestCalloutLife(natsgrant.MailLoginLife), "the hub can end the logins before renewal %d", renewal)
 		signedIn = r.clock.Now()
 		r.awaitOverlap(t)
 		r.endOverlap(t, h)

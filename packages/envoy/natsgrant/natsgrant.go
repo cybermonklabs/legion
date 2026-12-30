@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/nats-io/nats.go"
@@ -935,14 +934,9 @@ func CaptureRead() Permissions {
 }
 
 // CalloutUserLife is the longest the hub's auth callout keeps a user it admits, whatever its
-// credential allows. nats-server closes a connection when its user ends.
-const CalloutUserLife = 900 * time.Second
-
-// ShortestCalloutLife is natscred.ShortestCalloutLife, the one rule that the callout draws by and that
-// a service counts the end of its login from.
-func ShortestCalloutLife(left time.Duration) time.Duration {
-	return natscred.ShortestCalloutLife(left)
-}
+// credential allows. nats-server closes a connection when its user ends, so a service's keeper logs
+// in again before then; natscred.LoginLife holds the one value both read.
+const CalloutUserLife = natscred.LoginLife
 
 // AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the
 // account that serves the request.
