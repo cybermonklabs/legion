@@ -816,6 +816,28 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(records["ci-failed-targets-test-build"][:2], ("build", "interrupted"))
                 self.assertEqual(records["ci-failed-targets"][1], "not_started")
 
+    def test_a_step_stopped_at_the_disk_floor_does_not_end_before_it_says_why(self):
+        """The watcher writes its reason after it signals Bazel: here a second later, as on a busy runner, and after the
+        SIGTERM that the time limit or a cancel sends to its whole process group."""
+        late = self.temp / "late-reason"
+        late.mkdir()
+        python = shlex.quote(shutil.which("python3"))
+        (late / "python3").write_text(f"""#!/usr/bin/env bash
+if [[ ${{2-}} != */ci-disk-floor.py ]]; then exec {python} "$@"; fi
+exec {python} -I -c '
+import os, runpy, signal, sys, time
+write = os.write
+os.write = lambda *args: os.kill(0, signal.SIGTERM) or time.sleep(1) or write(*args)
+del sys.argv[0]
+runpy.run_path(sys.argv[0], run_name="__main__")' "${{@:2}}"
+""")
+        (late / "python3").chmod(0o755)
+        _, ran = self.build_and_test("late reason", 'trap "echo the step ended >&2" EXIT; ', BAZEL_EXIT_test_build="bazelisk",
+                                     CI_DISK_FLOOR_BYTES=str(1 << 62), PATH=f"{late}:{self.environment['PATH']}")
+        self.assertEqual(ran.returncode, 8, ran.stderr)
+        self.assertEqual(re.findall(r"(?m)^(::error title=Runner disk below its floor|the step ended)", ran.stderr),
+                         ["::error title=Runner disk below its floor", "the step ended"])
+
     def test_required_workspace_guard_uses_the_ordinary_small_test_report(self):
         for status, records, failures in (
             (0, package_events(*package_test(GUARD)), []),
