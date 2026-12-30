@@ -240,7 +240,7 @@ A test that needs the Envoy listener production runs, rather than the checkout's
 the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.
 `PinnedBinary` refuses a binary whose Go build information names another commit or a modified tree, and skips the test where the script named none.
 The package's own tests run the checkout's listener (`testbuild.EnvoyBinary(t, "./cmd/listener")`), since they hold the helper and not a release.
-`packages/daemon/internal/daemon/RIG.md` says how a live proof runs on the rig that starts it.
+`scripts/e2e/docs/lib/live-rig.md` says how a live proof runs on the rig that starts it, `startRig` in `packages/daemon/internal/daemon/rig_live_test.go`.
 
 A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on

@@ -84,6 +84,7 @@ go_test(
         "body_display_trees_test.go",
         "body_drain_test.go",
         "comment_window_tick_test.go",
+        "compaction_test_hooks_test.go",
         "content_write_routes_hooks_test.go",
         "content_write_routes_test.go",
         "conversation_read_callers_test.go",
