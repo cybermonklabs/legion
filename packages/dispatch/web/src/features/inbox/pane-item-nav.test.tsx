@@ -61,6 +61,41 @@ test("the arrows stay with a field, a menu, a table or a popup trigger, and move
   }
 });
 
+test("the arrows stay with a box that scrolls sideways, and move items from one that does not", () => {
+  const host = inBody(`
+    <section data-inbox-pane-scroller="" data-wide="" style="overflow-x: auto">
+      <pre data-at="wide code" data-wide="" style="overflow-x: auto" tabindex="0"><a data-at="link in wide code" href="#a">a</a></pre>
+      <div aria-label="Diagram" data-at="wide diagram" data-wide="" role="region" style="overflow-x: scroll"></div>
+      <pre data-at="short code" style="overflow-x: auto" tabindex="0"></pre>
+      <pre data-at="tall code" data-tall="" style="overflow-x: auto; overflow-y: auto" tabindex="0"></pre>
+      <pre data-at="wrapped code" data-wide="" tabindex="0"></pre>
+      <pre data-at="cut code" data-wide="" style="overflow-x: hidden" tabindex="0"></pre>
+      <button data-at="button"></button>
+    </section>
+  `);
+  try {
+    for (const box of host.querySelectorAll("[data-wide], pre")) {
+      const wide = box.hasAttribute("data-wide");
+      Object.defineProperties(box, {
+        clientHeight: { value: 40 },
+        clientWidth: { value: 300 },
+        scrollHeight: { value: box.hasAttribute("data-tall") ? 400 : 40 },
+        scrollWidth: { value: wide ? 900 : 300 },
+      });
+    }
+    const at = (name: string) => host.querySelector(`[data-at="${name}"]`);
+    for (const name of ["wide code", "link in wide code", "wide diagram"]) {
+      expect(arrowsStayWith(at(name)), name).toBe(true);
+    }
+    for (const name of ["short code", "tall code", "wrapped code", "cut code", "button"]) {
+      expect(arrowsStayWith(at(name)), name).toBe(false);
+    }
+    expect(arrowsStayWith(host.querySelector("section")), "the pane itself").toBe(false);
+  } finally {
+    host.remove();
+  }
+});
+
 test("a step at either end stays focusable, says why it does nothing, and moves nothing", async () => {
   const next = mock(() => undefined);
   const view = render(<ItemStepButtons next={next} previous={undefined} />);

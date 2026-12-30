@@ -19,6 +19,13 @@ export function overflows(element: Element): boolean {
   return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
 }
 
+export function scrollsSideways(element: Element): boolean {
+  const { overflowX } = getComputedStyle(element);
+  return (
+    (overflowX === "auto" || overflowX === "scroll") && element.scrollWidth > element.clientWidth
+  );
+}
+
 function typedInEditor(record: MutationRecord): boolean {
   return record.type === "characterData" && record.target.parentElement?.isContentEditable === true;
 }

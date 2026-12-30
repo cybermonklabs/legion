@@ -1152,6 +1152,69 @@ test("S6 at 1440 px: j, k, ← and → and the head's Previous and Next walk the
     .not.toMatch(/^(nothing|outside the pane)$/);
 });
 
+const WIDE_CODE = `ledger move --mirror first ${"--window 60s --hand-back at-once ".repeat(12)}--end`;
+const SHORT_CODE = "ledger move --check";
+
+// SLOW(>=2s): an approval whose document holds a wide code block and a question seeded, then the keys pressed in the pane.
+test("at 1440 px → and ← scroll a wide code block that Tab gave the focus and leave the item open, and from a code block that fits they step to the other item", async ({
+  page,
+}) => {
+  await seedProject();
+  const issue = await createIssue({
+    project: "FOOT",
+    spec: [
+      "# Ledger cluster move",
+      "",
+      "```",
+      WIDE_CODE,
+      "```",
+      "",
+      "```",
+      SHORT_CODE,
+      "```",
+      "",
+    ].join("\n"),
+    title: "Ledger cluster move",
+  });
+  const { ask } = withOpenedAsk(
+    await requestApproval(issue.primary_artifact_id, { summary: "The mirror-first plan." }, agent)
+  );
+  await seedQuestion(2, false);
+  const card = await openItem(page, WINDOWS[0] as Config, {
+    card: "article[data-ask-card]",
+    row: ask.id,
+  });
+  const selected = () =>
+    page.locator('[data-inbox-selected="true"]').first().getAttribute("data-inbox-row");
+  const wide = card.locator("[data-ask-documents] pre", { hasText: WIDE_CODE.slice(0, 27) });
+  await expect(wide, "the document's wide code block").toBeVisible();
+  const room = await wide.evaluate((box) => box.scrollWidth - box.clientWidth);
+  expect(room, "the code runs past its box").toBeGreaterThan(200);
+  await scroller(card).focus();
+  await expect(async () => {
+    await page.keyboard.press("Tab");
+    await expect(wide, "Tab reaches the wide code block").toBeFocused({ timeout: 50 });
+  }).toPass({ intervals: [0] });
+
+  const across = () => wide.evaluate((box) => box.scrollLeft);
+  for (let press = 0; press < 3; press++) await page.keyboard.press("ArrowRight");
+  await expect.poll(across, { message: "→ shows the hidden code" }).toBeGreaterThan(20);
+  expect(await selected(), "→ leaves the item open").toBe(ask.id);
+  for (let press = 0; press < 5; press++) await page.keyboard.press("ArrowLeft");
+  await expect.poll(across, { message: "← brings the start back" }).toBe(0);
+  expect(await selected(), "← leaves the item open").toBe(ask.id);
+
+  const short = card.locator("[data-ask-documents] pre", { hasText: SHORT_CODE });
+  await short.evaluate((box) => {
+    box.tabIndex = 0;
+    box.focus();
+  });
+  await expect(short, "the code block that fits holds the focus").toBeFocused();
+  const first = await page.locator("[data-inbox-row]").first().getAttribute("data-inbox-row");
+  await page.keyboard.press(first === ask.id ? "ArrowRight" : "ArrowLeft");
+  await expect.poll(selected, { message: "the key steps to the other item" }).not.toBe(ask.id);
+});
+
 async function replyPlaces(card: Locator): Promise<string[]> {
   return conversation(card).evaluate((part) =>
     [

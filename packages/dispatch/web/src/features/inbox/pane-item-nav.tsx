@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { dsGhostControl } from "../../components/design-controls";
+import { scrollsSideways } from "../../components/scroll-box-names";
 import { useTooltips } from "../../components/tooltips";
 import { dsCardHead } from "../../theme/classes";
 import {
@@ -69,8 +70,16 @@ const ARROWS_STAY_WITH = [
   ].map((role) => `[role=${role}]`),
 ].join(", ");
 
+function inABoxThatScrollsSideways(element: Element | null): boolean {
+  for (let box = element; box !== null; box = box.parentElement) {
+    if (box.matches("[data-inbox-pane-scroller]")) return false;
+    if (scrollsSideways(box)) return true;
+  }
+  return false;
+}
+
 export function arrowsStayWith(element: Element | null): boolean {
-  return element?.closest(ARROWS_STAY_WITH) != null;
+  return element?.closest(ARROWS_STAY_WITH) != null || inABoxThatScrollsSideways(element);
 }
 
 const WIDE_HEAD_REM = 44;
