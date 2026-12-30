@@ -5600,6 +5600,43 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
           const note = part.getByRole("status");
           await expect(note).toHaveText(says);
           const said = `at ${width} px ${hasTouch ? "by touch" : "with a mouse"} with a font of ${font} px, "${says}" of "${copy.trim()}"`;
+      const seen = await note.evaluate((el) => {
+        const r = (e: Element | null | undefined) => {
+          if (e == null) return "none";
+          const b = e.getBoundingClientRect();
+          return `${b.left.toFixed(1)},${b.top.toFixed(1)}..${b.right.toFixed(1)},${b.bottom.toFixed(1)}`;
+        };
+        const b = el.getBoundingClientRect();
+        const name = (e: Element) => `${e.tagName}.${String(e.getAttribute("class")).slice(0, 40)}`;
+        const at = document.elementsFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+        const row = [...document.querySelectorAll("[data-node-row]")].find((x) => x.textContent?.includes("Which store"));
+        const texts: string[] = [];
+        if (row) {
+          const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+            const range = document.createRange();
+            range.selectNodeContents(t);
+            const q = range.getBoundingClientRect();
+            if (q.height > 0) texts.push(`${(t.textContent ?? "").trim().slice(0, 16)}@${q.left.toFixed(0)},${q.top.toFixed(1)}..${q.right.toFixed(0)},${q.bottom.toFixed(1)}`);
+          }
+        }
+        const parts = [...document.querySelectorAll("[data-issue-header] > *, [data-issue-header] > * > *")]
+          .filter((x) => x.getBoundingClientRect().height > 0)
+          .map((x) => `${name(x)}:h${x.getBoundingClientRect().height.toFixed(1)}`);
+        return {
+          view: `${innerWidth}x${innerHeight}`,
+          note: r(el),
+          code: r(el.nextElementSibling),
+          button: r(el.previousElementSibling),
+          details: r(el.closest("aside")),
+          at: at.slice(0, 4).map(name),
+          header: r(document.querySelector("[data-issue-header]")),
+          row: r(row),
+          texts,
+          parts,
+        };
+      });
+      console.log(`PROBE join ${said} words=${JSON.stringify(await wordsUnder(note))} ${JSON.stringify(seen)}`);
           expect.soft(await wordsUnder(note), said).toEqual([]);
           if (says === "Copied") continue;
           expect.soft(await wordsUnder(part.locator("code")), `${said}, its text`).toEqual([]);
@@ -5609,6 +5646,7 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
       await alice.close();
     }
   }
+  throw new Error("probe ends");
 });
 
 // SLOW(>=2s): a question written, and one load of the issue on a wide touch screen.
