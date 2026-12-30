@@ -1640,7 +1640,7 @@ func refusalSite() string {
 	for {
 		frame, more := frames.Next()
 		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
-		case "renderCode", "WriteVersionedError", "WriteError", "writeErrorAt", "RefusalPair", "WriteHandlerError":
+		case "RenderCode", "WriteVersionedError", "WriteError", "writeErrorAt", "RefusalPair", "WriteHandlerError":
 		default:
 			return frame.File + ":" + strconv.Itoa(frame.Line)
 		}
