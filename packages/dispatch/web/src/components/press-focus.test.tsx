@@ -6,7 +6,13 @@ import { Link, MemoryRouter } from "react-router-dom";
 
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { ARM_ON_PRESS, pressOfWrite, pressWriteOut, useFocusLossOwner } from "./focus-place";
+import {
+  ARM_ON_PRESS,
+  FOCUS_ENDS_WITH_PRESS,
+  pressOfWrite,
+  pressWriteOut,
+  useFocusLossOwner,
+} from "./focus-place";
 import { focusGoesTo, useFocusAfterPress } from "./press-focus";
 
 function Shell({ aside, children }: { aside?: ReactNode; children: ReactNode }): ReactNode {
@@ -112,20 +118,53 @@ function Rail(): ReactNode {
       </button>
     </aside>
   ) : (
-    <aside>
-      <button id="show-rail" type="button">
-        Show
-      </button>
+    <aside {...focusGoesTo("#hide-rail")}>
+      <div>
+        <button id="show-rail" type="button">
+          Show
+        </button>
+        <button data-acts-at-once="" type="button">
+          Sign out
+        </button>
+      </div>
     </aside>
   );
 }
 
-test("a region that leaves with its button gives the focus to the control it names", async () => {
+test("a region that turns into another with its button gives the focus to the control it named", async () => {
   shell(<button type="button">Page</button>, <Rail />);
   button("Hide").focus();
   await userEvent.keyboard("{Enter}");
   await settled();
   expect(button("Show")).toHaveFocus();
+});
+
+test("a click passes over the named control where the reader's next key would act at once", async () => {
+  shell(
+    <>
+      <button type="button">Before</button>
+      <button data-acts-at-once="" id="next-removal" type="button">
+        Remove the next one
+      </button>
+      <Leaving {...focusGoesTo("#next-removal")} />
+    </>
+  );
+  await userEvent.click(button("Leave"));
+  await settled();
+  expect(button("Before")).toHaveFocus();
+});
+
+test("a part whose focus ends with the press still hands on the focus of the press itself", async () => {
+  shell(
+    <div {...FOCUS_ENDS_WITH_PRESS}>
+      <button type="button">Before</button>
+      <Leaving />
+    </div>
+  );
+  button("Leave").focus();
+  await userEvent.keyboard("{Enter}");
+  await settled();
+  expect(button("Before")).toHaveFocus();
 });
 
 test("a region that leaves and names no control gives the focus to the main part", async () => {

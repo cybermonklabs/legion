@@ -525,6 +525,7 @@ export function IssueHeader({
                 onKeyDown={(event) => {
                   if (inputMethodKey(event)) return;
                   if (event.key === "Escape") {
+                    returningTitleFocus.current = true;
                     drafts.discardTitle();
                     setEditingTitle(false);
                     return;

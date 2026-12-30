@@ -148,8 +148,12 @@ const ACTS_AT_ONCE = [
   "[role='radio']",
 ].join(", ");
 
+export function actsAtOnce(control: HTMLElement): boolean {
+  return control.matches(ACTS_AT_ONCE);
+}
+
 export function isIdle(control: HTMLElement): boolean {
-  return !takesText(control) && !control.matches(ACTS_AT_ONCE);
+  return !takesText(control) && !actsAtOnce(control);
 }
 
 const FOCUS_STOP = "data-focus-stop";
@@ -1122,7 +1126,7 @@ export function controlOfPress(event: Event): HTMLElement | null {
 }
 
 export function focusWentWith(control?: Element): boolean {
-  if (lastFocused === null || lastFocused.endsWithPress || lastFocusedStands()) return false;
+  if (lastFocused === null || lastFocusedStands()) return false;
   return focusLost() && (control === undefined || lastFocused.control === control);
 }
 
