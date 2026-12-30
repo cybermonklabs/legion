@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -518,6 +519,7 @@ type managedFixture struct {
 	placementStamp    string
 	placementOrigin   string
 	placementWorkload string
+	deleting          bool
 }
 
 func (f managedFixture) launchMetadata() map[string]any {
@@ -529,7 +531,7 @@ func (f managedFixture) launchMetadata() map[string]any {
 	}
 }
 
-func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], tokens map[string]string) *httptest.Server {
+func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], tokens *sync.Map) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+requesterMintedToken {
@@ -554,7 +556,8 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			uid, ok := tokens[request.Spec.Token]
+			bound, ok := tokens.Load(request.Spec.Token)
+			uid, _ := bound.(string)
 			encode(map[string]any{"kind": "TokenReview", "status": map[string]any{
 				"authenticated": ok, "audiences": []string{personPodAudience}, "user": map[string]any{
 					"username": podPersonAccount, "extra": map[string][]string{
@@ -565,6 +568,9 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 		case "/api/v1/namespaces/engineering/pods/" + managedFixturePod:
 			metadata["uid"] = snapshot.podUID
 			metadata["ownerReferences"] = []podperson.OwnerReference{parent}
+			if snapshot.deleting {
+				metadata["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+			}
 			encode(map[string]any{"kind": "Pod", "metadata": metadata, "status": map[string]string{"phase": "Pending"}})
 		case "/apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + managedFixturePod:
 			metadata["uid"] = snapshot.parentUID
@@ -660,6 +666,7 @@ type managedPersonPodBroker struct {
 	state                      *atomic.Pointer[managedFixture]
 	live                       managedFixture
 	oldToken, replacementToken string
+	tokens                     *sync.Map
 }
 
 func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ...string) managedPersonPodBroker {
@@ -681,7 +688,10 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 	}
 	state := new(atomic.Pointer[managedFixture])
 	state.Store(&live)
-	worker := managedFixtureAPI(t, state, map[string]string{oldToken: live.podUID, replacementToken: "replacement-pod-uid"})
+	tokens := new(sync.Map)
+	tokens.Store(oldToken, live.podUID)
+	tokens.Store(replacementToken, "replacement-pod-uid")
+	worker := managedFixtureAPI(t, state, tokens)
 	google := startFakeGoogle(t)
 	secrets := &requesterStore{path: filepath.Join(t.TempDir(), "memory-secrets.json"), rows: rows}
 	secrets.write(t)
@@ -738,8 +748,18 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 	return managedPersonPodBroker{
 		podBroker: podBroker{t: t, base: "http://" + broker.Addr, issuer: issuer, key: clusterKey, audience: personPodAudience},
 		process:   broker, secrets: secrets, databaseURL: databaseURL, state: state, live: live,
-		oldToken: oldToken, replacementToken: replacementToken,
+		oldToken: oldToken, replacementToken: replacementToken, tokens: tokens,
 	}
+}
+
+func (b managedPersonPodBroker) expiringToken(uid string, expires time.Time) string {
+	b.t.Helper()
+	claims := b.issuer.Claims(podPersonAccount, personPodAudience)
+	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"name": managedFixturePod, "uid": uid}}
+	claims["exp"] = expires.Unix()
+	token := b.issuer.Mint(b.t, b.key, claims)
+	b.tokens.Store(token, uid)
+	return token
 }
 
 func recordManagedFixtureOwnerSignIn(t *testing.T, databaseURL, subject string) {
@@ -1266,6 +1286,22 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	}
 	reread.requireReads(hot, 1, "after refusing the cached value")
 	b.state.Store(&b.live)
+
+	expires := time.Now().Add(10 * time.Second)
+	expiring := b.expiringToken(b.live.podUID, expires)
+	kept, keptForDeletion := proxyClient(grant, expiring), proxyClient(grant, expiring)
+	requireOrigin(kept, "/v1/before-pod-token-expiry", false)
+	requireOrigin(keptForDeletion, "/v1/before-pod-token-expiry-second", false)
+	time.Sleep(time.Until(expires.Add(2 * time.Second)))
+	requireOrigin(kept, "/v1/after-pod-token-expiry", true)
+	b.state.Store(&replacement)
+	requireRefused(kept, "/v1/replaced-after-pod-token-expiry", true)
+	deleting := b.live
+	deleting.deleting = true
+	b.state.Store(&deleting)
+	requireRefused(keptForDeletion, "/v1/deleting-after-pod-token-expiry", true)
+	b.state.Store(&b.live)
+	refusedCONNECT(grant, expiring, http.StatusForbidden, unverified)
 
 	race := b.ask(managed, repositoryProfile)
 	if race.State != "granted" || race.GrantID == nil {
