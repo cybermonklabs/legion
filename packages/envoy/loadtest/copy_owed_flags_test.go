@@ -37,8 +37,8 @@ func (f owedFlags) copied() owedFlags {
 }
 
 // owedFlagsSource is what the source owes each of its issues, by key. Each issue has an approved
-// Verification. OPEN-1 and PRV-1 are the parents of the four issues after them in their projects,
-// and PRV-1, whose project is private, is also the parent of OPEN-6.
+// Verification. OPEN-1 and PRV-1, whose project is private, are the parents of the four issues after
+// them in their projects. OPEN-6 has no parent.
 var owedFlagsSource = map[string]owedFlags{
 	"OPEN-1": {},
 	"OPEN-2": {},
@@ -88,7 +88,6 @@ func openOwedFlagsCopy(t *testing.T) scrubRulesCopy {
 			`insert into artifact_reviews (artifact_id, version, state, kind, actor, event_seq)
 				select id, 1, 'approved', 'person', '{"kind":"user","id":"alice"}', 1 from artifacts where slug = 'verification-md'`,
 			`update issues set parent_key = project_key || '-1' where number between 2 and 5`,
-			`update issues set parent_key = 'PRV-1' where key = 'OPEN-6'`,
 		} {
 			if _, err := database.Pool.Exec(ctx, statement); err != nil {
 				return fmt.Errorf("%s: %w", statement, err)
@@ -98,8 +97,8 @@ func openOwedFlagsCopy(t *testing.T) scrubRulesCopy {
 		if err := database.Pool.QueryRow(ctx, `select count(basis_owed) || ' and ' || count(parent_verification_owed) from check_state_serials`).Scan(&raised); err != nil {
 			return err
 		}
-		if raised != "11 and 9" {
-			return fmt.Errorf("the source's 11 approvals and 9 parents owe %s settles, so a trigger this copy pauses does not fire", raised)
+		if raised != "11 and 8" {
+			return fmt.Errorf("the source's 11 approvals and 8 parents owe %s settles, so a trigger this copy pauses does not fire", raised)
 		}
 		if _, err := database.Pool.Exec(ctx, `delete from check_state_serials`); err != nil {
 			return err
