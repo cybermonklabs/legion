@@ -2642,7 +2642,9 @@ A host listener, a confirmed non-Legion target, and `listener_ready` use only th
 The host listener shares its publishing grant with sessions and never attempts a project copy, so a project-subject refusal cannot make it redeliver work it already woke.
 A resolved public project uses the shared subject and `notifications.legion.<project token>.wake`.
 A project named in `ENVOY_PRIVATE_WAKE_PROJECTS` uses only `private.<KEY>.notifications.legion.<project token>.wake`.
-An unresolved wake uses the shared subject while that list is empty and no subject otherwise.
+A project that the private-projects bucket names private and that list leaves out uses no subject: each wake stays owed until the list names the project, and the listener counts the project in `envoy_listener_private_wake_projects_unlisted` and logs `listener keeps a private project's Legion wakes owed on no lane` once for it (`legionHandoff.privateProjectsRead`, told by the listener's reader of the bucket on each list that differs from the last).
+The listener holds by the last list it read, also while a later read fails; before its first read answers it holds no project for the bucket.
+An unresolved wake uses the shared subject while that list is empty and the bucket names no project the list leaves out, and no subject otherwise.
 An edge listener publishes no wake reports.
 The shared copy uses the report's key as its stream message ID.
 A project copy uses `<key>:<project subject>` (`bus.ForwardMsgID`).

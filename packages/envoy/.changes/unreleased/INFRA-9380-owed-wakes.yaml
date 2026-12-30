@@ -2,8 +2,9 @@ kind: Added
 body: >-
   A project-wake publisher keeps a durable obligation in `envoy_owed_wakes` until the route is resolved and its copies are stored.
   It refuses startup without access to the bucket or a notification stream duplicate window that covers the stream's positive maximum age; host and edge listeners do not open the bucket.
-  An unresolved wake uses the shared subject only when no project is named in `ENVOY_PRIVATE_WAKE_PROJECTS`.
+  An unresolved wake uses the shared subject only when no project is named in `ENVOY_PRIVATE_WAKE_PROJECTS` and the private-projects bucket names no project the setting leaves out.
   When a project's key is named, its wake is published only to that project's private subject.
+  A project the private-projects bucket names private and the setting leaves out gets its wakes on no subject: they stay owed until the setting names it, and `envoy_listener_private_wake_projects_unlisted` (alert `envoy_private_wake_project_unlisted`) counts it.
   A durable delivery is not acknowledged unless the wake is stored or recorded; over its last five deliveries the listener holds the message in process rather than spending them, so a lasting fault costs one delivery for each listener stop, and the last attempt leaves the delivery for JetStream to report as the delivery limit.
   Listeners share a retry schedule and retry promptly when a session's registry entry lands.
   Newer wakes for the same target, kind and topic replace older ones without extending their original expiry, which the listener checks before each owed publish.

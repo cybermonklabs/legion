@@ -167,21 +167,31 @@ type wakeRoute struct {
 	canOwe   bool
 }
 
+// route names the subjects a wake of p is stored on. A project that the private-projects bucket
+// names private and ENVOY_PRIVATE_WAKE_PROJECTS leaves out (legionHandoff.unlistedPrivate) gets
+// none: the shared subject and its public lane would carry the followed topic to every daemon, and
+// its daemon may not read its private lane yet, so the wake stays owed until the setting names
+// the project or the bucket stops naming it. A wake whose project is not known yet is held the
+// same way while any project is private on either list, since it may be one of them.
 func (s wakeStore) route(p wakeProject) wakeRoute {
 	shared := wakeRoute{subjects: [2]string{bus.LegionWakeTopic}, n: 1, final: true}
 	if s.sharedOnly || p.cause == wakeCauseNotALegionRole {
 		return shared
 	}
+	unlisted := s.handoff.unlistedPrivate()
 	if p.token != "" {
 		if s.handoff != nil {
 			if lane := s.handoff.privateWakes[p.token]; lane != "" {
 				return wakeRoute{subjects: [2]string{lane}, n: 1, final: true, canOwe: true}
 			}
+			if _, held := unlisted[p.token]; held {
+				return wakeRoute{canOwe: true}
+			}
 		}
 		return wakeRoute{subjects: [2]string{bus.LegionWakeTopic, contracts.LegionWakeSubject(p.token)}, n: 2, final: true, canOwe: s.handoff != nil}
 	}
 	if s.handoff != nil && p.cause != "" {
-		if len(s.handoff.privateWakes) != 0 {
+		if len(s.handoff.privateWakes) != 0 || len(unlisted) != 0 {
 			return wakeRoute{canOwe: true}
 		}
 		shared.final, shared.canOwe = false, true

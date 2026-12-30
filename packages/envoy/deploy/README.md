@@ -515,10 +515,12 @@ On a hub that uses the NATS auth service, deploy a broker that grants both to th
 If the hub renders static users instead, grant both to each project-wake publisher.
 Host and edge listeners do not open the bucket and do not need either grant.
 
-Leave `ENVOY_PRIVATE_WAKE_PROJECTS` unset or blank to keep the shared and project subjects for resolved project wakes.
+Leave `ENVOY_PRIVATE_WAKE_PROJECTS` unset or blank to keep the shared and project subjects for resolved wakes of every project that Dispatch's private-projects bucket does not name private.
 Set the same list on every project-wake publisher, and add a project only after its daemon reads its private subject.
 A named project's wake uses only `private.<KEY>.notifications.legion.<project token>.wake`, not either public subject.
-While the list names any project, the listener does not publish an unresolved wake until it resolves the project.
+A project that the bucket names private and the list leaves out gets its wakes on no subject: the listener keeps each one owed until the list names the project, counts the project in `envoy_listener_private_wake_projects_unlisted` (alert `envoy_private_wake_project_unlisted`), and logs one WARN line for it.
+The listener holds by the last list of the bucket it read, also while later reads fail; before its first read answers, it holds no project for the bucket, since holding every project would stop every public wake.
+While the list names any project, or the bucket names a project the list leaves out, the listener does not publish an unresolved wake until it resolves the project.
 Invalid or duplicate keys, a nonblank value with no keys, and use with `ENVOY_LISTENER_ROLE=host` or `ENVOY_EDGE_PROJECTS` refuse startup.
 
 ### Rolling out dedicated GitHub CI streams

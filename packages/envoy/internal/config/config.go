@@ -261,7 +261,10 @@ func parseEdgeProjects(raw string) ([]string, error) {
 
 // PrivateWakeProjectsEnvVar names the projects whose Legion wakes the listener publishes on their
 // private lane alone (Service.PrivateWakeProjects). A project goes on this list only once its
-// daemon reads that lane; the wakes of every other project keep their public project lane.
+// daemon reads that lane. A project the private-projects bucket names private that this list
+// leaves out gets its wakes on no lane: they stay owed until the list names it, and the listener
+// counts the project in envoy_listener_private_wake_projects_unlisted. The wakes of every other
+// project keep their public project lane.
 const PrivateWakeProjectsEnvVar = "ENVOY_PRIVATE_WAKE_PROJECTS"
 
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)

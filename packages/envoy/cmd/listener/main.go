@@ -1542,6 +1542,9 @@ func main() {
 	if len(cfg.EdgeProjects) == 0 {
 		private = newPrivateProjects(client.Connection, logger)
 		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
+		if handoff != nil && !cfg.HostListener {
+			handoff.watchPrivateProjects(private, met)
+		}
 		private.refresh(context.Background())
 		var privateCtx context.Context
 		privateCtx, stopPrivate = context.WithCancel(context.Background())

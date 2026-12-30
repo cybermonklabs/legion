@@ -1143,6 +1143,8 @@ go_test(
         "wake_owed_records_test.go",
         "wake_owed_restart_test.go",
         "wake_owed_test.go",
+        "wake_private_unlisted_hooks_test.go",
+        "wake_private_unlisted_test.go",
         "wake_test.go",
         "wake_without_project_test.go",
         "warning_cache_test.go",

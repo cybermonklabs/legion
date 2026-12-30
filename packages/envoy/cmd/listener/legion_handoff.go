@@ -68,6 +68,12 @@ type legionHandoff struct {
 	owedBound    atomic.Int64
 	owedMu       sync.Mutex
 	owedRetries  map[string]time.Time
+
+	// unlisted is the wake token of each project the private-projects bucket last named private
+	// that privateWakes leaves out, to its project key (privateProjectsRead); unlistedMu orders
+	// the writes and their log lines.
+	unlisted   atomic.Pointer[map[string]string]
+	unlistedMu sync.Mutex
 }
 
 func (h *legionHandoff) clk() clock.Clock {

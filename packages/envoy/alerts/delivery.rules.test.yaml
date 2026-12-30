@@ -144,6 +144,70 @@ tests:
       - {eval_time: 2m, alertname: envoy_session_without_consumer, exp_alerts: []}
       - {eval_time: 11m, alertname: envoy_session_without_consumer, exp_alerts: []}
 
+  # Two listeners count the same private project that ENVOY_PRIVATE_WAKE_PROJECTS leaves out from
+  # 1m on; the largest count is 1, not their sum, and the alert first fires at 11m.
+  - name: 'envoy_private_wake_project_unlisted: a private project held for 10 minutes, above 0'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_private_wake_projects_unlisted{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+        values: '0 1x10'
+      - series: 'envoy_listener_private_wake_projects_unlisted{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+        values: '0 1x10'
+    promql_expr_test:
+      - expr: max(envoy_listener_private_wake_projects_unlisted)
+        eval_time: 11m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - eval_time: 11m
+        alertname: envoy_private_wake_project_unlisted
+        exp_alerts:
+          - exp_annotations:
+              summary: A listener has held the Legion wakes of a private project that ENVOY_PRIVATE_WAKE_PROJECTS leaves out for 10 minutes.
+
+  # A rolling restart that adds the project to ENVOY_PRIVATE_WAKE_PROJECTS: one listener counts it
+  # for 2 minutes until its replacement starts; at 11m no listener counts it, and the alert never
+  # fires.
+  - name: 'envoy_private_wake_project_unlisted: projects at 0 after a listener held one for 2 minutes'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_private_wake_projects_unlisted{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+        values: '0 1 1 0x8'
+      - series: 'envoy_listener_private_wake_projects_unlisted{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+        values: '0x11'
+    promql_expr_test:
+      - expr: max(envoy_listener_private_wake_projects_unlisted)
+        eval_time: 11m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 2m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_private_wake_project_unlisted, exp_alerts: []}
+
   # lost and repair restarts from two listeners add up to 6 over 10 minutes, and the alert first
   # fires at 10m. Before 10m they are at most 4, which increase() extrapolates to at most 4.25 (at
   # 8m30s), not above 5. The redeliver restarts of the same listeners, far more of them, are left

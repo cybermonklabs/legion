@@ -318,18 +318,6 @@ func TestAFollowedWakeReadsAgainAnEntryThatLandedWithinItsInterval(t *testing.T)
 
 func TestAPrivateProjectsWakeTakesItsPrivateLaneAloneOnlyWhereItsSettingIsOn(t *testing.T) {
 	t.Parallel()
-	t.Run("off, the default: the public project lane, though Dispatch holds the project private", func(t *testing.T) {
-		t.Parallel()
-		rig := newWakeCopiesRig(t)
-		private := newPrivateProjects(nil, logging.New("test"))
-		private.recordRead([]string{strings.ToUpper(wakeRowProject)}, "")
-		rig.deps.privateProjects = private
-		for _, producer := range wakeProducers() {
-			raised := producer.raise(t, rig, wakeRowProject)
-			requireOneWakeOnEachSubject(t, producer.site, storedWakeCopies(t, rig.harness.client, raised.kind, raised.name), raised, wakeRowProjectSubject)
-		}
-	})
-
 	t.Run("on: the private lane alone", func(t *testing.T) {
 		t.Parallel()
 		rig := newWakeCopiesRig(t)

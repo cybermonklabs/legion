@@ -39,6 +39,7 @@
 # TYPE envoy_listener_owed_wake_retries_total counter
 # TYPE envoy_listener_owed_wakes gauge
 # TYPE envoy_listener_owed_wakes_total counter
+# TYPE envoy_listener_private_wake_projects_unlisted gauge
 # TYPE envoy_listener_proxy_refusals_total counter
 # TYPE envoy_listener_record_writes_total counter
 # TYPE envoy_listener_registrations_total counter

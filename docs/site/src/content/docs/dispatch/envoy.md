@@ -1100,12 +1100,13 @@ Both copies carry the same event ID, and the topic names the subject that holds 
 The shared copy's stream message ID is the report's key; the project copy's ID adds a colon and the project's subject.
 A project named in `ENVOY_PRIVATE_WAKE_PROJECTS` uses only `private.<KEY>.notifications.legion.<project>.wake`, never either public subject.
 The private project list is empty by default, and a project goes on it only once its daemon reads that private subject.
+A project that Dispatch's private-projects bucket names private and the list leaves out gets its wakes on no subject: they stay owed until the list names the project, and the listener reports the project on `envoy_listener_private_wake_projects_unlisted`.
 A host listener refuses the setting, publishes shared wakes only, and does not open the owed bucket.
 
 A role wake's project is the token in the role's name, `legion-<project>-…`.
 An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents` entry.
 Confirmed non-Legion targets use only the shared subject and leave no obligation.
-If the project is unresolved, the listener uses the shared subject only while the private project list is empty.
+If the project is unresolved, the listener uses the shared subject only while the private project list is empty and the bucket names no project the list leaves out.
 The listener counts decisions without a project on `envoy_listener_wakes_without_project_total` by `kind` and `cause` (`not_a_legion_role`, `no_entry`, `no_registry_key` or `unread`).
 An entry that is missing or unreadable does not prove that the session is not a Legion agent.
 

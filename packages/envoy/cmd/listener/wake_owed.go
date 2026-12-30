@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -90,6 +92,67 @@ func newPrivateWakeLanes(projects []string) (map[string]string, error) {
 		lanes[token] = lane
 	}
 	return lanes, nil
+}
+
+const (
+	privateWakeUnlistedMetric = "envoy_listener_private_wake_projects_unlisted"
+	privateWakeUnlistedLine   = "listener keeps a private project's Legion wakes owed on no lane: " + config.PrivateWakeProjectsEnvVar + " leaves the project out"
+	privateWakeReleasedLine   = "listener no longer holds a project's Legion wakes for privacy: the private-projects bucket no longer names it"
+)
+
+// watchPrivateProjects has h hold the wakes of each project that private reads as private and
+// ENVOY_PRIVATE_WAKE_PROJECTS leaves out (wakeStore.route), from private's first read on, and
+// serves how many there are. Call it before that read.
+//
+// The hold follows the list private's last answered read gave, however old: a read that fails
+// keeps the projects it named held. Before any read has answered, no project is held for the
+// bucket: every project's privacy is unknown then, and holding them all would stop every public
+// wake while the bucket cannot be read, which envoy_private_projects_unknown reports.
+func (h *legionHandoff) watchPrivateProjects(private *privateProjects, met *metrics.Registry) {
+	private.changed = h.privateProjectsRead
+	met.NewGaugeFunc(privateWakeUnlistedMetric,
+		"Projects the private-projects bucket names private that "+config.PrivateWakeProjectsEnvVar+" leaves out: this listener stores none of their Legion wakes, which stay owed in "+bus.OwedWakeBucket+" until the setting names the project; above 0 is an alert",
+		func() int64 { return int64(len(h.unlistedPrivate())) })
+}
+
+// privateProjectsRead takes each list of private projects a read of the bucket answers, and logs
+// one line for each project it starts or stops holding, not one for each wake.
+func (h *legionHandoff) privateProjectsRead(projects []string) {
+	unlisted := make(map[string]string)
+	for _, project := range projects {
+		token, err := listenerwire.LegionProjectToken(project)
+		if err == nil && h.privateWakes[token] == "" {
+			unlisted[token] = project
+		}
+	}
+	h.unlistedMu.Lock()
+	defer h.unlistedMu.Unlock()
+	was := h.unlistedPrivate()
+	h.unlisted.Store(&unlisted)
+	for _, token := range slices.Sorted(maps.Keys(unlisted)) {
+		if _, held := was[token]; !held {
+			h.logger.Warn(privateWakeUnlistedLine, slog.String("project", unlisted[token]),
+				slog.String("effect", "its wakes go on neither "+bus.LegionWakeTopic+" nor "+contracts.LegionWakeSubject(token)+", and stay owed in "+
+					bus.OwedWakeBucket+" until "+config.PrivateWakeProjectsEnvVar+" names it or the stream's maximum age ends them; "+privateWakeUnlistedMetric+" counts it"))
+		}
+	}
+	for _, token := range slices.Sorted(maps.Keys(was)) {
+		if _, held := unlisted[token]; !held {
+			h.logger.Info(privateWakeReleasedLine, slog.String("project", was[token]))
+		}
+	}
+}
+
+// unlistedPrivate answers the wake token of each project the bucket's last answered read named
+// private and ENVOY_PRIVATE_WAKE_PROJECTS leaves out, to its project key.
+func (h *legionHandoff) unlistedPrivate() map[string]string {
+	if h == nil {
+		return nil
+	}
+	if unlisted := h.unlisted.Load(); unlisted != nil {
+		return *unlisted
+	}
+	return nil
 }
 
 func (h *legionHandoff) wakeStore() wakeStore {

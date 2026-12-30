@@ -198,6 +198,13 @@ type privateProjects struct {
 	stale  time.Duration
 	static bool
 	view   atomic.Pointer[privateProjectsView]
+	// changed, where set, is told each list a read answers that differs from the list the read
+	// before it answered, the first list included. A read that fails tells it nothing, so the last
+	// list it was told stands until a read answers another: the wake route holds a private
+	// project's wakes by it (legionHandoff.privateProjectsRead). Set it before the first read.
+	changed  func(projects []string)
+	lastList []string
+	toldList bool
 
 	mu            sync.Mutex
 	kv            bus.KeyValue
@@ -326,6 +333,7 @@ func (p *privateProjects) recordAbsent(err error) {
 			slog.String("effect", "no project is private on this listener until Dispatch writes a synced list; envoy_private_projects_absent reads 1"),
 			slog.String("error", err.Error()))
 	}
+	p.tell(nil)
 }
 
 func (p *privateProjects) reportUnknown() {
@@ -365,6 +373,17 @@ func (p *privateProjects) recordRead(projects []string, none string) {
 		p.logger.Info("listener reads no project as private: "+none, slog.String("bucket", bus.PrivateProjectsBucket))
 	}
 	p.none = none
+	p.tell(projects)
+}
+
+func (p *privateProjects) tell(projects []string) {
+	if p.toldList && slices.Equal(p.lastList, projects) {
+		return
+	}
+	p.lastList, p.toldList = slices.Clone(projects), true
+	if p.changed != nil {
+		p.changed(slices.Clone(projects))
+	}
 }
 
 func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, error) {
