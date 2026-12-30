@@ -1157,10 +1157,6 @@ export function ProofDocument({
                         kind: "comment",
                       });
                     }
-                    default:
-                      throw new Error(
-                        `Dispatch renders mark threads in the margin; popover action ${action.kind} cannot fire`
-                      );
                   }
                 },
                 onMarkClick: (markId) => marginRef.current.focusItemForMark(markId),
