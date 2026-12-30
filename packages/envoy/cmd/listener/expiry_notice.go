@@ -114,6 +114,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 		if ask.gone != nil && ask.start == nil && entry.ConfirmsGap {
 			expiry.Notice(*ask.gone)
 		}
+		reports := len(expiry.Reports)
 		if expiry.Unsettled() {
 			if read == nil {
 				taken, err := m.readForNotice(ctx, sessionID, streamID, ask.start)
@@ -129,6 +130,9 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 			expiry.ReportFront(m.permitsExpiry(sessionID), *ask.gone, answered)
 		}
 		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision))
+		if relay := m.expiryRelay(sessionID, streamID); relay != nil && len(expiry.Reports) > reports {
+			expiry.ToldUnder = relay.Began()
+		}
 		if report == nil {
 			return nil
 		}

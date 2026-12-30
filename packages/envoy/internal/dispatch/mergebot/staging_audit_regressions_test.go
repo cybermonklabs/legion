@@ -2,6 +2,8 @@ package mergebot_test
 
 import (
 	"context"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -17,12 +19,23 @@ func TestStagingUnknownUnitNeverInventsBlame(t *testing.T) {
 			t.Fatalf("independent unknown verdict = %s", got)
 		}
 	})
+	const numbered = "Retest PR #42"
+	const noFile, shared, timeout = "the run has no failed-target file", "the failed targets do not identify a unique responsible member", `job "` + numbered + `" exceeded its execution time limit`
 	for _, tc := range []struct {
-		name           string
-		stacked, known bool
-	}{{name: "singleton"}, {name: "stacked", stacked: true}, {name: "known_shared_target", stacked: true, known: true}} {
+		name                     string
+		stacked, known, timedOut bool
+		says                     string
+		named                    map[int][]int
+	}{
+		{name: "singleton", says: noFile, named: map[int][]int{1: {}}},
+		{name: "stacked", stacked: true, says: noFile, named: map[int][]int{1: {2}, 2: {1}}},
+		{name: "known_shared_target", stacked: true, known: true, says: shared, named: map[int][]int{1: {2}, 2: {1}}},
+		{name: "singleton_whose_numbered_job_timed_out", timedOut: true, says: timeout, named: map[int][]int{1: nil}},
+		{name: "stacked_whose_numbered_job_timed_out", stacked: true, timedOut: true, says: timeout, named: map[int][]int{1: nil, 2: nil}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStagingRig(t)
+			r.b.Teller = nil
 			r.group.Members = r.group.Members[:1]
 			if tc.stacked {
 				r.group.Members = append(r.group.Members, mergebot.Member{Number: 2, Head: "head-2", Lower: 1})
@@ -33,9 +46,31 @@ func TestStagingUnknownUnitNeverInventsBlame(t *testing.T) {
 				r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
 				r.b.StagingGitHub = allReachedStagingChanges{r.g}
 			}
+			if tc.timedOut {
+				r.g.jobs[100] = append(r.g.jobs[100], mergebot.RunJob{Name: numbered, HeadSHA: "sha", Status: "completed", Conclusion: "timed_out", Steps: 1})
+			}
 			r.step(t)
 			requireUnknownStaging(t, r, 1)
+			requireUnknownNotices(t, r, tc.says, tc.named)
 		})
+	}
+}
+
+func requireUnknownNotices(t *testing.T, r *stagingRig, says string, want map[int][]int) {
+	t.Helper()
+	notices, err := r.s.UntoldLeft(t.Context(), stagingRepo, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[int][]int{}
+	for _, notice := range notices {
+		if !strings.Contains(notice.Detail, says) {
+			t.Errorf("the notice of #%d says %q, want %q", notice.Number, notice.Detail, says)
+		}
+		named[notice.Number] = notice.Named
+	}
+	if !reflect.DeepEqual(named, want) {
+		t.Errorf("the notices name %#v, want %#v", named, want)
 	}
 }
 
