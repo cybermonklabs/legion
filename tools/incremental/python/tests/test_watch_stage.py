@@ -2431,6 +2431,23 @@ def test_a_connection_is_said(stage: Finish) -> None:
     assert stage(work)["missed"] == ["it used the network; what came back is not compared"]
 
 
+@pytest.mark.parametrize("folder", ["host", "src"])
+def test_a_connection_of_the_host_is_not_the_stage_s(
+    folder: str, stage: Finish, root: pathlib.Path
+) -> None:
+    """The host takes what a stage prints to another process, by a socket from before the stage."""
+    import multiprocessing.connection
+
+    said = dict[str, Any]()
+    source = "import multiprocessing.connection as c\ndef send(to): c.Client(to).close()"
+    exec(compile(source, str(root / folder / "send.py"), "exec"), said)
+    with multiprocessing.connection.Listener(str(root / "socket"), backlog=2) as listener:
+        time.sleep(0.1)
+        missed = stage(lambda: said["send"](listener.address))["missed"]
+    named = ["it used the network; what came back is not compared"]
+    assert missed == ([] if folder == "host" else named)
+
+
 @pytest.mark.parametrize("wrong", ["os.stat(None)", "os.environ.get(3)", "os.scandir(1.5)"])
 def test_what_python_refuses_is_no_failure_of_the_watch(wrong: str, stage: Finish) -> None:
     def work() -> None:
@@ -3452,7 +3469,10 @@ def test_whether_a_stage_might_write_a_file_that_was_there_counts(
             id="a file in a directory that lets nobody in",
         ),
         pytest.param(
-            lambda: (pathlib.Path("data/new").write_text("new"), os.replace("data/new", "data/closed")),
+            lambda: (
+                pathlib.Path("data/new").write_text("new"),
+                os.replace("data/new", "data/closed"),
+            ),
             {"data": {"write": True}},
             id="a file replaced by a rename, whatever its own rights",
         ),
@@ -3492,9 +3512,7 @@ def test_what_a_stage_may_do_counts_where_it_finds_that_out(
 
 
 @pytest.fixture
-def rights(
-    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[Finish]:
+def rights(root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finish]:
     """A stage beside files and a directory that nobody may write."""
     for path in ("closed.txt", "open.txt", "data/closed", "shut/there"):
         (root / path).parent.mkdir(exist_ok=True)

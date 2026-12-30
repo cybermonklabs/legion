@@ -553,7 +553,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         elif event == "sqlite3.connect":
             _hear_database(told, os.fsdecode(given[0]))
         elif event == "socket.connect":
-            told.network(given[1])
+            if told.hears_all or not _asker().startswith(own):
+                told.network(given[1])
         elif event == "sys._getframe":
             if _is_for_a_line():
                 told.line_number()
