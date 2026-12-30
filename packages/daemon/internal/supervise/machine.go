@@ -560,7 +560,7 @@ type Machine struct {
 
 	keptPlace wakepace.KeptPlace
 	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
-	taskStartLet bool
+	taskStartLet    bool
 	pacedAfterClose bool
 
 	timers                map[TimerKind]armed
@@ -772,7 +772,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
-	m.wake, m.pluginRelaunch, m.taskStartLet = nil, nil, false
+	m.wake, m.pluginRelaunch, m.taskStartLet, m.pacedAfterClose = nil, nil, false, false
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
