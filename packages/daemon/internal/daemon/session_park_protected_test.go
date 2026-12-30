@@ -126,9 +126,11 @@ func TestAProtectedProjectRefusesEachUnauthorizedStopAndKeepsEachLawfulOne(t *te
 func newProtectedParkRig(t *testing.T, names ...string) *protectedParkRig {
 	t.Helper()
 	return &protectedParkRig{newAdmittedParkRigWith(t, admittedParkOptions{
-		dispatchEnv: func(project string) []string { return []string{admittedParkRule + project} },
 		afterProject: func(t *testing.T, board *scratchDispatch, project string) {
 			dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", nil, nil)
+			board.stop()
+			board.env = append(board.env, admittedParkRule+project)
+			board.start()
 		},
 		tokenBroker: true,
 	}, names...)}
