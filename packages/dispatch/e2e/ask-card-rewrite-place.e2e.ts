@@ -1429,14 +1429,15 @@ function observeSavedQuestionBatch(
       };
       requestAnimationFrame(sample);
 
-      const schedule = window.setTimeout.bind(window);
-      const clear = window.clearTimeout.bind(window);
-      window.setTimeout = (callback, delay, ...args) => {
+      const browserWindow: Window = window;
+      const schedule = browserWindow.setTimeout.bind(browserWindow);
+      const clear = browserWindow.clearTimeout.bind(browserWindow);
+      browserWindow.setTimeout = (callback, delay, ...args) => {
         const target = delay === 0 && typeof callback === "function" ? attachment() : undefined;
         if (target?.childElementCount !== 250 || typeof callback !== "function") {
           return schedule(callback, delay, ...args);
         }
-        window.setTimeout = schedule;
+        browserWindow.setTimeout = schedule;
         let cancelled = false;
         const handle = schedule(() => {
           requestAnimationFrame((start) => {
@@ -1444,7 +1445,7 @@ function observeSavedQuestionBatch(
             requestAnimationFrame((end) => {
               const next = read(end);
               schedule(() => {
-                window.clearTimeout = clear;
+                browserWindow.clearTimeout = clear;
                 if (cancelled) return;
                 Reflect.apply(callback, window, args);
                 window.__savedQuestionBatch = {
@@ -1455,10 +1456,10 @@ function observeSavedQuestionBatch(
             });
           });
         }, 0);
-        window.clearTimeout = (timer) => {
+        browserWindow.clearTimeout = (timer) => {
           if (timer === handle) {
             cancelled = true;
-            window.clearTimeout = clear;
+            browserWindow.clearTimeout = clear;
           }
           clear(timer);
         };
@@ -1653,9 +1654,9 @@ test("a mounted decision holds saved geometry through question DOM batches", asy
               window.__savedQuestionFrames
                 ?.slice(-3)
                 .filter(
-                  (frame) => frame.inEditor && frame.displayed === 260 && frame.visible.includes(last)
-                )
-                .length ?? 0,
+                  (frame) =>
+                    frame.inEditor && frame.displayed === 260 && frame.visible.includes(last)
+                ).length ?? 0,
             last
           ),
         { message: "the sampler records three complete frames from the live editor" }
@@ -1670,7 +1671,9 @@ test("a mounted decision holds saved geometry through question DOM batches", asy
       contentType: "application/json",
     });
     const handBack = settled.findIndex(({ inEditor }) => inEditor);
-    expect(handBack, "the editor takes over after the saved drawing was visible").toBeGreaterThan(0);
+    expect(handBack, "the editor takes over after the saved drawing was visible").toBeGreaterThan(
+      0
+    );
     expect(settled.slice(handBack)).toHaveLength(3);
     for (const [index, sample] of settled.entries()) {
       expect(sample).toMatchObject({

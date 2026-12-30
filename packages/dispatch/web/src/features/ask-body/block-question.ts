@@ -242,10 +242,16 @@ function resizeToward(
   property: string
 ): void {
   const distance = target - from;
-  const limit = progress.target === target && progress.step > 0 ? progress.step : 7.5;
+  const limit =
+    progress.step === 0
+      ? 7.5
+      : Math.min(7.5, progress.step + (progress.target === target ? 0 : 0.75));
   const step =
     Math.abs(distance) <= 0.5 ? 0 : Math.min(limit, Math.max(0.5, Math.abs(distance) / 8));
-  element.style.setProperty(property, `${step === 0 ? target : from + Math.sign(distance) * step}px`);
+  element.style.setProperty(
+    property,
+    `${step === 0 ? target : from + Math.sign(distance) * step}px`
+  );
   progress.target = target;
   progress.step = step;
 }
@@ -339,7 +345,8 @@ export function useBlockQuestionPlacement({
         : { askId: ask.id, slot, runAt: savedRunAt, words: savedWords, snapshot: savedSnapshot },
     [ask.id, savedRunAt, savedSnapshot, savedWords, slot]
   );
-  const preparedForReceipt = pendingQuestion !== undefined && prepared?.question === pendingQuestion;
+  const preparedForReceipt =
+    pendingQuestion !== undefined && prepared?.question === pendingQuestion;
   const staging = returning && !ready && pendingQuestion !== undefined && !preparedForReceipt;
   const showSaved = returning && preparedForReceipt;
   const paintSaved = showSaved && (reducedMotion || prepared?.instant === true);
@@ -362,7 +369,9 @@ export function useBlockQuestionPlacement({
       (growing
         ? (received !== undefined && received !== null) || box !== null
         : !handedBack && (box !== null || showSaved || (newRead && !ready && !staging))));
-  const lastDrawing = useRef<{ askId: string; slot: HTMLElement; wording: string | null }>();
+  const lastDrawing = useRef<
+    { askId: string; slot: HTMLElement; wording: string | null } | undefined
+  >(undefined);
   const editorReadyBeforePaint =
     returning && ready && pendingQuestion !== undefined && !preparedForReceipt;
   const previousDrawing =
@@ -371,25 +380,24 @@ export function useBlockQuestionPlacement({
       : undefined;
   const draftStillShown = growing ? received : staging && ownReceipt ? own?.draft : undefined;
   const fallback = useEditorWording(
-    holding && draftStillShown === undefined && (growing || staging)
-      ? editor?.document
-      : undefined,
+    holding && draftStillShown === undefined && (growing || staging) ? editor?.document : undefined,
     undefined
   );
-  const drawingWording = !holding || showSaved
-    ? undefined
-    : (original?.body ??
-      (editorReadyBeforePaint
-        ? previousDrawing === undefined
-          ? rewrite?.original.body
-          : previousDrawing
-        : growing || staging
-          ? draftStillShown === undefined
-            ? (fallback?.live ?? previous?.options.body ?? ask.question)
-            : draftStillShown
-          : ready && rewrite?.state !== "rewritten"
-            ? (own?.draft ?? ask.question)
-            : ask.question));
+  const drawingWording =
+    !holding || showSaved
+      ? undefined
+      : (original?.body ??
+        (editorReadyBeforePaint
+          ? previousDrawing === undefined
+            ? rewrite?.original.body
+            : previousDrawing
+          : growing || staging
+            ? draftStillShown === undefined
+              ? (fallback?.live ?? previous?.options.body ?? ask.question)
+              : draftStillShown
+            : ready && rewrite?.state !== "rewritten"
+              ? (own?.draft ?? ask.question)
+              : ask.question));
   const wording = drawingWording === null ? "" : drawingWording;
 
   useLayoutEffect(() => {
@@ -484,7 +492,7 @@ export function useBlockQuestionPlacement({
       optionBox.style.removeProperty("height");
       optionBox.style.removeProperty("overflow");
     };
-  }, [ask.id, locksOptions, optionBox, slot]);
+  }, [locksOptions, optionBox]);
 
   const handingBack = returning && ready;
   const instantResize = reducedMotion || paintSaved;
@@ -584,8 +592,7 @@ export function useBlockQuestionPlacement({
     staging,
   ]);
 
-  const holdOptions =
-    growing || staging || (holding && !showSaved && (!ready || reducedMotion));
+  const holdOptions = growing || staging || (holding && !showSaved && (!ready || reducedMotion));
   return {
     ref: setBox,
     wording,

@@ -813,6 +813,20 @@ html[data-issue-page-drawn]
   display: block;
 }
 
+.dispatch-doc
+  .milkdown
+  .editor
+  .proof-typed-block-ask:not(.editor:focus [data-dispatch-ask-editing="true"])
+  > [data-dispatch-ask-question]
+  ~ [data-proof-block-content]
+  > p
+  > :is(
+    img.ProseMirror-separator,
+    :is(img, [data-dispatch-doc-picture]:has(img)) + br.ProseMirror-trailingBreak
+  ) {
+  display: none;
+}
+
 .proof-typed-block-ask[data-ask-measure] > [data-proof-block-content] {
   display: block;
   position: absolute;
@@ -1262,7 +1276,9 @@ html[data-issue-page-drawn]
 :is(.dispatch-doc, .dispatch-markdown)
   .proof-typed-block-ask
   > [data-dispatch-ask-question]
-  > [data-ask-question][data-ask-wording="shown"]:not([data-ask-saved-question]):has(.dispatch-markdown) {
+  > [data-ask-question][data-ask-wording="shown"]:not([data-ask-saved-question]):has(
+    .dispatch-markdown
+  ) {
   margin-bottom: var(--block-text-gap, 16px);
 }
 
