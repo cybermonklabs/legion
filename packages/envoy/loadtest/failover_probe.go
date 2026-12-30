@@ -25,6 +25,7 @@ type failoverProbe struct {
 	Sent     time.Time `json:"sent"`
 	Answered time.Time `json:"answered"`
 	OK       bool      `json:"ok"`
+	Why      string    `json:"-"`
 }
 
 type probeLog struct {
@@ -32,10 +33,14 @@ type probeLog struct {
 	answers []failoverProbe
 }
 
-func (l *probeLog) add(sent time.Time, ok bool) {
+func (l *probeLog) add(sent time.Time, res callResult) {
+	probe := failoverProbe{Sent: sent.UTC(), Answered: time.Now().UTC(), OK: res.ok()}
+	if !probe.OK {
+		probe.Why = answerOf(res)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.answers = append(l.answers, failoverProbe{Sent: sent.UTC(), Answered: time.Now().UTC(), OK: ok})
+	l.answers = append(l.answers, probe)
 }
 
 func (l *probeLog) lastFailed() (sent time.Time) {
@@ -126,6 +131,7 @@ type probeConfig struct {
 	timeout      time.Duration
 	journal      *writeJournal
 	markerPrefix int64
+	written      *atomic.Int64
 }
 
 type databaseWatch struct {
@@ -141,6 +147,10 @@ func (d *databaseWatch) add(sent, answered time.Time, before, server databaseSer
 	defer d.mu.Unlock()
 	probe := failoverProbe{Sent: sent.UTC(), Answered: answered.UTC(), OK: err == nil}
 	if err != nil || server.Started.Equal(before.Started) {
+		probe.Why = "the old server answered"
+		if err != nil {
+			probe.Why = err.Error()
+		}
 		d.without = append(d.without, probe)
 		return
 	}
@@ -205,6 +215,7 @@ type failoverProbes struct {
 	servers         []*webWatch
 	wg              sync.WaitGroup
 	stop            context.CancelFunc
+	ended           time.Time
 }
 
 func startFailoverProbes(ctx context.Context, cfg probeConfig) *failoverProbes {
@@ -226,7 +237,6 @@ func startFailoverProbes(ctx context.Context, cfg probeConfig) *failoverProbes {
 			database.watch.add(sent, time.Now(), cfg.before, server, err)
 		}))
 	}
-	var written atomic.Int64
 	for i, server := range cfg.servers {
 		watch := &webWatch{webServer: server}
 		p.servers = append(p.servers, watch)
@@ -235,15 +245,96 @@ func startFailoverProbes(ctx context.Context, cfg probeConfig) *failoverProbes {
 		issue := "/api/v1/issues/" + cfg.issues[i]
 		var turn atomic.Int64
 		eachTick(ctx, &p.wg, cfg.every, bounded(func(ctx context.Context, sent time.Time) {
-			watch.reads.add(sent, a.call(ctx, http.MethodGet, issue, who{}, nil).ok())
+			watch.reads.add(sent, a.call(ctx, http.MethodGet, issue, who{}, nil))
 		}))
 		eachTick(ctx, &p.wg, cfg.writeEvery, bounded(func(ctx context.Context, sent time.Time) {
 			at := (i + int(turn.Add(1))*len(cfg.servers)) % len(cfg.issues)
-			body := mixActor(map[string]any{"body": markerTag(cfg.markerPrefix, written.Add(1)) + " a write probe of the failover run"}, failoverProbeSession)
-			watch.writes.add(sent, a.call(ctx, http.MethodPost, "/api/v1/issues/"+cfg.issues[at]+"/comments", who{}, body).ok())
+			body := mixActor(map[string]any{"body": markerTag(cfg.markerPrefix, cfg.written.Add(1)) + " a write probe of the failover run"}, failoverProbeSession)
+			watch.writes.add(sent, a.call(ctx, http.MethodPost, "/api/v1/issues/"+cfg.issues[at]+"/comments", who{}, body))
 		}))
 	}
 	return p
+}
+
+type laterFailure struct {
+	Name        string    `json:"name"`
+	Failed      int       `json:"failed_probes"`
+	First       time.Time `json:"first"`
+	Last        time.Time `json:"last"`
+	FirstReason string    `json:"first_reason"`
+	LastReason  string    `json:"last_reason"`
+}
+
+func failuresOf(name string, probes []failoverProbe, from, until time.Time) []laterFailure {
+	probes = slices.DeleteFunc(slices.Clone(probes), func(p failoverProbe) bool {
+		return p.Sent.Before(from) || (!until.IsZero() && p.Sent.After(until))
+	})
+	if len(probes) == 0 {
+		return nil
+	}
+	slices.SortFunc(probes, func(a, b failoverProbe) int { return a.Sent.Compare(b.Sent) })
+	first, last := probes[0], probes[len(probes)-1]
+	return []laterFailure{{Name: name, Failed: len(probes), First: first.Sent, Last: last.Sent, FirstReason: first.Why, LastReason: last.Why}}
+}
+
+func (p *failoverProbes) databaseFailures(from, until time.Time) []laterFailure {
+	// The wait also lasts until the operation's answer is read, long after a path can have recovered and failed again.
+	if recovered := p.ended.Add(failoverLimit); !p.ended.IsZero() && recovered.Before(from) {
+		from = recovered
+	}
+	return slices.Concat(failuresOf("the database at its own address", p.direct.without, from, until),
+		failuresOf("the database through the Auth Proxy", p.proxied.without, from, until))
+}
+
+func (p *failoverProbes) failures(until time.Time) []laterFailure {
+	failed := p.databaseFailures(time.Time{}, until)
+	for _, s := range p.servers {
+		without := slices.DeleteFunc(slices.Concat(s.reads.answers, s.writes.answers), func(a failoverProbe) bool { return a.OK })
+		failed = append(failed, failuresOf("web server "+s.name, without, time.Time{}, until)...)
+	}
+	return failed
+}
+
+func joinFailures(tail, rest []laterFailure) []laterFailure {
+	joined := slices.Clone(tail)
+	for _, f := range rest {
+		i := slices.IndexFunc(joined, func(j laterFailure) bool { return j.Name == f.Name })
+		if i < 0 {
+			joined = append(joined, f)
+			continue
+		}
+		j := &joined[i]
+		j.Failed += f.Failed
+		if f.First.Before(j.First) {
+			j.First, j.FirstReason = f.First, f.FirstReason
+		}
+		if f.Last.After(j.Last) {
+			j.Last, j.LastReason = f.Last, f.LastReason
+		}
+	}
+	return joined
+}
+
+func (p *failoverProbes) findReturns(servers []webServerTimes) {
+	for i, watch := range p.servers {
+		s := servers[i]
+		if _, back := s.again(); back {
+			continue
+		}
+		var after time.Time
+		if s.LastFailed != nil {
+			after = *s.LastFailed
+		}
+		if s.Served == nil {
+			s.Served = watch.reads.firstOK(after)
+		}
+		if s.Acknowledged == nil {
+			s.Acknowledged = watch.writes.firstOK(after)
+		}
+		if at, back := s.again(); back {
+			servers[i].Returned = &at
+		}
+	}
 }
 
 type failoverEnd struct {
@@ -310,9 +401,13 @@ type webServerTimes struct {
 	LastFailed   *time.Time     `json:"last_failed"`
 	Served       *failoverProbe `json:"served"`
 	Acknowledged *failoverProbe `json:"acknowledged"`
+	Returned     *time.Time     `json:"returned_after_load,omitempty"`
 }
 
 func (s webServerTimes) again() (time.Time, bool) {
+	if s.Returned != nil {
+		return *s.Returned, true
+	}
 	if s.Served == nil || s.Acknowledged == nil {
 		return time.Time{}, false
 	}
@@ -350,6 +445,9 @@ func (p *failoverProbes) read(t failoverTimes) failoverTimes {
 	t.Direct, t.Proxied, t.Servers = p.direct.times(), p.proxied.times(), nil
 	for _, s := range p.servers {
 		t.Servers = append(t.Servers, s.times(t.Started))
+	}
+	if end, known := t.end(); known {
+		p.ended = end.latest
 	}
 	return t
 }
