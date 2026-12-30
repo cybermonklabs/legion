@@ -59,6 +59,7 @@ export function RefusableButton({
   ref,
   refusal,
   refusalShownBy,
+  tabIndex,
   type = "button",
   wordsMark,
 }: {
@@ -74,6 +75,7 @@ export function RefusableButton({
   readonly ref?: Ref<HTMLButtonElement>;
   readonly refusal: string | null;
   readonly refusalShownBy?: string;
+  readonly tabIndex?: number;
   readonly type?: "button" | "submit";
   readonly wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
@@ -106,6 +108,7 @@ export function RefusableButton({
         }}
         onMouseDown={onMouseDown}
         ref={ref}
+        tabIndex={tabIndex}
         title={tooltips ? (refusal ?? undefined) : undefined}
         type={type}
         {...wordsMark}

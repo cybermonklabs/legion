@@ -26,11 +26,7 @@ func (s *server) refuseOwnerlessComment(route core.ApiRoute, handler http.Handle
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		var q core.Queryer
-		if s.Deps.Store != nil {
-			q = s.Deps.Store.Pool
-		}
-		if refusal := s.OwnerlessRefusal(r.Context(), q, r.PathValue("id")); refusal != nil {
+		if refusal := s.OwnerlessRefusal(r.Context(), s.Database(), r.PathValue("id")); refusal != nil {
 			s.WriteHandlerError(w, r, refusal)
 			return
 		}

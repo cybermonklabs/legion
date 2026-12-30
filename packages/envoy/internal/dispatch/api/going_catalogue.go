@@ -79,7 +79,7 @@ type goingToolRoute struct {
 	Route        core.RouteRef
 	Path         map[string]string
 	WhenArgument string
-	WhenValue    any
+	WhenValue    goingtools.Guard
 	Relations    []string
 	Members      map[string]goingtools.Member
 }
@@ -92,12 +92,12 @@ var goingToolRoutes = map[string][]goingToolRoute{
 	"dispatch_issue_update": {
 		{
 			Route: routePostV1IssuesKeyStatusChange,
-			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionIncludeChildren, WhenValue: true,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionIncludeChildren, WhenValue: goingtools.GuardTrue,
 			Relations: []string{"child_of"},
 		},
 		{
 			Route: routePostV1IssuesKeyStatusChange,
-			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionUnlinkChildren, WhenValue: true,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: core.OptionUnlinkChildren, WhenValue: goingtools.GuardTrue,
 			Relations: []string{"child_of"},
 		},
 		{
@@ -110,7 +110,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 	"dispatch_claim": {
 		{
 			Route: routeDeleteV1IssuesKeyClaim,
-			Path:  map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: true,
+			Path:  map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: goingtools.GuardTrue,
 		},
 		{
 			Route: routePostV1IssuesKeyClaim,
@@ -353,13 +353,6 @@ func goingPlaceholders(pattern string) []string {
 	}
 }
 
-// BuildGoingCatalogue is the /api/v1 catalogue of the server's own route table, with no test
-// hooks: what `envoy-dispatch` serves and what a caller outside a request builds. register builds
-// the server's two from the table it mounts.
-func BuildGoingCatalogue() (core.GoingCatalogue, error) {
-	return buildGoingCatalogue((&server{Server: &core.Server{}}).routes(), core.ApiV1)
-}
-
 func buildGoingCatalogue(routes []core.ApiRoute, version core.ApiVersion) (core.GoingCatalogue, error) {
 	if version == core.ApiV2 {
 		return buildGoingCatalogueWith(routes, version, goingtools.WritesV2(), nil)
@@ -407,7 +400,6 @@ func buildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 	catalogue := core.GoingCatalogue{
 		ActionsForAPI: make([]core.GoingAction, 0, len(table)),
 		ByAction:      make(map[string]int, len(table)),
-		Version:       version,
 	}
 	awaiting := map[string]bool{}
 	for _, tool := range toolspec.DispatchTools {
