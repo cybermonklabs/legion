@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -268,7 +270,7 @@ func uploadAcrossACarryInstall(t *testing.T, creatable, approvedUnderInstalled, 
 		`, id, uploaded); err != nil {
 			t.Fatalf("write the uploaded version: %v", err)
 		}
-		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 3, uploaded, read, service.origins)
+		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 3, uploaded, read)
 	}); err != nil {
 		t.Fatalf("the upload answered %v, want it taken", err)
 	}

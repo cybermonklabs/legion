@@ -148,11 +148,7 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		flightTree = valid.Node()
 		return nil, flightTree, nil
 	}
-	if r.hooks != nil {
-		if hook := r.hooks.beforeResidentBuildPublish.Load(); hook != nil {
-			(*hook)(r.room)
-		}
-	}
+	r.hooks.residentBuildPublish(r.room)
 	read.schema = schema
 	if read.holdsAsk {
 		flightTree = valid.Node()

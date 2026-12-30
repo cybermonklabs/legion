@@ -92,8 +92,6 @@ type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
 
-var MisnamedAbsentPanicsForTest = &misnamedAbsentPanics
-
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
 }
@@ -116,6 +114,8 @@ var OpenAPITimestampForTest = openAPITimestamp
 
 type PersonNodesV2QueryForTest = personNodesV2Query
 
+func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
+
 const PremortemConvertRouteForTest = premortemConvertRoute
 
 var PreparedKeyedRequestCloseForTest = (*preparedKeyedRequest).close
@@ -133,6 +133,8 @@ type ReadWritesForTest = readWrites
 type ReferenceRowV2ForTest = referenceRowV2
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
+
+var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 
 var RequestKeyExpiredForTest = requestKeyExpired
 
@@ -161,6 +163,8 @@ type RouteLayerFieldsForTest struct {
 type RouteLayerForTest = routeLayer
 
 var ServeAtCutForTest = serveAtCut
+
+var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
 	return &v.AfterControllerAdmitted
@@ -194,6 +198,8 @@ var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
 
+var ServerReadEventRowsForTest = (*server).ReadEventRows
+
 var ServerReadEventsForTest = (*server).ReadEvents
 
 var ServerReadV2BodyForTest = (*server).readV2Body
@@ -201,6 +207,8 @@ var ServerReadV2BodyForTest = (*server).readV2Body
 var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
+
+var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 

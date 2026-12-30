@@ -1,0 +1,7 @@
+name = "fixture"
+
+[[lean_lib]]
+name = "Grammar"
+
+[[lean_lib]]
+name = "Witness"
