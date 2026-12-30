@@ -6,10 +6,10 @@ body: |-
   in `request_keys.headers`. So did the key of a message's send in
   `message_send_request_keys.send_request_key`, and the key and digest of an invocation in
   `request_invocations.invocation_id` and `request_invocations.digest`.
-  `request_invocation_steps.physical_key`, which holds the invocation's key, is closed with them. A
-  query of an operator that names one of these columns, or selects every column of one of these
-  tables, now ends with permission denied. `request_invocation_steps.step_key` stays readable, since
-  it repeats nothing without the invocation's key and digest.
+  `request_invocation_steps.physical_key`, the stored key of an invocation's step, is closed with
+  them. A query of an operator that names one of these columns, or selects every column of one of
+  these tables, now ends with permission denied. `request_invocation_steps.step_key` stays readable,
+  since it repeats nothing without the invocation's key and digest.
 time: 2026-12-30T10:20:00Z
 custom:
     Issue: INFRA-7159

@@ -7,8 +7,8 @@
 -- - message_send_request_keys.send_request_key, and messages.send_request_key where an earlier
 --   text of 20261204090404_message_send_request_key made it: the key of a message's send.
 -- - request_invocations.invocation_id and digest: the key and the digest of an invocation.
--- request_invocation_steps.physical_key is closed as well: it is the key under which a step of an
--- invocation is stored, and it holds the invocation's id.
+-- request_invocation_steps.physical_key is closed as well: it is the stored key of an invocation's
+-- step, the value that request_keys.idempotency_key holds.
 -- request_invocation_steps.step_key stays readable, and so do the step keys that a refusal keeps in
 -- request_keys.response. They repeat nothing: a step runs again only for a client that sends the
 -- invocation's id with a request of the same digest, and the server refuses a caller's key that holds
