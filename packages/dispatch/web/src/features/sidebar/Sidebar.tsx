@@ -5,8 +5,13 @@ import { type ReactNode, useContext, useRef, useSyncExternalStore } from "react"
 import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../api/queries";
-import type { AuthenticatedUser, Project } from "../../api/types";
+import {
+  prioritySummaryQuery,
+  projectsQuery,
+  type SignedInUser,
+  userAgentStateQuery,
+} from "../../api/queries";
+import type { Project } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { heldPress } from "../../components/held-press";
 import { useLiveViews } from "../agent-view/live-views";
@@ -102,7 +107,7 @@ export function Sidebar({
   onHide?: () => void;
   onNavigate?: () => void;
   onOpenInboxDrawer?: () => void;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   const { pathname, search } = useLocation();
   const pinned = useQuery({

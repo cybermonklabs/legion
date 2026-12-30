@@ -206,8 +206,15 @@ func TestHeartbeatMailEncodersRefuseMalformedMail(t *testing.T) {
 	}
 	for name, change := range map[string]func(*native.HeartbeatMail){
 		"known retry":        func(m *native.HeartbeatMail) { m.RetryAfterMs = 1 },
-		"zero list":          func(m *native.HeartbeatMail) { m.ListSeq = new(uint64(0)) },
-		"list past bound":    func(m *native.HeartbeatMail) { m.ListSeq = new(uint64(9007199254740992)) },
+		"known full record":  func(m *native.HeartbeatMail) { m.GapsFull = true },
+		"write without list": func(m *native.HeartbeatMail) { m.ListWrite = strings.Repeat("4f", 16) },
+		"list without write": func(m *native.HeartbeatMail) { m.ListSeq = new(uint64(1)) },
+		"short list write":   func(m *native.HeartbeatMail) { m.ListSeq, m.ListWrite = new(uint64(1)), strings.Repeat("4", 31) },
+		"capital list write": func(m *native.HeartbeatMail) { m.ListSeq, m.ListWrite = new(uint64(1)), strings.Repeat("4F", 16) },
+		"zero list":          func(m *native.HeartbeatMail) { m.ListSeq, m.ListWrite = new(uint64(0)), strings.Repeat("4f", 16) },
+		"list past bound": func(m *native.HeartbeatMail) {
+			m.ListSeq, m.ListWrite = new(uint64(9007199254740992)), strings.Repeat("4f", 16)
+		},
 		"newest past bound":  func(m *native.HeartbeatMail) { m.Newest = map[string]uint64{"ses_a": 9007199254740992} },
 		"invalid session":    func(m *native.HeartbeatMail) { m.Newest = map[string]uint64{"bad.session": 0} },
 		"empty mailbox":      func(m *native.HeartbeatMail) { m.MailboxID = "" },
@@ -224,6 +231,7 @@ func TestHeartbeatMailEncodersRefuseMalformedMail(t *testing.T) {
 		"mailbox":          func(m *native.HeartbeatMail) { m.MailboxID = "m" },
 		"log":              func(m *native.HeartbeatMail) { m.LogID = "l" },
 		"list":             func(m *native.HeartbeatMail) { m.ListSeq = new(uint64(1)) },
+		"list write":       func(m *native.HeartbeatMail) { m.ListWrite = strings.Repeat("4f", 16) },
 		"list read":        func(m *native.HeartbeatMail) { m.ListRead = true },
 		"newest":           func(m *native.HeartbeatMail) { m.Newest = map[string]uint64{} },
 		"taken off":        func(m *native.HeartbeatMail) { m.TakenOff = map[string][]string{} },
@@ -250,12 +258,12 @@ func TestHeartbeatMailKeepsItsFields(t *testing.T) {
 	if err != nil || request.Mail == nil || request.Mail.MailboxID != "m" || request.Mail.AtHost["ses_a"] != 48213 || request.Mail.AtHost["ses_b"] != 48210 {
 		t.Fatalf("host-held mail read as %+v (%v)", request.Mail, err)
 	}
-	answer, err := native.DecodeHeartbeatAnswer([]byte(`{"request_id":"0123456789abcdef0123456789abcdef","result":{"presence":"stands","mail":{"state":"known","mailbox_id":"m","log_id":"l","list_seq":90211,"list_read":true,"newest":{"ses_a":48213},"taken_off":{},"gaps":false,"given_again":false,"replaces_wanted":true}}}`))
+	answer, err := native.DecodeHeartbeatAnswer([]byte(`{"request_id":"0123456789abcdef0123456789abcdef","result":{"presence":"stands","mail":{"state":"known","mailbox_id":"m","log_id":"l","list_seq":90211,"list_write":"4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f","list_read":true,"newest":{"ses_a":48213},"taken_off":{},"gaps":false,"given_again":false,"replaces_wanted":true}}}`))
 	if err != nil || answer.Mail == nil {
 		t.Fatalf("known mail read as %+v (%v)", answer.Mail, err)
 	}
 	m := answer.Mail
-	if m.State != native.HeartbeatMailStateKnown || m.MailboxID != "m" || m.LogID != "l" || m.ListSeq == nil || *m.ListSeq != 90211 || !m.ListRead || m.Newest["ses_a"] != 48213 || m.Gaps || m.GivenAgain || !m.ReplacesWanted {
+	if m.State != native.HeartbeatMailStateKnown || m.MailboxID != "m" || m.LogID != "l" || m.ListSeq == nil || *m.ListSeq != 90211 || m.ListWrite != strings.Repeat("4f", 16) || !m.ListRead || m.Newest["ses_a"] != 48213 || m.Gaps || m.GivenAgain || !m.ReplacesWanted {
 		t.Fatalf("known mail lost a field: %+v", m)
 	}
 }
