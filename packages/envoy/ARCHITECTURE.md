@@ -348,6 +348,10 @@ The three share one module, which pins their dependency versions, and one image;
   A separate horizon or set of marks would repeat observations and break that reuse.
   The API depends on `events`, while the relay depends on caller-supplied operations rather than API types, so event transport does not own HTTP policy or server lifecycle.
 
+- The relay has a second feed for a reader that needs to know that an event committed and needs no order, such as a live list: `SubscribeCommitted` hands on each event as it commits, while the ordered feed waits for the safe horizon.
+  Only while such a reader subscribes, and only after a notification, the relay reads above the horizon with a bounded statement, and the ordered feed later hands on what that statement did not read, so each event comes at most once.
+  A closed feed means that events may be missing, so its reader subscribes again and reads its list again.
+
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
   The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.

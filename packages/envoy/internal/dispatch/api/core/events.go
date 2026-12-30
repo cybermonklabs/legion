@@ -186,6 +186,17 @@ func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 		after, through, limit, afterAt)
 }
 
+func (s *Server) readEventsAhead(ctx context.Context, after int64, gaps []int64, limit int) ([]model.Event, error) {
+	return s.ReadEventRows(ctx, model.Actor{}, `with picked as materialized (
+		(select e.id from events e where e.id > $1 order by e.id limit $2)
+		union all
+		select e.id from events e where e.id = any($3::bigint[])
+	) `+EventSelect+`
+		where e.id = any(array(select id from picked))
+		order by e.id
+	`, after, limit, gaps)
+}
+
 func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
 	return s.readEventPage(ctx, who, false, query, arguments...)
 }

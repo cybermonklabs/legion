@@ -442,3 +442,61 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		}
 	})
 }
+
+func TestTheRelayReadsAheadTheSameEventsItsPagesRead(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "CORE", "An issue with an ask", "A spec")
+	if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Which path?",
+		"actor":    apitest.SessionActor(),
+	}); response.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
+	apitest.SeedExec(t, database, "an event with no owner", `
+		insert into events (seq, type, actor, payload, notify)
+		values (0, 'seeded', '{"kind":"user","id":"alice"}', '{}', false)
+	`)
+	testserver.SettleServed(t, served)
+	page, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{}, 0, time.Time{}, apitest.EventHead(t, database), core.MaxEventReplay)
+	if err != nil {
+		t.Fatalf("read the relay's page: %v", err)
+	}
+	types := map[string]bool{}
+	for _, event := range page {
+		types[event.Type] = true
+	}
+	if len(page) < 5 || !types["ask.opened"] || !types["artifact.created"] || !types["seeded"] {
+		t.Fatalf("the log holds %d events of types %v, want at least 5, an ask's, a document's and an ownerless one among them", len(page), types)
+	}
+
+	encode := func(events []model.Event) string {
+		t.Helper()
+		encoded, err := json.Marshal(events)
+		if err != nil {
+			t.Fatalf("encode events: %v", err)
+		}
+		return string(encoded)
+	}
+	for _, row := range []struct {
+		name  string
+		after int64
+		gaps  []int64
+		limit int
+		want  []model.Event
+	}{
+		{"the whole log", 0, nil, core.MaxEventReplay, page},
+		{"one new event and two gaps that committed, of three", page[3].ID, []int64{0, page[0].ID, page[2].ID}, 1, []model.Event{page[0], page[2], page[4]}},
+		{"a gap with no room for a new event", page[3].ID, []int64{page[1].ID}, 0, []model.Event{page[1]}},
+	} {
+		ahead, err := core.ServerReadEventsAheadForTest(served.Server, t.Context(), row.after, row.gaps, row.limit)
+		if err != nil {
+			t.Errorf("read %s ahead: %v", row.name, err)
+			continue
+		}
+		if got, want := encode(ahead), encode(row.want); got != want {
+			t.Errorf("%s reads ahead as %s, want the ordered feed's %s", row.name, got, want)
+		}
+	}
+}

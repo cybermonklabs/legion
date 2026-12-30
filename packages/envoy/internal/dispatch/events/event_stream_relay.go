@@ -104,7 +104,9 @@ type RelayedEvent struct {
 // could not be taken; nil is a process that takes none.
 // ReadLog answers at most limit events with IDs above after and at most through, in ID order.
 // It answers none if the event at after was not created at afterAt: the log was reset under it.
-// PageLimit is the limit the relay asks it for. Encode is the frame an event is sent as, Log the
+// ReadAhead answers, in ID order, at most limit committed events with IDs above after, and each
+// committed event whose ID is in gaps.
+// PageLimit is the most the relay asks either for. Encode is the frame an event is sent as, Log the
 // logger of the relay's lag lines, asked for at each line, and ShuttingDown the error Subscribe
 // answers once the relay has closed.
 type RelayDeps struct {
@@ -113,6 +115,7 @@ type RelayDeps struct {
 	Marks        *EventMarks
 	BootMark     <-chan struct{}
 	ReadLog      func(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error)
+	ReadAhead    func(ctx context.Context, after int64, gaps []int64, limit int) ([]model.Event, error)
 	Encode       func(event model.Event) ([]byte, error)
 	PageLimit    int
 	Log          func() *slog.Logger
@@ -130,6 +133,8 @@ type EventStreamRelay struct {
 	aroundRead            func() (ended func())
 	afterRead             func(safe int64, gap Gap)
 	lagEvery              time.Duration
+	gapLimit, keptLimit   int
+	counts                readAheadCounts
 
 	running duty.Work
 
@@ -144,6 +149,9 @@ type relayGeneration struct {
 	ended  <-chan struct{}
 	stream *Stream[RelayedEvent]
 	wake   chan struct{}
+
+	committed *Stream[model.Event]
+	ahead     *readAheadState
 
 	cursor      int64
 	cursorAt    time.Time
@@ -166,15 +174,28 @@ type RelaySubscription struct {
 }
 
 func (r *EventStreamRelay) Subscribe(ctx context.Context, buffer int) (RelaySubscription, error) {
+	var subscription RelaySubscription
+	err := r.join(ctx, func(g *relayGeneration) {
+		feed, unsubscribe := g.stream.Subscribe(buffer)
+		subscription = RelaySubscription{
+			Events: feed, Ended: g.ended, Head: g.cursor, HeadAt: g.cursorAt,
+			Wake: func() { signal(g.wake) }, Cancel: r.countLocked(g, unsubscribe),
+		}
+	})
+	return subscription, err
+}
+
+func (r *EventStreamRelay) join(ctx context.Context, subscribeLocked func(g *relayGeneration)) error {
 	for {
 		r.mu.Lock()
 		if r.running.Stopped() || r.lifetime.Err() != nil {
 			r.mu.Unlock()
-			return RelaySubscription{}, r.deps.ShuttingDown
+			return r.deps.ShuttingDown
 		}
 		if g := r.generation; g != nil {
 			defer r.mu.Unlock()
-			return r.joinLocked(g, buffer), nil
+			subscribeLocked(g)
+			return nil
 		}
 		if starting := r.starting; starting != nil {
 			r.mu.Unlock()
@@ -182,7 +203,7 @@ func (r *EventStreamRelay) Subscribe(ctx context.Context, buffer int) (RelaySubs
 			case <-starting:
 				continue
 			case <-ctx.Done():
-				return RelaySubscription{}, fmt.Errorf("wait for the event stream relay to start: %w", ctx.Err())
+				return fmt.Errorf("wait for the event stream relay to start: %w", ctx.Err())
 			}
 		}
 		starting := make(chan struct{})
@@ -200,23 +221,21 @@ func (r *EventStreamRelay) Subscribe(ctx context.Context, buffer int) (RelaySubs
 		close(starting)
 		if err != nil {
 			r.mu.Unlock()
-			return RelaySubscription{}, fmt.Errorf("read the event stream relay's cursor: %w", err)
+			return fmt.Errorf("read the event stream relay's cursor: %w", err)
 		}
 		if r.lifetime.Err() != nil || !r.running.Begin(2) {
 			r.mu.Unlock()
-			return RelaySubscription{}, r.deps.ShuttingDown
+			return r.deps.ShuttingDown
 		}
-		g := r.startLocked(cursor, cursorAt)
-		subscription := r.joinLocked(g, buffer)
+		subscribeLocked(r.startLocked(cursor, cursorAt))
 		r.mu.Unlock()
-		return subscription, nil
+		return nil
 	}
 }
 
-func (r *EventStreamRelay) joinLocked(g *relayGeneration, buffer int) RelaySubscription {
-	feed, unsubscribe := g.stream.Subscribe(buffer)
+func (r *EventStreamRelay) countLocked(g *relayGeneration, unsubscribe func()) (cancel func()) {
 	g.subscribers++
-	cancel := sync.OnceFunc(func() {
+	return sync.OnceFunc(func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		unsubscribe()
@@ -226,21 +245,18 @@ func (r *EventStreamRelay) joinLocked(g *relayGeneration, buffer int) RelaySubsc
 			g.stop()
 		}
 	})
-	return RelaySubscription{
-		Events: feed, Ended: g.ended, Head: g.cursor, HeadAt: g.cursorAt,
-		Wake: func() { signal(g.wake) }, Cancel: cancel,
-	}
 }
 
 func (r *EventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayGeneration {
 	runCtx, stop := context.WithCancel(r.lifetime)
 	g := &relayGeneration{
-		stop:     stop,
-		ended:    runCtx.Done(),
-		stream:   NewStream[RelayedEvent](),
-		wake:     make(chan struct{}, 1),
-		cursor:   cursor,
-		cursorAt: cursorAt,
+		stop:      stop,
+		ended:     runCtx.Done(),
+		stream:    NewStream[RelayedEvent](),
+		wake:      make(chan struct{}, 1),
+		committed: NewStream[model.Event](),
+		cursor:    cursor,
+		cursorAt:  cursorAt,
 	}
 	dial := r.dial
 	if dial == nil {
@@ -282,6 +298,7 @@ func (r *EventStreamRelay) endLocked(g *relayGeneration) {
 	}
 	g.stop()
 	g.stream.CloseAll()
+	g.committed.CloseAll()
 }
 
 func (g *relayGeneration) onNotify(_, _ string) { signal(g.wake) }
@@ -292,6 +309,11 @@ func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 	timers := cmp.Or[clock.Clock](r.clock, clock.Real())
 	gaps := eventGapReread{first: r.gapFallback, clock: timers}
 	defer gaps.stop()
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		g.committed.CloseAll()
+	}()
 	for {
 		checkReset := true
 		select {
@@ -333,6 +355,7 @@ func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		}
 		gaps.schedule(safe, gap)
 		r.measureLag(g, timers.Now(), timers.Now().Sub(started))
+		r.readAhead(ctx, g, safe, checkReset)
 		if r.afterRead != nil {
 			r.afterRead(safe, gap)
 		}
@@ -403,8 +426,13 @@ func (r *EventStreamRelay) publish(g *relayGeneration, page []RelayedEvent) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	handing := g.committed.SubscriberCount() > 0
 	for _, event := range page {
 		g.stream.Publish(event)
+		if handing && !g.ahead.has(event.Event.ID) {
+			r.counts.ordered.Inc()
+			g.committed.Publish(event.Event)
+		}
 	}
 	last := page[len(page)-1].Event
 	g.cursor, g.cursorAt = last.ID, last.CreatedAt
