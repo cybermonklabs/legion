@@ -144,6 +144,50 @@ fn a_unit_that_was_kept_before_another_run_made_it_anew_is_decided_again_with_th
     assert_eq!(scratch.read("out.b"), "b1 a2");
 }
 
+/// The other run made `a` anew in a way that this one does not know, and this one would put its own result over that. So its
+/// plug-in lists `a` no more. What lies there stays, `b` runs with it, and `a` keeps the end that it had. A wanted unit that
+/// the plug-in does not say this of has to be there.
+#[test]
+fn a_unit_that_is_left_to_another_run_keeps_its_end() {
+    for leaves in [true, false] {
+        let scratch = project();
+        let (is_first, is_left, runs) = (Cell::new(true), Cell::new(false), RefCell::new(Vec::new()));
+        let answer = |asker: Option<&str>, asked: &Question| match asked {
+            Question::Units(None) if is_left.get() => value(json!([unit("b")])),
+            Question::Asks(name) if name == "b" => {
+                value(json!({"asks": [file("in.b"), file("out.a")], "complete": true}))
+            }
+            _ => asks(asker, asked),
+        };
+        let run = |name: &str| {
+            if name == "a" {
+                return makes(&scratch, name);
+            }
+            if is_first.replace(false) {
+                scratch.write("out.a", "of another run");
+                is_left.set(true);
+                return again(name);
+            }
+            runs.borrow_mut().push(scratch.read("out.a"));
+            scratch.write("out.b", "b");
+            let read = [file("in.b"), file("out.a")].map(Asked::Alone).to_vec();
+            with_path(done(name, read), "text", "out.b")
+        };
+        let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], answer, run);
+        plugin.leaves = if leaves { vec!["a"] } else { Vec::new() };
+        let ends = drive(&mut scratch.engine(&mut plugin), &["a".to_owned(), "b".to_owned()], 1);
+        drop(plugin);
+        assert_eq!(
+            (runs.into_inner(), scratch.read("out.a").as_str()),
+            (vec!["of another run".to_owned()], "of another run")
+        );
+        match ends {
+            Ok(ends) => assert!(leaves && ran(&ends) == ["a", "b"], "{ends:?}"),
+            Err(error) => assert!(!leaves && error.to_string() == "there is no unit a", "{error}"),
+        }
+    }
+}
+
 /// The same where the other run only made `a` anew, and was killed before `b`: `b` runs with what `a` is now.
 #[test]
 fn a_unit_behind_one_that_another_run_made_anew_runs() {

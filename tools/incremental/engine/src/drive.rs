@@ -55,7 +55,9 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
     }
 }
 
-/// The same, for as many of the wanted units as there are. One that another unit makes can be gone after that ran.
+/// The same, for as many of the wanted units as there are. One that another unit makes can be gone after that ran. One that
+/// the plug-in lists no more in a later pass, since another run made it anew, keeps the end of the earlier one
+/// ([`Plugin::leaves`]).
 ///
 /// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
 /// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. So
@@ -83,7 +85,8 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
     let (mut before, mut went_up, mut looked_again) = (BTreeMap::new(), false, false);
     // How each unit ended that failed in an earlier pass of this run.
     let mut failed: BTreeMap<String, End> = BTreeMap::new();
-    let ends = loop {
+    let mut settled: BTreeMap<String, End> = BTreeMap::new();
+    let mut ends = loop {
         engine.begin_pass();
         let number = engine.store().withdrawn()?.number;
         let mut ends = Drive::new(engine, wanted, jobs, &failed).settle().inspect_err(|_| {
@@ -144,9 +147,18 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
         }
         let of_failed = ends.iter().filter(|(_, end)| matches!(end, End::Failed(..)));
         failed.extend(of_failed.map(|(unit, end)| (unit.clone(), end.clone())));
+        settled.extend(ends.clone());
         // A pass that ends early has no end for the units that it did not come to: what an earlier one did with them stays.
         before.extend(ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..) | End::Restored(_))));
     };
+    for unit in wanted {
+        if !ends.contains_key(unit)
+            && let Some(end) = settled.remove(unit)
+            && engine.leaves(unit)?
+        {
+            ends.insert(unit.clone(), end);
+        }
+    }
     Ok(ends)
 }
 

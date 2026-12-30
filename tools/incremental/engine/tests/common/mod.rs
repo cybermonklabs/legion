@@ -142,6 +142,8 @@ pub struct Closures<'a> {
     pub refuses: Option<&'static str>,
     /// Whether its runs replace an output that can't be read ([`Plugin::replaces_unread`]).
     pub replaces_unread: bool,
+    /// The units that it leaves to another run ([`Plugin::leaves`]).
+    pub leaves: Vec<&'static str>,
     /// What it read before the engine asked anything, and since when.
     pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
     /// What it says when units are claimed, where it knows of other runs. It says [`Claim::Mine`] else.
@@ -195,6 +197,7 @@ impl<'a> Closures<'a> {
             begin: None,
             refuses: None,
             replaces_unread: false,
+            leaves: Vec::new(),
             loaded: None,
             claim: None,
             claims: RefCell::default(),
@@ -262,6 +265,10 @@ impl Plugin for Closures<'_> {
 
     fn replaces_unread(&self) -> bool {
         self.replaces_unread
+    }
+
+    fn leaves(&mut self, unit: &str) -> Result<bool> {
+        Ok(self.leaves.contains(&unit))
     }
 
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {

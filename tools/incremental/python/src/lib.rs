@@ -334,6 +334,17 @@ impl Plugin for Inside {
         Ok(said)
     }
 
+    fn leaves(&mut self, unit: &str) -> Result<bool> {
+        Python::attach(|py| {
+            let host = self.host.bind(py);
+            if !host.hasattr("leaves")? {
+                return Ok(false);
+            }
+            host.call_method1("leaves", (unit,))?.extract()
+        })
+        .map_err(python)
+    }
+
     fn let_go(&mut self, units: &[&str]) -> Result<()> {
         if !self.claims {
             return Ok(());
@@ -726,6 +737,10 @@ fn whole(
 ///
 /// `host.outputs_come_back(unit)`, where the host has it, comes right before outputs of a unit are put back, also while others
 /// run. A host that notes its own writes knows by it when the engine wrote.
+///
+/// A host that lists a unit no more once it was settled in this call, since another run made it anew, says so with
+/// `host.leaves(unit)`, where it has that method ([`Plugin::leaves`]): the unit keeps its end. Else a wanted unit that no list
+/// names is an error.
 ///
 /// `command` starts the units, and starts itself with the first one that runs. Where it is empty the host starts them, and
 /// then nobody can watch. Where `watch` is true it runs under the general

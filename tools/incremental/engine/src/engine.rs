@@ -1859,6 +1859,11 @@ impl<'a> Engine<'a> {
         std::mem::take(&mut self.is_old)
     }
 
+    /// Whether the plug-in leaves this unit to another run ([`Plugin::leaves`]).
+    pub fn leaves(&mut self, unit: &str) -> Result<bool> {
+        self.plugin.as_deref_mut().map_or(Ok(false), |plugin| plugin.leaves(unit))
+    }
+
     /// Asks the plug-in for these units ([`Plugin::claim`]). Without one, nobody else is known.
     pub fn claim(&mut self, units: &[&str], what: Use) -> Result<Vec<Claim>> {
         match self.plugin.as_deref_mut() {
