@@ -198,21 +198,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
 	}
-	// Dispatch shows the issue at or past the notification's revision here, so an id it does not
-	// return names no event it committed: drop the notification, as applyStopReached does.
-	var unstored bool
-	drop := func(err error) error {
-		var missing *intake.EventNotStoredError
-		if !errors.As(err, &missing) || missing.Issue != hint.Issue || missing.Event != hint.Event {
-			return err
-		}
-		if !unstored {
-			unstored = true
-			q.work.log.Warn(intake.DispatchEventNotStoredLine, "issue", hint.Issue, "seq", hint.Revision,
-				"event_id", intake.DispatchEventID(hint.Event), "dispatch_answer", "[]")
-		}
-		return nil
-	}
 	var foldErr error
 	if snapshot.Project == q.work.dispatchProject && snapshot.Status == record.DoneStatus && q.work.records != nil {
 		recorded, err := q.work.recordOf(ctx, snapshot.Issue)
@@ -290,7 +275,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				q.work.wakeIssueReconcile(snapshot.Issue)
 			}
 		}
-		if err = drop(err); err != nil {
+		if err != nil {
 			return err
 		}
 		if snapshot.Open && before < snapshot.Revision {
@@ -302,9 +287,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
-		if verifyParent && !unstored {
+		if verifyParent {
 			change, _, err = intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
-			if err = drop(err); err != nil {
+			if err != nil {
 				return err
 			}
 		}
@@ -337,10 +322,10 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			q.wakeOutsideIssue(source)
 		}
 	}
-	if err := drop(q.applyTriageLabel(ctx, hint)); err != nil {
+	if err := q.applyTriageLabel(ctx, hint); err != nil {
 		return errors.Join(err, foldErr)
 	}
-	if err := drop(q.applyApprovalHandover(ctx, hint)); err != nil {
+	if err := q.applyApprovalHandover(ctx, hint); err != nil {
 		return errors.Join(err, foldErr)
 	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)

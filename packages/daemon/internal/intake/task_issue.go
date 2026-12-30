@@ -127,20 +127,6 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	return event, true, nil
 }
 
-// EventNotStoredError says that Dispatch returned no event for the id a notification named.
-type EventNotStoredError struct {
-	Issue           string
-	Event, Revision int64
-}
-
-func (e *EventNotStoredError) Error() string {
-	return fmt.Sprintf("Dispatch event %d for %s at revision %d is unavailable", e.Event, e.Issue, e.Revision)
-}
-
-func eventNotStored(hint IssueHint) error {
-	return &EventNotStoredError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
-}
-
 // ReadTaskIssueFact reads an actionable event by its stored identity before applying it.
 func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint IssueHint) (Fact, error) {
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -148,7 +134,7 @@ func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint Issu
 		return nil, err
 	}
 	if !found {
-		return nil, eventNotStored(hint)
+		return nil, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
 	}
 	return taskCloseFactOf(event)
 }
@@ -456,7 +442,7 @@ func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint
 		return TaskIssueLifecycle{}, DispatchIssue{}, err
 	}
 	if !found {
-		return TaskIssueLifecycle{}, DispatchIssue{}, eventNotStored(hint)
+		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
 	}
 	return decodeTaskIssueLifecycle(event)
 }
