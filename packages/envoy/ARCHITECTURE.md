@@ -203,8 +203,9 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
 
 - A source's question-map scope, revisions, body and copy sources share one read-only repeatable-read snapshot, so a concurrent edit cannot pair a new validator with an older answer.
-  `GET /api/v1/references/questions` and the pages and streams of `GET /api/v1/issues` read on the request pool, where the viewer is resolved and installed between the begin and the first read, so the opening statements, the last reads and the commit each take a round trip of their own.
-  A `ReadSnapshot` of the system pool sends its opening statements with its begin and its last ones with its commit.
+  `GET /api/v1/references/questions` and the pages and streams of `GET /api/v1/issues` read on the request pool, where the viewer is resolved and installed between the begin and the first read, so the opening statements take a round trip of their own.
+  A `ReadSnapshot` of the system pool sends its opening statements with its begin.
+  A `ReadSnapshot` of either pool sends its last statements with its commit.
   `GET /api/v2/asks?source=` reads its question map in a `store.Pool.Snapshot`, with a begin and a commit of its own.
   A direct document map without pending copies uses one statement and no explicit map transaction.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.
