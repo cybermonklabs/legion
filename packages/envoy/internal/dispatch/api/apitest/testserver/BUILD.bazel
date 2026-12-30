@@ -367,6 +367,7 @@ go_library(
         "workflow_task_settlement.go",
         "workflow_task_spec_approval.go",
         "workflow_task_tester_report.go",
+        "workflow_task_text.go",
         "workflow_tasks.go",
         "write_advice.go",
         "write_advice_approval.go",
