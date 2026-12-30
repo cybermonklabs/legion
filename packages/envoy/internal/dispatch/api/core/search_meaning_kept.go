@@ -78,7 +78,7 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project string) 
 		return slices.Concat(when(meaningFilterSince, column+" >= q.updated_since"), when(meaningFilterUntil, column+" < q.updated_to"))
 	}
 	author := func(column string) []string {
-		return when(meaningFilterAuthor, "("+column+" ->> 'id') = q.author_filter")
+		return when(meaningFilterAuthor, "("+column+" #>> '{id}') = q.author_filter")
 	}
 	ofIssue := when(meaningFilterStatus, "i.status = q.status_filter")
 	where := func(tests ...string) string {
