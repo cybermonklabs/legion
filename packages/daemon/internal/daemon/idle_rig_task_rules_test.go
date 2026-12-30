@@ -41,6 +41,18 @@ func taskFakeBindRefusal(rows []dispatch.WorkflowLaunch, number uint64) string {
 	return ""
 }
 
+func taskFakeTakeRefusal(slot idleRigTaskSlot, held string, revision, asked int64) string {
+	switch {
+	case slot.closed:
+		return "the task's release is closed"
+	case held != "":
+		return fmt.Sprintf("the task holds the attempt %s", held)
+	case asked != revision:
+		return fmt.Sprintf("the take names the readiness revision %d, and the task's is %d", asked, revision)
+	}
+	return ""
+}
+
 func taskFakeUnretired(attempt string, rows []dispatch.WorkflowLaunch, bound bool) []dispatch.TaskLaunchEnd {
 	ends := []dispatch.TaskLaunchEnd{}
 	for _, row := range rows {

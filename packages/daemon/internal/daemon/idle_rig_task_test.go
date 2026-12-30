@@ -39,18 +39,26 @@ type idleRigTaskWork struct {
 	launches map[string][]dispatch.WorkflowLaunch
 	attempts map[string]string
 	slots    map[string]idleRigTaskSlot
+	takes    map[string]idleRigTaskTake
 }
 
 type idleRigTaskGiven struct {
 	key, attempt, team string
+	earlier            []string
 	revision           int64
 	definition         dispatch.WorkflowTask
+}
+
+type idleRigTaskTake struct {
+	attempt, team string
+	revision      int64
 }
 
 func newIdleRigTaskWork(r *idleWakeRig) *idleRigTaskWork {
 	r.t.Helper()
 	work := &idleRigTaskWork{rig: r, t: r.t, fail: r.t.Errorf, project: r.cfg.Project, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}, folds: map[string]int{},
-		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{}, slots: map[string]idleRigTaskSlot{}}
+		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{}, slots: map[string]idleRigTaskSlot{},
+		takes: map[string]idleRigTaskTake{}}
 	front := httptest.NewServer(http.HandlerFunc(work.serve))
 	r.t.Cleanup(front.Close)
 	r.cfg.DispatchURL = front.URL
@@ -87,6 +95,28 @@ func (w *idleRigTaskWork) givenTo(issue string) []idleRigTaskGiven {
 	return slices.Clone(w.held[issue])
 }
 
+func (w *idleRigTaskWork) currentAttempt(issue string, role claim.Role) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, given := range w.held[issue] {
+		if given.key == string(role) {
+			return given.attempt
+		}
+	}
+	return ""
+}
+
+func (w *idleRigTaskWork) earlierAttempts(issue string, role claim.Role) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, given := range w.held[issue] {
+		if given.key == string(role) {
+			return slices.Clone(given.earlier)
+		}
+	}
+	return nil
+}
+
 func (w *idleRigTaskWork) foldsOf(issue, attempt string) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -108,6 +138,8 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 		w.retireLaunch(issue, attempt, number, rw, req)
 	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/workflow" && len(w.givenTo(key)) != 0:
 		w.serveWorkflow(key, rw, req)
+	case req.Method == http.MethodPost && key != "" && w.takeOf(key, req.URL.Path) != "":
+		w.takeTask(key, w.takeOf(key, req.URL.Path), rw, req)
 	case req.Method == http.MethodPost && key != "" && w.releaseOf(key, req.URL.Path) != "":
 		task, operation, _ := strings.Cut(w.releaseOf(key, req.URL.Path), " ")
 		w.answerRelease(key, task, operation, rw, req)
@@ -203,10 +235,72 @@ func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.Res
 		return
 	}
 	if slot.closed {
+		for attempt, of := range w.attempts {
+			issue, run, _ := strings.Cut(attempt, "/")
+			if issue != key || of != task {
+				continue
+			}
+			rows := w.launches[key+"/"+run]
+			for i := range rows {
+				rows[i].Retired = true
+			}
+		}
+		for i, given := range w.held[key] {
+			if given.key != task || given.attempt == "" {
+				continue
+			}
+			given.earlier = append(slices.Clone(given.earlier), given.attempt)
+			given.attempt, given.revision = "", given.revision+1
+			w.held[key][i] = given
+		}
 		slot.closed, slot.closedAt = false, nil
 		w.slots[key+"/"+task] = slot
 	}
 	w.answer(rw, req, dispatch.TaskRelease{Task: task, ReleaseID: slot.releaseID, Launches: []dispatch.TaskLaunchEnd{}})
+}
+
+func (w *idleRigTaskWork) takeOf(key, path string) string {
+	tail, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/")
+	if !ok {
+		return ""
+	}
+	task, take := strings.CutSuffix(tail, "/take")
+	if !take || !slices.ContainsFunc(w.givenTo(key), func(given idleRigTaskGiven) bool { return given.key == task }) {
+		return ""
+	}
+	return task
+}
+
+func (w *idleRigTaskWork) takeTask(key, task string, rw http.ResponseWriter, req *http.Request) {
+	var take dispatch.TaskTake
+	if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.RequestID == "" || take.TeamRun == "" {
+		w.t.Errorf("decode the take of the %s task of %s: %v", task, key, err)
+		rw.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	at := slices.IndexFunc(w.held[key], func(given idleRigTaskGiven) bool { return given.key == task })
+	given, slot := w.held[key][at], w.slots[key+"/"+task]
+	if took, taken := w.takes[key+"/"+take.RequestID]; taken {
+		if slot.closed || took.attempt != given.attempt || took.revision != take.ReadinessRevision || took.team != take.TeamRun {
+			w.refuse(rw, req, http.StatusConflict, fmt.Sprintf("the take %s of the %s task names the attempt %s, which the task holds no more", take.RequestID, task, took.attempt))
+			return
+		}
+		w.answer(rw, req, dispatch.TaskGrant{Task: task, Attempt: took.attempt, TeamRun: took.team})
+		return
+	}
+	if refused := taskFakeTakeRefusal(slot, given.attempt, given.revision, take.ReadinessRevision); refused != "" {
+		w.refuse(rw, req, http.StatusConflict, refused)
+		return
+	}
+	attempt := uuid.NewString()
+	given.attempt, given.team = attempt, take.TeamRun
+	w.held[key][at] = given
+	w.runs["/api/v2/issues/"+key+"/runs/"+attempt+"/launches/"] = key
+	w.attempts[key+"/"+attempt] = task
+	w.takes[key+"/"+take.RequestID] = idleRigTaskTake{attempt: attempt, team: take.TeamRun, revision: take.ReadinessRevision}
+	w.answer(rw, req, dispatch.TaskGrant{Task: task, Attempt: attempt, TeamRun: take.TeamRun})
 }
 
 func (w *idleRigTaskWork) unretiredOf(key, task string, bound bool) []dispatch.TaskLaunchEnd {
@@ -269,6 +363,10 @@ func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, bin
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	key := issue + "/" + attempt
+	task := w.attempts[key]
+	if !slices.ContainsFunc(w.held[issue], func(given idleRigTaskGiven) bool { return given.key == task && given.attempt == attempt }) {
+		return fmt.Sprintf("the attempt %s is not the current attempt of its %s task", attempt, task)
+	}
 	rows := w.launches[key]
 	if refused := taskFakeBindRefusal(rows, number); refused != "" {
 		return refused
@@ -366,16 +464,32 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 	w.mu.Unlock()
 	for _, task := range given {
 		slot := slots[key+"/"+task.key]
-		snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key,
-			TeamRun: task.team, Attempt: task.attempt, ReadinessRevision: task.revision, LaunchReady: true,
-			ReleaseID: slot.releaseID, ClosedAt: slot.closedAt})
-		snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
-			TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
-			PlanID: plan.ID, Current: true, Launches: w.launchesOf(key, task.attempt)})
+		held := dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key, Attempt: task.attempt, ReadinessRevision: task.revision,
+			ReleaseID: slot.releaseID, ClosedAt: slot.closedAt}
+		if task.attempt != "" {
+			held.TeamRun, held.LaunchReady = task.team, true
+		} else {
+			held.Ready = !slot.closed
+		}
+		snapshot.Tasks = append(snapshot.Tasks, held)
+		for _, earlier := range task.earlier {
+			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: earlier, Task: task.key,
+				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
+				PlanID: plan.ID, Launches: w.launchesOf(key, earlier)})
+		}
+		if task.attempt != "" {
+			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
+				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
+				PlanID: plan.ID, Current: true, Launches: w.launchesOf(key, task.attempt)})
+		}
 	}
 	w.mu.Lock()
 	for _, task := range given {
-		w.folds[key+"/"+task.attempt]++
+		for _, attempt := range append(slices.Clone(task.earlier), task.attempt) {
+			if attempt != "" {
+				w.folds[key+"/"+attempt]++
+			}
+		}
 	}
 	w.mu.Unlock()
 	snapshot.Plan = &plan
@@ -435,7 +549,11 @@ func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue stri
 		}
 		definition := given.definition
 		definition.Text = text
-		w.held[issue][i] = idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision, definition: definition}
+		earlier := slices.Clone(given.earlier)
+		if given.attempt != "" {
+			earlier = append(earlier, given.attempt)
+		}
+		w.held[issue][i] = idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, earlier: earlier, revision: revision, definition: definition}
 		w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
 		w.attempts[issue+"/"+attempt] = task
 		return attempt

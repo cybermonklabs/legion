@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -101,15 +102,40 @@ func TestTheIdleRigsDispatchFakeHoldsDispatchsTaskLaunchRules(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("a take", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			slot    idleRigTaskSlot
+			held    string
+			asked   int64
+			refused string
+		}{
+			{name: "a take of a task with no attempt at its readiness revision stands", asked: 4},
+			{name: "a take while the task's release is closed is refused", slot: idleRigTaskSlot{closed: true, releaseID: "r-1"}, asked: 4,
+				refused: "release is closed"},
+			{name: "a take of a task that holds an attempt is refused", held: "a-1", asked: 4, refused: "holds the attempt a-1"},
+			{name: "a take at an older readiness revision is refused", asked: 3, refused: "the task's is 4"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				refused := taskFakeTakeRefusal(tc.slot, tc.held, 4, tc.asked)
+				if tc.refused == "" && refused != "" || tc.refused != "" && !strings.Contains(refused, tc.refused) {
+					t.Errorf("the fake refused the take with %q, want %q", refused, tc.refused)
+				}
+			})
+		}
+	})
 }
 
 func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	t.Parallel()
 	const issue, task, attempt = "T-9", "implementer", "a-1"
-	w := &idleRigTaskWork{rig: &idleWakeRig{t: t}, t: t, fail: t.Errorf, held: map[string][]idleRigTaskGiven{issue: {{key: task, attempt: attempt}}},
+	w := &idleRigTaskWork{rig: &idleWakeRig{t: t}, t: t, fail: t.Errorf, held: map[string][]idleRigTaskGiven{issue: {{key: task, attempt: attempt, team: "team-1", revision: 4}}},
 		runs: map[string]string{"/api/v2/issues/" + issue + "/runs/" + attempt + "/launches/": issue}, folds: map[string]int{},
 		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{issue + "/" + attempt: task},
-		slots: map[string]idleRigTaskSlot{}}
+		slots: map[string]idleRigTaskSlot{}, takes: map[string]idleRigTaskTake{}}
 	call := func(method, path string, body any, binding ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		var sent bytes.Buffer
@@ -168,8 +194,11 @@ func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	if err := json.Unmarshal(opening.Body.Bytes(), &opened); err != nil || opening.Code != http.StatusOK || opened.ClosedAt != nil || opened.ReleaseID != "r-1" {
 		t.Fatalf("the open with the exact end proof answered %d %s (%v), want release r-1 open", opening.Code, opening.Body, err)
 	}
-	if rows := w.launchesOf(issue, attempt); len(rows) != 1 || rows[0].Retired {
-		t.Fatalf("the open left the launches %+v, want launch 1 unretired: the fake keeps the slot's attempt, so its open retires nothing", rows)
+	if rows := w.launchesOf(issue, attempt); len(rows) != 1 || !rows[0].Retired {
+		t.Fatalf("the open left the launches %+v, want launch 1 retired", rows)
+	}
+	if given := w.givenTo(issue); len(given) != 1 || given[0].attempt != "" || given[0].revision != 5 || !slices.Equal(given[0].earlier, []string{attempt}) {
+		t.Fatalf("the open left the task %+v, want no attempt, the readiness revision 5 and %s an earlier attempt", given, attempt)
 	}
 
 	if got := call(http.MethodDelete, launchPath("7"), nil); got.Code != http.StatusNotFound {
@@ -181,17 +210,45 @@ func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
 	if got := call(http.MethodDelete, launchPath("1")+"?result=checkout_mismatch", nil, "b1"); got.Code != http.StatusConflict {
 		t.Errorf("a checkout mismatch of launch 1, retired with no result, answered %d %s, want 409", got.Code, got.Body)
 	}
-	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2", Session: "ses_2"}); got.Code != http.StatusOK {
-		t.Fatalf("the bind of launch 2 after launch 1 retired answered %d %s, want 200", got.Code, got.Body)
+	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2", Session: "ses_2"}); got.Code != http.StatusConflict {
+		t.Fatalf("the bind of launch 2 of %s, which the open cleared, answered %d %s, want 409", attempt, got.Code, got.Body)
 	}
-	if got := call(http.MethodDelete, launchPath("2")+"?result=checkout_mismatch", nil, "b2"); got.Code != http.StatusConflict {
-		t.Errorf("a checkout mismatch of launch 2, which has a session, answered %d %s, want 409", got.Code, got.Body)
+
+	takePath := "/api/v2/issues/" + issue + "/tasks/" + task + "/take"
+	if got := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-1", ReadinessRevision: 4}); got.Code != http.StatusConflict {
+		t.Errorf("a take at the readiness revision before the open answered %d %s, want 409", got.Code, got.Body)
 	}
-	if got := call(http.MethodDelete, launchPath("2"), nil); got.Code != http.StatusOK {
-		t.Fatalf("the retirement of launch 2 answered %d %s, want 200", got.Code, got.Body)
+	var grant dispatch.TaskGrant
+	taking := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-2", ReadinessRevision: 5})
+	if err := json.Unmarshal(taking.Body.Bytes(), &grant); err != nil || taking.Code != http.StatusOK || grant.Task != task ||
+		grant.TeamRun != "team-1" || grant.Attempt == "" || grant.Attempt == attempt {
+		t.Fatalf("the take after the open answered %d %s (%v), want a new attempt of %s for team-1", taking.Code, taking.Body, err, task)
 	}
-	if rows := w.launchesOf(issue, attempt); len(rows) != 2 || !rows[1].Retired || rows[1].EndedAt != nil {
-		t.Errorf("the retirement left the launches %+v, want launch 2 retired with no end time: Dispatch's retirement records none", rows)
+	var again dispatch.TaskGrant
+	if retaking := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-2", ReadinessRevision: 5}); json.Unmarshal(retaking.Body.Bytes(), &again) != nil ||
+		retaking.Code != http.StatusOK || again != grant {
+		t.Errorf("the same take again answered %d %s, want the grant %+v", retaking.Code, retaking.Body, grant)
+	}
+	if got := call(http.MethodPost, takePath, dispatch.TaskTake{TeamRun: "team-1", RequestID: "q-3", ReadinessRevision: 5}); got.Code != http.StatusConflict {
+		t.Errorf("another take while the task holds %s answered %d %s, want 409", grant.Attempt, got.Code, got.Body)
+	}
+	taken := func(number string) string {
+		return "/api/v2/issues/" + issue + "/runs/" + grant.Attempt + "/launches/" + number
+	}
+	if got := call(http.MethodPut, taken("2"), report.Binding{BindingID: "c2"}); got.Code != http.StatusConflict {
+		t.Errorf("a first launch of the new attempt numbered 2 answered %d %s, want 409", got.Code, got.Body)
+	}
+	if got := call(http.MethodPut, taken("1"), report.Binding{BindingID: "c1", Session: "ses_1"}); got.Code != http.StatusOK {
+		t.Fatalf("the bind of launch 1 of the new attempt answered %d %s, want 200", got.Code, got.Body)
+	}
+	if got := call(http.MethodDelete, taken("1")+"?result=checkout_mismatch", nil, "c1"); got.Code != http.StatusConflict {
+		t.Errorf("a checkout mismatch of launch 1 of the new attempt, which has a session, answered %d %s, want 409", got.Code, got.Body)
+	}
+	if got := call(http.MethodDelete, taken("1"), nil); got.Code != http.StatusOK {
+		t.Fatalf("the retirement of launch 1 of the new attempt answered %d %s, want 200", got.Code, got.Body)
+	}
+	if rows := w.launchesOf(issue, grant.Attempt); len(rows) != 1 || !rows[0].Retired || rows[0].EndedAt != nil {
+		t.Errorf("the retirement left the launches %+v, want launch 1 retired with no end time: Dispatch's retirement records none", rows)
 	}
 }
 
