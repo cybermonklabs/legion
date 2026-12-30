@@ -43,10 +43,22 @@ var (
 	LensInput            = both("LENS_INPUT", http.StatusBadRequest, "A lens names no node it is invoked on, or a finding of it holds no text.")
 	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest, "A lens names no kind; it carries exactly one, the id of a lens_kind node.")
 	NodeGone             = both("NODE_GONE", http.StatusConflict, "The node is gone, and no write writes on it.")
-	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
+	NodeNotProposed      = both("NODE_NOT_PROPOSED", http.StatusConflict, "The node is not proposed, and only a proposed node is settled; the error names the state it holds.")
 	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
 	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)
 	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest)
-	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
+	SettleNotPermitted   = both("SETTLE_NOT_PERMITTED", http.StatusForbidden, "The credential may not settle the node or take its settlement back; on a requirement or a check of an issue both need approve.")
 	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
+)
+
+var (
+	// The refusals of POST /api/v2/issues/{key}/node-operations, which writes an issue's
+	// requirement and check nodes (conversationnodes.Apply).
+	NodeOperationInput   = v2Only("NODE_OPERATION_INPUT", http.StatusBadRequest, "An op of the write is malformed, such as an unknown op or kind, or a field that op does not take; the error names the op and the fault, and nothing of the write is stored.")
+	NodeNeedsSource      = v2Only("NODE_NEEDS_SOURCE", http.StatusBadRequest, "A requirement or a check would stand under a node that cannot be its source, such as a deleted comment, or a check under a requirement it does not serve; the error names the node.")
+	NodeChanged          = v2Only("NODE_CHANGED", http.StatusConflict, "The node changed since the revision the op names, or the op names none and would replace what a person last wrote with approve. The answer carries the node and its current_revision: read the node and send that revision.")
+	NodeNotSettled       = v2Only("NODE_NOT_SETTLED", http.StatusConflict, "The node is not settled, and only a settled node is unsettled; the error names the state it holds.")
+	NodeNotGone          = v2Only("NODE_NOT_GONE", http.StatusConflict, "The node is not gone, and only a gone node is restored; the error names the state it holds.")
+	DeleteNotPermitted   = v2Only("DELETE_NOT_PERMITTED", http.StatusForbidden, "The credential does not hold approve, and the requirement or check is not one it wrote itself that was never settled, or its delete is not one it wrote itself.")
+	RequirementHasChecks = both("REQUIREMENT_HAS_CHECKS", http.StatusConflict, "The write would leave a check serving no requirement that is not gone. The answer carries the checks: delete or move them in the same write, or keep a requirement they serve.")
 )

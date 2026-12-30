@@ -26,9 +26,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_NATIVE_REMOVAL_STEP": func(t *testing.T) {
+		t.Parallel()
 		requireUnreadRenderedSetting(t, "DISPATCH_NATIVE_REMOVAL_STEP", false, "on", "off")
 	},
 	"DATABASE_URL": func(t *testing.T) {
+		t.Parallel()
 		if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 			t.Errorf("DatabaseURL = %q", boot.DatabaseURL)
 		}
