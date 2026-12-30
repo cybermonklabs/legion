@@ -1221,6 +1221,8 @@ Where that read finds another stream than the start names, and the start lies wi
 Where the start lies past that stream's end, the consumer would pass over the stream's first messages, so the relay starts no pull and restarts once more (`bus.UnconfirmedCreateError`), from the first of them.
 If the new stream grows up to that start within the second before that restart, messages that another session has taken can come a second time.
 A start that names no stream, as that of a consumer that the restart adopted, and a stream with no identity lead to one more restart too, as does a filter that a restart could not give a consumer it adopted.
+A start that is refused for one of these three reasons (another stream's end, no stream, no identity) still ends what made its restart replace the consumer: an unconfirmed message outside the filter, a pull that ended, or a request that an earlier run left.
+So the next restart keeps the consumer that this one made, unless something else speaks against it, and a message that another session has confirmed meanwhile does not come again.
 The read is a check and no binding: it says nothing of a stream made again after it was answered, and a stream that is newer than the consumer leaves the start as it is.
 So does a read that is refused or gets no answer: another listener's session can be working on a message that it took from the new consumer meanwhile, and one more restart would have that message sent again.
 The consumer exists whether or not the restart can use it, so a create that gives the relay no start still counts its restart, invalidates the registration and checks the filter against the stored row, and the relay's next start takes its boundary and its gap from that create (`relayLooks`).
