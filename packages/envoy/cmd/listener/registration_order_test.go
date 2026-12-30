@@ -1346,17 +1346,25 @@ func secondFrameFirst(t *testing.T, rig *edgeRig, standIn *sessionStandIn, sessi
 // (afterRegisterFilter) the listener's route clock advances past the registration's request
 // budget (registrationBudgetOr), so it fails on its spent budget before the win. There is no claim
 // to release, so under v313 the admission narrows to found intersected with the token, PRIV: a
-// message on the session's SECOND agent subject stored after the failure is withheld, and a marker
-// stored after it reaches the session first. At 6512b8c0 the loss puts back the found admission
-// (edgeAdmit.lost), PRIV and SECOND. Control: the same registration at order 7 succeeds.
+// message on the session's SECOND agent subject stored after the failure is withheld. Under main's
+// edge rule (#14291: an edge gives a frame back while the session's admission differs from its
+// entry) the narrowed admission differs from the entry at order 6 (PRIV and SECOND), so a marker
+// stored after the SECOND message is given back to the server, at two deliveries or more, until the
+// client retries the same registration at once or, with no retry, the session's next registration
+// (order 8) runs; after its 200 the marker reaches the session once. The SECOND message reaches the
+// session neither before nor after it. At 6512b8c0 the loss puts back the found admission
+// (edgeAdmit.lost), PRIV and SECOND, which equals the entry, so the SECOND message reaches the
+// session. Control: the same registration at order 7 succeeds.
 func TestARegistrationThatFailsOnItsBudgetAfterItsDecisionReadNarrowsTheAdmissionToItsToken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		session string
 		spent   bool
+		then    uint64
 	}{
-		{name: "the registration at order 7 spends its budget after its decision read", session: "ses_budget_spent", spent: true},
+		{name: "the registration at order 7 spends its budget after its decision read, and the client retries at once", session: "ses_budget_spent", spent: true, then: 7},
+		{name: "the registration at order 7 spends its budget after its decision read, and the next registration follows with no retry", session: "ses_budget_spent_next", spent: true, then: 8},
 		{name: "control: the registration at order 7 succeeds", session: "ses_budget_kept"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1374,7 +1382,9 @@ func TestARegistrationThatFailsOnItsBudgetAfterItsDecisionReadNarrowsTheAdmissio
 					}
 				}
 			}
-			answer := rig.call(t, http.MethodPost, rig.projectsToken(tc.session, "narrow", "PRIV"), "/v1/interests/subscribe", orderedRegistration(t, tc.session, 7, "notifications.dispatch.issue.PRIV.PRIV-1.>"))
+			answers := watchRelayAnswers(t, rig, tc.session)
+			narrow := rig.projectsToken(tc.session, "narrow", "PRIV")
+			answer := rig.call(t, http.MethodPost, narrow, "/v1/interests/subscribe", orderedRegistration(t, tc.session, 7, "notifications.dispatch.issue.PRIV.PRIV-1.>"))
 			row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), tc.session)
 			if tc.spent {
 				if !ran {
@@ -1386,9 +1396,39 @@ func TestARegistrationThatFailsOnItsBudgetAfterItsDecisionReadNarrowsTheAdmissio
 			} else if answer.Code != http.StatusOK || err != nil || row.InterestOrder != 7 {
 				t.Fatalf("UNKNOWN: the registration at order 7 answered %d %s and the leader's row is at order %d (%v), want 200 and order 7", answer.Code, answer.Body.String(), row.InterestOrder, err)
 			}
-			if reached, frames := secondFrameFirst(t, rig, standIn, tc.session); reached {
-				t.Errorf("after the registration at order 7 under a PRIV token answered %d (%s), a message on the session's SECOND agent subject reached it before the marker stored after it (frames %v): the admission still holds SECOND",
-					answer.Code, answer.Body.String(), frameEvents(frames))
+			if !tc.spent {
+				if reached, frames := secondFrameFirst(t, rig, standIn, tc.session); reached {
+					t.Errorf("after the registration at order 7 under a PRIV token answered %d (%s), a message on the session's SECOND agent subject reached it before the marker stored after it (frames %v): the admission still holds SECOND",
+						answer.Code, answer.Body.String(), frameEvents(frames))
+				}
+				return
+			}
+			second, _ := rig.storeEvent(t, contracts.AgentSubject("SECOND", tc.session))
+			marker, markerSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
+			markerFrame := watchedFrame{what: "the marker " + marker.EventID + " on the session's agent subject", eventID: marker.EventID, seq: markerSeq}
+			reached, notGivenBack := awaitFramesGivenBack(t, answers, standIn, markerFrame)
+			if framesCarry(reached, second.EventID) {
+				t.Errorf("after the registration at order 7 under a PRIV token answered %d (%s), a message on the session's SECOND agent subject reached it before %s (frames %v): the admission still holds SECOND",
+					answer.Code, answer.Body.String(), thenRegistration(7, tc.then), frameEvents(reached))
+				return
+			}
+			if len(reached) > 0 || len(notGivenBack) > 0 {
+				t.Errorf("after the registration at order 7 under a PRIV token answered %d (%s), the edge must give back the marker stored after the SECOND message while the narrowed admission differs from the entry at order 6: %s; the session received %v",
+					answer.Code, answer.Body.String(), strings.Join(notGivenBack, "; "), frameEvents(reached))
+				return
+			}
+			then := rig.call(t, http.MethodPost, narrow, "/v1/interests/subscribe", orderedRegistration(t, tc.session, tc.then, "notifications.dispatch.issue.PRIV.PRIV-1.>"))
+			if then.Code != http.StatusOK {
+				t.Fatalf("UNKNOWN: %s answered %d %s, want 200", thenRegistration(7, tc.then), then.Code, strings.TrimSpace(then.Body.String()))
+			}
+			frames, notOnce := awaitFramesDeliveredOnce(t, answers, standIn, markerFrame)
+			if framesCarry(frames, second.EventID) {
+				t.Errorf("after the registration at order 7 under a PRIV token answered %d (%s) and %s answered 200, a message on the session's SECOND agent subject reached it (frames %v): the admission still holds SECOND",
+					answer.Code, answer.Body.String(), thenRegistration(7, tc.then), frameEvents(frames))
+			}
+			if len(notOnce) > 0 {
+				t.Errorf("after the registration at order 7 under a PRIV token answered %d (%s) and %s answered 200, the marker given back must reach the session once: %s (frames %v)",
+					answer.Code, answer.Body.String(), thenRegistration(7, tc.then), strings.Join(notOnce, "; "), frameEvents(frames))
 			}
 		})
 	}
@@ -1493,12 +1533,19 @@ func TestAClaimMadeAgainDuringARegistrationsDecisionReadStandsAfterItsAnswer(t *
 // Witness for plan v313 (effect table v6, section 9 item 1, "after the win") at 6512b8c0.
 // Schedule: on an edge listener serving PRIV and SECOND, a session registered at order 6 under a
 // PRIV and SECOND token claims SECOND's role. A registration at order 7 under a PRIV token wins its
-// row's compare-and-swap, and its release of the SECOND claim fails: the role bucket refuses the
-// claim's delete (roleDeleteFault). Under v313 it answers a retryable 503 that does not say
-// the session is not registered here, and leaves the admission found joined with the token, PRIV
-// and SECOND, so a message on the session's SECOND agent subject reaches it before a marker. At
-// 6512b8c0 the admission is settled to the token's projects (won) before the release, and the
-// release's refusal says "not registered here". Control: the release succeeds.
+// row's compare-and-swap, writes its entry (PRIV), and its release of the SECOND claim fails: the
+// role bucket refuses the claim's delete (roleDeleteFault). Under v313 it answers a retryable 503
+// that does not say the session is not registered here, and leaves the admission found joined with
+// the token, PRIV and SECOND. Under main's edge rule (#14291: an edge gives a frame back while the
+// session's admission differs from its entry) that admission differs from the entry, so a message on
+// the session's SECOND agent subject and a marker, stored after the 503, are each given back to the
+// server, at two deliveries or more, and neither is withheld and acknowledged or relayed. Then the
+// client retries the same registration at once, or, with no retry, the session's next registration
+// (order 8) runs; after its 200 the marker reaches the session once. The SECOND message is that
+// registration's to decide: it releases the claim. At 6512b8c0 the admission is settled to the
+// token's projects (won) before the release, which equals the entry, so the SECOND message is
+// withheld and acknowledged, and the release's refusal says "not registered here". Control: the
+// release succeeds.
 func TestANumberedRegistrationWhoseReleaseFailsAfterItsWinKeepsTheFoundAdmission(t *testing.T) {
 	t.Parallel()
 	const role = "legion-second-second-1-reviewer"
@@ -1506,8 +1553,10 @@ func TestANumberedRegistrationWhoseReleaseFailsAfterItsWinKeepsTheFoundAdmission
 		name    string
 		session string
 		fails   bool
+		then    uint64
 	}{
-		{name: "the release of the SECOND claim fails after the registration's win", session: "ses_release_fails_numbered", fails: true},
+		{name: "the release of the SECOND claim fails after the registration's win, and the client retries at once", session: "ses_release_fails_numbered", fails: true, then: 7},
+		{name: "the release of the SECOND claim fails after the registration's win, and the next registration follows with no retry", session: "ses_release_fails_numbered_next", fails: true, then: 8},
 		{name: "control: the release of the SECOND claim succeeds", session: "ses_release_succeeds_numbered"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1515,9 +1564,11 @@ func TestANumberedRegistrationWhoseReleaseFailsAfterItsWinKeepsTheFoundAdmission
 			rig, standIn, wide := edgeSessionAt6(t, tc.session, nil)
 			requireStatus(t, rig.call(t, http.MethodPost, wide, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, tc.session, role)), http.StatusOK, "the session's claim of "+role)
 			warmSession(t, rig, standIn, tc.session)
+			answers := watchRelayAnswers(t, rig, tc.session)
 			armed, hits := failRoleDeletes(t, rig.deps.registry, role)
 			armed.Store(tc.fails)
-			answer := rig.call(t, http.MethodPost, rig.projectsToken(tc.session, "narrow", "PRIV"), "/v1/interests/subscribe", orderedRegistration(t, tc.session, 7, "notifications.dispatch.issue.PRIV.PRIV-1.>"))
+			narrow := rig.projectsToken(tc.session, "narrow", "PRIV")
+			answer := rig.call(t, http.MethodPost, narrow, "/v1/interests/subscribe", orderedRegistration(t, tc.session, 7, "notifications.dispatch.issue.PRIV.PRIV-1.>"))
 			armed.Store(false)
 			if row, _, err := rig.deps.registry.FromLeader(testwait.Context(t), tc.session); err != nil || row.InterestOrder != 7 {
 				t.Fatalf("UNKNOWN: after the registration at order 7 (answered %d %s) the leader's row is at order %d (%v), want 7: it did not win", answer.Code, answer.Body.String(), row.InterestOrder, err)
@@ -1544,9 +1595,27 @@ func TestANumberedRegistrationWhoseReleaseFailsAfterItsWinKeepsTheFoundAdmission
 			if strings.Contains(answer.Body.String(), "not registered here") {
 				t.Errorf("the registration at order 7 whose release failed after its win, whose row and entry stand, answered %d %s: it says the session is not registered here", answer.Code, answer.Body.String())
 			}
-			if reached, frames := secondFrameFirst(t, rig, standIn, tc.session); !reached {
-				t.Errorf("after the registration at order 7 under a PRIV token failed to release %s (%d), a message on the session's SECOND agent subject did not reach it before the marker stored after it (frames %v): the admission was narrowed to the token's projects though the SECOND claim stands",
-					role, answer.Code, frameEvents(frames))
+			admitted, _ := rig.deps.consumers.admissions.of(tc.session)
+			if !sameProjects(admitted, []string{"PRIV", "SECOND"}) {
+				t.Errorf("after the registration at order 7 under a PRIV token failed to release %s (%d), the edge admits %v, want the found admission joined with the token, [PRIV SECOND]: the admission was narrowed to the token's projects though the SECOND claim stands",
+					role, answer.Code, admitted)
+			}
+			second, secondSeq := rig.storeEvent(t, contracts.AgentSubject("SECOND", tc.session))
+			marker, markerSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
+			secondFrame := watchedFrame{what: "the message " + second.EventID + " on the session's SECOND agent subject", eventID: second.EventID, seq: secondSeq}
+			markerFrame := watchedFrame{what: "the marker " + marker.EventID + " on the session's agent subject", eventID: marker.EventID, seq: markerSeq}
+			if reached, notGivenBack := awaitFramesGivenBack(t, answers, standIn, secondFrame, markerFrame); len(reached) > 0 || len(notGivenBack) > 0 {
+				t.Errorf("after the registration at order 7 under a PRIV token failed to release %s (%d), the edge must give back the message on the session's SECOND agent subject and the marker stored after it while its admission (%v), the found one joined with the token, differs from the entry, and withhold neither: %s; the session received %v: the admission was narrowed to the token's projects though the SECOND claim stands",
+					role, answer.Code, admitted, strings.Join(notGivenBack, "; "), frameEvents(reached))
+				return
+			}
+			then := rig.call(t, http.MethodPost, narrow, "/v1/interests/subscribe", orderedRegistration(t, tc.session, tc.then, "notifications.dispatch.issue.PRIV.PRIV-1.>"))
+			if then.Code != http.StatusOK {
+				t.Fatalf("UNKNOWN: %s answered %d %s, want 200", thenRegistration(7, tc.then), then.Code, strings.TrimSpace(then.Body.String()))
+			}
+			if frames, notOnce := awaitFramesDeliveredOnce(t, answers, standIn, markerFrame); len(notOnce) > 0 {
+				t.Errorf("after the registration at order 7 under a PRIV token failed to release %s (%d) and %s answered 200, the marker given back must reach the session once: %s (frames %v)",
+					role, answer.Code, thenRegistration(7, tc.then), strings.Join(notOnce, "; "), frameEvents(frames))
 			}
 		})
 	}
@@ -1838,7 +1907,12 @@ func TestANewerAdmissionDuringAStaleRegistrationStands(t *testing.T) {
 // fails with a server error (503); only the write that stores order 7 fails. A message on the session's SECOND agent
 // subject stored after that failure is withheld: the admission narrowed to the token's projects, as
 // v313 point 1 asks after a failure other than a 409 that follows a passing decision read, once the
-// release succeeded (here it releases nothing).
+// release succeeded (here it releases nothing). Under main's edge rule (#14291: an edge gives a frame
+// back while the session's admission differs from its entry) the narrowed admission differs from the
+// entry at order 6 (PRIV and SECOND), so a marker stored after the SECOND message is given back to the
+// server, at two deliveries or more, until the client retries the same registration at once or, with
+// no retry, the session's next registration (order 8) runs; after its 200 the marker is the session's
+// next frame, once, and the SECOND message reaches the session neither before nor after it.
 // Control: the same registration at order 7 succeeds.
 func TestAFailedNarrowingRegistrationLeavesNoWiderAdmission(t *testing.T) {
 	t.Parallel()
@@ -1847,11 +1921,16 @@ func TestAFailedNarrowingRegistrationLeavesNoWiderAdmission(t *testing.T) {
 		name    string
 		session string
 		fault   error
+		then    uint64
 	}{
-		{name: "the narrowing registration's row write is refused after its decision read", session: "ses_failed_narrowing",
-			fault: fmt.Errorf("the server refused the write: %w", bus.ErrRefused)},
-		{name: "the narrowing registration's row write fails with a server error after its decision read", session: "ses_failed_narrowing_error",
-			fault: errors.New("the server failed the write")},
+		{name: "the narrowing registration's row write is refused after its decision read, and the client retries at once", session: "ses_failed_narrowing",
+			fault: fmt.Errorf("the server refused the write: %w", bus.ErrRefused), then: 7},
+		{name: "the narrowing registration's row write is refused after its decision read, and the next registration follows with no retry", session: "ses_failed_narrowing_next",
+			fault: fmt.Errorf("the server refused the write: %w", bus.ErrRefused), then: 8},
+		{name: "the narrowing registration's row write fails with a server error after its decision read, and the client retries at once", session: "ses_failed_narrowing_error",
+			fault: errors.New("the server failed the write"), then: 7},
+		{name: "the narrowing registration's row write fails with a server error after its decision read, and the next registration follows with no retry", session: "ses_failed_narrowing_error_next",
+			fault: errors.New("the server failed the write"), then: 8},
 		{name: "control: the narrowing registration succeeds", session: "ses_failed_narrowing_control"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1859,9 +1938,11 @@ func TestAFailedNarrowingRegistrationLeavesNoWiderAdmission(t *testing.T) {
 			s := newOrderEdgeSession(t, tc.session)
 			requireStatus(t, s.register(t, s.token("wide", "PRIV", "SECOND"), 6, own, secondIssues), http.StatusOK, "the registration at order 6 under a PRIV and SECOND token")
 			fails := tc.fault != nil
+			answers := watchRelayAnswers(t, s.rig, tc.session)
 			armed, refused := failRowWrites(t, s.rig.deps.registry, tc.session, 7, tc.fault)
 			armed.Store(fails)
-			narrow := s.register(t, s.token("narrow", "PRIV"), 7, own)
+			narrowToken := s.token("narrow", "PRIV")
+			narrow := s.register(t, narrowToken, 7, own)
 			armed.Store(false)
 			if fails {
 				if refused.Load() == 0 {
@@ -1878,8 +1959,33 @@ func TestAFailedNarrowingRegistrationLeavesNoWiderAdmission(t *testing.T) {
 				t.Fatalf("the registration at order 7 answered %d %s, want 200", narrow.Code, narrow.Body.String())
 			}
 			second, _ := s.rig.storeEvent(t, contracts.AgentSubject("SECOND", tc.session))
-			marker, _ := s.rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
-			if first := s.standIn.receive(t, 1)[0]; first.item.EventID != marker.EventID {
+			marker, markerSeq := s.rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
+			var first relayedFrame
+			if fails {
+				markerFrame := watchedFrame{what: "the marker " + marker.EventID + " on the session's agent subject", eventID: marker.EventID, seq: markerSeq}
+				reached, notGivenBack := awaitFramesGivenBack(t, answers, s.standIn, markerFrame)
+				if framesCarry(reached, second.EventID) {
+					t.Fatalf("after the registration at order 7 answered %d, the SECOND message %s reached the session before %s (frames %v), want it withheld",
+						narrow.Code, second.EventID, thenRegistration(7, tc.then), frameEvents(reached))
+				}
+				if len(reached) > 0 || len(notGivenBack) > 0 {
+					t.Fatalf("after the registration at order 7 answered %d, the edge must give back the marker stored after the SECOND message while the narrowed admission differs from the entry at order 6: %s; the session received %v",
+						narrow.Code, strings.Join(notGivenBack, "; "), frameEvents(reached))
+				}
+				then := s.register(t, narrowToken, tc.then, own)
+				if then.Code != http.StatusOK {
+					t.Fatalf("UNKNOWN: %s answered %d %s, want 200", thenRegistration(7, tc.then), then.Code, strings.TrimSpace(then.Body.String()))
+				}
+				frames, notOnce := awaitFramesDeliveredOnce(t, answers, s.standIn, markerFrame)
+				if framesCarry(frames, second.EventID) || len(notOnce) > 0 {
+					t.Fatalf("after the registration at order 7 answered %d and %s answered 200, the session's frames are %v, want the marker %s once and the SECOND message %s withheld: %s",
+						narrow.Code, thenRegistration(7, tc.then), frameEvents(frames), marker.EventID, second.EventID, strings.Join(notOnce, "; "))
+				}
+				first = frames[0]
+			} else {
+				first = s.standIn.receive(t, 1)[0]
+			}
+			if first.item.EventID != marker.EventID {
 				t.Fatalf("after the registration at order 7 answered %d, the session's next frame is %s on %s, want the marker %s (the SECOND message %s withheld)",
 					narrow.Code, first.item.EventID, first.item.Topic, marker.EventID, second.EventID)
 			}
@@ -2521,15 +2627,21 @@ func TestALaneUnsubscribeOvertakenByANewerRegistrationLeavesTheClaim(t *testing.
 // edge listener serving PRIV, SECOND and THIRD, a session registered at order 6 under a PRIV and
 // SECOND token follows PRIV-1's comments and SECOND's issues and claims SECOND's role. A registration
 // at order 7 under a PRIV and THIRD token names PRIV-1's comments alone, wins its row's
-// compare-and-swap, and its release of the SECOND claim fails: the role bucket refuses the claim's
-// delete (roleDeleteFault). After its retryable 503 the admission must be the found one joined with
-// the token, PRIV, SECOND and THIRD, and the filter the union of the one it found and its plan, with
-// SECOND's issues: a message on the session's THIRD agent subject (a project only the new token
-// lists) and an event on SECOND's issues, both stored after the 503, reach the session before a
-// marker stored after them. Fault 09 leaves the admission as found, without THIRD; fault 15 narrows
-// the filter to the leader's row, without SECOND's issues. Control: the release succeeds, and the
-// win admits the token's projects, PRIV and THIRD, and narrows the filter to the row: the THIRD
-// message reaches the session and the SECOND event does not.
+// compare-and-swap, writes its entry (PRIV and THIRD), and its release of the SECOND claim fails: the
+// role bucket refuses the claim's delete (roleDeleteFault). After its retryable 503 the admission must
+// be the found one joined with the token, PRIV, SECOND and THIRD, and the filter the union of the one
+// it found and its plan, with SECOND's issues. Under main's edge rule (#14291: an edge gives a frame
+// back while the session's admission differs from its entry) that admission differs from the entry,
+// so a message on the session's THIRD agent subject (a project only the new token lists), an event on
+// SECOND's issues and a marker, all stored after the 503, must each be given back to the server, at
+// two deliveries or more, and none withheld and acknowledged or relayed. Then the client retries the
+// same registration at once, or, with no retry, the session's next registration (order 8) runs; after
+// its 200 the THIRD message and the marker must each reach the session once. SECOND's event is that
+// registration's to decide: it releases the claim and narrows the filter to its row. Fault 09 leaves
+// the admission as found, without THIRD; fault 15 narrows the filter to the leader's row, without
+// SECOND's issues, so SECOND's event is never delivered to be given back. Control: the release
+// succeeds, and the win admits the token's projects, PRIV and THIRD, and narrows the filter to the
+// row: the THIRD message reaches the session and the SECOND event does not.
 func TestANumberedRegistrationWhoseReleaseFailsAfterItsWinKeepsItsTokensProjectsAndItsWidenedFilter(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2542,8 +2654,10 @@ func TestANumberedRegistrationWhoseReleaseFailsAfterItsWinKeepsItsTokensProjects
 		name    string
 		session string
 		fails   bool
+		then    uint64
 	}{
-		{name: "the release of the SECOND claim fails after the registration's win", session: "ses_release_fails_union", fails: true},
+		{name: "the release of the SECOND claim fails after the registration's win, and the client retries at once", session: "ses_release_fails_union", fails: true, then: 7},
+		{name: "the release of the SECOND claim fails after the registration's win, and the next registration follows with no retry", session: "ses_release_fails_union_next", fails: true, then: 8},
 		{name: "control: the release of the SECOND claim succeeds", session: "ses_release_succeeds_union"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2553,9 +2667,11 @@ func TestANumberedRegistrationWhoseReleaseFailsAfterItsWinKeepsItsTokensProjects
 			requireStatus(t, s.register(t, wide, 6, own, secondIssues), http.StatusOK, "the registration at order 6 under a PRIV and SECOND token")
 			requireStatus(t, s.rig.call(t, http.MethodPost, wide, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, tc.session, role)), http.StatusOK, "the session's claim of "+role)
 			warmSession(t, s.rig, s.standIn, tc.session)
+			answers := watchRelayAnswers(t, s.rig, tc.session)
 			armed, hits := failRoleDeletes(t, s.rig.deps.registry, role)
 			armed.Store(tc.fails)
-			answer := s.register(t, s.token("narrow", "PRIV", "THIRD"), 7, own)
+			narrow := s.token("narrow", "PRIV", "THIRD")
+			answer := s.register(t, narrow, 7, own)
 			armed.Store(false)
 			outcome := fmt.Sprintf("%d %s", answer.Code, strings.TrimSpace(answer.Body.String()))
 			if row, _, err := s.rig.deps.registry.FromLeader(testwait.Context(t), tc.session); err != nil || row.InterestOrder != 7 {
@@ -2574,26 +2690,47 @@ func TestANumberedRegistrationWhoseReleaseFailsAfterItsWinKeepsItsTokensProjects
 				t.Fatalf("UNKNOWN: the registration at order 7 answered %s and %s's claim reads %+v, want 200 and the claim released", outcome, role, claim)
 			}
 			admitted, _ := s.rig.deps.consumers.admissions.of(tc.session)
-			third, _ := s.rig.storeEvent(t, contracts.AgentSubject("THIRD", tc.session))
-			second, _ := s.rig.storeEvent(t, secondEvent)
-			marker, _ := s.rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
-			frames := receiveThrough(t, s.standIn, marker.EventID)
-			filters := "unread"
-			if info, err := s.rig.consumers.Info(testwait.Context(t), tc.session); err == nil {
-				filters = fmt.Sprint(info.Config.FilterSubjects)
+			if tc.fails && !sameProjects(admitted, []string{"PRIV", "SECOND", "THIRD"}) {
+				t.Errorf("after the registration at order 7 under a PRIV and THIRD token, whose release of %s failed after its win, answered %s, the edge admits %v, want the found admission joined with the token, [PRIV SECOND THIRD]: the admission does not hold THIRD, a project of the registration's token",
+					role, outcome, admitted)
 			}
-			if !framesCarry(frames, third.EventID) {
-				t.Errorf("after the registration at order 7 under a PRIV and THIRD token answered %s, a message on the session's THIRD agent subject did not reach it before the marker stored after it (frames %v; the edge admits %v): the admission does not hold THIRD, a project of the registration's token",
-					outcome, frameEvents(frames), admitted)
+			third, thirdSeq := s.rig.storeEvent(t, contracts.AgentSubject("THIRD", tc.session))
+			second, secondSeq := s.rig.storeEvent(t, secondEvent)
+			marker, markerSeq := s.rig.storeEvent(t, contracts.LegacyAgentSubject(tc.session))
+			filters := func() string {
+				if info, err := s.rig.consumers.Info(testwait.Context(t), tc.session); err == nil {
+					return fmt.Sprint(info.Config.FilterSubjects)
+				}
+				return "unread"
 			}
-			reachedSecond := framesCarry(frames, second.EventID)
-			if tc.fails && !reachedSecond {
-				t.Errorf("after the registration at order 7, whose release of %s failed after its win, answered %s, SECOND's event %s did not reach the session before the marker stored after it (frames %v; the edge admits %v; the consumer filters on %s): the filter or the admission was narrowed though the release failed",
-					role, outcome, second.EventID, frameEvents(frames), admitted, filters)
+			if !tc.fails {
+				frames := receiveThrough(t, s.standIn, marker.EventID)
+				if !framesCarry(frames, third.EventID) {
+					t.Errorf("after the registration at order 7 under a PRIV and THIRD token answered %s, a message on the session's THIRD agent subject did not reach it before the marker stored after it (frames %v; the edge admits %v): the admission does not hold THIRD, a project of the registration's token",
+						outcome, frameEvents(frames), admitted)
+				}
+				if framesCarry(frames, second.EventID) {
+					t.Errorf("control: after the registration at order 7 that released %s answered %s, SECOND's event %s reached the session (frames %v; the edge admits %v; the consumer filters on %s)",
+						role, outcome, second.EventID, frameEvents(frames), admitted, filters())
+				}
+				return
 			}
-			if !tc.fails && reachedSecond {
-				t.Errorf("control: after the registration at order 7 that released %s answered %s, SECOND's event %s reached the session (frames %v; the edge admits %v; the consumer filters on %s)",
-					role, outcome, second.EventID, frameEvents(frames), admitted, filters)
+			thirdFrame := watchedFrame{what: "the message " + third.EventID + " on the session's THIRD agent subject", eventID: third.EventID, seq: thirdSeq}
+			secondFrame := watchedFrame{what: "SECOND's event " + second.EventID, eventID: second.EventID, seq: secondSeq}
+			markerFrame := watchedFrame{what: "the marker " + marker.EventID + " on the session's agent subject", eventID: marker.EventID, seq: markerSeq}
+			if reached, notGivenBack := awaitFramesGivenBack(t, answers, s.standIn, thirdFrame, secondFrame, markerFrame); len(reached) > 0 || len(notGivenBack) > 0 {
+				t.Errorf("after the registration at order 7, whose release of %s failed after its win, answered %s, the edge must give back each frame stored after the 503 while its admission (%v), the found one joined with the token, differs from the entry, and withhold none: %s; the session received %v (the consumer filters on %s): the filter or the admission was narrowed though the release failed",
+					role, outcome, admitted, strings.Join(notGivenBack, "; "), frameEvents(reached), filters())
+				return
+			}
+			then := s.register(t, narrow, tc.then, own)
+			if then.Code != http.StatusOK {
+				t.Fatalf("UNKNOWN: %s answered %d %s, want 200", thenRegistration(7, tc.then), then.Code, strings.TrimSpace(then.Body.String()))
+			}
+			if frames, notOnce := awaitFramesDeliveredOnce(t, answers, s.standIn, thirdFrame, markerFrame); len(notOnce) > 0 {
+				now, _ := s.rig.deps.consumers.admissions.of(tc.session)
+				t.Errorf("after the registration at order 7, whose release of %s failed after its win, answered %s, and %s answered 200, each frame given back must reach the session once: %s (frames %v; the edge admits %v): the admission does not hold THIRD, a project of the registration's token",
+					role, outcome, thenRegistration(7, tc.then), strings.Join(notOnce, "; "), frameEvents(frames), now)
 			}
 		})
 	}
