@@ -267,12 +267,7 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
-      holdsFoot={
-        paneHoldsFoot &&
-        head !== undefined &&
-        completed === null &&
-        (displayedAsk.state === "open" || form.changing || form.answerOut)
-      }
+      holdsFoot={paneHoldsFoot && head !== undefined && completed === null}
       documentLink={documentLink}
       form={form}
       frame={frame}

@@ -8431,6 +8431,79 @@ test("the reader's own answer takes its row off the list and selects the next on
   }
 });
 
+test("an answer's Send stays in the column's foot with the focus until the Inbox's read brings the next question, whose stop then has it", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }, { label: "Hold" }],
+  });
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const answered: InboxRow = {
+    ...first,
+    answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+    state: "answered",
+  };
+  const asks = [first, second];
+  const readBack = Promise.withResolvers<void>();
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => {
+    if (asks[0] === first) return [first, second];
+    await readBack.promise;
+    return [second];
+  });
+  const getAsk = mockAskReads(asks);
+  const getIssue = mockIssueReads();
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
+    asks[0] = answered;
+    return answered;
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, unmount } = renderInbox();
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
+    const send = within(pane).getByRole("button", { name: "Answer" });
+    expect(send.closest("[data-held-foot]")).not.toBeNull();
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(asks[0]).toBe(answered));
+    const event = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-09-11T03:00:00Z",
+      id: 1,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { ...answered },
+      seq: 1,
+      type: "ask.answered",
+    } as DispatchEvent;
+    await act(async () => refreshQueries(queryClient, eventRefreshTargets(event, "alice")));
+    await waitFor(() =>
+      expect(queryClient.getQueryData<AskRead>(["ask-thread", "ask-a"])?.ask.state).toBe("answered")
+    );
+    await afterFrameAndTasks();
+
+    expect(rowIds()).toContain("ask-a");
+    expect(send).toBeInTheDocument();
+    expect(send.closest("[data-held-foot]")).not.toBeNull();
+    expect(document.activeElement).toBe(send);
+
+    await act(async () => readBack.resolve());
+    await screen.findByTestId("ask-ask-b");
+    await afterFrameAndTasks();
+    expect(send).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByTestId("inbox-pane-scroller"));
+  } finally {
+    await act(async () => readBack.resolve());
+    unmount();
+    narrow();
+    stopFixup();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 test("an answer the server refuses keeps its question in the column, and a retry that lands moves on", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
