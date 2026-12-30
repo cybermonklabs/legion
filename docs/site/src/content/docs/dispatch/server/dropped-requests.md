@@ -11,7 +11,8 @@ The request's [access line](/legion/dispatch/server/access-log/) reads `499`.
 ### A socket whose client leaves
 
 When a live socket ends, the statements of its subscriptions keep their connections by the same rule.
-So does the check of whether a socket's caller may still use it, on a live socket and on a document socket.
+So does the read, every 15 seconds, of whether a document socket's caller may still see the document's project.
+The read of who a socket's caller is runs to its end, because other requests can wait for the same answer.
 The socket's access line still reads `101`.
 
 ### A connection that closes while its statement runs
