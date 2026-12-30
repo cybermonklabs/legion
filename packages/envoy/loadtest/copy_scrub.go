@@ -762,7 +762,7 @@ func loadColumnTypes(ctx context.Context, pool *store.Pool) (map[string]map[stri
 func orderedScrubTables() []string {
 	var first, middle, last []string
 	for table, rule := range copyRules {
-		if (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || len(rule.TextCols) == 0 {
+		if (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || len(rule.TextCols) == 0 || table == "broadcasts" {
 			continue
 		}
 		switch table {

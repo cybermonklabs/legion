@@ -307,7 +307,7 @@ func (s *copyIDSchema) validateOwnership(ctx context.Context, pool *store.Pool, 
 func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyIDTable {
 	var out []copyIDTable
 	for _, table := range slices.Sorted(maps.Keys(byTable)) {
-		if s.parted[table] {
+		if s.parted[table] || table == "broadcasts" {
 			continue
 		}
 		rule := copyRules[table]
