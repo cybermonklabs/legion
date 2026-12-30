@@ -7,7 +7,7 @@
 //   bad-pointers prints errno after calls with a pointer that can't be read, each of which fails with EFAULT
 //   fifo         starts a named pipe in <directory>, which fails with EACCES
 //   small-stack  starts <directory>/absent with 5000 variables from a thread of 16 KiB of stack
-//   signal-stack opens a file in a handler that runs on a small signal stack (12 KiB on x86-64) and uses 8 KiB of it
+//   signal-stack opens a file in a handler that runs on a small signal stack (12 KiB with AVX-512) and uses 8 KiB of it
 //   preload      sets LD_PRELOAD to <directory>/a.so, then to <directory>/b.so, and has system() print it each time
 //   locks        for <directory>/locked.sh and <directory>/locked-elf: holds a write lock on it, starts it, and prints
 //                whether a child is then refused the lock
@@ -178,14 +178,12 @@ int main(int n, char **a) {
         if (pthread_create(&t, &small, start_absent, NULL)) return 3;
         pthread_join(t, NULL);
     } else if (!strcmp(what, "signal-stack")) {
+        // The kernel's own frame on the stack differs by processor (AT_MINSIGSTKSZ): beside it the handler's 8 KiB and
+        // the same 752 bytes for the library above what the program needs alone, 12 KiB on x86-64 with AVX-512.
 #if defined(__aarch64__)
-        // The kernel of arm64 puts a larger frame on the signal stack than that of x86-64: AT_MINSIGSTKSZ is 4720 on
-        // Neoverse V2 and 3632 on x86-64 with AVX-512. Without the library the handler comes back on 13056 bytes on
-        // arm64 and on 11536 on x86-64, so 12 KiB leaves the library 752 bytes on x86-64; this size, 13808 on Neoverse
-        // V2, leaves it the same 752 on arm64.
-        size_t size = 8192 + getauxval(AT_MINSIGSTKSZ) + 896;
+        size_t size = 8192 + getauxval(AT_MINSIGSTKSZ) + 896;  // 13808 on Neoverse V2
 #else
-        size_t size = 12288;
+        size_t size = 8192 + getauxval(AT_MINSIGSTKSZ) + 464;  // 12288 where AT_MINSIGSTKSZ is 3632
 #endif
         snprintf(deep_path, sizeof deep_path, "%s/on-signal-stack", dir);
         close(open(deep_path, O_RDONLY));
