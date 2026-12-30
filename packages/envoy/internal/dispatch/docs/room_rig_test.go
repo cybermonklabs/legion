@@ -41,6 +41,19 @@ func inFlightVersions(cursor *roomCursor) []int64 {
 	return slices.Clone(cursor.inFlight)
 }
 
+func residentCursor(t *testing.T, service *Service, room string) *roomCursor {
+	t.Helper()
+	live := service.srv.GetDoc(room)
+	if live == nil {
+		t.Fatal("no room is resident")
+	}
+	cursor := service.cursorOf(live)
+	if cursor == nil {
+		t.Fatal("the resident room lists no cursor")
+	}
+	return cursor
+}
+
 func holdFirst(t *testing.T, room string) (hook func(name string), entered <-chan struct{}, release func()) {
 	t.Helper()
 	held, at := make(chan struct{}), make(chan struct{})
