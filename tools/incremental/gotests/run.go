@@ -97,8 +97,9 @@ type runner struct {
 	unitOf   func(test string) string
 }
 
-// start runs these tests in one process.
-func (r *runner) start(ctx context.Context, names []string) (process, error) {
+// start runs these tests in one process, and calls hear with how many tests of the package may run beside each other as soon as the
+// process has said it.
+func (r *runner) start(ctx context.Context, names []string, hear func(int)) (process, error) {
 	p := process{asked: names, binary: r.binary, dir: r.named, programs: r.programs, limits: r.limits, holdsC: r.holdsC}
 	units := make([]string, len(names))
 	for i, name := range names {
@@ -145,7 +146,20 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 		return p, err
 	}
 	heard := make(chan map[string]outcome)
-	go func() { heard <- read(out, r.to) }()
+	go func() {
+		most := 0
+		heard <- read(out, r.to, func() {
+			if most > 0 {
+				return
+			}
+			// The hook writes the number before a test runs any code, so before it can call t.Parallel.
+			if number, err := os.ReadFile(p.home.number()); err == nil {
+				if most = marks.Parallel(filepath.Join(p.home.marks(), string(number)+".jsonl")); most > 0 {
+					hear(most)
+				}
+			}
+		})
+	}()
 	err = cmd.Wait()
 	_ = said.Close()
 	p.outcomes = <-heard
@@ -192,7 +206,7 @@ func (p *process) read(raw, main string) string {
 		}
 		if e.Name() == main {
 			blind = ""
-			p.marks.Tests = one.Tests
+			p.marks.Tests, p.marks.Parallel = one.Tests, one.Parallel
 		} else {
 			for _, t := range one.Tests {
 				one.Shared = append(one.Shared, t.Decls...)
@@ -432,7 +446,9 @@ func (r *runner) stage(ctx context.Context, s stage, t *turn, ended func(int, pr
 	one := func(i int) {
 		over := t.take(s.parallel)
 		defer over()
-		p, err := r.start(ctx, s.batches[i])
+		p, err := r.start(ctx, s.batches[i], t.hear)
+		// Where no test began, nothing changed the usual number.
+		t.hear(cmp.Or(p.marks.Parallel, r.limits.parallel))
 		done <- end{i, p, err}
 	}
 	go func() {

@@ -168,6 +168,212 @@ func TestTheTestsOfAPackageRunInTheOrderOfGoTest(t *testing.T) {
 	}
 }
 
+// Each test of this project waits until as many of them run as should, and fails where one more does.
+const counted = `package project
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func set(most string) {
+	if err := flag.Set("test.parallel", most); err != nil {
+		panic(err)
+	}
+}
+
+func TestMain(m *testing.M) {
+	switch os.Getenv("WAY") {
+	case "sets 3, then parses":
+		set("3")
+		flag.Parse()
+	case "parses, then sets 3", "takes its output over":
+		flag.Parse()
+		set("3")
+	case "lowers it to 2":
+		flag.Parse()
+		if most, _ := strconv.Atoi(flag.Lookup("test.parallel").Value.String()); most > 2 {
+			set("2")
+		}
+	case "writes half a line":
+		flag.Parse()
+		set("3")
+		fmt.Print("half a line")
+	case "starts itself":
+		if os.Getenv("CHILD") == "" {
+			child := exec.Command(os.Args[0], "-test.run=^TestA$", "-test.v=test2json", "-test.parallel=1")
+			child.Env = append(os.Environ(), "CHILD=1")
+			said, err := child.CombinedOutput()
+			const mark = "\x16"
+			if form := "^" + mark + "=== RUN   TestA\n" + mark + "=== PAUSE TestA\n" + mark + "=== CONT  TestA\n" + mark + "--- PASS: TestA .*\n" + mark + "=== NAME  \nPASS\n$"; err != nil || !regexp.MustCompile(form).Match(said) {
+				panic(fmt.Sprintf("%v %q", err, said))
+			}
+			flag.Parse()
+			set("3")
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func meets(t *testing.T) {
+	if os.Getenv("CHILD") != "" {
+		return
+	}
+	if os.Getenv("WAY") == "takes its output over" && t.Name() == "TestA" {
+		takesOver(t)
+	}
+	want, err := strconv.Atoi(os.Getenv("WANT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, met := filepath.Join(os.Getenv("THERE"), "in"), filepath.Join(os.Getenv("THERE"), "met")
+	inside := func() int {
+		all, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(all) > want {
+			t.Fatalf("%d tests run at once, want %d", len(all), want)
+		}
+		return len(all)
+	}
+	if err := os.WriteFile(filepath.Join(dir, t.Name()), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(filepath.Join(dir, t.Name()))
+	for end := time.Now().Add(time.Minute); inside() < want; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(met); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("no more than %d tests run at once, want %d", inside(), want)
+		}
+	}
+	if err := os.WriteFile(met, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// One more would come in now.
+	time.Sleep(500 * time.Millisecond)
+	inside()
+}
+
+func takesOver(t *testing.T) {
+	file, err := os.Create(filepath.Join(t.TempDir(), "said"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	was, err := syscall.Dup(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Dup3(int(file.Fd()), 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("mine")
+	if err := syscall.Dup3(was, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := os.ReadFile(file.Name()); err != nil || string(said) != "mine\n" {
+		t.Fatalf("%v %q", err, said)
+	}
+}
+
+`
+
+// A package can change in its TestMain how many of its tests run at once. go test asks for that number after TestMain.
+func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTest(t *testing.T) {
+	text := counted
+	for _, name := range []string{"A", "B", "C", "D", "E", "F", "G", "H"} {
+		text += "func Test" + name + "(t *testing.T) { t.Parallel(); meets(t) }\n"
+	}
+	h := only(t, map[string]string{"c_test.go": text})
+	args := h.args
+	for _, one := range []struct {
+		way         string
+		usual, with int
+	}{
+		{"", 4, 5},
+		{"sets 3, then parses", 3, 5},
+		{"parses, then sets 3", 3, 3},
+		{"lowers it to 2", 2, 2},
+		{"writes half a line", 3, 3},
+		{"takes its output over", 3, 3},
+		{"starts itself", 3, 3},
+	} {
+		for _, given := range [][]string{nil, {"-parallel", "5"}} {
+			want := one.usual
+			if given != nil {
+				want = one.with
+			}
+			t.Run(fmt.Sprintf("%s %v", one.way, given), func(t *testing.T) {
+				there := func() []string {
+					dir := t.TempDir()
+					if err := os.Mkdir(filepath.Join(dir, "in"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					return []string{"GOWORK=off", "GOMAXPROCS=4", "WAY=" + one.way, "WANT=" + strconv.Itoa(want), "THERE=" + dir}
+				}
+				h.env = there()
+				cmd := exec.Command("go", append([]string{"test", "-count=1", "-vet=off"}, append(slices.Clone(given), ".")...)...)
+				cmd.Dir, cmd.Env = h.root, h.environ()
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Errorf("go test: %v\n%s", err, out)
+				}
+				h.env, h.args, h.records = there(), append(slices.Clone(args), given...), map[string]kept{}
+				words := h.settleAll()
+				if len(words) != 8 {
+					t.Errorf("%d tests ended, want 8: %v", len(words), words)
+				}
+				for unit, word := range words {
+					if word != "done" {
+						t.Errorf("%s: %s", unit, word)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The plug-in reads the number while the test runs. That is no part of what the test used, so nothing makes it run again.
+func TestATestWhoseProcessSaidItsNumberIsKept(t *testing.T) {
+	h := only(t, map[string]string{"n_test.go": `package project
+
+import (
+	"flag"
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	if err := flag.Set("test.parallel", "2"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+func TestA(t *testing.T) { t.Parallel() }
+func TestB(t *testing.T) { t.Parallel() }
+func TestC(t *testing.T) { t.Parallel() }
+`})
+	engine, store := program(t), t.TempDir()
+	for _, want := range []string{"ran ", "kept "} {
+		lines, said, err := h.try("run", engine, store)
+		if n := strings.Count("\n"+strings.Join(lines, "\n"), "\n"+want); err != nil || n != 3 {
+			t.Fatalf("%d of the three tests are %s: %v\n%s\n%s", n, want, err, strings.Join(lines, "\n"), said)
+		}
+	}
+}
+
 // go test runs as many packages beside each other as -p says. Here each test waits until those of all five are there.
 func TestAsManyPackagesRunBesideEachOtherAsTheUserSays(t *testing.T) {
 	if runtime.GOMAXPROCS(0) < 5 {

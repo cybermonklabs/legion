@@ -49,6 +49,8 @@ type line struct {
 	Result  string      `json:"result"`
 	IDs     string      `json:"ids"`
 	Seen    [][2]string `json:"seen"`
+
+	Parallel int `json:"parallel"`
 }
 
 func child(t *testing.T, pattern string, pass bool) []line {
@@ -325,6 +327,21 @@ func TestRecordedAskingAfter(t *testing.T) {
 	rechook.Saw("place", "before.go:1")
 	rectest.Run(t, "inner", func(t *testing.T) { rechook.Saw("place", "inner.go:1") })
 	rechook.Saw("place", "after.go:1")
+}
+
+// A process that writes all it ran says once how many of its tests can run beside each other, and any other process never.
+func TestAProcessThatWritesAllItRanSaysHowManyTestsItRunsAtOnce(t *testing.T) {
+	for _, whole := range []string{"1", ""} {
+		var got []int
+		for _, held := range childWith(t, "^(TestRecordedFirst|TestRecordedSecond)$", true, "LEGION_RECORD_WHOLE="+whole, "GOMAXPROCS=3") {
+			if held.Kind == "limit" {
+				got = append(got, held.Parallel)
+			}
+		}
+		if want := []int{3}; whole != "" && !slices.Equal(got, want) || whole == "" && got != nil {
+			t.Errorf("with LEGION_RECORD_WHOLE=%s the file says %v tests at once", whole, got)
+		}
+	}
 }
 
 // The first line of the marks is written when the first test ends, and that test can have moved the process.
