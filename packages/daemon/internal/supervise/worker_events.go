@@ -49,7 +49,7 @@ var (
 func (d Delivery) promptReason(role claim.Role) string {
 	reason := string(role) + " start"
 	switch {
-	case d.Reason != "":
+	case d.Reason != "" && d.WaitID == "":
 		reason = d.Reason
 	case d.Relaunch():
 		reason = "relaunch after process end"
