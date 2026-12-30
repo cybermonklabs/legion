@@ -1542,7 +1542,7 @@ If the child architect fails on each start, its managing architect can stop the 
 From the managing architect's proven session, run `dispatch issue-update --issue <KEY> --status backlog`.
 The child stays open and its tasks stay in the plan.
 When the work meets the close requirements, request verified close with `close_root`.
-If one task is no longer needed, register a new task-form plan version with a `cancellations` entry for that task.
+To cancel a task when another authored task will remain, remove it from the next plan version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
 Dispatch requires an archive for cancelled unmerged implementation.
 If the entire unfinished child is no longer needed, the current managing architect can request a reasoned cancellation in Dispatch once the child has no open children.
 A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
