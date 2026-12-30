@@ -6,6 +6,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { span } from "@legion/test-fixtures/wait"
 import { roleStateFile } from "../src/session-identity"
+import { blockedPaths } from "./blocked-paths"
 import {
   codexConversations,
   hookContextRow,
@@ -398,9 +399,8 @@ test("an older thread that is there and cannot be read holds its pod session's m
   await run.start(first)
   const unrecorded = run.mail("evt-unrecorded", "shown, with a kill before its record")
   await showBeforeAKill(run, first, [unrecorded])
-  const kept = join(run.root, "kept.jsonl")
-  renameSync(first.path, kept)
-  mkdirSync(first.path)
+  const disk = blockedPaths()
+  disk.block(first.path)
   const later = join(run.root, "two-minutes-later")
   const preload = join(run.root, "clock.ts")
   writeFileSync(
@@ -422,8 +422,7 @@ test("an older thread that is there and cannot be read holds its pod session's m
     subscribed: false,
   })
 
-  rmSync(first.path, { recursive: true })
-  renameSync(kept, first.path)
+  disk.release()
   await run.until("the session to take mail once the older thread can be read", run.subscribed)
   await show(run, next, run.mail("evt-after", "sent while the thread could not be read"))
   expect(await run.relay(unrecorded)).toBe("done")
