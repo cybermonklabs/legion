@@ -476,12 +476,87 @@ func TestAutoReviewPutsARowBackWhenAnEventItsWriteStoredWouldBeHeard(t *testing.
 	}
 }
 
-// TestAutoReviewSaysNothingOfAnIssueThePersonCannotRead: a change of an issue's priority also tells
-// each child that inherits it, so the row waits where an agent session would be told of a child.
-// Where the person can read that child, the row waits with the reason agent_session; where the
-// child is in a project they cannot read, it waits with always_waits, the reason of any row that
+// autoReviewOtherIssue is a new issue the person alice can read, or, with private, one in a project
+// of bob's that is private to him, which alice reads with a status other than 200.
+func autoReviewOtherIssue(t *testing.T, w commandWitness, private bool) string {
+	t.Helper()
+	var key string
+	if private {
+		key = createTestIssue(t, w.bob, "SECRET", "Private work")
+		tx, err := w.db.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(t.Context()) }()
+		bob := model.Actor{Kind: "user", ID: commandWitnessBob}
+		if _, _, err := access.SetOwner(t.Context(), tx, w.server.deps.Events, "SECRET", commandWitnessBob, bob); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, w.server.deps.Events, "SECRET", model.ProjectPrivate, bob); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		created := dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/issues", map[string]string{"project": commandWitnessProject, "title": "Visible work"}, "alice")
+		requireCommandStatus(t, "create the visible issue", created, http.StatusCreated)
+		key = decodeBody[struct{ Key string }](t, created).Key
+	}
+	read := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+key, nil, "")
+	if readable := read.Code == http.StatusOK; readable == private {
+		t.Fatalf("the person reads %s with status %d, want it readable %t", key, read.Code, !private)
+	}
+	return key
+}
+
+// TestAutoReviewHoldsNoRowForAChildThatHearsNothing: a change of an issue's priority also changes
+// the priority of each child that takes it, but the event that tells the child is quiet, so neither
+// the child's route nor a session that claims or follows it gets it. A child routed to an agent,
+// in a project the person may read or in one they may not, holds no row: the judgment passes it,
+// it is written, and its review names no session.
+func TestAutoReviewHoldsNoRowForAChildThatHearsNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		private bool
+	}{
+		{"a child the person can read", false},
+		{"a child the person cannot read", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := newAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+			w.saveMode(t, w.alice, goingrun.ModeAutoReview)
+			parent := createTestIssue(t, w.alice, commandWitnessProject, "Parent work")
+			child := autoReviewOtherIssue(t, w, tc.private)
+			seedExec(t, w.db, "the child takes the parent's priority and is routed to a role",
+				`update issues set parent_key = $1, priority = null, route = 'role:child-role' where key = $2`, parent, child)
+			r := w.proposeReviewed(t, "set "+parent+" to P1", agentwire.PlanChange{Tool: "dispatch_issue_update",
+				Arguments: commandJSON(t, map[string]any{"issue": parent, "priority": 1})})
+			if got := r.released(); !slices.Equal(got, []int{0}) {
+				t.Fatalf("the plan answer releases %v, want the passed row", got)
+			}
+			if err := r.write(t, 0); err != nil {
+				t.Fatalf("the priority change was not written: %v", err)
+			}
+			var priority int
+			if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(priority, 0) from issues where key = $1`, parent).Scan(&priority); err != nil || priority != 1 {
+				t.Fatalf("the parent's priority is %d (%v), want 1", priority, err)
+			}
+			if review := reviewOf(t, w.readPlan(t, r.path).Rows[0]); review.Outcome != goingplan.ReviewPassed || review.Reason != reviewAsked {
+				t.Fatalf("the row's review is %+v, want it passed as asked", review)
+			}
+		})
+	}
+}
+
+// TestAutoReviewSaysNothingOfAnIssueThePersonCannotRead: a change of an issue's status tells its
+// parent, and the parent's route gets that event. Where the parent is routed to an agent, the row
+// waits. Where the person can read the parent it waits with the reason agent_session; where the
+// parent is in a project they cannot read, it waits with always_waits, the reason of any row that
 // waits whatever the judgment says, which names no issue and no session. The same holds when the
-// row is checked again inside its write, for a child added after the plan.
+// row is checked again inside its write, for a parent routed after the plan.
 func TestAutoReviewSaysNothingOfAnIssueThePersonCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -490,58 +565,36 @@ func TestAutoReviewSaysNothingOfAnIssueThePersonCannotRead(t *testing.T) {
 		late    bool
 		want    string
 	}{
-		{"a child the person can read", false, false, reviewAgentSession},
-		{"a child the person cannot read", true, false, reviewAlwaysWaits},
-		{"a child the person can read, added after the plan", false, true, reviewAgentSession},
-		{"a child the person cannot read, added after the plan", true, true, reviewAlwaysWaits},
+		{"a parent the person can read", false, false, reviewAgentSession},
+		{"a parent the person cannot read", true, false, reviewAlwaysWaits},
+		{"a parent the person can read, routed after the plan", false, true, reviewAgentSession},
+		{"a parent the person cannot read, routed after the plan", true, true, reviewAlwaysWaits},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w, _ := newAutoReviewWitness(t, map[string]string{"row_0": "yes"})
 			w.saveMode(t, w.alice, goingrun.ModeAutoReview)
-			parent := createTestIssue(t, w.alice, commandWitnessProject, "Parent work")
-			addChild := func() {
-				var child string
-				if tc.private {
-					child = createTestIssue(t, w.bob, "SECRET", "Private child")
-					tx, err := w.db.Pool.Begin(t.Context())
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer func() { _ = tx.Rollback(t.Context()) }()
-					bob := model.Actor{Kind: "user", ID: commandWitnessBob}
-					if _, _, err := access.SetOwner(t.Context(), tx, w.server.deps.Events, "SECRET", commandWitnessBob, bob); err != nil {
-						t.Fatal(err)
-					}
-					if _, _, err := access.SetVisibility(t.Context(), tx, w.server.deps.Events, "SECRET", model.ProjectPrivate, bob); err != nil {
-						t.Fatal(err)
-					}
-					if err := tx.Commit(t.Context()); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					created := dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/issues", map[string]string{"project": commandWitnessProject, "title": "Visible child"}, "alice")
-					requireCommandStatus(t, "create the visible child", created, http.StatusCreated)
-					child = decodeBody[struct{ Key string }](t, created).Key
-				}
-				seedExec(t, w.db, "the child inherits the parent's priority and is routed to a role",
-					`update issues set parent_key = $1, priority = null, route = 'role:child-role' where key = $2`, parent, child)
-				read := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+child, nil, "")
-				if readable := read.Code == http.StatusOK; readable == tc.private {
-					t.Fatalf("the person reads the child with status %d, want it readable %t", read.Code, !tc.private)
-				}
+			child := createTestIssue(t, w.alice, commandWitnessProject, "Child work")
+			parent := autoReviewOtherIssue(t, w, tc.private)
+			seedExec(t, w.db, "give the child its parent", `update issues set parent_key = $1 where key = $2`, parent, child)
+			route := func() {
+				seedExec(t, w.db, "route the parent to a role", `update issues set route = 'role:parent-role' where key = $1`, parent)
 			}
 			if !tc.late {
-				addChild()
+				route()
 			}
-			r := w.proposeReviewed(t, "set "+parent+" to P1", agentwire.PlanChange{Tool: "dispatch_issue_update",
-				Arguments: commandJSON(t, map[string]any{"issue": parent, "priority": 1})})
+			r := w.proposeReviewed(t, "start "+child, agentwire.PlanChange{Tool: "dispatch_issue_update",
+				Arguments: commandJSON(t, map[string]any{"issue": child, "status": "in_progress"})})
 			if tc.late {
 				if got := r.released(); !slices.Equal(got, []int{0}) {
 					t.Fatalf("the plan answer releases %v, want the passed row", got)
 				}
-				addChild()
+				route()
 				requireAgentCode(t, r.write(t, 0), agentwire.CodeRowWaits)
+				var status string
+				if err := w.db.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, child).Scan(&status); err != nil || status == "in_progress" {
+					t.Fatalf("the child's status is %q (%v); the write that tells a session went ahead", status, err)
+				}
 			} else if got := r.released(); len(got) != 0 {
 				t.Fatalf("the plan answer releases %v, want none", got)
 			}

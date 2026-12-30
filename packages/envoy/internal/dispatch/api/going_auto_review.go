@@ -124,6 +124,10 @@ type goingRowLookups struct {
 	openAsks    func(key string) ([]string, error)
 }
 
+// goingRowEvents is the events the write of row is modelled to store, as its route stores them.
+// An issue below a changed issue that takes its priority gets an issue.updated whose changed
+// fields are only the resolved priority and its source (queueInheritedPriorityEvents), a quiet
+// event that neither the issue's route nor its claimant nor a subscriber of its topic is sent.
 func goingRowEvents(row goingplan.Row, login string, look goingRowLookups) ([]goingRowEvent, error) {
 	actor := model.Actor{Kind: "user", ID: login}
 	var arguments map[string]any
@@ -217,7 +221,7 @@ func goingRowEvents(row goingplan.Row, login string, look goingRowLookups) ([]go
 				return nil, err
 			}
 			for _, key := range below {
-				events = append(events, issueEvent(key, "issue.updated", map[string]any{"changes": map[string]any{"priority": map[string]any{}}}))
+				events = append(events, issueEvent(key, "issue.updated", map[string]any{"changed": []any{"resolved_priority", "priority_from"}}))
 			}
 		}
 	}
