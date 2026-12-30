@@ -88,8 +88,11 @@ func TestR135PendingReceiptFollowsCheckoutRelocation(t *testing.T) {
 			}
 			writeRestartTokens(t, from, index)
 			var diagnostic bytes.Buffer
-			c := Consumer{Root: filepath.Join(root, "store"), Log: &diagnostic, CodeGraph: lifecycleCLI(t, `
-[ "$1" = status ] && [ "$2" = --json ] || exit 15
+			c := Consumer{Root: filepath.Join(root, "store"), Log: &diagnostic, CodeGraph: retirementStatusCLI(t, `
+case "$*" in
+  'status --json'|'retirement-verifier --native-root-fd 3') ;;
+  *) exit 15 ;;
+esac
 printf '{"indexPath":"%s/.codegraph","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
 `)}
 			reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
@@ -160,7 +163,7 @@ func TestR135RetirementReopensCanonicalIndexAlias(t *testing.T) {
 	if err := os.Symlink(filepath.Base(index), alias); err != nil {
 		t.Fatal(err)
 	}
-	c.CodeGraph = lifecycleCLI(t, `
+	c.CodeGraph = retirementStatusCLI(t, `
 printf '{"indexPath":"%s/.codegraph","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
 `)
 	reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)

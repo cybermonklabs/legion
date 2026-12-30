@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -41,20 +42,94 @@ func (native *NativeRetirementCheckout) check() error {
 	if native.Root == nil || !filepath.IsAbs(native.Path) || filepath.Clean(native.Path) != native.Path {
 		return fmt.Errorf("%w: missing native checkout directory", errRetirementUnknown)
 	}
-	var pinned, current unix.Statx_t
-	const mask = unix.STATX_TYPE | unix.STATX_INO | unix.STATX_MNT_ID
-	if err := unix.Statx(int(native.Root.Fd()), "", unix.AT_EMPTY_PATH, mask, &pinned); err != nil {
-		return err
+	identity, err := retirementCheckoutFileIdentity(native.Root)
+	if err != nil {
+		return fmt.Errorf("%w: inspect inherited checkout %q: %v", errRetirementUnknown, native.Path, err)
 	}
-	if err := unix.Statx(unix.AT_FDCWD, native.Path, unix.AT_SYMLINK_NOFOLLOW, mask, &current); err != nil {
-		return err
+	return identity.checkPath(native.Path)
+}
+
+type retirementCheckoutIdentity struct {
+	device uint64
+	inode  uint64
+	mount  uint64
+}
+
+type retirementCheckoutBinding struct {
+	root     *os.File
+	identity retirementCheckoutIdentity
+}
+
+func retirementCheckoutMountID(fd int) (uint64, error) {
+	var stat unix.Statx_t
+	if err := unix.Statx(fd, "", unix.AT_EMPTY_PATH, unix.STATX_MNT_ID, &stat); err == nil &&
+		stat.Mask&unix.STATX_MNT_ID != 0 && stat.Mnt_id != 0 {
+		return stat.Mnt_id, nil
 	}
-	if pinned.Mask&mask != mask || current.Mask&mask != mask || current.Mode&unix.S_IFMT != unix.S_IFDIR ||
-		pinned.Ino != current.Ino || pinned.Mnt_id != current.Mnt_id ||
-		pinned.Dev_major != current.Dev_major || pinned.Dev_minor != current.Dev_minor {
-		return fmt.Errorf("%w: native checkout %q changed identity or mount", errRetirementUnknown, native.Path)
+	body, err := os.ReadFile(fmt.Sprintf("/proc/self/fdinfo/%d", fd))
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.Lines(string(body)) {
+		if value, found := strings.CutPrefix(line, "mnt_id:"); found {
+			if mount, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64); err == nil && mount != 0 {
+				return mount, nil
+			}
+			break
+		}
+	}
+	return 0, errors.New("no mount ID for the open directory")
+}
+
+func retirementCheckoutFileIdentity(file *os.File) (retirementCheckoutIdentity, error) {
+	fd := int(file.Fd())
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return retirementCheckoutIdentity{}, err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return retirementCheckoutIdentity{}, errors.New("descriptor is not a directory")
+	}
+	mount, err := retirementCheckoutMountID(fd)
+	if err != nil {
+		return retirementCheckoutIdentity{}, err
+	}
+	return retirementCheckoutIdentity{device: uint64(stat.Dev), inode: stat.Ino, mount: mount}, nil
+}
+
+func (identity retirementCheckoutIdentity) checkPath(checkout string) error {
+	fd, err := unix.Open(checkout, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("%w: open visible checkout %q: %v", errRetirementUnknown, checkout, err)
+	}
+	live := os.NewFile(uintptr(fd), checkout)
+	defer live.Close()
+	current, err := retirementCheckoutFileIdentity(live)
+	if err != nil {
+		return fmt.Errorf("%w: identify visible checkout %q: %v", errRetirementUnknown, checkout, err)
+	}
+	if current != identity {
+		return fmt.Errorf("%w: checkout %q changed identity or mount", errRetirementUnknown, checkout)
 	}
 	return nil
+}
+
+func bindRetirementCheckout(checkout string, checkoutDir int) (*retirementCheckoutBinding, error) {
+	fd, err := unix.Openat(checkoutDir, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%w: open bound checkout %q: %v", errRetirementUnknown, checkout, err)
+	}
+	root := os.NewFile(uintptr(fd), checkout)
+	identity, err := retirementCheckoutFileIdentity(root)
+	if err != nil {
+		root.Close()
+		return nil, fmt.Errorf("%w: identify bound checkout %q: %v", errRetirementUnknown, checkout, err)
+	}
+	if err := identity.checkPath(checkout); err != nil {
+		root.Close()
+		return nil, err
+	}
+	return &retirementCheckoutBinding{root: root, identity: identity}, nil
 }
 
 // RunRetirementOwner serves one checkout mount view for the lifetime of its supervisor.
@@ -107,16 +182,44 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 	c.retirementVerifier = workers.verify
 	var mu sync.Mutex
 	active := make(map[string]<-chan struct{})
-	waiting := make(map[retirementRequest]time.Time)
-	c.retirementHeld = func(checkout, index string) {
+	warmed := make(map[retirementRequest]time.Time)
+	c.retirementHeld = func(checkout, index string, checkoutDir int) {
 		watch.reader(index)
+		key := retirementRequest{Checkout: checkout, Directory: filepath.Base(index), BudgetMS: retirementWarmBudget.Milliseconds()}
 		mu.Lock()
-		defer mu.Unlock()
-		waiting[retirementRequest{Checkout: checkout, Directory: filepath.Base(index)}] = time.Now()
+		if time.Since(warmed[key]) < retirementWarmRefresh {
+			mu.Unlock()
+			return
+		}
+		slot, err := tryRetirementWorker(dir, retirementCheckoutWorkers)
+		if err != nil {
+			mu.Unlock()
+			if !errors.Is(err, errLegacyBusy) {
+				c.log("reserve warm retirement verifier for %q: %v", checkout, err)
+			}
+			return
+		}
+		warmed[key] = time.Now()
+		mu.Unlock()
+		binding, err := bindRetirementCheckout(checkout, checkoutDir)
+		if err != nil {
+			unix.Close(slot)
+			c.log("bind warm retirement proof for %q: %v", checkout, err)
+			return
+		}
+		running.Go(func() {
+			defer watch.signal()
+			defer unix.Close(slot)
+			defer binding.root.Close()
+			warm, stop := context.WithTimeout(ctx, 2*retirementWarmBudget)
+			defer stop()
+			if _, err := workers.verify(warm, key, binding); err != nil && ctx.Err() == nil {
+				c.log("warm retirement proof for %q: %v", checkout, err)
+			}
+		})
 	}
 	ticker := time.NewTicker(retirementPoll)
 	defer ticker.Stop()
-	warmed := make(map[retirementRequest]time.Time)
 	probedInSweep := make(map[string]bool)
 	hiddenInSweep := make(map[string]map[string]string)
 	var sweepStart time.Time
@@ -242,34 +345,10 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			sweepStart = time.Time{}
 		}
 		mu.Lock()
-		for key, lastSeen := range waiting {
-			if lastSeen.Before(snapshot.Add(-retirementWarmRefresh)) {
-				delete(waiting, key)
+		for key, lastWarm := range warmed {
+			if lastWarm.Before(snapshot.Add(-retirementWarmRefresh)) {
 				delete(warmed, key)
-				continue
 			}
-			if lastSeen.Before(snapshot) || time.Since(warmed[key]) < retirementWarmRefresh {
-				continue
-			}
-			slot, err := tryRetirementWorker(dir, retirementCheckoutWorkers)
-			if errors.Is(err, errLegacyBusy) {
-				break
-			}
-			if err != nil {
-				mu.Unlock()
-				return err
-			}
-			warmed[key] = time.Now()
-			running.Go(func() {
-				defer unix.Close(slot)
-				warm, stop := context.WithTimeout(ctx, 2*retirementWarmBudget)
-				defer stop()
-				key.BudgetMS = retirementWarmBudget.Milliseconds()
-				if _, err := workers.verify(warm, key); err != nil && ctx.Err() == nil {
-					c.log("warm retirement proof for %q: %v", key.Checkout, err)
-				}
-				watch.signal()
-			})
 		}
 		mu.Unlock()
 		select {
@@ -352,9 +431,11 @@ type verifierProcess struct {
 	checkout  string
 	directory string
 	busy      bool
-	native    bool
+	root      *os.File
+	identity  retirementCheckoutIdentity
 	cmd       *exec.Cmd
 	input     io.WriteCloser
+	reply     io.ReadCloser
 	output    *bufio.Scanner
 }
 
@@ -366,61 +447,65 @@ type verifierPool struct {
 	processes []*verifierProcess
 }
 
-func (p *verifierPool) borrow(request retirementRequest) (*verifierProcess, error) {
+func (p *verifierPool) borrow(request retirementRequest, binding *retirementCheckoutBinding) (*verifierProcess, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	native := p.native != nil && p.native.Path == request.Checkout
-	if native {
-		if err := p.native.check(); err != nil {
-			return nil, err
-		}
-	}
-	var available, replace *verifierProcess
+	var available, sameCheckout, replace *verifierProcess
 	for _, worker := range p.processes {
 		if worker.busy {
 			continue
 		}
-		if worker.native != native {
+		if worker.checkout != request.Checkout || worker.identity != binding.identity {
 			replace = worker
 			continue
 		}
-		if worker.checkout == request.Checkout && worker.directory == request.Directory {
+		if worker.directory == request.Directory {
 			available = worker
 			break
 		}
-		if available == nil {
+		sameCheckout = worker
+	}
+	if available == nil {
+		if sameCheckout == nil && replace != nil && len(p.processes) == retirementCheckoutWorkers {
+			replace.stop()
+			p.processes = slices.DeleteFunc(p.processes, func(worker *verifierProcess) bool { return worker == replace })
+		}
+		if len(p.processes) < retirementCheckoutWorkers {
+			worker, err := p.start(request.Checkout, binding)
+			if err != nil {
+				return nil, err
+			}
 			available = worker
+			p.processes = append(p.processes, worker)
+		} else {
+			available = sameCheckout
 		}
-	}
-	if available == nil && replace != nil && len(p.processes) == retirementCheckoutWorkers {
-		replace.stop()
-		p.processes = slices.DeleteFunc(p.processes, func(worker *verifierProcess) bool { return worker == replace })
-	}
-	if (available == nil || available.checkout != request.Checkout || available.directory != request.Directory) &&
-		len(p.processes) < retirementCheckoutWorkers {
-		worker, err := p.start(native)
-		if err != nil {
-			return nil, err
-		}
-		available = worker
-		p.processes = append(p.processes, worker)
 	}
 	if available == nil {
 		return nil, errRetirementDeferred
 	}
 	available.busy = true
-	available.checkout, available.directory = request.Checkout, request.Directory
+	available.directory = request.Directory
 	return available, nil
 }
 
-func (p *verifierPool) start(native bool) (*verifierProcess, error) {
-	cmd := p.consumer.command(p.ctx, "retirement-verifier")
-	if native {
-		cmd = p.consumer.command(p.ctx, "retirement-verifier", "--native-root-fd", "3")
-		cmd.ExtraFiles = []*os.File{p.native.Root}
+func (p *verifierPool) start(checkout string, binding *retirementCheckoutBinding) (*verifierProcess, error) {
+	fd, err := unix.FcntlInt(binding.root.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%w: retain verifier checkout %q: %v", errRetirementUnknown, checkout, err)
 	}
+	root := os.NewFile(uintptr(fd), checkout)
+	started := false
+	defer func() {
+		if !started {
+			root.Close()
+		}
+	}()
+	cmd := p.consumer.command(p.ctx, "retirement-verifier", "--native-root-fd", "3")
+	cmd.ExtraFiles = []*os.File{root}
 	cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(p.consumer.Root, "shared.json"))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	cmd.WaitDelay = retirementReportAllowance
 	cmd.Stderr = p.consumer.Log
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -436,13 +521,29 @@ func (p *verifierPool) start(native bool) (*verifierProcess, error) {
 		output.Close()
 		return nil, err
 	}
+	started = true
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(make([]byte, 32*1024), 4*1024*1024)
-	return &verifierProcess{native: native, cmd: cmd, input: input, output: scanner}, nil
+	return &verifierProcess{checkout: checkout, root: root, identity: binding.identity, cmd: cmd, input: input, reply: output, output: scanner}, nil
 }
 
-func (p *verifierPool) verify(ctx context.Context, request retirementRequest) (retirementStatus, error) {
-	worker, err := p.borrow(request)
+func (p *verifierPool) verify(ctx context.Context, request retirementRequest, binding *retirementCheckoutBinding) (retirementStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return retirementStatus{}, err
+	}
+	check := func() error {
+		if p.native != nil && p.native.Path == request.Checkout {
+			identity, err := retirementCheckoutFileIdentity(p.native.Root)
+			if err != nil || identity != binding.identity {
+				return fmt.Errorf("%w: checkout %q disagrees with the inherited native mount: %v", errRetirementUnknown, request.Checkout, err)
+			}
+		}
+		return binding.identity.checkPath(request.Checkout)
+	}
+	if err := check(); err != nil {
+		return retirementStatus{}, err
+	}
+	worker, err := p.borrow(request, binding)
 	if err != nil {
 		return retirementStatus{}, err
 	}
@@ -457,8 +558,19 @@ func (p *verifierPool) verify(ctx context.Context, request retirementRequest) (r
 		worker.stop()
 		p.processes = slices.DeleteFunc(p.processes, func(w *verifierProcess) bool { return w == worker })
 	}()
-	stop := context.AfterFunc(ctx, func() { _ = worker.cmd.Process.Kill() })
-	defer stop()
+	killed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = worker.cmd.Process.Kill()
+		_ = worker.input.Close()
+		_ = worker.reply.Close()
+		close(killed)
+	})
+	defer func() {
+		if !stop() {
+			<-killed
+			success = false
+		}
+	}()
 	if err := json.NewEncoder(worker.input).Encode(request); err != nil {
 		return retirementStatus{}, errors.Join(ctx.Err(), err)
 	}
@@ -468,10 +580,8 @@ func (p *verifierPool) verify(ctx context.Context, request retirementRequest) (r
 	if err := ctx.Err(); err != nil {
 		return retirementStatus{}, err
 	}
-	if worker.native {
-		if err := p.native.check(); err != nil {
-			return retirementStatus{}, err
-		}
+	if err := check(); err != nil {
+		return retirementStatus{}, err
 	}
 	target := ""
 	if request.Directory != "" {
@@ -493,8 +603,10 @@ func (p *verifierPool) close() {
 
 func (w *verifierProcess) stop() {
 	_ = w.input.Close()
+	_ = w.reply.Close()
 	_ = w.cmd.Process.Kill()
 	_ = w.cmd.Wait()
+	_ = w.root.Close()
 }
 
 func validRetirementScope(name string) bool {

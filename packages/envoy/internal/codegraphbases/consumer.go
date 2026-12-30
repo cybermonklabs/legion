@@ -66,8 +66,8 @@ type Consumer struct {
 	retirementClock       clock.Clock
 	retirementSlots       int
 	retirementEnqueueOnly bool
-	retirementVerifier    func(context.Context, retirementRequest) (retirementStatus, error)
-	retirementHeld        func(checkout, index string)
+	retirementVerifier    func(context.Context, retirementRequest, *retirementCheckoutBinding) (retirementStatus, error)
+	retirementHeld        func(checkout, index string, checkoutDir int)
 }
 
 // EngineID identifies the engine selected by the installed CLI and its environment.
