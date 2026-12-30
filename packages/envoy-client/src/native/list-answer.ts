@@ -350,7 +350,9 @@ function differences(
       !told.has(topic) &&
       !before.has(topic) &&
       (moved.has(topic) ||
-        ((saved !== undefined || state.told.has(topic)) && !asksTo(state, "follow", topic)))
+        ((saved !== undefined || state.told.has(topic)) &&
+          !own.has(topic) &&
+          !asksTo(state, "follow", topic)))
   );
   const isForeign = (topic: string): boolean => !isOwnName(state.session, topic);
   return {

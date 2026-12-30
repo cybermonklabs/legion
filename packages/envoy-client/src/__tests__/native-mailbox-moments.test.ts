@@ -417,9 +417,12 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     run.reads([], 0, { mailbox_id: "m2" });
     run.names("m1");
     const [first, second] = [run.asks(), run.asks()];
-    run.names("m2");
-    run.isAnswered(second, [], 1);
-    run.isAnswered(first, [copy(1, "a")], 1);
+    run.isAnswered(second, [], 0, { mailbox_id: "m2" });
+    run.names("m1");
+    const third = run.asks();
+    expect(run.isAnswered(first, [copy(1, "a")], 1).kind).toBe("stale");
+    expect(run.state.store).toBe("m2");
+    run.isAnswered(third, [], 1);
     expect(run.state.store).toBe("m1");
     expect(run.sends()).toBeUndefined();
     run.reads([copy(1, "a")], 1);
@@ -463,5 +466,44 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     expect(run.isReadDue()).toBe(false);
     run.handles("a");
     expect(run.sends()?.place).toBe(2n);
+  });
+
+  test("a page that goes over the number does not end its hold while the host has the message open", () => {
+    const run = new MailboxRun();
+    const first = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(first, [], 1);
+    const second = run.asks();
+    expect(run.hears({ ...copy(2, "a"), before: 1n })).toBe("give");
+    run.isAnswered(second, [], 2);
+    expect(run.sends()).toBeUndefined();
+    expect(run.isReadDue()).toBe(false);
+    run.handles("a");
+    expect(run.sends()?.place).toBe(2n);
+  });
+
+  test("no read goes for a number that has come live in the meantime", () => {
+    const run = new MailboxRun();
+    const read = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(read, [], 0);
+    expect(run.isReadDue()).toBe(true);
+    expect(run.hears({ ...copy(1, "a"), before: 0n })).toBe("give");
+    expect(run.isReadDue()).toBe(false);
+  });
+
+  test("a message that another mailbox gave to the host asks for no read of the one that stands again", () => {
+    const run = new MailboxRun();
+    run.reads([], 0);
+    run.names("m2");
+    const read = run.asks();
+    run.names("m1");
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(read, [copy(1, "a")], 1, { mailbox_id: "m2" });
+    expect(run.given).toEqual(["a"]);
+    run.names("m1");
+    run.reads([], 1);
+    expect(run.state.store).toBe("m1");
+    expect(run.isReadDue()).toBe(false);
   });
 });

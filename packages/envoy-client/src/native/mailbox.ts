@@ -263,13 +263,24 @@ function drop(state: Mailbox, store: string, copies: Parameters<typeof hear>[2])
   };
 }
 
-function goOver(state: Mailbox, read: ReadCall, page: SessionMailPage): Mailbox {
+const isPassed = ({ passed }: Mailbox, id: string): boolean =>
+  passed.some(({ message_id }) => message_id === id);
+
+function goOver(
+  state: Mailbox,
+  read: ReadCall,
+  page: SessionMailPage,
+  open: ReadonlySet<string>
+): Mailbox {
   const from = read.after.get(state.session) ?? -1n;
   const through = page.through.get(state.session)?.seq ?? from;
   const isOver = ({ id, store, seq, since }: Dropped): boolean =>
     store === page.mailbox_id &&
     (page.copies.some(({ message_id }) => message_id === id) ||
-      (since < read.moment && seq > from && seq <= through));
+      (since < read.moment &&
+        seq > from &&
+        seq <= through &&
+        !(open.has(id) && isPassed(state, id))));
   return { ...state, dropped: state.dropped.filter((one) => !isOver(one)) };
 }
 
@@ -289,10 +300,7 @@ const isFromStartOwed = (state: Mailbox): boolean =>
   state.reading !== "stands" ||
   state.otherStores !== undefined ||
   state.dropped.some(
-    ({ id, store, seq }) =>
-      store === state.store &&
-      seq <= state.number.seq &&
-      !state.passed.some(({ message_id }) => message_id === id)
+    ({ id, store, seq }) => store === state.store && seq <= state.number.seq && !isPassed(state, id)
   );
 
 export function readWanted(
@@ -312,7 +320,10 @@ export function readWanted(
   const checkingStore = state.otherStores !== undefined;
   const fromPlace = isFromStartOwed(state);
   if (!fromPlace && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
-  const hasUnread = state.hasMore || state.hasNumberAhead || state.reach > state.number.seq;
+  const isAhead =
+    state.hasNumberAhead &&
+    state.dropped.some(({ store, seq }) => store === state.store && seq > state.number.seq);
+  const hasUnread = state.hasMore || isAhead || state.reach > state.number.seq;
   if (!fromPlace && !hasUnread && !state.isReadOwed && !options.gaps) return undefined;
   return {
     moment: state.reads + 1,
@@ -438,7 +449,7 @@ export function takePage(
     known.add(copy.message_id);
   }
   const { otherStores, isReadOwed, hasNumberAhead, ...reading } = hear(
-    goOver(current, after, page),
+    goOver(current, after, page, keep),
     page.mailbox_id,
     page.copies
   );
