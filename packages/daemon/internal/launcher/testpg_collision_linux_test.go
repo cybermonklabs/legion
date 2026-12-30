@@ -295,12 +295,24 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 		return reply
 	}
 	ready := read(t, "starting the server, planting the role's groups and wrapping its PID numbers")
-	killed.started, killed.census = pgProcessTree(stage.Process.Pid)
+	census := make(chan pgListing, 1)
+	go func() {
+		tree, err := pgProcessTree(stage.Process.Pid)
+		census <- pgListing{tree: tree, err: err}
+	}()
+	select {
+	case listing := <-census:
+		killed.started, killed.census = listing.tree, listing.err
+	case <-ctx.Done():
+		failed := kill()
+		t.Fatalf("the list of the stage's processes did not finish within %s, so the case killed it%s\n%s", pgCollisionBound, failed, stageLog)
+	}
 	t.Logf("the role's namespace holds process groups %v; the stage %s, and leads %d processes; its phases: %s",
 		ready.Planted, ready.Wrapped, len(killed.started), ready.Phases)
 	free := func(pid, after int) bool { return pid > after && !slices.Contains(ready.Planted, pid) }
 
 	grantTargets := ready.Planted[:pgCollisionTrials]
+	scriptRetry := scriptPGMarker(t, "psql_retry_format")
 	t.Run("grant_during_reset", func(t *testing.T) {
 		for trial := range pgCollisionTrials {
 			if _, err := fmt.Fprintln(ask, "grant"); err != nil {
@@ -312,7 +324,7 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 				t.Logf("reset trial %d missed the planted grant PID %d: %s\n%s", trial+1, reply.At, reply.Started, reply.Log)
 				continue
 			}
-			retries := strings.Count(reply.Log, longestLiteral(pgDiskPSQLRetryFormat))
+			retries := strings.Count(reply.Log, scriptRetry)
 			if !slices.Contains(grantTargets, reply.At) || reply.Started != "" || retries != 1 {
 				t.Fatalf("reset at grant PID %d returned %q and logged %d fresh connections, want exit 0 and one retry after %s\n%s",
 					reply.At, reply.Started, retries, refused, reply.Log)
