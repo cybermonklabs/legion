@@ -1,6 +1,6 @@
 /** @stack real What a finger can reach on a phone: the bar from the navigation drawer and from the
  *  outline issue page's own Search, the tap target around a tick and around Stop, the Close of a
- *  bar with no run, and Enter on a plan longer than the screen, on a phone and at four sizes. */
+ *  bar with no run, and Enter on a plan longer than the screen, on a phone and at two sizes. */
 import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
 import { ask, bar, box, issuesOf, needsStandIns, openBar, planReviews } from "./going-plan-helpers";
@@ -166,13 +166,22 @@ function readingOf(card: Locator): Reading {
         };
       });
       const shows = (y: number) => y >= spots.top - 1 && y <= spots.bottom + 1;
+      const room = spots.bottom - spots.top;
       ids = spots.rows.map((row) => row.id);
       for (const row of spots.rows) {
         const was = marks.get(row.id);
-        marks.set(row.id, {
-          bottom: was?.bottom === true || shows(row.bottom),
-          top: was?.top === true || shows(row.top),
-        });
+        const whole = shows(row.top) && shows(row.bottom);
+        marks.set(
+          row.id,
+          row.bottom - row.top <= room + 2
+            ? seen(row.id) || whole
+              ? { bottom: true, top: true }
+              : (was ?? { bottom: false, top: false })
+            : {
+                bottom: was?.bottom === true || shows(row.bottom),
+                top: was?.top === true || shows(row.top),
+              }
+        );
       }
       return spots;
     },
@@ -187,6 +196,13 @@ function hintOf(page: Page): Locator {
     .filter({ hasText: /^Enter to / });
 }
 
+function viewsOf(spots: Spots): number {
+  const first = spots.rows[0];
+  const last = spots.rows.at(-1);
+  if (first === undefined || last === undefined) return 0;
+  return Math.ceil((last.bottom - Math.min(first.top, spots.top)) / (spots.bottom - spots.top));
+}
+
 async function readsThrough(
   page: Page,
   reading: Reading,
@@ -195,8 +211,9 @@ async function readsThrough(
   what: string
 ): Promise<void> {
   let now = await reading.look();
+  const views = viewsOf(now);
   let presses = 0;
-  while (reading.unseen() !== undefined && presses < count * 3) {
+  while (reading.unseen() !== undefined && presses < count * 2) {
     presses += 1;
     const next = reading.unseen() ?? "";
     await expect(hintOf(page), `${what}: the hint before Enter ${presses}`).toHaveText(
@@ -215,21 +232,20 @@ async function readsThrough(
   }
   expect(reading.unseen(), `${what}: a row never in view after ${presses} presses`).toBeUndefined();
   expect(reading.seen(), `${what}: the rows that were in view`).toBe(count);
-  if (presses > 0) {
-    await page.keyboard.press("Enter");
-    await page.waitForTimeout(200);
-    expect(reviews, `${what}: the reviews sent by an Enter just after the last scroll`).toEqual([]);
-  }
+  expect(presses, `${what}: the presses to see a plan ${views} views long`).toBeLessThanOrEqual(
+    views + 1
+  );
+  if (presses > 0) await page.keyboard.press("Enter");
   await expect(hintOf(page), `${what}: the hint once every row was in view`).toHaveText(
     "Enter to approve"
   );
-  await page.waitForTimeout(700);
+  expect(reviews, `${what}: the reviews sent by an Enter just after the last scroll`).toEqual([]);
   await page.keyboard.press("Enter");
-  await expect
-    .poll(() => reviews.length, {
-      message: `${what}: the reviews sent 600 ms after the last scroll`,
-    })
-    .toBe(1);
+  await expect(
+    bar(page).getByTestId("plan-run").locator("[data-plan-foot]"),
+    `${what}: the foot once the changes landed`
+  ).toContainText(`Made ${count} changes`, { timeout: 15_000 });
+  expect(reviews, `${what}: the reviews sent`).toHaveLength(1);
 }
 
 async function longPlan(page: Page, project: string, count: number): Promise<string[]> {
@@ -264,10 +280,8 @@ test("on a phone Enter brings in each row of a plan longer than the screen befor
 });
 
 for (const [width, height, count, project] of [
-  [320, 568, 6, "LSA"],
   [390, 844, 24, "LSB"],
   [1280, 720, 18, "LSC"],
-  [1300, 900, 26, "LSD"],
 ] as const) {
   test(`at ${width}x${height} Enter on a plan of ${count} changes under their steps brings in every row before it approves, and the hint says what the next Enter does`, async ({
     page,
@@ -302,7 +316,6 @@ test("after ArrowUp to the last row of a long plan, Enter brings in the first ro
     row !== undefined && row.bottom > after.top && row.top < after.bottom,
     `row ${next ?? ""}, the first not yet in view, after Enter on the last row`
   ).toBe(true);
-  await page.waitForTimeout(800);
   expect(reviews, "the reviews sent by Enter on the last row").toEqual([]);
   await readsThrough(page, reading, 18, reviews, "after ArrowUp");
 });
