@@ -232,7 +232,9 @@ export function decideDelivery<Outcome = RecordedOutcome>(
   now: number
 ): DeliveryDecision<Outcome> {
   const names = namesOf(identity);
-  const recorded = names.flatMap(({ text }) => view.completionsByName.get(text) ?? []);
+  const recorded = names
+    .flatMap(({ text }) => view.completionsByName.get(text) ?? [])
+    .filter(({ outcome }) => outcome.kind !== "answered-side-question");
   const repeated = (at: number): ProjectedCompletion | undefined => {
     const same = recorded.filter((completion) => repeats(heldOf(completion), identity, at));
     return (

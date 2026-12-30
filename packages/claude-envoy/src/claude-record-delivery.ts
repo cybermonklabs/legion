@@ -916,11 +916,11 @@ export function createClaudeRecordDelivery(
           return { kind: "handled" }
         }
         const owed = owedAnswer(view, identity)
-        if (target !== undefined && owed !== undefined) {
+        if (target !== undefined && target.mode !== "btw" && owed !== undefined) {
           const work = () => settledWork(sendAgain(target, owed))
           return { kind: "turn", turn: { kind: "stopped", work } }
         }
-        if (target === undefined || passedOver || rendered.rejectedDelivery !== undefined) {
+        if (target === undefined || rendered.rejectedDelivery !== undefined) {
           return { kind: "card" }
         }
         if (target.mode !== "btw" && (await runtime.findRepeat(identity)) !== undefined) {
