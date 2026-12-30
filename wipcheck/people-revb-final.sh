@@ -1,0 +1,6 @@
+set -uo pipefail
+bash wipcheck/people-revb-vet.sh
+(cd packages/envoy; go test -tags testhooks -count=1 ./internal/login/people/... ./internal/cipher/ends/ ./internal/cipher/dispatchread/ ./internal/cipher/projectaccess/... ./internal/cipher/projectrepos/... ./internal/cipher/sessionpath/ ./internal/cipher/sessionlist/ ./internal/cipher/natscallout/ ./internal/cipher/logindb/ 2>&1) | grep -E '^(ok|FAIL|panic|---)|_test.go:[0-9]+: [^>]' | cut -c1-400 | tail -60; echo "FINAL_PACKAGES ${PIPESTATUS[0]}"
+(cd packages/envoy; go test -tags testhooks -count=1 -v -timeout 1200s -run 'TestARestoredListLetsNobodyIn|TestAfterARestoreNoSessionIsIn|TestACopyWithoutItsHub|TestTheBinaryFollowsDispatch|TestTheFollowersQuestionSays|TestACutHasBegunOnce|TestApplyingDispatchLossStarts|TestTheConfiguredSource|TestALookResolves|TestOnlyOneCopyReads|TestDispatchContactBounds|TestHoldLiftSurvives|TestHeldPersonCuts|TestOneLostProject|TestLimitedMemberLoss|TestDispatchLossCuts|TestEveryUseOfTheLoginsTables|TestALateAnswer' ./cmd/cipherd/ 2>&1) | grep -E '^ *--- |^(ok|FAIL|panic)|_test.go:[0-9]+: [^>]*(want|=|the hub)' | cut -c1-300 | tail -70; echo "FINAL_CIPHERD ${PIPESTATUS[0]}"
+bash wipcheck/people-revb-gazelle.sh 2>&1 | grep -vE 'Loading|Analyzing|^\s*$|INFO|Extracting|Starting' | tail -25
+bash wipcheck/people-revb-join.sh

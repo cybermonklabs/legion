@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 var nativeGrantBuild string
@@ -29,7 +30,7 @@ func nativeGrant() func(session string) (natsgrant.Permissions, error) {
 	}
 }
 
-func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) error {
+func refuseSessionPathSettings(paths config.NATSSessionPaths, kinds natslayout.Kinds, granted bool) error {
 	rules := paths.Rules
 	var faults []string
 	switch rules.Offer {
@@ -41,6 +42,9 @@ func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) erro
 		}
 		if paths.Install == "" {
 			faults = append(faults, config.NATSSessionProfilesVariable+" offers native, and "+config.NATSNativeInstallVariable+" does not say which versions can run it")
+		}
+		if word := kinds.NativeEnds(); word != "" {
+			faults = append(faults, config.NATSSessionProfilesVariable+" offers native, and "+natslayout.KindsVariable+" names "+word+", so a session on native would lose its mail at that moment")
 		}
 	case sessionpath.NotOffered:
 		if len(rules.OfferedTo) > 0 {

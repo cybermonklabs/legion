@@ -1,0 +1,14 @@
+# nats-moment-ends-every-kinds-logins: a login ends at the first moment that the setting names, whichever kind carries it.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAWordsMomentMovesItsKindAndEndsItsLogins/dispatch_there
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -63,7 +63,7 @@
+ // the account that every other program of the kind has left.
+ func (c Changed) Until(kind string) time.Time {
+ 	for _, word := range c.kinds.words {
+-		if word.kind == kind && word.moment.After(c.at) {
++		if word.moment.After(c.at) {
+ 			return word.moment
+ 		}
+ 	}
