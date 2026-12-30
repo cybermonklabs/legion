@@ -27,7 +27,6 @@ workspace_sources(name = "tree")
 # gazelle:exclude proof_failover_test.go
 # gazelle:exclude version_size_test.go
 # gazelle:exclude versions_repack_check_test.go
-# gazelle:exclude versions_repack_check_timeouts_test.go
 
 # keep
 _EVENT_STORE_PARTS = [
