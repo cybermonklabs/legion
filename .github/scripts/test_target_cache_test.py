@@ -387,6 +387,14 @@ esac
             '<testcase classname="suite" name="TestNeedsFixture"><skipped message="missing fixture"/>'
             '</testcase></testsuite>'
         )
+        captures_the_phrase = (
+            '<testsuites><testsuite name="cross-build.e2e.ts" tests="2" skipped="1">'
+            '<testcase name="TestRan"><system-out>Generated test.log (if the file is not UTF-8, then this may be'
+            ' unreadable): printed by the test</system-out></testcase>'
+            '<testcase classname="suite" name="TestNeedsFixture"><skipped message="missing fixture"/></testcase>'
+            '<system-out>Generated test.log (if the file is not UTF-8, then this may be unreadable):</system-out>'
+            '</testsuite></testsuites>'
+        )
         every_case = (
             '<testsuite tests="1" skipped="1">'
             '<testcase classname="suite" name="TestNeedsFixture"><skipped message="missing fixture"/>'
@@ -456,6 +464,10 @@ esac
         )
         for case, xml, ran, failure in (
             ("a case the test declares as skipped", declared, 1, None),
+            ("a case whose output quotes Bazel's log phrase", captures_the_phrase, 1, None),
+            ("a generated wrapper with a line before its log beside a skip",
+             wrapper_beside_a_skip.replace("<system-out>Generated", "<system-out>diagnostic\nGenerated"), None,
+             "mixes a Bazel-generated wrapper with other suites"),
             ("every case skipped", every_case, None, "test.xml reports only skipped cases"),
             ("the generated wrapper case skipped", wrapper_case, None, "test.xml reports only skipped cases"),
             ("a declared failure beside a skip", declared_failure, None, "test.xml reports failures cases"),
