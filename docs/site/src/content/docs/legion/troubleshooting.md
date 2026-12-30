@@ -956,7 +956,7 @@ processes go on; nothing is held. Each kill is a notice of its own, and a report
 sends twice is still one notice. The notice's own reason tells the controller what to do: not to
 run the same program again unchanged, but to bound its output or send heavy work where the
 deployment's instructions say. An `eval` cell of the controller that answered
-`Kernel died during execution; completion is uncertain` at that moment is that kill.
+`Kernel died during execution` or `kernel died mid-cell` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
@@ -1982,6 +1982,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   hello. When the turn's start arrives, **`supervise: the turn the agent reported has begun`**
   records the delivery it confirms, if any. The daemon logs no second start.
   The turn ends at its end on the agent's stream or at the end of the process.
+  Oh My Pi releases differ when the prompt meets a run the agent started itself, such as one that a
+  background job's result or an Envoy message starts. Some refuse the prompt with this busy answer.
+  Others answer nothing and hold the prompt until that run ends, and then run it. There the send's
+  wait ends with **`supervise: the prompt was lost to the transport; the delivery waits`**, nothing
+  is charged, and a send made meanwhile carries the same delivery ID, so the worker shim passes no
+  second prompt on.
+- **`supervise: an abort dropped the prompt before Oh My Pi started it; the task goes back unread
+  and is sent again`** at Info, with the `delivery`, is a person stopping a run the agent started
+  itself while Oh My Pi held the task's prompt behind it. Nothing is charged. The task is sent again
+  at the next turn end, sweep or hello. An abort of the task's own turn ends the task instead, as
+  the end of any turn of it does. Nothing to do.
 - **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
   this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
   acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the
@@ -2724,6 +2735,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   While `failures` grows no owed pass commits, and an issue that a fact made ready waits for the pass of a fact that keeps its own, such as the controller tick's, which pays what is owed.
 - **A head got no `CI settled` message.** Check the head's CI state in Dispatch.
   The Envoy listener's logs show whether it published a settlement for that head.
+  Look in the logs of every listener pod of the machine: only the pod that held the delivery lease then
+  logged it.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished, `suites` names each check suite that holds it,

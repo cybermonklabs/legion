@@ -563,13 +563,18 @@ class ScopedDaemonProofTest(unittest.TestCase):
         nats.write_text("""#!/usr/bin/env bash
 case "$*" in
     *'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) [ ! -e "$0.lost" ] && echo '{"state":{"messages":0}}' ;;
+    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2'*)
+        echo '{"config":{"filter_subject":"private.EXAMPLE.notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
     *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project'*)
         echo '{"config":{"filter_subject":"notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
     *) . "$0.ack" ;;
 esac
 """, encoding="utf-8")
         nats.chmod(0o755)
-        self.acknowledge("""echo 'nats: Permissions Violation for Publish to "$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project.1.1.1.0.0"' >&2; exit 1""")
+        self.refuse_acknowledgements_of("legion-go-EXAMPLE-wake-project")
+
+    def refuse_acknowledgements_of(self, consumer):
+        self.acknowledge(f"""echo 'nats: Permissions Violation for Publish to "$JS.ACK.ENVOY_NOTIFICATIONS.{consumer}.1.1.1.0.0"' >&2; exit 1""")
 
     def acknowledge(self, answer):
         (self.scratch / "nats.ack").write_text(answer, encoding="utf-8")
@@ -600,7 +605,7 @@ esac
             **override,
         }
         return subprocess.run(
-            [sys.executable, str(PROOF), *(word for name, value in options.items() for word in ("--" + name, value))],
+            [sys.executable, str(PROOF), *(word for name, value in options.items() for word in (("--" + name,) if value is True else ("--" + name, value)))],
             env={"PATH": os.pathsep.join([str(self.scratch), os.environ["PATH"]])},
             text=True, capture_output=True, timeout=15, check=False,
         )
@@ -646,6 +651,22 @@ esac
         result = self.prove(self.daemon("_INBOX.abcdefghijklmnopqrstuv.*"))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("scoped inbox", result.stderr)
+
+    def test_the_consumer_is_the_fixed_reader_of_its_subject(self):
+        public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-wake-project%2"
+        read, refused = (3, "candidate scratch database"), (2, "invalid full revision, project pair")
+        for (code, reached), options in (
+            (read, {"consumer": public}),
+            (read, {"consumer": private, "private": True}),
+            (refused, {"consumer": private}),
+            (refused, {"consumer": public, "private": True}),
+            (refused, {"consumer": public + "~0123456789abcdefghijkl"}),
+        ):
+            with self.subTest(options=options):
+                self.refuse_acknowledgements_of(options["consumer"])
+                result = self.prove(self.daemon(self.inbox), **options)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn(reached, result.stderr)
 
     def test_an_invalid_input_is_no_failed_check(self):
         result = self.prove(self.daemon(self.inbox), server="nats://hub.example:4222")

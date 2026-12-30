@@ -683,7 +683,7 @@ It checks the image pin and the image that each pod of the daemon's Deployment r
 Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a running daemon is older than the commit, and `UNKNOWN` (exit 3) means one of them could not be read.
 Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names the project manifest and the renderer that it needs.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
-The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data.
+The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, or when the hub refused a check at the second try alone.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
 The release must include and enable the [per-project wake consumer](https://github.com/cybermonklabs/legion/pull/12670).
 Use a scratch NATS auth callout configuration that places the daemon in the global account.
@@ -703,9 +703,10 @@ Run it while the old daemon is connected: a daemon that has left the hub gives `
 The narrower grant keeps the shared wake and public role-delivery exceptions.
 It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
 Each intake consumer has one filter.
-The scoped grant cannot delete either project wake consumer name, `legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`.
+A project's own wakes have two readers with fixed names, one for each subject: `legion-go-<KEY>-wake-project` for the public one and `legion-go-<KEY>-wake-project%2` for the private one.
+The scoped grant lets the daemon make each with its own subject alone, and delete, pause or reset neither.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
-The private wake consumer starts at the old shared wake consumer's floor plus one.
+The reader of the shared wakes' private subject, `legion-go-<KEY>-private-wake`, starts at the floor of `legion-go-<KEY>-wake` plus one.
 A daemon that has no old consumer starts them at the next message.
 Boot then updates the Dispatch and GitHub filters without changing their positions.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
