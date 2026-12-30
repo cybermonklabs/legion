@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -49,62 +51,73 @@ func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker)
 }
 
 func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (appended int, worked bool, err error) {
-	tx, err := pool.Begin(ctx)
+	var (
+		deploy   displaymodel.Deploy
+		issues   []string
+		limit    int
+		recorded []model.Event
+	)
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "deploy-fan-out",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+			limit = DeployFanOutBatch
+			if most > 0 {
+				limit = min(limit, most)
+			}
+			worked = false
+			var cursor *string
+			var err error
+			deploy, err = scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor from deploys
+				where fanned_out_at is null order by id limit 1 for no key update skip locked`), &cursor)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			worked = true
+			after := ""
+			if cursor != nil {
+				after = *cursor
+			}
+			if issues, err = liveCheckIssues(ctx, tx, deploy.Repo, deploy.Program, after, limit); err != nil {
+				return err
+			}
+			owners := make([]store.Owner, len(issues))
+			for index, issue := range issues {
+				owners[index] = store.IssueOwner(issue)
+			}
+			return store.LockOwners(ctx, tx, owners...)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if !worked {
+				return nil
+			}
+			for index := range issues {
+				event, err := broker.Append(ctx, tx, model.DeployRecorded.New(model.Event{IssueKey: &issues[index]}, deploy.RecordedBy, model.DeployRecordedEventPayload{
+					Repo: deploy.Repo, Program: deploy.Program, Commit: deploy.Commit,
+					DeployedAt: deploy.DeployedAt, Source: deploy.Source,
+				}))
+				if err != nil {
+					return err
+				}
+				recorded = append(recorded, event)
+			}
+			if len(issues) < limit {
+				_, err := tx.Exec(ctx, `update deploys set fanned_out_at = now(), fan_out_cursor = null where id = $1`, deploy.ID)
+				return err
+			}
+			_, err := tx.Exec(ctx, `update deploys set fan_out_cursor = $2 where id = $1`, deploy.ID, issues[len(issues)-1])
+			return err
+		},
+	})
 	if err != nil {
-		return 0, false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var cursor *string
-	deploy, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+`, fan_out_cursor from deploys
-		where fanned_out_at is null order by id limit 1 for no key update skip locked`), &cursor)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, err
-	}
-	after := ""
-	if cursor != nil {
-		after = *cursor
-	}
-	issues, err := liveCheckIssues(ctx, tx, deploy.Repo, deploy.Program, after, DeployFanOutBatch)
-	if err != nil {
-		return 0, false, err
-	}
-	owners := make([]model.Event, len(issues))
-	for index := range issues {
-		owners[index].IssueKey = &issues[index]
-	}
-	if err := broker.LockOwners(ctx, tx, owners...); err != nil {
-		return 0, false, err
-	}
-	recorded := make([]model.Event, 0, len(owners))
-	for _, owner := range owners {
-		payload := model.DeployRecordedEventPayload{
-			Repo: deploy.Repo, Program: deploy.Program, Commit: deploy.Commit,
-			DeployedAt: deploy.DeployedAt, Source: deploy.Source,
-		}
-		event, err := broker.Append(ctx, tx, model.DeployRecorded.New(owner, deploy.RecordedBy, payload))
-		if err != nil {
-			return 0, false, err
-		}
-		recorded = append(recorded, event)
-	}
-	if len(issues) < DeployFanOutBatch {
-		_, err = tx.Exec(ctx, `update deploys set fanned_out_at = now(), fan_out_cursor = null where id = $1`, deploy.ID)
-	} else {
-		_, err = tx.Exec(ctx, `update deploys set fan_out_cursor = $2 where id = $1`, deploy.ID, issues[len(issues)-1])
-	}
-	if err != nil {
-		return 0, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return 0, false, err
 	}
 	for _, event := range recorded {
 		broker.Publish(event)
 	}
-	return len(recorded), true, nil
+	return len(recorded), worked, nil
 }
 
 func liveCheckIssues(ctx context.Context, q store.Queryer, repo, program, after string, limit int) ([]string, error) {
