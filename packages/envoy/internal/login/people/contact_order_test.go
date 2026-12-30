@@ -16,9 +16,7 @@ func TestRestoreRejectsAQuestionSentBeforeTheRestore(t *testing.T) {
 	apply(t, a, 10, body)
 	before := pending(t, a)
 	answer := answerFor(t, a, before, 10, body)
-	if err := a.store.RequireFresh(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	countAsRestored(t, a)
 	if _, err := a.store.Apply(t.Context(), before, answer, a.keys); !errors.Is(err, people.ErrOldRequest) {
 		t.Fatalf("a pre-restore question repaired restored state: %v", err)
 	}
