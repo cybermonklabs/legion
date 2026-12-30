@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# polls-limits.sh: the polls' limits at two commits on one seed (README.md "The polls run").
+# polls-limits.sh: the polls' limits at two commits on one seed.
 #
 #   polls-limits.sh <base> <head> <out> [--step all|base|head|control] [--control-src <dir>]
 #

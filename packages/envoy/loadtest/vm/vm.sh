@@ -86,8 +86,7 @@
 # the window and the three state snapshots at that window's end (run.go step.profile), and the
 # 5 s sampler's goroutines, pool acquire waiters and heap while the step runs (sample.go:325,
 # :453 and :508). This driver reads nothing of that port from the load's start to its end,
-# which leaves the window one owner (README.md, "The profiling tunnel", says what a reader of
-# the driver's own cost). Its one read of the port is the tunnel's probe below, made before any
+# which leaves the window one owner. Its one read of the port is the tunnel's probe below, made before any
 # load is sent. So step opens a tunnel for the life of the load --
 # `ssh -N -L <ports.pprof_tunnel>:127.0.0.1:<ports.pprof> <the machine Dispatch runs on>`, run
 # on the load machine -- and gives loadgen

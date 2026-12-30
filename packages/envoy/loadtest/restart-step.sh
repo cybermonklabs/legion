@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # restart-step.sh: one load step, on the stack's own processes, whose listener is killed in the
-# middle of the window and started again, and the report of what the sessions then got (README.md,
-# "The listener restart").
+# middle of the window and started again, and the report of what the sessions then got.
 #
 #   restart-step.sh <name> [--events 40] [--sessions 1000] [--requests 600] [--duration 300s]
 #     [--out <dir>] [--warm-at 60] [--kill-at 120] [--down 30] [--backlog-per 3]

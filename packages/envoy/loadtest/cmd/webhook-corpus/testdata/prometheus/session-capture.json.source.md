@@ -12,7 +12,7 @@ Formatting changes whitespace alone: the committed JSON must decode to the same 
 - Generator and README procedure source: the same repository at commit `b69764d4679d90305cc0b8dac153b082e724a808`.
 - Runtime: Go `go1.27.3 linux/amd64` and Prometheus `3.16.0`, revision `e2e28adeee2c5883d000fc82aca6008cfbf7e96d`.
 - Query evaluation: Unix time `1796984916.336`, `2026-12-11T10:28:36.336Z`.
-- Repeatable procedure: [Capturing a session read](../../README.md#capturing-a-session-read).
+- Repeatable procedure: Capturing a session read.
   The Job extracted and executed that README's `capture-procedure` bash block, whose SHA256 was `11d273c2a1d878e086c551e56c305be6081a98a34ba5d8e384d3747a18b23ec2` at the procedure source commit.
 
 The listener, NATS and Prometheus ran together in one pod over loopback.

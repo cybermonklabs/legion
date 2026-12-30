@@ -211,8 +211,7 @@
 # <step>/browsertype.txt, and its exit and per-peer sums into <step>/browsertype.json; a peer
 # error is reported, never a step failure.
 #
-# The open-documents drive (open-docs, and step and replay --open-docs M; README "Open
-# documents"): loadgen open-docs holds M × the documents of the reading open-docs-2026-11-30.json
+# The open-documents drive (open-docs, and step and replay --open-docs M): loadgen open-docs holds M × the documents of the reading open-docs-2026-11-30.json
 # (packages/envoy/loadtest) open on the copy's Dispatch at its Service, each of its row's size with
 # its row's sockets, each socket typing at --updates-per-minute. It runs in a batch/v1 Job of the
 # copy's namespace, the Job drive (manifests/drive.yaml: 4 CPU / 8Gi, its container asleep until
@@ -296,8 +295,7 @@
 # replay-NAME) and, with --typing, browsertype (typing-NAME) running in the runner pod until they
 # end by themselves after the step's window, grace and drain, still loading the copy. down ends
 # them with the runner pod; to keep the copy, stop each by the pid it recorded before the next
-# step: kubectl -n NS exec runner -c runner -- sh -c 'kill -TERM "$(cat /work/logs/JOB.pid)"'
-# (README.md, "Clean up after a killed run"). What the killed step leaves on this pod ends on its
+# step: kubectl -n NS exec runner -c runner -- sh -c 'kill -TERM "$(cat /work/logs/JOB.pid)"'. What the killed step leaves on this pod ends on its
 # own and stops no job: its disk watcher (pg_disk_watch) and the wait on its runner job
 # (runner_wait, a command substitution the kill does not reach either) are given the step shell's
 # pid and start time, and each ends at its next poll once that shell is gone, recording nothing
