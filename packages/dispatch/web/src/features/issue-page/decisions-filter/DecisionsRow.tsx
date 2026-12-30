@@ -197,7 +197,7 @@ export function DecisionsRow({
           {entry.parent === undefined ? null : <EntryParentLine parent={entry.parent} />}
           {statements.length === 0 ? null : (
             <p
-              className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-prose ${pageQuietText}`}
+              className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs leading-5 ${pageQuietText}`}
               data-decision-informs=""
             >
               <span className="shrink-0" {...pageChrome}>
@@ -248,7 +248,7 @@ export function DecisionsRow({
             ) : null}
             {entry.path === undefined ? null : (
               <Link
-                className={`dispatch-inline-link text-xs leading-prose font-medium underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
+                className={`dispatch-inline-link text-xs font-medium underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
                 data-entry-link=""
                 tabIndex={-1}
                 to={entry.path}
@@ -331,7 +331,9 @@ function Declined({
       className={`mt-1 flex min-w-0 flex-col ${own ? pageOwnWordsRule : ""}`}
       data-ask-declined=""
     >
-      <p className={`flex min-w-0 flex-wrap items-center gap-x-1 text-xs ${pageQuietText}`}>
+      <p
+        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
+      >
         <span className="inline-flex items-center gap-1" data-declined-by="">
           <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[by.kind]} />
           <span className={by.reader ? `font-semibold ${pageInkText}` : ""} {...authorText}>
@@ -368,7 +370,7 @@ function EntryParentLine({ parent }: { parent: ParentLine }): ReactNode {
   }
   return (
     <p
-      className={`flex min-w-0 items-baseline gap-1 text-xs ${pageQuietText}`}
+      className={`flex min-w-0 items-baseline gap-1 text-xs leading-5 ${pageQuietText}`}
       data-node-parent-line=""
       data-parent-id={parent.id}
       data-parent-type={parent.type}
@@ -398,7 +400,7 @@ function Changed({
       data-decision-change=""
     >
       <p
-        className={`flex min-w-0 flex-wrap items-center gap-x-1 text-xs leading-prose ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
       >
         <Link
           className="dispatch-inline-link underline decoration-page-hair underline-offset-[3px]"

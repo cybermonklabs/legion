@@ -27,7 +27,11 @@ export function useNodeLine(
       | "outline-crumb"
       | "plan-task-line";
   }
-): { line: string | undefined } & Pick<ReturnType<typeof usePlainHeadline>, "reads"> {
+): {
+  line: string | undefined;
+  // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
+  reads: ReactNode;
+} {
   const { id, source, text: stored, tree, type } = node;
   const reading = useMemo(
     () => lineReading({ id, text: stored, tree, type }),
@@ -80,7 +84,7 @@ export function NodeParentLine({
 }): ReactNode {
   return (
     <p
-      className={`${spaced ? "mt-1 " : ""}flex min-w-0 items-baseline gap-1 text-xs leading-prose ${pageQuietText}`}
+      className={`${spaced ? "mt-0.5 " : ""}flex min-w-0 items-baseline gap-1 text-xs leading-5 ${pageQuietText}`}
       data-node-parent-line=""
       data-parent-id={line.id}
       data-parent-type={line.type}

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "../refs/task-comments";
@@ -23,7 +23,9 @@ export function decisionHeadingTree(decision: HeadedDecision): DisplayTree | und
 export function useDecisionHeadingWords(
   decision: HeadedDecision,
   source: TextSource | undefined
-): Pick<ReturnType<typeof usePlainHeadline>, "reads"> & {
+): {
+  // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
+  reads: ReactNode;
   taskComments: TaskCommentScope;
   tree: DisplayTree | undefined;
   words: string;

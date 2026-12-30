@@ -647,7 +647,7 @@ function lineRead<Read extends Parameters<typeof standsFailed>[0]>(
   };
 }
 
-const BESIDE_THE_CELLS = "w-[calc(100%-296px)] self-end max-[901px]:w-full";
+const BESIDE_THE_CELLS = "ml-auto w-[calc(100%-296px)] max-[901px]:w-full";
 
 const INLINE_LINK = "dispatch-inline-link underline decoration-page-hair underline-offset-[3px]";
 
@@ -1031,7 +1031,7 @@ function WholeOf({ decision }: { decision: SpecDecision }): ReactNode {
   if (route === undefined) return null;
   return (
     <Link
-      className={`${INLINE_LINK} self-start text-left leading-prose font-semibold ${pageInkText}`}
+      className={`${INLINE_LINK} self-start text-left font-semibold ${pageInkText}`}
       data-spec-whole=""
       tabIndex={-1}
       to={buildReferencePath(route)}
@@ -1085,7 +1085,7 @@ function Statement({
   const edges = edged.alsoUnder.length > 0 || edged.chips.length > 0 || edged.gaps.length > 0;
   const trail = edges ? (
     <span
-      className={`ml-2 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs leading-prose ${pageQuietText}`}
+      className={`ml-2 inline-flex max-w-full flex-wrap items-baseline gap-x-2 align-baseline text-xs ${pageQuietText}`}
       data-node-trail=""
     >
       <NodeEdges node={edged} />

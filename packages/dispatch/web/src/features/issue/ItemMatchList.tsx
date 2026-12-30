@@ -74,7 +74,7 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
   return (
     <li className="min-w-0">
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnCanvas}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMutedOnCanvas}`}
       >
         <span
           className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}

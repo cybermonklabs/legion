@@ -155,7 +155,7 @@ export function IssueHeader({
         writes={writes}
       />
       {}
-      <div className="flex min-w-0 flex-col gap-1 px-3.5 empty:hidden min-[761px]:px-7">
+      <div className="flex min-w-0 flex-col gap-1 px-3.5 pb-2 empty:hidden min-[761px]:px-7">
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
             {pendingStatus === "done"

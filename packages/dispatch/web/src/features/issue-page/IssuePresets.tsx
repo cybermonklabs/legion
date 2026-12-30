@@ -35,6 +35,7 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
 
 export function IssuePresets({
   active,
+  asMenu = false,
   children,
   issueKey,
   signals,
@@ -42,6 +43,7 @@ export function IssuePresets({
   threads,
 }: {
   active: Preset;
+  asMenu?: boolean;
   children?: ReactNode;
   issueKey: string;
   signals?: Readonly<Record<Filter, PresetSignal>>;
@@ -51,7 +53,7 @@ export function IssuePresets({
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
-  const row = !useMediaQuery(ONE_CONTROL_QUERY);
+  const menu = useMediaQuery(ONE_CONTROL_QUERY) || asMenu;
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
   const [open, setOpen] = useState(false);
   const toggles = useRef<Partial<Record<Preset, HTMLButtonElement | null>>>({});
@@ -104,7 +106,7 @@ export function IssuePresets({
   const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
 
-  if (!row || children !== undefined) {
+  if (menu) {
     const choose = (value: string) => {
       const preset = PRESET_ORDER.find((candidate) => candidate === value);
       if (preset !== undefined) press(preset);

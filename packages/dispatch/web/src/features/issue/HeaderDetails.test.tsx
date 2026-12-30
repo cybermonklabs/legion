@@ -6,8 +6,8 @@ import type { ReactNode } from "react";
 import {
   HeaderDetails,
   HeaderDetailsPanel,
-  HeaderDetailsRefusals,
   HeaderDetailsRow,
+  HeaderDetailsRows,
   useDetailsRefusal,
 } from "./HeaderDetails";
 
@@ -22,14 +22,15 @@ test("while Details is closed, the refusals of its rows stand in the order of th
   const header = (repository: string | null, dueDate: string | null) => (
     <QueryClientProvider client={client}>
       <HeaderDetails>
-        <HeaderDetailsRefusals />
         <HeaderDetailsPanel>
-          <HeaderDetailsRow id="repository" label="Repository">
-            <Value refusal={repository} />
-          </HeaderDetailsRow>
-          <HeaderDetailsRow id="due-date" label="Due date">
-            <Value refusal={dueDate} />
-          </HeaderDetailsRow>
+          <HeaderDetailsRows>
+            <HeaderDetailsRow id="repository" label="Repository">
+              <Value refusal={repository} />
+            </HeaderDetailsRow>
+            <HeaderDetailsRow id="due-date" label="Due date">
+              <Value refusal={dueDate} />
+            </HeaderDetailsRow>
+          </HeaderDetailsRows>
         </HeaderDetailsPanel>
       </HeaderDetails>
     </QueryClientProvider>

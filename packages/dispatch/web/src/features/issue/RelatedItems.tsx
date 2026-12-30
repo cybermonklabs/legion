@@ -140,7 +140,7 @@ function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
   return (
     <li className="min-w-0">
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnSurface}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMutedOnSurface}`}
       >
         <span
           className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}

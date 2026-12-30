@@ -1,4 +1,3 @@
-import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useId, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -9,6 +8,7 @@ import { wordsOf } from "../refs/tree-fragment";
 import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "./first-line";
 import { presetPath } from "./issue-address";
 import { isCheck, type TreeNode } from "./issue-tree";
+import { LineAct } from "./LineAct";
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, referenceStandIns } from "./one-line";
 import { authorText, pageChrome } from "./page-structure";
@@ -159,32 +159,26 @@ function BriefRow({
   const id = useId();
   const navigate = useNavigate();
   return (
-    <PaletteScope name="page">
-      <span className={`group flex min-w-0 text-xs any-pointer-coarse:min-h-11 ${pageMutedText}`}>
-        <TextButton
-          aria-describedby={children === undefined ? undefined : `${id}-counts`}
-          aria-labelledby={`${id}-label`}
-          data-brief-row={filter}
-          onClick={() => navigate(presetPath(issueKey, filter))}
-          onMouseDown={(event) => event.preventDefault()}
-          tone="inherit"
-          wrap
-        >
-          <span
-            className={`block text-sm font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink group-has-focus-visible:decoration-page-ink ${pageInkText}`}
-            id={`${id}-label`}
-            {...pageChrome}
-          >
-            {label}
-          </span>
-          {children === undefined ? null : (
-            <span className="block min-w-0" data-brief-counts="" id={`${id}-counts`}>
-              {children}
-            </span>
-          )}
-        </TextButton>
+    <LineAct
+      aria-describedby={children === undefined ? undefined : `${id}-counts`}
+      aria-labelledby={`${id}-label`}
+      data-brief-row={filter}
+      line={`group text-xs any-pointer-coarse:min-h-11 ${pageMutedText}`}
+      onClick={() => navigate(presetPath(issueKey, filter))}
+    >
+      <span
+        className={`block text-sm font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink group-has-focus-visible:decoration-page-ink ${pageInkText}`}
+        id={`${id}-label`}
+        {...pageChrome}
+      >
+        {label}
       </span>
-    </PaletteScope>
+      {children === undefined ? null : (
+        <span className="block min-w-0" data-brief-counts="" id={`${id}-counts`}>
+          {children}
+        </span>
+      )}
+    </LineAct>
   );
 }
 

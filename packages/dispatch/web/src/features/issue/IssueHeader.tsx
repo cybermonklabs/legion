@@ -71,8 +71,8 @@ import { gatedStepEntries } from "./gated-steps";
 import {
   HeaderDetails,
   HeaderDetailsPanel,
-  HeaderDetailsRefusals,
   HeaderDetailsRow,
+  HeaderDetailsRows,
   HeaderDetailsToggle,
 } from "./HeaderDetails";
 import { IssueComponentsLine } from "./IssueComponentsLine";
@@ -595,9 +595,8 @@ export function IssueHeader({
             <HeaderDetailsToggle />
           </div>
         </div>
-        <HeaderDetailsRefusals />
         <HeaderDetailsPanel>
-          <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-2 xl:any-pointer-coarse:gap-y-4 @min-[56rem]:grid-cols-2">
+          <HeaderDetailsRows>
             <HeaderDetailsRow id="advances" label="Advances">
               <IssuePriorityLine disabled={isClosed} issue={issue} />
             </HeaderDetailsRow>
@@ -687,7 +686,7 @@ export function IssueHeader({
                   </CappedGroup>
                 </HeaderDetailsRow>
               ))}
-          </dl>
+          </HeaderDetailsRows>
           {subscribersOpen ? (
             <SubscribedAgents
               onUnsubscribe={unsubscribe.mutate}

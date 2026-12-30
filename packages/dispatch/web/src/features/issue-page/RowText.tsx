@@ -70,9 +70,11 @@ export function RowText({
   );
 }
 
-interface RowNames extends RowReferenceNaming, Pick<ReturnType<typeof useReferenceNames>, "reads"> {
+interface RowNames extends RowReferenceNaming {
   readonly deleted: ReadonlySet<string>;
   readonly drawn: string;
+  // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
+  readonly reads: ReactNode;
 }
 
 function useRowNames(words: string, issue: string | undefined): RowNames {

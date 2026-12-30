@@ -92,7 +92,7 @@ export function HeaderDetailsToggle(): ReactNode {
   );
 }
 
-export function HeaderDetailsRefusals(): ReactNode {
+function Refusals(): ReactNode {
   const { open, refused } = useDetails();
   const rows = Object.entries(refused).sort(([, one], [, other]) =>
     one.row.compareDocumentPosition(other.row) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
@@ -112,14 +112,25 @@ export function HeaderDetailsRefusals(): ReactNode {
 export function HeaderDetailsPanel({ children }: { children: ReactNode }): ReactNode {
   const { open, panelId } = useDetails();
   return (
-    <div
-      className={`@container mt-3 min-w-0 border-t pt-3 ${borderDefault}`}
-      data-testid="issue-details"
-      hidden={!open}
-      id={panelId}
-    >
+    <>
+      <Refusals />
+      <div
+        className={`@container mt-3 min-w-0 border-t pt-3 ${borderDefault}`}
+        data-testid="issue-details"
+        hidden={!open}
+        id={panelId}
+      >
+        {children}
+      </div>
+    </>
+  );
+}
+
+export function HeaderDetailsRows({ children }: { children: ReactNode }): ReactNode {
+  return (
+    <dl className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-2 xl:any-pointer-coarse:gap-y-4 @min-[56rem]:grid-cols-2">
       {children}
-    </div>
+    </dl>
   );
 }
 

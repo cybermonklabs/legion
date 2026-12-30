@@ -197,8 +197,7 @@ export function ViewPlanSlot({
                   key={node.id}
                   label="Steps and runs"
                   replaced={id === task && otherTask !== undefined}
-                  taskId={id}
-                  taskWords={drawnLine(firstLineOf(nodeWords(node))) || id}
+                  task={{ id, words: drawnLine(firstLineOf(nodeWords(node))) || id }}
                 >
                   <AddressedRuns acts={acts} arrival={addressed ? arrival : undefined}>
                     <TaskSection task={rows ?? { needs: null, planned: [], rows: [], task: id }} />
@@ -251,15 +250,13 @@ function RunDetails({
   children,
   label,
   replaced,
-  taskId,
-  taskWords,
+  task,
 }: {
   arrival: string | undefined;
   children: ReactNode;
   label: string;
   replaced: boolean;
-  taskId?: string;
-  taskWords?: string;
+  task?: { id: string; words: string };
 }): ReactNode {
   const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(
     arrival === undefined ? null : "address"
@@ -272,7 +269,7 @@ function RunDetails({
   return (
     <details
       className="min-w-0 space-y-2"
-      data-plan-task={taskId}
+      data-plan-task={task?.id}
       onToggle={({ currentTarget }) => {
         if (currentTarget.open) {
           setOpenedBy((source) => source ?? (arrival === undefined ? "reader" : "address"));
@@ -283,11 +280,11 @@ function RunDetails({
       open={open}
     >
       <summary className="w-fit cursor-pointer break-words text-sm font-medium">
-        {taskWords === undefined ? (
+        {task === undefined ? (
           label
         ) : (
           <>
-            <span>{label}</span> · {taskWords}
+            <span>{label}</span> · {task.words}
           </>
         )}
       </summary>

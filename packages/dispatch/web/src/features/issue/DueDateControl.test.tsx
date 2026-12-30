@@ -24,8 +24,8 @@ import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
 import {
   HeaderDetails,
   HeaderDetailsPanel,
-  HeaderDetailsRefusals,
   HeaderDetailsRow,
+  HeaderDetailsRows,
   HeaderDetailsToggle,
 } from "./HeaderDetails";
 
@@ -90,11 +90,12 @@ function renderControl(
       {inHeaderDetails ? (
         <HeaderDetails>
           <HeaderDetailsToggle />
-          <HeaderDetailsRefusals />
           <HeaderDetailsPanel>
-            <HeaderDetailsRow id="due-date" label="Due date">
-              {host}
-            </HeaderDetailsRow>
+            <HeaderDetailsRows>
+              <HeaderDetailsRow id="due-date" label="Due date">
+                {host}
+              </HeaderDetailsRow>
+            </HeaderDetailsRows>
           </HeaderDetailsPanel>
         </HeaderDetails>
       ) : (
