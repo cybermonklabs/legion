@@ -268,17 +268,14 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		t.Fatalf("store the wake report's unreadable copy: %v", err)
 	}
 	wakeClock := clocktest.New(at)
-	lifetime, stop := context.WithCancel(testwait.Context(t))
-	defer stop()
-	reported := make(chan struct{})
-	go func() {
-		defer close(reported)
-		wakeStore{}.publishWakeReport(lifetime, wakeClock, client, cfg.logger, wakeReport{Kind: wakeKindAgent, Session: absent}, wakeKey, wakeProject{token: project})
-	}()
-	wakeClock.AwaitArmedAt(t, "the wake report's next attempt", wakeClock.Now().Add(wakeReportRetry))
-	awaitLines("legion wake report not published; retrying until the bus takes it", map[string]any{"dedupe_key": wakeKey}, 1)
-	stop()
-	testwait.Receive(t, "the wake report to end", reported)
+	keeper := newTestReportKeeper(t, wakeClock)
+	publishWakeReport(keeper, client, cfg.logger, wakeReport{Kind: wakeKindAgent, Session: absent}, wakeKey, wakeProject{token: project})
+	awaitLines(reportKeptLine, map[string]any{"dedupe_key": wakeKey}, 1)
+	wakeClock.AwaitArmedAt(t, "the wake report's next attempt", wakeClock.Now().Add(reportRetry))
+	wakeClock.Advance(reportRetry)
+	wakeClock.AwaitArmedAt(t, "the attempt after it", wakeClock.Now().Add(2*reportRetry))
+	keeper.terminate()
+	awaitLines(wakeReportLostLine, map[string]any{"dedupe_key": wakeKey, "attempts": float64(2)}, 1)
 
 	stream, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {

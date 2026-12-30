@@ -157,7 +157,6 @@ func dispatchProcess(name, roles string) process {
 
 var testPeriods = map[string]string{
 	"DISPATCH_TEST_CI_RECONCILE_AT_START": "1",
-	"DISPATCH_TEST_HOOKS":                 "1",
 	"DISPATCH_TEST_RECONCILE_AT_START":    "1",
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":   "2s",
 }

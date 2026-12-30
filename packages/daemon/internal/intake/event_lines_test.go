@@ -63,7 +63,7 @@ func TestAMissingStreamWritesTheLinesOfIntakeOpenAndWakeRecreate(t *testing.T) {
 		t.Fatalf("the daemon's creator: %v", err)
 	}
 	defer d.close()
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	create := d.create(jetstream.ConsumerConfig{Durable: wake, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy})
 	if _, err := create(ctx, consumernames.FreshName(wake), consumernames.Start{Seq: 5}); !errors.Is(err, jetstream.ErrStreamNotFound) {
 		t.Fatalf("the recreate of %s at stream sequence 5 on a server with no %s = %v, want %v", wake, notificationStream, err, jetstream.ErrStreamNotFound)
@@ -268,7 +268,7 @@ func answerLinesOnFreshNames(t *testing.T) {
 	stop := runConsumers(t, consumers, handlerFunc(failsOnCAPTURE3))
 
 	dispatch := dispatchConsumerName(spec.Project)
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	physical := currentName(t, pool, dispatch)
 	physicalWake := currentName(t, pool, wake)
 	if physical == dispatch {
@@ -309,7 +309,7 @@ func answerLinesOnFixedNames(t *testing.T) {
 	}
 	stop := runConsumers(t, consumers, handlerFunc(failsOnCAPTURE3))
 
-	dispatch, wake := dispatchConsumerName(spec.Project), WakeConsumerName(spec.Project)
+	dispatch, wake := dispatchConsumerName(spec.Project), wakeConsumerName(spec.Project)
 	nextTerm := watchTerms(t, js, dispatch)
 	applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	woken := publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, "wake-fixed-answer"))

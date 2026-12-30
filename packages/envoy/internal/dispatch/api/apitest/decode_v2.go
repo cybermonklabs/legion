@@ -22,3 +22,14 @@ func RawJSONRequest(method, target, body string) *http.Request {
 	request.Header.Set("Content-Type", "application/json")
 	return request
 }
+
+type JSONBodyTail struct{ Name, Text string }
+
+func JSONBodyTails() []JSONBodyTail {
+	return []JSONBodyTail{
+		{"bracket", "]"},
+		{"brace", "}"},
+		{"brace and words", "} garbage"},
+		{"bracket and object", `] {"body":"A second value."}`},
+	}
+}
