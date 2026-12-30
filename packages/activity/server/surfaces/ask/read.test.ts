@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 function fixture() {
-  const model = openModel(join(temp(), "model.sqlite"));
+  const model = openModel(":memory:");
   models.push(model);
   model.db.run(
     "UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?, published_at = ?",

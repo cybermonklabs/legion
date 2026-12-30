@@ -1,8 +1,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { defineRoute } from "./http";
-import { runService, type ServiceEntry, start } from "./index";
+import { isServiceEntry, runService, type ServiceEntry, start } from "./index";
 import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 
@@ -70,18 +71,28 @@ const questionSchema = z.strictObject({ question: z.string() });
 const probe: SurfaceModule = {
   routes: () => [],
   mainRoutes(deps) {
+    const usedDependencies = new Set<string>();
+    function readDependency<Key extends keyof typeof deps>(key: Key) {
+      usedDependencies.add(key);
+      return deps[key];
+    }
     const running = new Set<number>();
     function spawn(question: string) {
       const ready = Promise.withResolvers<void>();
       const answered = Promise.withResolvers<z.infer<typeof answerSchema>>();
-      const child: SurfaceChild = deps.spawnSurface("probe", (message) => {
+      const child: SurfaceChild = readDependency("spawnSurface")("probe", (message) => {
         const answer = answerSchema.safeParse(message);
         if (answer.success) return answered.resolve(answer.data);
         child.send({ question } satisfies z.infer<typeof questionSchema>);
         ready.resolve();
       });
-      running.add(child.pid);
-      void child.exited.then(() => running.delete(child.pid));
+      void child.started.then(
+        (pid) => {
+          running.add(pid);
+          void child.exited.then(() => running.delete(pid));
+        },
+        () => undefined
+      );
       return { child, ready: ready.promise, answered: answered.promise };
     }
     return [
@@ -93,6 +104,7 @@ const probe: SurfaceModule = {
           const { child, answered } = spawn(url.searchParams.get("question") ?? "");
           signal.addEventListener("abort", () => child.kill("SIGKILL"), { once: true });
           try {
+            await child.started;
             return await answered;
           } finally {
             child.kill("SIGKILL");
@@ -104,8 +116,9 @@ const probe: SurfaceModule = {
         schema: z.int(),
         async handle() {
           const { child, ready } = spawn("hang");
+          const pid = await child.started;
           await ready;
-          return child.pid;
+          return pid;
         },
       }),
       defineRoute({
@@ -118,20 +131,22 @@ const probe: SurfaceModule = {
         parameters: [{ name: "project", required: true, description: "Project to check." }],
         schema: z.strictObject({
           pid: z.int(),
-          originConfigured: z.boolean(),
-          canLaunchChild: z.boolean(),
-          extraDependencies: z.array(z.string()),
+          hasDispatchOrigin: z.boolean(),
+          dispatchOrigin: z.string().optional(),
+          otherDependencies: z.array(z.string()),
           held: z.boolean(),
           witnessIssue: z.string().nullable(),
         }),
         handle({ url }) {
-          const { dispatchOrigin, spawnSurface, issueTimelineVisibility, ...extra } = deps;
-          const visibility = issueTimelineVisibility([url.searchParams.get("project") ?? ""]);
+          const dispatchOrigin = readDependency("dispatchOrigin");
+          const visibility = readDependency("issueTimelineVisibility")([
+            url.searchParams.get("project") ?? "",
+          ]);
           return {
             pid: process.pid,
-            originConfigured: Object.hasOwn(deps, "dispatchOrigin") && dispatchOrigin === undefined,
-            canLaunchChild: typeof spawnSurface === "function",
-            extraDependencies: Object.keys(extra),
+            hasDispatchOrigin: Object.hasOwn(deps, "dispatchOrigin"),
+            dispatchOrigin,
+            otherDependencies: Object.keys(deps).filter((key) => !usedDependencies.has(key)),
             held: visibility.held,
             witnessIssue: visibility.witnesses?.[0]?.issueKey ?? null,
           };
@@ -178,28 +193,51 @@ export async function serviceSettings(directory: string, store: URL) {
   };
 }
 
-/** Starts the service in this process, with a store that returns no rows. */
-export async function startService(directory: string, entry?: ServiceEntry) {
+/** Starts the service in this process with a loopback store. */
+export async function startService(
+  directory: string,
+  entry?: ServiceEntry,
+  overrides: { ACTIVITY_DISPATCH_URL?: string; ACTIVITY_REFRESH_HOURS?: string } = {},
+  fetchStore: (request: Request) => Response | Promise<Response> = () => storeAnswer("")
+) {
   const store = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: withReplicaFixture(() => storeAnswer("")),
+    fetch: withReplicaFixture(fetchStore),
   });
-  const settings = await serviceSettings(directory, store.url);
-  const service = await start(settings, entry ?? (await serviceEntry()));
-  await service.ready;
-  return {
-    settings,
-    get: (path: string, signal?: AbortSignal) =>
-      fetch(new URL(path, service.server.url), {
-        headers: { "Tailscale-User-Login": "operator@example.com" },
-        signal,
-      }),
-    async stop() {
-      await service.stop();
+  let stopService: (() => Promise<void>) | undefined;
+  let closing: Promise<void> | undefined;
+  async function close() {
+    try {
+      await stopService?.();
+    } finally {
       await store.stop(true);
-    },
-  };
+    }
+  }
+  const stop = () => (closing ??= close());
+  try {
+    const settings = {
+      ...(await serviceSettings(directory, store.url)),
+      ...overrides,
+    };
+    const started = await start(settings, entry ?? (await serviceEntry()));
+    stopService = started.stop;
+    await settled("the fixture service to start serving", started.ready);
+    return {
+      settings,
+      get: (path: string, signal?: AbortSignal) =>
+        fetch(new URL(path, started.server.url), {
+          headers: { "Tailscale-User-Login": "operator@example.com" },
+          signal,
+        }),
+      stop,
+    };
+  } catch (cause) {
+    await stop();
+    throw cause;
+  }
 }
 
-if (import.meta.main) await runService(await serviceEntry());
+if (isServiceEntry(import.meta)) {
+  await runService(serviceEntry);
+}
