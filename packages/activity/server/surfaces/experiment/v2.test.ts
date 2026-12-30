@@ -416,6 +416,26 @@ test.each([
   else expect([answered.status, answered.body.code]).toEqual([status, "INVALID_QUERY"]);
 });
 
+test.each([["exp_a"], ["Exp-a"], ["9lives"], ["a"], [`a${"b".repeat(30)}`], ["experiment:exp-a"]])(
+  "the top-level item refuses the ID %p, saying that it breaks LINUX-3995's rule",
+  async (id) => {
+    using model = experimentModel();
+    const refused = await get(
+      model,
+      `/api/v2/activity/experiments/${encodeURIComponent(id)}`,
+      window
+    );
+    expect([refused.status, refused.body.code, refused.body.detail]).toEqual([
+      400,
+      "INVALID_QUERY",
+      `"${id}" is not an experiment ID: it breaks LINUX-3995's rule ^[a-z][a-z0-9-]{1,29}$`,
+    ]);
+    // The same request with an ID the rule accepts is not refused.
+    const accepted = await get(model, "/api/v2/activity/experiments/forest-exp-a", window);
+    expect(accepted.status).toBe(200);
+  }
+);
+
 test("include takes sessions and no other value", async () => {
   using model = experimentModel();
   withProject(model);

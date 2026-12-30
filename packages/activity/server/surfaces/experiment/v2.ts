@@ -75,7 +75,7 @@ function experimentOfId(id: string): string {
   if (valid === null)
     throw new ProblemError(
       "INVALID_QUERY",
-      `${JSON.stringify(id)} is not an experiment ID: it matches LINUX-3995's rule ^[a-z][a-z0-9-]{1,29}$`
+      `${JSON.stringify(id)} is not an experiment ID: it breaks LINUX-3995's rule ^[a-z][a-z0-9-]{1,29}$`
     );
   return valid;
 }
