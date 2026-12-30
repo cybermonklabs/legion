@@ -32,22 +32,48 @@ import (
 // default.
 const placementAccount = envoyAccount
 
-// containmentTag is the tag a server's render writes for the step this release carries, written by
+// sessionTag is the tag a server's render writes for the step this release carries, written by
 // hand apart from natslayout.StepTag, so the test holds StepTag to it.
-const containmentTag = "envoy-layout-containment"
+const sessionTag = "envoy-layout-session"
 
 // stepTags are the step tags of the steps this release carries, by the step's name.
-var stepTags = map[string]string{"containment": containmentTag}
+var stepTags = map[string]string{"session": sessionTag}
 
 // storeOperatorUsers are the operator users of each step's store accounts, with the account each
 // sits in, written by hand apart from the declaration.
 var storeOperatorUsers = map[string]map[string]string{
-	"containment": {
-		"operator-notifications": "JETSTREAM", "operator-mailboxes": "MAILBOXES", "operator-legacy": "LEGACY",
-		"operator-roleclaims": "ROLECLAIMS", "operator-cistate": "CISTATE", "operator-roleleases": "ROLELEASES",
-		"operator-rolesuccession": "ROLESUCCESSION", "operator-presence": "PRESENCE", "operator-redelivery": "REDELIVERY",
-		"operator-store": "STORE",
+	"session": {
+		"operator-notifications": "$G", "operator-mailboxes": "MAILBOXES", "operator-roleleases": "ROLELEASES",
+		"operator-rolesuccession": "ROLESUCCESSION", "operator-store": "STORE",
 	},
+}
+
+// firstKinds are the kinds that ParseKinds wants named before another may be.
+var firstKinds = map[string][]string{
+	"daemon": {"session"}, "listener": {"session", "daemon"}, "webhook-listener": {"session", "daemon"},
+	"edge-listener": {"session", "daemon"}, "dispatch": {"session", "daemon"},
+}
+
+// changed are the kinds that words name, read as the auth service reads its setting.
+func changed(t testing.TB, words ...string) natslayout.Kinds {
+	t.Helper()
+	kinds, err := natslayout.ParseKinds(strings.Join(words, ","))
+	require.NoError(t, err)
+	return kinds
+}
+
+// changingWords are the kinds that the reviewed list of placements gives an account of their own at
+// step, each once.
+func changingWords(t testing.TB, step string) []string {
+	t.Helper()
+	var words []string
+	for _, row := range reviewed.Placements(step) {
+		if !row.Always && !slices.Contains(words, row.Kind) {
+			words = append(words, row.Kind)
+		}
+	}
+	require.Contains(t, words, natslayout.KindSession)
+	return words
 }
 
 // placementRig decides as the auth service does, through Decide and the answer's admit, for one
@@ -182,20 +208,22 @@ func audience(user *jwt.UserClaims) string {
 
 // The step that a request's server names in its tags chooses where its client is placed. With no
 // step tag, or with the private-projects tag alone, the client is placed in the configured
-// account. A step tag, alone or beside the private-projects tag, places the client as that step
-// declares: a JetStream reader in JETSTREAM's reader account, and the others in CLIENTS. A tag under
-// the step prefix that names no step this release carries, and two step tags, are refused
+// account, whatever kinds have changed over. A step tag, alone or beside the private-projects tag,
+// places the client of a kind that has changed over as that step declares: a JetStream reader in the
+// reader account of the global account's stores, a listener in CLIENTS and a session in SESSION. A
+// tag under the step prefix that names no step this release carries, and two step tags, are refused
 // layout_unknown whatever the client: no server is answered under a step that its render does not
 // declare.
 func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	t.Parallel()
 	listener, jsread := serviceOccupant(config.NATSListener), serviceOccupant(config.NATSJSRead)
 	r := newPlacementRig(t, config.NATSListener, config.NATSJSRead)
+	r.deps.Changed = changed(t, "session", "daemon", "listener", "jsread")
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	everyone := func(account string) map[natslayout.Occupant]string {
 		return map[natslayout.Occupant]string{listener: account, jsread: account, sessionOccupant: account}
 	}
-	contained := map[natslayout.Occupant]string{listener: "CLIENTS", jsread: "READER_JETSTREAM", sessionOccupant: "CLIENTS"}
+	own := map[natslayout.Occupant]string{listener: "CLIENTS", jsread: "READER_NOTIFICATIONS", sessionOccupant: "SESSION"}
 	for _, row := range []struct {
 		name string
 		tags []string
@@ -204,10 +232,10 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	}{
 		{"no-tag", nil, everyone(placementAccount)},
 		{"only-private-projects", []string{natsgrant.PrivateProjectsServerTag}, everyone(placementAccount)},
-		{"private-projects-beside-containment", []string{natsgrant.PrivateProjectsServerTag, containmentTag}, contained},
-		{"containment", []string{containmentTag}, contained},
+		{"private-projects-beside-session", []string{natsgrant.PrivateProjectsServerTag, sessionTag}, own},
+		{"session", []string{sessionTag}, own},
 		{"unknown-step", []string{"envoy-layout-serving"}, nil},
-		{"two-step-tags", []string{containmentTag, containmentTag}, nil},
+		{"two-step-tags", []string{sessionTag, sessionTag}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, occupant := range []natslayout.Occupant{listener, jsread, sessionOccupant} {
@@ -221,19 +249,50 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 	}
 }
 
+// At a server with a step, each kind stays in the global account until the setting names it, and
+// naming it moves that kind alone: for each kind of the reviewed list, with it and the kinds that
+// have to go before it named, those are placed in their own accounts and every other client in $G.
+// The users the list places whatever the setting names are in their accounts throughout: a reader
+// or an operator of one store account, and the hold's census user.
+func TestAKindStaysInTheGlobalAccountUntilTheSettingNamesIt(t *testing.T) {
+	t.Parallel()
+	for step, tag := range stepTags {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			rows := slices.DeleteFunc(reviewed.Placements(step), func(row reviewed.Placement) bool { return slices.Contains(undecidedPlacements, row.Kind) })
+			require.NotEmpty(t, rows)
+			r := newPlacementRig(t, hubServiceKinds(t)...)
+			r.setPhase(t, natsgrant.OperatorPhaseHeld)
+			placedWith := func(words ...string) {
+				r.deps.Changed = changed(t, words...)
+				for _, row := range rows {
+					want := "$G"
+					if row.Always || slices.Contains(words, row.Kind) {
+						want = row.Account
+					}
+					require.Equal(t, want, r.account(t, natslayout.Occupant{Kind: row.Kind, User: row.User}, tag), "%+v while the setting names %q", row, words)
+				}
+			}
+			placedWith()
+			for _, word := range changingWords(t, step) {
+				placedWith(append(slices.Clone(firstKinds[word]), word)...)
+			}
+		})
+	}
+}
+
 // With no step tag, which the default render carries, the auth service places every client in the
-// account BROKER_NATS_ACCOUNT names: a client of each kind with a grant there (hubServiceKinds),
-// ClickHouse's reader, a session, and the operator in each phase of the
-// hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
-// the source rows of the step's moves out of the global account that Operator(held) lacks
-// (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
-// a store without a step. The one exception is the hold's census user, placed in the system account
-// while the hold row reads held and refused otherwise.
+// account BROKER_NATS_ACCOUNT names, though every kind has changed over: a client of each kind with
+// a grant there (hubServiceKinds), ClickHouse's reader, a session, and the operator in each phase
+// of the hold row with that phase's grant (natsgrant.Operator). Each store account's operator user
+// is refused: no account holds a store without a step. The one exception is the hold's census user,
+// placed in the system account while the hold row reads held and refused otherwise.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
 	kinds := hubServiceKinds(t)
 	require.Contains(t, kinds, config.NATSOperator)
 	r := newPlacementRig(t, kinds...)
+	r.deps.Changed = changed(t, changingWords(t, "session")...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	for _, kind := range kinds {
 		if kind == config.NATSOperator {
@@ -255,13 +314,13 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 			decision, user, refused := r.placed(t, operatorService)
 			require.Nil(t, refused, "the operator under %s", phase)
 			require.Equal(t, placementAccount, user.Audience, "the operator under %s", phase)
-			require.Equal(t, noTagOperatorGrant(t, phase), decision.Grant, "the operator's grant under %s", phase)
+			require.Equal(t, natsgrant.Operator(phase), decision.Grant, "the operator's grant under %s", phase)
 		}
 	})
 	t.Run("operator-users", func(t *testing.T) {
 		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhaseHeld} {
 			r.setPhase(t, phase)
-			for user := range storeOperatorUsers["containment"] {
+			for user := range storeOperatorUsers["session"] {
 				r.refusedAs(t, "operator_user_not_held", natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
 			}
 		}
@@ -279,8 +338,9 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 // which it does not admit.
 var undecidedPlacements = []string{"static", "fanout", "catchup-store", "catchup-answer"}
 
-// At each step, the auth service places every occupant it decides where the reviewed list of
-// placements (natslayout/reviewed, written apart from the declaration) says: each kind config
+// At each step, with every kind changed over, the auth service places every occupant it decides
+// where the reviewed list of placements (natslayout/reviewed, written apart from the declaration)
+// says: each kind config
 // admits, under its CONNECT user, each store account's operator user and the hold's census user,
 // while the hold row reads held, ClickHouse's reader and a session. The list's other occupants are
 // named in undecidedPlacements, so a placement of a kind the auth service does not decide fails here
@@ -305,6 +365,7 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 			}
 			require.ElementsMatch(t, undecidedPlacements, undecided, "the reviewed placements at %s this auth service decides none of", step)
 			r := newPlacementRig(t, kinds...)
+			r.deps.Changed = changed(t, changingWords(t, step)...)
 			r.setPhase(t, natsgrant.OperatorPhaseHeld)
 			for _, row := range rows {
 				if slices.Contains(undecidedPlacements, row.Kind) {
@@ -321,8 +382,8 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 // Each store account's operator user, operator-<account word>, is admitted only from a server whose
 // tag names a step that declares its store account, and only while the hold row reads held: into
 // that store account, under the operator entry's one name, with the held operator's rows of the
-// streams that account holds and the destination rows of the step's moves into it
-// (storeOperatorGrant), and expiring as the operator's user does. While the row reads released or
+// streams that account holds and of no other account's (natsgrant.OperatorHeldIn), and expiring as
+// the operator's user does. While the row reads released or
 // prepare, or cannot be read, it is refused operator_user_not_held, and so is every one with no
 // step tag. A user under the operator prefix that no step declares asks for no entry, and is
 // refused as unlisted.
@@ -362,7 +423,7 @@ func TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld(t *testing.T) {
 				require.Equal(t, r.services[0].Name(), decision.Name, "%s at %s signs the operator entry's name", user, step)
 				declared, ok := layout.Account(account)
 				require.True(t, ok, "%s declares no %s", step, account)
-				require.Equal(t, storeOperatorGrant(layout, declared), decision.Grant, "%s's grant at %s", user, step)
+				require.Equal(t, natsgrant.OperatorHeldIn(declared.JetStream.Streams), decision.Grant, "%s's grant at %s", user, step)
 				require.WithinDuration(t, decided.Add(operatorLife), decision.Expires, time.Second, "%s's user at %s outlives the operator's", user, step)
 			}
 		}
@@ -371,7 +432,7 @@ func TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld(t *testing.T) {
 		t.Parallel()
 		r := newPlacementRig(t, config.NATSOperator)
 		r.setPhase(t, natsgrant.OperatorPhaseHeld)
-		for user := range storeOperatorUsers["containment"] {
+		for user := range storeOperatorUsers["session"] {
 			r.refusedAs(t, "operator_user_not_held", natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
 		}
 	})
@@ -379,7 +440,7 @@ func TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld(t *testing.T) {
 		t.Parallel()
 		r := newPlacementRig(t, config.NATSOperator)
 		r.setPhase(t, natsgrant.OperatorPhaseHeld)
-		r.refusedAs(t, labelServiceNotListed, natslayout.Occupant{Kind: natsgrant.KindOperator, User: "operator-nosuch"}, containmentTag)
+		r.refusedAs(t, labelServiceNotListed, natslayout.Occupant{Kind: natsgrant.KindOperator, User: "operator-nosuch"}, sessionTag)
 	})
 }
 
@@ -405,7 +466,7 @@ var holdCensusGrant = natsgrant.Permissions{
 // as operator_user_not_held (live).
 func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 	t.Parallel()
-	tagged := [][]string{nil, {containmentTag}, {natsgrant.PrivateProjectsServerTag}}
+	tagged := [][]string{nil, {sessionTag}, {natsgrant.PrivateProjectsServerTag}}
 	t.Run("held", func(t *testing.T) {
 		t.Parallel()
 		r := newPlacementRig(t, config.NATSOperator)
@@ -491,11 +552,11 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 	})
 }
 
-// Under a step, the operator entry's user service sits in CLIENTS, which holds no store, so while
-// the hold row reads held it is answered with the prepare phase's grant and none of the rows only
-// the held phase adds: those go to each store account's operator user. With no step tag, its held
-// grant is the full list (natsgrant.Operator), as before any step, with the global account's side
-// of the step's moves (noTagOperatorGrant).
+// Once the operator has changed over, its user service sits in CLIENTS, which holds no store, so
+// while the hold row reads held it is answered with the prepare phase's grant and none of the rows
+// only the held phase adds: those go to each store account's operator user. Before that, and with no
+// step tag, its held grant is the full list (natsgrant.Operator), in the account that holds today's
+// stores.
 func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 	t.Parallel()
 	prepare := natsgrant.Operator(natsgrant.OperatorPhasePrepare)
@@ -505,7 +566,13 @@ func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 	r := newPlacementRig(t, config.NATSOperator)
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	for step, tag := range stepTags {
+		r.deps.Changed = changed(t)
 		decision, user, refused := r.placed(t, operatorService, tag)
+		require.Nil(t, refused, "the operator's service user at %s before it changes over", step)
+		require.Equal(t, "$G", user.Audience, "the operator's service user at %s before it changes over", step)
+		require.Equal(t, held, decision.Grant, "the operator's service user's held grant at %s before it changes over", step)
+		r.deps.Changed = changed(t, "operator")
+		decision, user, refused = r.placed(t, operatorService, tag)
 		require.Nil(t, refused, "the operator's service user at %s", step)
 		require.Equal(t, "CLIENTS", user.Audience, "the operator's service user at %s", step)
 		require.Equal(t, prepare, decision.Grant, "the operator's service user's held grant at %s", step)
@@ -516,7 +583,7 @@ func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 	decision, user, refused := r.placed(t, operatorService)
 	require.Nil(t, refused)
 	require.Equal(t, placementAccount, user.Audience)
-	require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld), decision.Grant, "the operator's held grant with no step tag")
+	require.Equal(t, held, decision.Grant, "the operator's held grant with no step tag")
 }
 
 // with is grant with publish and subscribe added to its allow lists.
@@ -550,7 +617,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"census-in-sys", "$SYS", census, true},
 		{"census-in-callout-account", "", census, false},
 		{"census-in-clients", "CLIENTS", census, false},
-		{"census-in-another-account", "JETSTREAM", census, false},
+		{"census-in-another-account", "MAILBOXES", census, false},
 		{"added-nrg-subscribe", "$SYS", with(census, nil, []string{"$NRG.>"}), false},
 		{"added-inbox-subscribe", "$SYS", with(census, nil, []string{"_INBOX.>"}), false},
 		{"sys-subscribe", "$SYS", with(census, nil, []string{"$SYS.ACCOUNT.>"}), false},
@@ -579,8 +646,8 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 }
 
 // During a roll from the default render to a step's, each server's requests are placed by that
-// server's own tag: on a server that names no step, in the configured account;
-// on a server whose render names the containment cut, in that step's CLIENTS. The two servers carry
+// server's own tag: on a server that names no step, in the configured account; on a server whose
+// render names the step, in the own account of each kind that has changed over. The two servers carry
 // their own configuration, as the pods of a rolling hub do, and the auth service's replicas decide
 // with the same Decide and BROKER_NATS_ACCOUNT, $G, for both.
 func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
@@ -589,7 +656,7 @@ func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 	beforeURL := testnats.StartWithCallout(t, before)
 	after := testnats.NewCalloutKeys(t)
 	_, afterURL := testnats.StartConfig(t,
-		"server_tags: ["+fmt.Sprintf("%q", containmentTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "JETSTREAM", Clients: "CLIENTS"}),
+		"server_tags: ["+fmt.Sprintf("%q", sessionTag)+"]\n"+testnats.CalloutAccountsConfig(after, testnats.CalloutAccounts{JetStream: "SESSION", Clients: "CLIENTS"}),
 		[]string{"-js"}, false, testnats.AwaitSeed(after.ServiceSeed))
 	r := newPlacementRig(t, config.NATSListener)
 	for _, server := range []struct {
@@ -599,15 +666,15 @@ func TestServersOfTwoStepsAreEachAnsweredByTheirOwn(t *testing.T) {
 		settings := serviceSettings(t, server.url, server.keys)
 		settings.Services = r.services
 		settings.Account = config.GlobalNATSAccount
-		startServiceWith(t, settings, Deps{Introspect: r.deps.Introspect, ServiceToken: r.deps.ServiceToken}, Decide)
+		startServiceWith(t, settings, Deps{Introspect: r.deps.Introspect, ServiceToken: r.deps.ServiceToken, Changed: changed(t, "session", "daemon", "listener")}, Decide)
 	}
-	for url, want := range map[string]string{beforeURL: config.GlobalNATSAccount, afterURL: "CLIENTS"} {
+	for url, want := range map[string][2]string{beforeURL: {"$G", "$G"}, afterURL: {"CLIENTS", "SESSION"}} {
 		listener, err := connectWithServiceToken(t, url, string(config.NATSListener)+"-token")
-		require.NoError(t, err, "the listener was not admitted by the server whose account is %s", want)
-		require.Equal(t, want, testnats.ConnAccount(t, listener), "the listener")
+		require.NoError(t, err, "the listener was not admitted into %s", want[0])
+		require.Equal(t, want[0], testnats.ConnAccount(t, listener), "the listener")
 		session, err := connectSession(t, url, r.session, nil)
-		require.NoError(t, err, "the session was not admitted by the server whose account is %s", want)
-		require.Equal(t, want, testnats.ConnAccount(t, session), "the session")
+		require.NoError(t, err, "the session was not admitted into %s", want[1])
+		require.Equal(t, want[1], testnats.ConnAccount(t, session), "the session")
 	}
 }
 
@@ -667,8 +734,10 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 
 // Each store operation that the reviewed supported operations (natslayout/reviewed, written apart
 // from the grants and the declaration) assign to a kind this auth service admits is, at each step,
-// admitted by that kind's grant and crosses from the account the auth service
-// places the kind in into the store account that holds what it names, through a service import. A
+// admitted by that kind's grant and crosses from the kind's own account, where the auth service
+// places it once it has changed over, into the store account that holds what it names, through a
+// service import. Before that the kind stands in the global account beside today's stores, so an
+// operation on one of those crosses out of that account by nothing, else it would be answered twice. A
 // kind's grants are read as admittedServiceGrants reads them (the operator's in the phases its
 // service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
 // the reviewed rows' session's. An operation the list marks as one that does not cross, a lane that
@@ -716,6 +785,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	r.setPhase(t, natsgrant.OperatorPhaseHeld)
 	for step, tag := range stepTags {
 		t.Run(step, func(t *testing.T) {
+			r.deps.Changed = changed(t, changingWords(t, step)...)
 			require.ElementsMatch(t, barriers, ungranted(operations, grants), "operations that their kind's grant does not admit")
 			layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
 			require.NoError(t, err)
@@ -738,6 +808,10 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 				store := storeOf(operation.Subject, streams)
 				require.True(t, intoStore(layout, via, store), "%s's %s of %s does not cross from %s into the account that holds %q at %s: %+v",
 					operation.Kind, operation.Operation, operation.Subject, account, store, step, via)
+				if slices.ContainsFunc(via, func(imported natslayout.ServiceImport) bool { return imported.From == "$G" }) {
+					require.Empty(t, crossings(layout, "$G", operation.Subject), "%s's %s of %s, which $G answers itself, also crosses out of it at %s",
+						operation.Kind, operation.Operation, operation.Subject, step)
+				}
 			}
 			for _, kind := range []string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener} {
 				require.NotEmpty(t, grants[kind], "the auth service issues no grant to a %s", kind)
@@ -787,8 +861,8 @@ func TestEveryPlacedKindIsAKindCipherKnows(t *testing.T) {
 	for _, kind := range kinds {
 		known = append(known, string(kind))
 	}
-	for _, step := range carriedSteps {
-		layout, err := natslayout.Declared(step, natslayout.Inputs{})
+	for step := range stepTags {
+		layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
 		require.NoError(t, err)
 		require.NotEmpty(t, layout.Placements, "%s places nothing", step)
 		require.Empty(t, unknownPlacedKinds(layout.Placements, known), "%s places a kind this auth service does not know", step)

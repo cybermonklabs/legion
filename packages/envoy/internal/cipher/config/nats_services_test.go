@@ -638,15 +638,13 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	require.Len(t, services, 1)
 	entry := services[0]
 	stores := map[natslayout.Step]map[string]string{
-		natslayout.StepContainment: {
-			"operator-notifications": "JETSTREAM", "operator-mailboxes": "MAILBOXES", "operator-legacy": "LEGACY",
-			"operator-roleclaims": "ROLECLAIMS", "operator-cistate": "CISTATE", "operator-roleleases": "ROLELEASES",
-			"operator-rolesuccession": "ROLESUCCESSION", "operator-presence": "PRESENCE", "operator-redelivery": "REDELIVERY",
-			"operator-store": "STORE",
+		natslayout.StepSession: {
+			"operator-notifications": "$G", "operator-mailboxes": "MAILBOXES", "operator-roleleases": "ROLELEASES",
+			"operator-rolesuccession": "ROLESUCCESSION", "operator-store": "STORE",
 		},
 	}
 	want := []string{"service", "hold-census"}
-	for user := range stores[natslayout.StepContainment] {
+	for user := range stores[natslayout.StepSession] {
 		want = append(want, user)
 	}
 	require.ElementsMatch(t, want, entry.Users(), "the CONNECT users that ask for %q", text)
@@ -661,7 +659,7 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 		}
 		require.ElementsMatch(t, slices.Collect(maps.Keys(users)), declared, "the store accounts' operator users at %s", step)
 		for user, account := range users {
-			require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSOperator), User: user}), "%s at %s", user, step)
+			require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSOperator), User: user}, natslayout.Kinds{}), "%s at %s", user, step)
 		}
 	}
 	candidates := append(slices.Clone(want), natscred.StepDownUser, "operator-unknown", "listener")

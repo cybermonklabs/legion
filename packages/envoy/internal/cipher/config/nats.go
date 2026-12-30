@@ -37,8 +37,6 @@ func ParseNATSAccount(raw string) (string, error) {
 		return GlobalNATSAccount, nil
 	case raw == GlobalNATSAccount:
 		return raw, nil
-	case raw == natslayout.JetStreamAccount:
-		return "", fmt.Errorf("%s names %s, the account a private render keeps JetStream in, where no client may sit: name the account its clients sit in", NATSAccountVariable, natslayout.JetStreamAccount)
 	case len(raw) <= maxNATSAccountLength && natsAccountName.MatchString(raw) && !bus.HoldsSeed(raw):
 		return raw, nil
 	}
@@ -68,6 +66,11 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	rawKinds := strings.TrimSpace(getenv(natslayout.KindsVariable))
+	changed, err := natslayout.ParseKinds(rawKinds)
+	if err != nil {
+		return NATSCallout{}, err
+	}
 	sessionPaths, err := loadNATSSessionPaths(getenv)
 	if err != nil {
 		return NATSCallout{}, err
@@ -79,6 +82,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		Services:         services,
 		Account:          account,
 		ClickHouseIssuer: clickHouseIssuer,
+		ChangedKinds:     changed,
 		SessionPaths:     sessionPaths,
 	}
 	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {
@@ -92,7 +96,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		settings.URLs = append(settings.URLs, entry)
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
-		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" && !sessionPathsSet(getenv) {
+		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" && rawKinds == "" && !sessionPathsSet(getenv) {
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
 				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS, the three seed files, BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS", entry.Text, NATSEdgeListener)
