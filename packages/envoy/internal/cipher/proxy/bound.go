@@ -1319,7 +1319,8 @@ func (s *Server) valuesAfterBody(r *http.Request, info connInfo, chosen pair, re
 		refuse(http.StatusForbidden, codeNoValue, "the broker released no value for "+chosen.name)
 		return requests.AirlockSecret{}, false
 	}
-	if chosen.slot != "" && !slotReleased(secret, chosen.slot) {
+	// MUTANT: the slot is not read after the body.
+	if false && chosen.slot != "" && !slotReleased(secret, chosen.slot) {
 		refuse(http.StatusForbidden, codeNoValue, noSlotValue(chosen))
 		return requests.AirlockSecret{}, false
 	}
