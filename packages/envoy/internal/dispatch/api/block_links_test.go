@@ -25,7 +25,7 @@ func readBlockLinks(t *testing.T, handler http.Handler, from, to string) model.B
 	return decodeBody[model.BlockLinks](t, response)
 }
 
-func issueDocumentUpload(t *testing.T, handler http.Handler, key, name, markdown string) *httptest.ResponseRecorder {
+func issueDocumentUpload(t testing.TB, handler http.Handler, key, name, markdown string) *httptest.ResponseRecorder {
 	t.Helper()
 	owner := "/api/v1/issues/" + key + "/artifacts"
 	fields := map[string]string{"name": name}
@@ -35,7 +35,7 @@ func issueDocumentUpload(t *testing.T, handler http.Handler, key, name, markdown
 	return multipartRequest(t, handler, owner, fields, name, "text/markdown", []byte(markdown), "alice")
 }
 
-func uploadIssueDocument(t *testing.T, handler http.Handler, key, name, markdown string) model.Artifact {
+func uploadIssueDocument(t testing.TB, handler http.Handler, key, name, markdown string) model.Artifact {
 	t.Helper()
 	response := issueDocumentUpload(t, handler, key, name, markdown)
 	if response.Code != http.StatusCreated {

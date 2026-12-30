@@ -512,6 +512,14 @@ func stepRender(t *testing.T, users ...core.User) string {
 	return render(t, a)
 }
 
+func newHubRender(t *testing.T) string {
+	t.Helper()
+	a := hubAuthorization(t)
+	a.Users, a.NoAuthUser, a.Layout = a.Users[len(a.Users)-1:], "", natslayout.StepContainment
+	require.Equal(t, a.Callout.ServiceUser, a.Users[0].Name)
+	return render(t, a)
+}
+
 func heldRender(t *testing.T) string {
 	t.Helper()
 	kinds := map[string]core.UserKind{

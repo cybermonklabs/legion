@@ -3,7 +3,7 @@
 # must fail: TestAHalfLinkedOldHubPassesAsNeither/a_hub_with_accounts
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -216,7 +216,7 @@
+@@ -232,7 +232,7 @@
  	if err != nil {
  		return nil, err
  	}

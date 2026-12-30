@@ -3,7 +3,7 @@
 # must fail: TestAHalfLinkedOldHubPassesAsNeither/the_connection_alone
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -278,7 +278,7 @@
+@@ -318,7 +318,7 @@
  func (h *hubFile) linkedParts() (held, lacking []string) {
  	return sortParts(
  		hubFilePart{"the mapping of " + OldHubAPI, h.holdsAny("mappings", "maps")},

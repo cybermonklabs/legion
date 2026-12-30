@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -71,7 +72,25 @@ type renderedConf struct {
 	noAuthUser        string
 }
 
+// The readers judge no link between two hubs. One that took the link out first would pass a file that it
+// had not judged whole.
+var errHubLink = errors.New("auth.conf: the file holds the link to the other hub; this check runs after the link is taken out")
+
 func readConf(authConf []byte) (renderedConf, error) {
+	read, err := readRenderedConf(authConf)
+	if err != nil && holdsHubLink(string(authConf)) {
+		return renderedConf{}, errHubLink
+	}
+	return read, err
+}
+
+func holdsHubLink(authConf string) bool {
+	_, notClosed := natslayout.OpenHub(authConf)
+	_, notLinked := natslayout.UnlinkOldHub(authConf)
+	return notClosed == nil || notLinked == nil
+}
+
+func readRenderedConf(authConf []byte) (renderedConf, error) {
 	prepared, err := natslayout.PrepareConf(authConf, natslayout.ConfAllowance{})
 	if err != nil {
 		return renderedConf{}, fmt.Errorf("auth.conf: %w", err)
@@ -89,8 +108,13 @@ func parsedConf(parsed map[string]any, lines []string) (renderedConf, error) {
 		return renderedConf{}, err
 	}
 	var read renderedConf
-	if read.metadata, err = confBlock(top["server_metadata"], "server_metadata", natslevel.MetadataKey); err != nil {
+	if read.metadata, err = confBlock(top["server_metadata"], "server_metadata", natslevel.MetadataKey, natslayout.FileEntryKey); err != nil {
 		return renderedConf{}, err
+	}
+	if entry, ok := read.metadata[natslayout.FileEntryKey]; ok {
+		if text, _ := plain(entry).(string); !natslayout.IsFileEntry(text) {
+			return renderedConf{}, fmt.Errorf("auth.conf: server_metadata's %s is not a ConfigMap's name and a hash", natslayout.FileEntryKey)
+		}
 	}
 	noAuthUser, ok := plain(top["no_auth_user"]).(string)
 	if top["no_auth_user"] != nil && !ok {

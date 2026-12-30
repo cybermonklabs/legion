@@ -12,6 +12,7 @@ paths:
   - packages/envoy/internal/dispatch/bytelru
   - packages/envoy/internal/dispatch/githubauthority
   - packages/envoy/internal/dispatch/memorybudget
+  - packages/envoy/internal/dispatch/reponame
   - packages/envoy/internal/dispatch/retry
   - packages/envoy/internal/dispatch/reviewbasis
   - packages/envoy/internal/dispatch/roles

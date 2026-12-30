@@ -1,0 +1,14 @@
+# nats-hub-link-closed-entry-stale: CloseHub leaves the entry of the open file in the closed one.
+# package: ./natslayout/
+# must fail: TestAChangedHubFileNamesItselfAnew/new_hub,_render
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -81,7 +81,7 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	closed, err := hub.renewed(hub.with(pieces))
++	closed, err := hub.with(pieces), error(nil)
+ 	if err != nil {
+ 		return "", err
+ 	}

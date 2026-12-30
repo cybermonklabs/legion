@@ -1,0 +1,15 @@
+# nats-hub-link-level-queue-refused: the auth service's user is not known by a subscribe entry with a login level's queue, so no hub of a level closes.
+# package: ./natslayout/
+# must fail: TestAClosedHubOpensToTheFileItWas/a_login_level
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -386,8 +386,7 @@
+ func isAuthService(user any) bool {
+ 	permissions := lowerFields(lowerFields(user)["permissions"])
+ 	return allowsOnly(permissions["subscribe"], func(entry string) bool {
+-		subject, _, _ := strings.Cut(entry, " ")
+-		return subject == signInRequests
++		return entry == signInRequests
+ 	}) && allowsOnly(permissions["publish"], func(entry string) bool {
+ 		return strings.HasPrefix(entry, signInReplies)
+ 	})
