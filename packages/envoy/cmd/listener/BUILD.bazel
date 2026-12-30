@@ -1658,6 +1658,8 @@ go_tagged_test(
 # keep
 go_test_part(
     name = "listener_edge_inbox_test",
+    size = "small",
+    timeout = "short",
     of = "listener_natslive_test",
     args = [
         "-test.run",
