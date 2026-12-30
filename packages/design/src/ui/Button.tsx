@@ -10,6 +10,7 @@ import { useTooltipsOn } from "./TooltipsOff";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 export type TextVariant = "text" | "text-muted" | "text-inherit";
+export type TextCorner = "lg" | "full";
 export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
 const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`;
@@ -30,10 +31,17 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
   "text-inherit": TEXT_NAME,
 };
 
+const CORNER: Readonly<Record<TextCorner, string>> = {
+  lg: "rounded-lg any-pointer-coarse:before:rounded-lg",
+  full: "rounded-full any-pointer-coarse:before:rounded-full",
+};
+
 export { buttonLook };
 
 const WRAPS =
   "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
+
+const WRAPS_OVER_A_NOTE = `${WRAPS} py-[calc(0.5rem-1px)] max-md:px-2! md:py-[calc(0.25rem-1px)]`;
 
 interface ShownReason {
   readonly id: string;
@@ -55,6 +63,7 @@ export function PressButton({
   pending = false,
   square,
   wrap = false,
+  corner,
   type = "button",
   onClick,
   onKeyDown,
@@ -64,17 +73,30 @@ export function PressButton({
   ...props
 }: PressProps &
   (
-    | { readonly square: true; readonly variant?: IconButtonVariant; readonly wrap?: never }
+    | {
+        readonly square: true;
+        readonly variant?: IconButtonVariant;
+        readonly wrap?: never;
+        readonly corner?: never;
+      }
     | {
         readonly square: false;
-        readonly variant?: ButtonVariant | TextVariant;
-        readonly wrap?: boolean;
+        readonly variant?: ButtonVariant;
+        readonly wrap?: boolean | "over-a-note";
+        readonly corner?: never;
+      }
+    | {
+        readonly square: false;
+        readonly variant: TextVariant;
+        readonly wrap?: never;
+        readonly corner?: TextCorner;
       }
   ) & { readonly children: ReactNode }) {
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
   const held = pending || reason !== undefined;
+  const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
   const description = [describedBy, reason?.id].filter((id) => id !== undefined).join(" ");
   return (
     <>
@@ -84,7 +106,7 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={`${isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}${wrap ? ` ${WRAPS}` : ""}`}
+        className={`${isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}${wrap ? ` ${wraps}` : ""}${corner === undefined ? "" : ` ${CORNER[corner]}`}`}
         data-design-focus=""
         onClick={(event) => {
           if (held) {

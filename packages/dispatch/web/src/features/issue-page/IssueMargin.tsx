@@ -47,19 +47,13 @@ import {
   HOUSE,
   LINED_SQUARE,
   RIGHT_OVER_LEFT_ARROWS,
+  SLASHED_CIRCLE,
   SMILING_FACE,
   SQUARE_IN_SQUARE,
   TICKED_BOX,
   UPRIGHT_BAR,
 } from "./details-icons";
-import {
-  IssueList,
-  PropertySection,
-  Row,
-  SMALL_GLYPH,
-  STATUS_ROW_GLYPH,
-  useListPages,
-} from "./details-leaves";
+import { IssueList, PropertySection, Row, STATUS_ROW_GLYPH, useListPages } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
@@ -447,7 +441,7 @@ export function IssueMarginPanel({
             sayFailure={sayDueDateFailure}
           />
         </Row>
-        <Row glyph={SMALL_GLYPH} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
+        <Row glyph={SLASHED_CIRCLE} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
           <BlockedByControl
             draft={blockedByDraft}
             editing={blockedByEditing}

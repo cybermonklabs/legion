@@ -1,7 +1,7 @@
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import type { QueryClient } from "@tanstack/react-query";
+import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
@@ -13,9 +13,10 @@ import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
-  inboxQuery,
+  inboxKey,
   inboxThreadsKey,
   myAsksKey,
+  myInboxKey,
   myRepliesKey,
   projectAccessQuery,
   projectArchitectureSourcesQuery,
@@ -51,7 +52,6 @@ import type {
 } from "./types";
 import { isViewer } from "./write-events";
 
-const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
 
@@ -827,7 +827,7 @@ function issueWriteTargets(
   }
 
   if (!created) {
-    if (moved("closed_at") && !closed) {
+    if ((moved("closed_at") && !closed) || (moved("assignee") && namesViewer(event, viewer))) {
       targets.push({ queryKey: inboxKey });
     } else if (
       closed ||
@@ -971,6 +971,7 @@ export const QUESTION_MAP_RULES: Record<
   "block.invalid": "none",
   "block.repaired": "none",
   "check.state_changed": "none",
+  "node.changed": "none",
   "child.added": "none",
   "child.removed": "none",
   "child.status": "none",
@@ -1223,6 +1224,10 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     targets.push({ queryKey: ["subscribers", id] });
   }
   return targets;
+}
+
+function conversationTree(key: string): RefreshTarget {
+  return { queryKey: ["conversation-tree", key] };
 }
 
 function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }>): boolean {
@@ -1544,6 +1549,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     targets.push({ queryKey: ["asks", key] });
     targets.push({ queryKey: ["decisions", key] });
+    targets.push(conversationTree(key));
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
     }
@@ -1566,7 +1572,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isCommentLikeEvent(event)) {
-    targets.push({ queryKey: ["comments", key] });
+    targets.push({ queryKey: ["comments", key] }, conversationTree(key));
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) {
       targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);
@@ -1592,7 +1598,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         appendAgentConversation(targets, threadTarget);
       }
     }
-    targets.push({ queryKey: ["issue-messages", key] }, { queryKey: ["issue-message", key] });
+    targets.push(
+      { queryKey: ["issue-messages", key] },
+      { queryKey: ["issue-message", key] },
+      conversationTree(key)
+    );
     if (event.type === "message.edited" || event.type === "message.deleted") {
       const id = payloadString(event, "id");
       if (id !== undefined) {
@@ -1626,6 +1636,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "workflow.wait.declared" ||
     event.type === "workflow.wait.acknowledged"
   ) {
+    return targets;
+  }
+  if (event.type === "node.changed") {
+    targets.push(conversationTree(key));
     return targets;
   }
   return event satisfies never;
@@ -1910,5 +1924,12 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (POST_CORRECTIONS[event.type] !== undefined) {
     targets.push(SEARCH_ANSWERS);
   }
+  const movesCounts = targets.some(
+    ({ exact, queryKey, when }) =>
+      when === undefined &&
+      exact !== true &&
+      (partialMatchKey(myAsksKey, queryKey) || partialMatchKey(myRepliesKey, queryKey))
+  );
+  if (movesCounts) targets.push({ queryKey: myInboxKey });
   return targets;
 }

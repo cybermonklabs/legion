@@ -24,6 +24,7 @@ import {
   createProject,
   createProjectDocument,
   dashboardOrigin,
+  e2eAgentToken,
   patchIssue,
   publishAgentStreamFrame,
   publishAgentStreamImagePiece,
@@ -31,6 +32,7 @@ import {
   syncArchitectureSource,
   uploadAgentPicture,
   uploadIssueFile,
+  userHeaders,
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
@@ -54,7 +56,15 @@ import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  test,
+} from "./test";
 import { PNG_RED } from "./tiny-pictures";
 import {
   type Dist,
@@ -139,6 +149,9 @@ const shown = {
   issueArtifact: "These notes track the rollout.",
   picture: "The rollout page as I see it.",
   spec: "Both builds serve every page.",
+  treeIssue: "Draw both builds in one outline",
+  treePost: "Each build draws the outline the other build wrote.",
+  treeRequirement: "Every row of the outline loads from either build.",
 };
 
 const longListItems = 300;
@@ -166,6 +179,46 @@ interface Seeded {
   readonly issueArtifact: string;
   readonly issueFile: string;
   readonly priority: string;
+  readonly treeIssue: string;
+  readonly treePost: string;
+  readonly treeRequirement: string;
+}
+
+async function seedTree(): Promise<Pick<Seeded, "treeIssue" | "treePost" | "treeRequirement">> {
+  const issue = (await createIssue({ project: "CORE", title: shown.treeIssue })).key;
+  const posted = await fetch(new URL(`/api/v2/issues/${issue}/comments`, baseUrl), {
+    body: JSON.stringify({ body: shown.treePost, under: `dispatch://${issue}` }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(posted.ok, `the post in the tree: ${await posted.clone().text()}`).toBe(true);
+  const post = ((await posted.json()) as { readonly id: string }).id;
+  const proposed = await fetch(new URL(`/api/v2/issues/${issue}/node-operations`, baseUrl), {
+    body: JSON.stringify({
+      actor: messageAuthor.actor,
+      ops: [
+        {
+          kind: "requirement",
+          op: "create",
+          text: shown.treeRequirement,
+          under: `dispatch://${issue}/comment/${post}`,
+        },
+      ],
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(proposed.status, `the requirement in the tree: ${await proposed.clone().text()}`).toBe(
+    200
+  );
+  const answer: { readonly nodes: readonly { readonly address: string }[] } = await proposed.json();
+  const [requirement] = answer.nodes;
+  if (requirement === undefined) throw new Error("the proposal wrote no requirement");
+  return {
+    treeIssue: issue,
+    treePost: post,
+    treeRequirement: requirement.address.replace(/^dispatch:\/\//, ""),
+  };
 }
 
 async function seedEveryRoute(): Promise<Seeded> {
@@ -308,6 +361,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
     priority: priority.id,
+    ...(await seedTree()),
   };
 }
 
@@ -374,7 +428,40 @@ const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
 
 const threadsTabChunk = /^\/assets\/ThreadsTab-[A-Za-z0-9_-]+\.js$/;
 
+const conversationTreeChunk = /^\/assets\/ConversationTreeTab-[A-Za-z0-9_-]+\.js$/;
+
+const treeViewChunk = /^\/assets\/TreeViewTab-[A-Za-z0-9_-]+\.js$/;
+
+function treeRow(page: Page, row: string): Locator {
+  return page.locator(`[data-conversation-tree] [data-tree-row="${row}"]`);
+}
+
 const agentImagesChunk = /^\/assets\/agent-images-[A-Za-z0-9_-]+\.js$/;
+
+const membersChunk = /^\/assets\/MembersSection-[A-Za-z0-9_-]+\.js$/;
+
+async function asAdministrator(context: BrowserContext): Promise<void> {
+  await context.route("**/api/v2/me", (route) =>
+    route.fulfill({
+      json: {
+        admin: true,
+        cut: null,
+        kind: "user",
+        member_kind: "full",
+        person: "alice",
+        project: null,
+        project_scope: null,
+        scopes: [],
+        service: null,
+        session: null,
+        sign_in_required: false,
+      },
+    })
+  );
+  await context.route("**/api/v2/members?*", (route) =>
+    route.fulfill({ json: { items: [], limit: 100, offset: 0, total: 0 } })
+  );
+}
 
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
@@ -388,6 +475,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
+  const members = [...dist.files.keys()].some((file) => membersChunk.test(file));
+  const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
+  const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   return [
     {
       after: async (page) => {
@@ -572,6 +662,33 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/threads?threads=1`,
     },
     {
+      loads: ["conversation-tree"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        drawsTree
+          ? [
+              treeRow(page, `comment/${seed.treePost}`).getByText(shown.treePost),
+              treeRow(page, seed.treeRequirement).getByText(shown.treeRequirement),
+            ]
+          : [issueHeading(page, shown.treeIssue), page.locator("#issue-conversation-panel")],
+      url: `/issues/${seed.treeIssue}/conversation?conversation=tree`,
+    },
+    {
+      loads: ["conversation-tree-views"],
+      route: "/issues/:key/*",
+      shows: (page) =>
+        drawsTreeViews
+          ? [
+              page
+                .locator(
+                  `[data-tree-view="spec"] [data-view-requirement="${seed.treeRequirement}"]`
+                )
+                .getByText(shown.treeRequirement),
+            ]
+          : [issueHeading(page, shown.treeIssue)],
+      url: `/issues/${seed.treeIssue}/spec?conversation=tree`,
+    },
+    {
       loads: ["issue-map"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -724,9 +841,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/credentials/machine",
     },
     {
-      addsNoAsset: true,
       route: "/settings",
-      shows: (page) => [heading(page, "Settings")],
+      shows: (page) => [
+        heading(page, "Settings"),
+        ...(members ? [page.getByRole("heading", { exact: true, level: 2, name: "Members" })] : []),
+      ],
       url: "/settings",
     },
     {
@@ -909,6 +1028,7 @@ async function walk(
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -1228,6 +1348,7 @@ async function roll(
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 

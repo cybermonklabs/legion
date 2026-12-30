@@ -3,7 +3,7 @@
 import type { Frame } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject, getAsk, listMyReplies } from "./api";
-import { designFindings, NOTHING_READ } from "./design-audits";
+import { coveredPresses } from "./design-audits";
 import {
   answerEvents,
   type DoneItems,
@@ -519,6 +519,10 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       [],
       `${at}: the browser answer: the route holds no mark once it is off`
     );
+    await expect(
+      agreeOf(row(page, seed.browser)),
+      `${at}: the browser answer: Agree takes a press again`
+    ).not.toHaveAttribute("aria-disabled");
     await takeInHand(page, seed.browser);
     await page.keyboard.press("a");
     await expect(
@@ -803,13 +807,9 @@ test("no press square of an answered row's Agree and Change answer covers the ro
     for (const id of answered) {
       await expect(agreeOf(row(page, id))).toBeVisible();
       await expect(changeOf(row(page, id))).toBeInViewport({ ratio: 1 });
-      const findings = await designFindings(page, `[data-inbox-row="${id}"]`, "presses");
-      expect(
-        findings.filter(
-          (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
-        ),
-        `the row of ${id}`
-      ).toEqual([]);
+      expect(await coveredPresses(page, `[data-inbox-row="${id}"]`), `the row of ${id}`).toEqual(
+        []
+      );
     }
   } finally {
     await context.close();
