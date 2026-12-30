@@ -46,6 +46,7 @@ func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T)
 func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsumer(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)
+	rig.comeBack(t, expiryReturn{confirms: true})
 	lost, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
@@ -87,7 +88,7 @@ func TestALossIsToldWithNoWaitingMessage(t *testing.T) {
 	rig.requireOwed(t, "before it expires", lost)
 	rig.ageOut(t, lost)
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	later := rig.store(t, rig.inbox())
 	frame := standIn.receive(t, 1)[0]
 	if gap := frame.msg.Header.Get(bus.RelayHeaderGap); frame.seq != later || gap != "true" {

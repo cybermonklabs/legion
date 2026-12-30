@@ -83,7 +83,7 @@ func TestALossIsToldAfterAFrontGapWhoseAnswerCameBeforeItsWrite(t *testing.T) {
 	awaitAcked(t, rig.consumers, rig.sessionID, first)
 	testwait.Receive(t, "the write of the front's gap to reach the record", write.Held())
 	write.Release()
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	standIn.close()
 	rig.relays.setOwned(false)
 
@@ -147,7 +147,7 @@ func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
 	t.Parallel()
 	probe := &bucketWriteProbe{}
 	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
-	rig.join(t, expirySession)
+	rig.joinAs(t, expirySession, expiryReturn{confirms: true})
 	lost := rig.store(t, rig.inbox())
 	rig.setClock(rig.storedAt(t, lost).Add(20 * time.Hour))
 	read, waits := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
