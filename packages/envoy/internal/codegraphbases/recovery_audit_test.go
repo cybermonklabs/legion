@@ -502,63 +502,174 @@ func TestPrepareAfterFailedRecoveryReservation(t *testing.T) {
 	}
 }
 
-func TestRecoveryReservationWaitHasDeadlineWithoutCallerDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const waitLimit = 2 * time.Minute
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+//nolint:paralleltest // install and syncDirectoryFile read the testhooks globals installBoundary and directorySyncForTest, which other tests set
+func TestRecoveryReservationWaitEndsWithTheCallersContext(t *testing.T) {
+	const callerDeadline = 15 * time.Minute
+	late := callerDeadline - time.Second
+	type ownerEnd int
+	const (
+		ownerInstalls ownerEnd = iota
+		ownerAbandons
+		ownerExits
+	)
+	for _, tc := range []struct {
+		name     string
+		waitFor  string
+		deadline time.Duration
+		release  time.Duration
+		end      ownerEnd
+	}{
+		{name: "prompt_install_reaches_same_generation_waiter", waitFor: objectTestGeneration, deadline: callerDeadline, end: ownerInstalls},
+		{name: "late_install_reaches_same_generation_waiter", waitFor: objectTestGeneration, deadline: callerDeadline, release: late, end: ownerInstalls},
+		{name: "prompt_install_reaches_recovery_waiter", waitFor: objectTestOtherGeneration, deadline: callerDeadline, end: ownerInstalls},
+		{name: "late_install_reaches_recovery_waiter", waitFor: objectTestOtherGeneration, deadline: callerDeadline, release: late, end: ownerInstalls},
+		{name: "prompt_abandonment_reports_base_missing", waitFor: objectTestOtherGeneration, deadline: callerDeadline, end: ownerAbandons},
+		{name: "late_abandonment_reports_base_missing", waitFor: objectTestOtherGeneration, deadline: callerDeadline, release: late, end: ownerAbandons},
+		{name: "prompt_owner_exit_reports_base_missing", waitFor: objectTestOtherGeneration, deadline: callerDeadline, end: ownerExits},
+		{name: "late_owner_exit_reports_base_missing", waitFor: objectTestOtherGeneration, deadline: callerDeadline, release: late, end: ownerExits},
+		{name: "early_caller_deadline_ends_wait", waitFor: objectTestOtherGeneration, deadline: 30 * time.Second, release: callerDeadline, end: ownerAbandons},
+		{name: "caller_deadline_ends_wait", waitFor: objectTestOtherGeneration, deadline: callerDeadline, release: callerDeadline + time.Second, end: ownerAbandons},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := Consumer{Root: t.TempDir()}
+				checkout := t.TempDir()
+				identity := prepareContractIdentity(1000)
+				engine := identity.index.Hash
+				repoDir := prepareContractRepo(c, engine)
+				raw := []byte("recovery handoff graph")
+				publishedAt := time.Now()
+				entry := Entry{
+					RepositoryID: objectTestRepositoryID, Generation: objectTestGeneration, Commit: objectTestCommit, Tree: objectTestTree,
+					Created: publishedAt.Add(-time.Minute), PublishedAt: publishedAt, Run: "fixture", RunSequence: 2, Kind: "full", Raw: objectTestDigest(raw),
+				}
+				stage, err := reserve(repoDir, entry, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stage.close()
+				best := candidate{id: entry.Generation, bucket: objectTestBucket, entry: entry}
+				if tc.waitFor != entry.Generation {
+					other := Entry{RepositoryID: objectTestRepositoryID, Generation: tc.waitFor, Raw: Digest{Size: 1}}
+					best = candidate{id: other.Generation, bucket: objectTestBucket, entry: other}
+				}
 
-		c := Consumer{Root: t.TempDir()}
-		checkout := t.TempDir()
-		engine := prepareContractIdentity(1000).index.Hash
-		entry := Entry{RepositoryID: objectTestRepositoryID, Generation: objectTestGeneration, Raw: Digest{Size: 1}}
-		stage, err := reserve(prepareContractRepo(c, engine), entry, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer stage.close()
-		lock, err := lockRepo(ctx, c.Root, objectTestRepo)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer lock.Close()
+				started := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
+				defer cancel()
+				lock, err := lockRepo(ctx, c.Root, objectTestRepo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+				type outcome struct {
+					prepared Prepared
+					resume   bool
+					err      error
+				}
+				done := make(chan outcome, 1)
+				go func() {
+					prepared, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine, objectTestBucket, best, candidate{}, lock)
+					done <- outcome{prepared, resume, err}
+				}()
+				synctest.Wait()
+				select {
+				case got := <-done:
+					t.Fatalf("waiting prepare returned before it waited on the owner's staging lock: %+v", got)
+				default:
+				}
+				var got outcome
+				returned := true
+				select {
+				case got = <-done:
+				case <-time.After(tc.release):
+					returned = false
+				}
+				elapsed := time.Since(started)
 
-		type outcome struct {
-			prepared Prepared
-			resume   bool
-			err      error
-		}
-		done := make(chan outcome, 1)
-		started := time.Now()
-		watchdog := time.AfterFunc(waitLimit+2*time.Second, cancel)
-		defer watchdog.Stop()
-		go func() {
-			best := candidate{id: entry.Generation, bucket: objectTestBucket, entry: entry}
-			prepared, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine, objectTestBucket, best, candidate{}, lock)
-			done <- outcome{prepared, resume, err}
-		}()
-		synctest.Wait()
-		select {
-		case got := <-done:
-			t.Fatalf("prepare returned before waiting for the held staging lock: %+v", got)
-		default:
-		}
-		got := <-done
-		elapsed := time.Since(started)
-		if !errors.Is(got.err, context.DeadlineExceeded) || elapsed < waitLimit || elapsed > waitLimit+time.Second || ctx.Err() != nil {
-			t.Fatalf("recovery wait returned %v after %s (caller context: %v), want deadline exceeded at %s while caller remains active", got.err, elapsed, ctx.Err(), waitLimit)
-		}
-		if got.resume || got.prepared != (Prepared{}) {
-			t.Fatalf("recovery timeout returned %+v, resume=%t, want no selection or retry", got.prepared, got.resume)
-		}
-		fd, err := tryGenerationLock(filepath.Join(stage.dir, "staging.lock"))
-		if err == nil {
-			unix.Close(fd)
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			t.Fatalf("owner staging lock after timeout = %v, want it held by the owner", err)
-		}
-	})
+				if tc.deadline < tc.release {
+					if !returned {
+						stage.close()
+						got = <-done
+						t.Fatalf("waiting prepare outlived the caller's deadline %s while the owner held the staging lock; after the owner left at %s it returned %+v, resume=%t, err=%v",
+							tc.deadline, elapsed, got.prepared, got.resume, got.err)
+					}
+					if !errors.Is(got.err, context.DeadlineExceeded) || !errors.Is(ctx.Err(), context.DeadlineExceeded) || elapsed != tc.deadline {
+						t.Fatalf("wait ended after %s with %v (caller context: %v), want the caller's context.DeadlineExceeded at its deadline %s",
+							elapsed, got.err, ctx.Err(), tc.deadline)
+					}
+					if got.resume || got.prepared != (Prepared{}) {
+						t.Fatalf("wait that ended at the caller's deadline returned %+v, resume=%t, want no selection or retry", got.prepared, got.resume)
+					}
+					fd, err := tryGenerationLock(filepath.Join(stage.dir, "staging.lock"))
+					if err == nil {
+						unix.Close(fd)
+					}
+					if !errors.Is(err, unix.EWOULDBLOCK) {
+						t.Fatalf("owner staging lock after the caller's deadline = %v, want it held by the owner", err)
+					}
+					return
+				}
+
+				if returned {
+					t.Fatalf("waiting prepare returned after %s, before the owner released the staging lock at %s and the caller's deadline at %s: %+v, resume=%t, err=%v",
+						elapsed, tc.release, tc.deadline, got.prepared, got.resume, got.err)
+				}
+				if tc.end == ownerExits {
+					if err := stage.file.Close(); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					ownerLock, err := lockRepo(ctx, c.Root, objectTestRepo)
+					if err != nil {
+						t.Fatalf("waiting prepare kept the fetch lock while it waited on the staging lock: %v", err)
+					}
+					if tc.end == ownerInstalls {
+						manifest := Manifest{
+							Repo: objectTestRepo, RepositoryID: entry.RepositoryID, Generation: entry.Generation,
+							Commit: entry.Commit, Tree: entry.Tree, Engine: identity.manifest,
+						}
+						if err := writeJSONFile(filepath.Join(stage.dir, "manifest.json"), manifest); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(stage.dir, "codegraph.db"), raw, 0400); err != nil {
+							t.Fatal(err)
+						}
+						lifecycleWrite(t, filepath.Join(stage.dir, "lease"), "")
+						lifecycleWrite(t, filepath.Join(stage.dir, "source-bucket"), objectTestBucket+"\n")
+						if err := install(repoDir, entry, stage.dir); err != nil {
+							t.Fatal(err)
+						}
+					}
+					stage.close()
+					if err := ownerLock.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				got = <-done
+
+				registration := filepath.Join(repoDir, "overlays", prepareRegistrationName(checkout, entry.Generation))
+				if tc.end == ownerInstalls {
+					want := Prepared{Generation: entry.Generation, Store: filepath.Join(c.Root, engine)}
+					if got.err != nil || got.resume || got.prepared != want {
+						t.Fatalf("waiting prepare after the owner installed %s at %s = %+v, resume=%t, err=%v, want %+v",
+							entry.Generation, tc.release, got.prepared, got.resume, got.err, want)
+					}
+					if body, err := os.ReadFile(filepath.Join(repoDir, "newest")); err != nil || string(body) != entry.Generation+"\n" {
+						t.Fatalf("newest after the handoff = %q, %v, want %s", body, err, entry.Generation)
+					}
+					lifecycleExists(t, registration, true)
+					return
+				}
+				if !errors.Is(got.err, ErrBaseMissing) || got.resume || got.prepared != (Prepared{}) {
+					t.Fatalf("waiting prepare after the owner left at %s without installing = %+v, resume=%t, err=%v, want base missing",
+						tc.release, got.prepared, got.resume, got.err)
+				}
+				lifecycleExists(t, filepath.Join(repoDir, "bases", entry.Generation), false)
+				lifecycleExists(t, registration, false)
+			})
+		})
+	}
 }
 
 func TestRecoveryReservationHandoffHonorsCancellation(t *testing.T) {

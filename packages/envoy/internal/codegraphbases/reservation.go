@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"cloud.google.com/go/storage"
 	"golang.org/x/sys/unix"
@@ -384,12 +383,7 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repos
 		return Prepared{}, err
 	}
 	lock.release()
-	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	waitErr := awaitLock(waitCtx, file)
-	if waitErr == nil {
-		waitErr = waitCtx.Err()
-	}
-	cancel()
+	waitErr := awaitLock(ctx, file)
 	_ = file.Close()
 	if waitErr != nil {
 		return Prepared{}, waitErr
