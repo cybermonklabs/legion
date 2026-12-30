@@ -29,9 +29,9 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   Until none is left, it begins no other suspend.
   The record asks for the two looks that prove it, and an answer that any process finds takes that question away.
 
-- **An operator:** he can end the suspend of a session whatever mark stands, also where none does.
+- **An operator** can end the suspend of a session whatever mark stands, also where none does.
   The owner notes the time of that end before it writes its own over it, so the same end counts once, also where the servers bring it back.
-  He can also say in `complete` that the owner is gone.
+  An operator can also say in `complete` that the owner is gone.
   Then no service says any more that nothing waits, and an owner that is back takes that word away before it does anything else.
 
 - **Fan-out's answer:** its write names the answer's own revision and nothing else.

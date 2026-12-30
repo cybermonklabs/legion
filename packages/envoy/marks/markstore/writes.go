@@ -32,7 +32,7 @@ func (s *Store) Set(ctx context.Context, at Reading, mark native.Mark) (uint64, 
 // that cannot be decoded is ended under native.UndecodableMarkID, and one that the server cannot read is refused. The
 // end stays until the owner has seen it and has written its own end over it, however long the owner is away.
 //
-// An operator means the session, whose mark the servers can have lost. So his end is written also where at found no mark,
+// An operator means the session, whose mark the servers can have lost. So the end is written also where at found no mark,
 // and over an earlier end, under the id of that one: an answer to that mark can still wait for it. The owner takes it for
 // the end of the suspend that its record holds.
 func (s *Store) End(ctx context.Context, at Reading, reason string, when time.Time) (uint64, error) {

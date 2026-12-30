@@ -90,7 +90,7 @@
 // that removal for an hour. A look that shows an older number than this process has seen in its last two passes says nothing,
 // from whichever look or reader that one came. So an answer that the servers lose without a word is gone two passes later.
 //
-// An operator ends the suspend of a session, whatever mark his end names, also before the suspend has one. The record
+// An operator ends the suspend of a session, whatever mark that end names, also before the suspend has one. The record
 // keeps the time of that end before anything goes over it, and owes the owner's own end from then on. So an operator's
 // end in the store without its time in the record is one that nobody has answered, and the last one says nothing about a
 // later suspend where servers bring it back. The record has the time of the last one alone. A server that still shows one

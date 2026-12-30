@@ -97,7 +97,7 @@ func (s *AgentState) UnmarshalText(text []byte) error {
 // other mark of the suspend, to which an answer can be left (Over, Owes): nobody writes that one again.
 //
 // What somebody else has ended: MarkEndedAs is the reason of that end, and the owner writes no mark again for this suspend. An
-// operator's stays until he is answered, whatever end is found after it: the owner owes him one with a reason of its own.
+// operator's stays until the owner has answered it with an end of its own, whatever end is found after it.
 // OperatorEndedAt is the time of the last end by an operator that the owner has answered. It stays over each later suspend.
 //
 // What the owner owes stays until its own proof is there, through every other change, a restart and a deletion among them:
@@ -295,7 +295,7 @@ func isOwnReason(reason string) bool {
 }
 
 // IsUnanswered reports whether an operator wrote end and the record does not have its time. An operator means the
-// session, whatever mark his end names: servers can bring an older one back after a loss, or hold one that nobody can
+// session, whatever mark that end names: servers can bring an older one back after a loss, or hold one that nobody can
 // decode. Once the record has the time, the end is answered. Servers can show it again under a later suspend, and it
 // says nothing about that one.
 func (a Agent) IsUnanswered(end native.Mark) bool {
@@ -503,7 +503,7 @@ func (a Agent) reasonOf(id string) string {
 // Over is the agent once the store has taken the owner's own end of the mark with id, with this reason (ActEnd). No mark of
 // the agent stands from then on, and no write that is under way lands any more. Where that was an end by somebody else beside
 // one that the owner owes for its own mark, that one is still owed. So it is where an operator has ended that mark as well: only an
-// end with a reason of the owner's own answers him. The record goes on naming the other mark of the suspend, since an answer to
+// end with a reason of the owner's own answers that one. The record goes on naming the other mark of the suspend, since an answer to
 // that one can still wait for its end.
 func (a Agent) Over(id, reason string) Agent {
 	own := cmp.Or(a.MarkID, a.OpenID)

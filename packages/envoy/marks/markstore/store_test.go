@@ -164,7 +164,7 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.NoError(t, err)
 		standing, mark = r.standing(t, "ses_b")
 		require.Equal(t, marks.Ended, standing)
-		require.Equal(t, native.UndecodableMarkID, mark.ID, "the servers can have lost the mark that he means")
+		require.Equal(t, native.UndecodableMarkID, mark.ID, "the servers can have lost the mark that the operator means")
 	})
 
 	t.Run("each reading says when the store took the entry", func(t *testing.T) { readingsSayWhen(t, r) })

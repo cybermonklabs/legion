@@ -47,7 +47,7 @@ module suspended_marks_operator_test {
     .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "ended")
     .then(whole(operatorEnds(w, "a"), "O")).then(do(start(w, "P"))).then(learns("P")).then(asks("P", "mark"))
     .expect(w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
-  // The operator runs his command twice before a service has read the first end.
+  // The operator runs the command twice before a service has read the first end.
   run operatorEndsTwiceTest = from(asleep).then(goesDown).then(whole(operatorEnds(w, "a"), "O")).then(whole(operatorEnds(w, "a"), "O"))
     .then(answers("F"))
     .expect(w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")

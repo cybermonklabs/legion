@@ -529,7 +529,7 @@ func (l *Loop) restarts(ctx context.Context) error {
 
 // findsComplete looks at the owner's complete key. isNamed says that this pass has no store to write there. An
 // operator's word that the owner is gone is over with this pass, whatever the records say: the store stays the one that
-// he named, and in that store a missing mark has counted as ended since.
+// it named, and in that store a missing mark has counted as ended since.
 func (l *Loop) findsComplete(ctx context.Context, store string) (complete markstore.Look, isNamed bool, err error) {
 	if store == "" {
 		return complete, true, nil

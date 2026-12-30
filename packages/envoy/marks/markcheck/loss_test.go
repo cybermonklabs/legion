@@ -728,7 +728,7 @@ func TestLoss17TheOwnersRecordsComeBackFromABackup(t *testing.T) {
 		c.hasStarted(session, "now")
 	}
 	c.hasStarted("a6", "")
-	require.False(t, c.owner.book.see("a4").OperatorEndedAt.IsZero(), "the record keeps the time of his end")
+	require.False(t, c.owner.book.see("a4").OperatorEndedAt.IsZero(), "the record keeps the time of the operator's end")
 	require.Equal(t, ended, c.ended("a4").ID, "no mark goes again over the end of an operator")
 }
 

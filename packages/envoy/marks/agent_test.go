@@ -737,7 +737,7 @@ func TestAnEndOfFanoutAnswersNoOperator(t *testing.T) {
 	require.Empty(t, record.OwedEnds)
 }
 
-func TestAnOperatorIsAnsweredAlsoWhereAnEndOfFanoutIsFoundAfterHis(t *testing.T) {
+func TestAnOperatorIsAnsweredAlsoWhereAnEndOfFanoutIsFoundLater(t *testing.T) {
 	t.Parallel()
 	operators := native.Mark{ID: own, State: native.MarkStateEnded, Reason: native.MarkEndOperator, At: noon}
 	record := reports(marks.Agent{State: marks.AgentStarting, MarkID: own, MarkStore: here, SuspendedAt: noon, ReportID: "a question"}.Ended(operators, ""))

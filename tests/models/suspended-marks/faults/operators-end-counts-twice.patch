@@ -2,7 +2,7 @@
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
 @@ -176,7 +176,7 @@
    pure def names(r: Record, id: int): bool = id > 0 and (id == r.id or id == r.open)
-   // An operator means the session, whatever mark his end names, and also before the first mark of a suspend. One that the
+   // An operator means the session, whatever mark that end names, and also before the first mark of a suspend. One that the
    // owner has answered says nothing any more.
 -  pure def isUnanswered(r: Record, mark: Mark): bool = mark.st == "ended" and mark.word > 0 and mark.word != r.word
 +  pure def isUnanswered(r: Record, mark: Mark): bool = mark.st == "ended" and mark.word > 0

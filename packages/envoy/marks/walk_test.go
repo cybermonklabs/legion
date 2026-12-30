@@ -37,7 +37,7 @@ type truth struct {
 	// isEndTaken says that the store has taken the owner's own end of the record's mark since it was owed last.
 	isEndTaken bool
 	// isRefused says that the store has refused a mark for good, and isEnded that somebody else has ended this suspend: an
-	// operator ends whatever suspend there is until he is answered.
+	// operator ends whatever suspend there is until the owner has answered.
 	isRefused, isEnded bool
 	// isOperatorOwed says that an operator has ended a mark, and the store has taken no end with a reason of the owner's own since.
 	isOperatorOwed bool
@@ -673,7 +673,7 @@ func (p place) breaks() string {
 	case is.IsMarkOver && !now.isEndTaken:
 		return "the end of the record's mark counts as taken, and the store has taken none"
 	case now.isOperatorOwed && (is.IsOver() || is.IsAtRest()):
-		return "an operator has ended a mark, and the owner owes him no end of its own"
+		return "an operator has ended a mark, and the owner owes no end of its own for that"
 	case isAsleep && now.isEnded && is.MarkEndedAs == "":
 		return "the record has lost that somebody has ended this suspend"
 	case isAsleep && is.AllowsComplete(here) && !now.isEnded && !now.isRefused && !now.isMarkSeen:

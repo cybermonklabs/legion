@@ -174,7 +174,7 @@ module suspended_marks {
   pure def dueId(r: Record): int = if (isMarkOwed(r)) ownId(r) else r.debts.fold(0, (id, debt) => if (id == 0) debt else id)
   pure def nextEnd(r: Record): int = if (dueId(r) > 0) dueId(r) else endId(r)
   pure def names(r: Record, id: int): bool = id > 0 and (id == r.id or id == r.open)
-  // An operator means the session, whatever mark his end names, and also before the first mark of a suspend. One that the
+  // An operator means the session, whatever mark that end names, and also before the first mark of a suspend. One that the
   // owner has answered says nothing any more.
   pure def isUnanswered(r: Record, mark: Mark): bool = mark.st == "ended" and mark.word > 0 and mark.word != r.word
   pure def isEndedBy(r: Record, mark: Mark): bool =
