@@ -167,9 +167,9 @@ func (k *writeKV) states(key string) []State {
 	return states
 }
 
-func wrapStore(t testing.TB, conn *natsgo.Conn, delay time.Duration) (*Store, *writeKV) {
+func wrapStore(t testing.TB, conn *natsgo.Conn, delay time.Duration, options ...Option) (*Store, *writeKV) {
 	t.Helper()
-	s := openStore(t, conn)
+	s := openStore(t, conn, options...)
 	kv := &writeKV{KeyValue: s.watcher.KV().Legacy(), delay: delay, written: map[string][]writtenState{}, queueChanged: make(chan struct{}, 1)}
 	useKV(t, s, kv)
 	s.queueHook = func(string) {

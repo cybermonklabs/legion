@@ -269,6 +269,8 @@ func TestGitHubCheckRunLineUsesHighestRecordDecisionInEitherPullRequestOrder(t *
 		{"repeat_and_change", map[string]cistore.Decision{"42": cistore.DecisionRepeat, "43": cistore.DecisionTransition}, "stored", "change"},
 		{"change_and_new", map[string]cistore.Decision{"42": cistore.DecisionTransition, "43": cistore.DecisionNew}, "stored", "new"},
 		{"all_repeat", map[string]cistore.Decision{"42": cistore.DecisionRepeat, "43": cistore.DecisionRepeat}, "duplicate", "redelivery"},
+		{"all_dropped", map[string]cistore.Decision{"42": cistore.DecisionDropped, "43": cistore.DecisionDropped}, "ignored", "dropped"},
+		{"repeat_and_dropped", map[string]cistore.Decision{"42": cistore.DecisionRepeat, "43": cistore.DecisionDropped}, "duplicate", "redelivery"},
 	} {
 		for j, numbers := range [][2]int{{42, 43}, {43, 42}} {
 			t.Run(fmt.Sprintf("%s/%d_then_%d", row.name, numbers[0], numbers[1]), func(t *testing.T) {

@@ -1114,9 +1114,10 @@ func (r HeadRecord) Snapshot() [sha256.Size]byte {
 }
 
 // WaitsOnAnEnd reports whether the record holds its head on something GitHub ends (waitsOnAnEnd):
-// a check run that has not finished, or a suite that holds the head. A reader that finds the end
-// in GitHub's answers knows the record lacks it, whether or not the record carries the head. A
-// head with no record waits on nothing.
+// a check run that has not finished, other than a marked Dispatch verification run, which never
+// holds a head, or a suite that holds the head. A reader that finds the end in GitHub's answers
+// knows the record lacks it, whether or not the record carries the head. A head with no record
+// waits on nothing.
 func (r HeadRecord) WaitsOnAnEnd() bool {
 	return waitsOnAnEnd(r.state)
 }
@@ -1624,6 +1625,9 @@ const (
 	// CompletedAttempt, is written and is a repeat too, as is one whose run in State.Runs loses only
 	// its BeforeCIOKEnd.
 	DecisionRepeat Decision = "repeat"
+	// DecisionDropped is a Dispatch verification run of an App the store does not name, which the
+	// record drops (dropsRun): it keeps only the run's id under its suite (State.DroppedRuns).
+	DecisionDropped Decision = "dropped"
 )
 
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
@@ -1633,38 +1637,46 @@ const (
 // which the outcome of update follows. A write that first marks the record's newest run of the
 // merge bot's or Dispatch verification logs that mark's line (ownMark.markedLine) with the head and
 // the run's id, so an operator can see which runs no settlement waits on. A Dispatch verification
-// run of an App the store does not name is dropped (dropsRun) and logged.
+// run of an App the store does not name is dropped (dropsRun, DecisionDropped) and logged once the
+// write succeeds; a write that fails, or that a caller left when its context ended, logs nothing.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
 	var decision Decision
 	var marked bool
-	dropped := observation
+	var app string
 	mark := s.firstMark(observation)
 	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
 		before, held := st.Checks[observation.CheckName]
-		dropped = st.withHeldApp(observation)
+		app = st.withHeldApp(observation).AppID
 		applied, decided := s.applyCheckRun(st, observation)
 		decision = decided
 		after := st.Checks[observation.CheckName]
 		marked = applied && mark != markNone && after.own() == mark && !(held && before.CheckRunID == after.CheckRunID)
 		return applied
 	})))
-	head := []slog.Attr{
+	if err != nil {
+		return "", err
+	}
+	if line := mark.markedLine(); changed && marked && line != "" {
+		s.logger.Info(line, observedRun(observation)...)
+	}
+	if decision == DecisionDropped {
+		s.logDroppedRun(observation, app)
+	}
+	return decision, nil
+}
+
+func observedRun(observation contracts.CIObservation) []slog.Attr {
+	return []slog.Attr{
 		slog.String("owner", observation.Owner),
 		slog.String("repo", observation.Repo),
 		slog.String("number", observation.Number),
 		slog.String("sha", observation.SHA),
 		slog.Uint64("check_run_id", observation.CheckRunID),
 	}
-	if line := mark.markedLine(); err == nil && changed && marked && line != "" {
-		s.logger.Info(line, head...)
-	}
-	if s.dropsRun(dropped) {
-		s.logger.Info(verificationRunDropped, append(head, slog.String("app_id", dropped.AppID))...)
-	}
-	if err != nil {
-		return "", err
-	}
-	return decision, nil
+}
+
+func (s *Store) logDroppedRun(observation contracts.CIObservation, app string) {
+	s.logger.Info(verificationRunDropped, append(observedRun(observation), slog.String("app_id", app))...)
 }
 
 const verificationRunDropped = "dispatch verification run of another app dropped"
@@ -1686,7 +1698,9 @@ const mergeBotRunMarked = "merge bot run marked"
 // again (pendingMutation.heldOnly) and is not answered. A merged head whose record has expired is
 // answered from the rows Dispatch kept at the merge or at the last settlement instead. A record
 // that already holds the observation, or whose own rules refuse it as older, is answered as a
-// repeat that the write did not change, so a redelivery is told from a commit with no record.
+// repeat that the write did not change, so a redelivery is told from a commit with no record. A
+// Dispatch verification run of an App the store does not name is dropped from each record
+// (DecisionDropped) and logged, as Record logs it, for each record whose write succeeded.
 //
 // Each write is the attributed path's own rule, with the record's own owner, repository and
 // number in the observation's place: a run through applyCheckRun, a check suite through
@@ -1715,11 +1729,25 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 	if observation.CheckName == "" {
 		apply = s.applySuite
 	}
-	return s.recordHeldRecords(ctx, observation.Owner, observation.Repo, observation.SHA, "", observation.Repository, func(head contracts.CIHead) func(*State) (bool, Decision) {
+	apps := map[contracts.CIHead]*string{}
+	records, err := s.recordHeldRecords(ctx, observation.Owner, observation.Repo, observation.SHA, "", observation.Repository, func(head contracts.CIHead) func(*State) (bool, Decision) {
 		held := observation
 		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
-		return func(st *State) (bool, Decision) { return apply(st, held) }
+		app := new(string)
+		apps[head] = app
+		return func(st *State) (bool, Decision) {
+			*app = st.withHeldApp(held).AppID
+			return apply(st, held)
+		}
 	})
+	for _, record := range records {
+		if record.Decision == DecisionDropped {
+			held := observation
+			held.Owner, held.Repo, held.Number = record.Owner, record.Repo, record.Number
+			s.logDroppedRun(held, *apps[record.CIHead])
+		}
+	}
+	return records, err
 }
 
 // RecordStatusHeld folds observation, the commit status of a `status` delivery, which names no
@@ -1785,7 +1813,7 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 		if err != nil {
 			return records, err
 		}
-		if changed || pending.decision == DecisionRepeat {
+		if changed || pending.decision == DecisionRepeat || pending.decision == DecisionDropped {
 			records = append(records, HeldRecord{CIHead: head, Decision: pending.decision, Changed: changed})
 		}
 	}
@@ -1877,7 +1905,7 @@ func (s *Store) foldCheckRun(st *State, observation contracts.CIObservation) (ch
 	current, held := st.Checks[key]
 	observation = st.withHeldApp(observation)
 	if s.dropsRun(observation) {
-		return st.noteDroppedRun(observation), DecisionRepeat
+		return st.noteDroppedRun(observation), DecisionDropped
 	}
 	defer func() {
 		if !changed {
@@ -2029,17 +2057,16 @@ func (s *Store) reconcileAppRuns(st *State, name string, before Check) bool {
 	if !found {
 		return st.reconcileLegacyApps(name, before)
 	}
-	return st.reconcileOwnAppRuns(name, before, rule.apps, rule.mark == markVerification)
+	return st.reconcileOwnAppRuns(name, before, rule.apps)
 }
 
-func (st *State) reconcileOwnAppRuns(name string, before Check, apps []string, keepsMarked bool) bool {
+func (st *State) reconcileOwnAppRuns(name string, before Check, apps []string) bool {
 	ownApp := func(app string) bool { return slices.Contains(apps, app) }
-	kept := func(app string, run AppRun) bool { return keepsMarked && run.Verification && ownApp(app) }
 	primary := st.Checks[name]
 	runs := st.ChecksByApp[name]
 	moved := false
 	for app, run := range runs {
-		if app == primary.AppID || run.CheckRunID == primary.CheckRunID || ownApp(app) && !kept(app, run) {
+		if app == primary.AppID || run.CheckRunID == primary.CheckRunID || ownApp(app) && !run.Verification {
 			delete(runs, app)
 			moved = moved || !run.Verification
 		}
@@ -2047,7 +2074,7 @@ func (st *State) reconcileOwnAppRuns(name string, before Check, apps []string, k
 	for _, check := range append([]Check{before}, st.Runs[name]...) {
 		run := check.appRun()
 		switch {
-		case kept(check.AppID, run):
+		case run.Verification:
 			st.keepLegacyApp(name, check.AppID, run)
 		case !ownApp(check.AppID) && check.own() == markNone:
 			moved = st.keepLegacyApp(name, check.AppID, run) || moved
@@ -2389,7 +2416,9 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 //
 // Each check, suite and commit status is the one the records rank highest (checkOrder,
 // suiteOrder, statusOrder). Runs holds every other run of each name any record holds, in Checks or
-// in Runs, each run once in the copy checkOrder ranks highest, sorted by id; the facts of each
+// in Runs, each run once in the copy checkOrder ranks highest, sorted by id; each App's newest
+// other run of a name is kept by App (State.ChecksByApp), of an own check's name only a marked
+// Dispatch verification run (AppRun.Verification), which its stored mark alone keeps; the facts of each
 // suite are every record's together (mergeFacts), as are their job attempts (the greater where two
 // differ) and their dropped runs; and the runs are whole only where each record's are, since a
 // record that is not whole may lack a run no other record holds. The webhook mark and
@@ -2510,7 +2539,7 @@ func MergeStates(states ...State) State {
 	}
 	for name := range merged.Runs {
 		if ownCheckName(name) {
-			merged.reconcileOwnAppRuns(name, Check{}, nil, false)
+			merged.reconcileOwnAppRuns(name, Check{}, nil)
 		} else {
 			merged.reconcileLegacyApps(name, Check{})
 		}
@@ -3160,7 +3189,7 @@ func hasCheckRunID(st State) bool {
 func terminal(st State) bool {
 	counted := false
 	for _, check := range st.Checks {
-		if check.own() == markVerification {
+		if !check.own().holdsHead() {
 			continue
 		}
 		counted = true

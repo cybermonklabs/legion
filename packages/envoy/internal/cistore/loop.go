@@ -492,7 +492,12 @@ func (line owedLine) headFields() []slog.Attr {
 
 func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string) {
 	running := make([]string, 0)
+	counted := 0
 	for name, check := range st.Checks {
+		if !check.own().holdsHead() {
+			continue
+		}
+		counted++
 		switch classify(check) {
 		case catRunning, catQueued:
 			if check.Name != "" {
@@ -521,7 +526,7 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 			suites[i] += " conclusion=" + suite.Conclusion
 		}
 	}
-	everyCheckFinished := len(st.Checks) > 0 && runningCount == 0
+	everyCheckFinished := counted > 0 && runningCount == 0
 	level := slog.LevelInfo
 	if everyCheckFinished {
 		level = slog.LevelWarn

@@ -302,6 +302,7 @@ func TestEachValueIsTheContractsName(t *testing.T) {
 		{string(eventline.ObservationNew), "new"},
 		{string(eventline.ObservationChange), "change"},
 		{string(eventline.ObservationRedelivery), "redelivery"},
+		{string(eventline.ObservationDropped), "dropped"},
 
 		{string(eventline.DeregistrationDeleted), "deleted"},
 		{string(eventline.DeregistrationKeptAnotherInstance), "kept_another_instance"},

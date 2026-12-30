@@ -407,31 +407,66 @@ func TestMergeStatesKeepsEachAppsNewestRunInAnyOrder(t *testing.T) {
 	head := func() State {
 		return State{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
 	}
-	check := func(id checkRunID, app, observedAt string) Check {
-		return Check{Name: appsCIOK, CheckRunID: id, Status: "completed", Conclusion: "success", ObservedAt: observedAt, AppID: app}
+	check := func(name string, id checkRunID, app, observedAt string) Check {
+		return Check{Name: name, CheckRunID: id, Status: "completed", Conclusion: "success", ObservedAt: observedAt, AppID: app}
 	}
 	twoApps := head()
-	twoApps.Checks = map[string]Check{appsCIOK: check(200, appsOther, "2026-12-20T00:05:00Z")}
-	twoApps.ChecksByApp = map[string]map[string]AppRun{appsCIOK: {appsActions: check(100, appsActions, "2026-12-20T00:04:00Z").appRun()}}
+	twoApps.Checks = map[string]Check{appsCIOK: check(appsCIOK, 200, appsOther, "2026-12-20T00:05:00Z")}
+	twoApps.ChecksByApp = map[string]map[string]AppRun{appsCIOK: {appsActions: check(appsCIOK, 100, appsActions, "2026-12-20T00:04:00Z").appRun()}}
 	noApp := head()
-	noApp.Checks = map[string]Check{appsCIOK: check(100, "", "2026-12-20T00:04:00Z")}
+	noApp.Checks = map[string]Check{appsCIOK: check(appsCIOK, 100, "", "2026-12-20T00:04:00Z")}
 	newer := head()
-	newer.Checks = map[string]Check{appsCIOK: check(150, appsActions, "2026-12-20T00:04:30Z")}
-	want := map[string]map[string]AppRun{appsCIOK: {appsActions: newer.Checks[appsCIOK].appRun()}}
-	for _, order := range [][]State{
-		{twoApps, noApp, newer}, {twoApps, newer, noApp}, {noApp, twoApps, newer},
-		{noApp, newer, twoApps}, {newer, twoApps, noApp}, {newer, noApp, twoApps},
+	newer.Checks = map[string]Check{appsCIOK: check(appsCIOK, 150, appsActions, "2026-12-20T00:04:30Z")}
+	marked := func(id checkRunID, app, observedAt string) State {
+		run := check(verificationName, id, app, observedAt)
+		run.setOwn(markVerification)
+		st := head()
+		st.Checks = map[string]Check{verificationName: run}
+		return st
+	}
+	onlyWindowApp := marked(100, windowApp, "2026-12-20T00:04:00Z")
+	onlyBotApp := marked(200, botApp, "2026-12-20T00:05:00Z")
+	for _, row := range []struct {
+		name    string
+		check   string
+		states  []State
+		primary checkRunID
+		want    map[string]map[string]AppRun
+	}{
+		{
+			name: "ci-ok of two Apps beside a record with no App", check: appsCIOK, states: []State{twoApps, noApp, newer}, primary: 200,
+			want: map[string]map[string]AppRun{appsCIOK: {appsActions: newer.Checks[appsCIOK].appRun()}},
+		},
+		{
+			name: "one listed App's marked Dispatch verification run in each record", check: verificationName, states: []State{onlyWindowApp, onlyBotApp}, primary: 200,
+			want: map[string]map[string]AppRun{verificationName: {windowApp: onlyWindowApp.Checks[verificationName].appRun()}},
+		},
 	} {
-		ids := make([]checkRunID, len(order))
-		for k, st := range order {
-			ids[k] = st.Checks[appsCIOK].CheckRunID
-		}
-		merged := MergeStates(order...)
-		if !reflect.DeepEqual(merged.ChecksByApp, want) || merged.Checks[appsCIOK].CheckRunID != 200 {
-			t.Errorf("records whose own runs of ci-ok are %v, folded in that order, keep run %d and the runs by App %+v; want run 200 and %+v",
-				ids, merged.Checks[appsCIOK].CheckRunID, merged.ChecksByApp, want)
+		for _, order := range everyOrder(row.states) {
+			ids := make([]checkRunID, len(order))
+			for k, st := range order {
+				ids[k] = st.Checks[row.check].CheckRunID
+			}
+			merged := MergeStates(order...)
+			if !reflect.DeepEqual(merged.ChecksByApp, row.want) || merged.Checks[row.check].CheckRunID != row.primary {
+				t.Errorf("%s: records whose own runs of %s are %v, folded in that order, keep run %d and the runs by App %+v; want run %d and %+v",
+					row.name, row.check, ids, merged.Checks[row.check].CheckRunID, merged.ChecksByApp, row.primary, row.want)
+			}
 		}
 	}
+}
+
+func everyOrder(states []State) [][]State {
+	if len(states) <= 1 {
+		return [][]State{slices.Clone(states)}
+	}
+	var orders [][]State
+	for i, first := range states {
+		for _, rest := range everyOrder(slices.Concat(states[:i], states[i+1:])) {
+			orders = append(orders, append([]State{first}, rest...))
+		}
+	}
+	return orders
 }
 
 func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {

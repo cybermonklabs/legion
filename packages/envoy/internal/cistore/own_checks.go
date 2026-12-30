@@ -24,6 +24,10 @@ func (m ownMark) grouped() bool {
 	return m != markVerification
 }
 
+func (m ownMark) holdsHead() bool {
+	return m != markVerification
+}
+
 func (m ownMark) markedLine() string {
 	switch m {
 	case markBot:
