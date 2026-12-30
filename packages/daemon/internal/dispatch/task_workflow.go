@@ -224,6 +224,7 @@ type WorkflowTaskSlot struct {
 	ID                     string                    `json:"id"`
 	Key                    string                    `json:"key"`
 	Role                   string                    `json:"role"`
+	TakeRepository         string                    `json:"take_repository,omitempty"`
 	Serves                 *string                   `json:"serves"`
 	MergeOccurrence        *string                   `json:"merge_occurrence"`
 	ReadinessRevision      int64                     `json:"readiness_revision"`

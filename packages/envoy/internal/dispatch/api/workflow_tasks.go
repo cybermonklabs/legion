@@ -82,7 +82,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
-	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
+	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
 		read := issueWorkflowRead{
@@ -769,7 +769,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 	}
 	_, task := workflow.MatchTask(attempt.TaskKey)
 	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
-		!strings.EqualFold(taskSourceRepository(workflow, *task), capability.Repository) ||
+		!strings.EqualFold(workflow.TaskSourceRepository(*task), capability.Repository) ||
 		requested != "" && !strings.EqualFold(requested, capability.Repository) {
 		return "", core.ErrReportStale
 	}
@@ -936,7 +936,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if err != nil {
 		return nil, err
 	}
-	if opening != nil && !strings.EqualFold(taskSourceRepository(workflow, workflowstore.PlanTask(a.Definition)), opening.Repository) {
+	if opening != nil && !strings.EqualFold(workflow.TaskSourceRepository(workflowstore.PlanTask(a.Definition)), opening.Repository) {
 		return nil, core.ErrReportStale
 	}
 	assigned := opening

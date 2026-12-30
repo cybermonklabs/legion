@@ -33,6 +33,9 @@ func outsideTaskSlot(source dispatch.WorkflowSnapshot, key string) (dispatch.Wor
 					return slot, definition, true
 				}
 			}
+			if slot.TakeRepository != "" {
+				return slot, dispatch.WorkflowTask{ID: slot.ID, BlockID: slot.Key, Role: slot.Role, Repository: slot.TakeRepository}, true
+			}
 			break
 		}
 	}
