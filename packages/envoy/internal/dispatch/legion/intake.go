@@ -28,7 +28,7 @@ const intakeConnectionName = "dispatch-legion-intake"
 
 // stateSubject is the durable's one filter subject: every Legion deployment's state lane, from
 // the generated contract the daemon's publish names too (contracts.LegionStateSubject).
-const stateSubject = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix
+var stateSubject = contracts.LegionStateSubject("*")
 
 // The durable's flow control. A message is applied in one short transaction, and a message whose
 // apply waits on the database says so every applyLastRetry at the most (InProgress), so

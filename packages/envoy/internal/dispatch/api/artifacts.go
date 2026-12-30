@@ -167,7 +167,7 @@ func (s *server) closedOwnerRefusal(ctx context.Context, q core.Queryer, viewer 
 		if err != nil {
 			return false, err
 		}
-		if !core.ViewerReads(reads, project) {
+		if !reads.Reads(project) {
 			return false, nil
 		}
 	}

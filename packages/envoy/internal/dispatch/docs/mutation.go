@@ -171,6 +171,11 @@ func (op *liveOperation) readTree(ctx context.Context, s *Service) (pmdoc.ValidD
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering) error {
 	var update []byte
 	var version persistence.Version
+	if op.write.cold && !op.write.rebuilt && refuseUndecodable(op.spec) != nil {
+		if err := s.foldPrivate(ctx, op); err != nil {
+			return err
+		}
+	}
 	if refusal := refuseUndecodable(op.spec); refusal != nil {
 		// kept for one release: decisions-step
 		if op.capRebuild == capRebuildNone && !op.decisionsStep {
@@ -868,7 +873,7 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 
 // locks; a replacement that names none is taken unchecked (see below). It also names the count of
 // deletes the caller made the replacement at, and a replacement made at another count than the
-// document's is refused (withCallerContent, forkLive). A replacement whose live
+// document's is refused (withCallerContent, writeDocument). A replacement whose live
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error) {
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)
@@ -1467,6 +1472,9 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 		return err
 	})
 	if err != nil {
+		if store.ClientLeft(ctx, err) {
+			return nil, nil, clientEndedLoad(ctx, err)
+		}
 		if !blamesDocument(err) {
 			return nil, nil, err
 		}
@@ -1877,7 +1885,8 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 }
 
 func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
-	if write := joinedLiveWrite(ctx, artifactID); write == nil || write.opened || len(write.updates) > 0 {
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil || write.opened || len(write.updates) > 0 {
 		return s.docTree(ctx, artifactID)
 	}
 	live, err := s.residentRoom(ctx, artifactID)
@@ -1886,6 +1895,13 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	}
 	if live != nil {
 		return s.liveTree(live)
+	}
+	document, err := s.preloaded(ctx, write)
+	if err != nil {
+		return nil, editLoadError(clientEndedLoad(ctx, err))
+	}
+	if document != nil {
+		return treeOf(document.Doc)
 	}
 	return s.storedTree(ctx, artifactID)
 }
@@ -1997,7 +2013,7 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 
 // check-to-apply window. An edit whose precondition names only the count of deletes the caller
 // made it at is unconditional; at another count than the document's it is refused
-// (withCallerContent, forkLive). An edit whose live state would pass the decode cap, because of
+// (withCallerContent, writeDocument). An edit whose live state would pass the decode cap, because of
 // the items the document's earlier versions deleted, is stored as a fresh history of the document
 // while no room of it may be open (batchWrite.options, rebuildUpload), and is refused otherwise, as
 // the decode cap's ErrDocumentTooLarge, which the route serves as the edit's own refusal
@@ -2629,6 +2645,9 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 		return err
 	})
 	if err != nil {
+		if store.ClientLeft(ctx, err) {
+			return nil, clientEndedLoad(ctx, err)
+		}
 		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, errWaitingTransaction) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}

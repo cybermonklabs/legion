@@ -202,7 +202,7 @@ func elements(size pmdoc.DocumentSize) string {
 }
 
 func refuseUndecodable(read speculation) error {
-	if read.clocks <= maxUpdateItems || read.structs <= maxUpdateItems {
+	if read.structs <= maxUpdateItems {
 		return nil
 	}
 	return fmt.Errorf("%w: this change would leave the document's live state past the %d items ygo decodes in one update; shorten the change, or split the document",

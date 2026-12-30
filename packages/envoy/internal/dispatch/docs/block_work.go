@@ -7,7 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-const blockWorkColdLoad = "cold load"
+const (
+	blockWorkColdLoad  = "cold load"
+	blockWorkDecodeCap = "decode cap"
+)
 
 type blockWorkScope struct {
 	service *Service

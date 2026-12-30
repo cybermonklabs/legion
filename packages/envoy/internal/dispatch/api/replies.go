@@ -374,13 +374,6 @@ func (s *server) readMyRepliesUnder(r *http.Request, caller model.Actor, read my
 		after = nil
 	}
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
-	var credential model.Actor
-	if wantReply || after != nil {
-		var admitted bool
-		if credential, _, admitted = core.AdmittedCallerOf(r); !admitted {
-			return displaymodel.MyRepliesResponse{}, core.ErrNoAdmittedCaller
-		}
-	}
 
 	login := model.CanonicalLogin(caller.ID)
 	response := displaymodel.MyRepliesResponse{Rows: []displaymodel.MyReplyRow{}, Offset: offset}
@@ -394,7 +387,8 @@ func (s *server) readMyRepliesUnder(r *http.Request, caller model.Actor, read my
 	defer func() { _ = tx.Rollback(ctx) }()
 	var visibility []byte
 	if wantReply || after != nil {
-		viewer, err := access.Resolve(ctx, tx, credential)
+		var viewer model.Viewer
+		ctx, viewer, err = core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return displaymodel.MyRepliesResponse{}, err
 		}
