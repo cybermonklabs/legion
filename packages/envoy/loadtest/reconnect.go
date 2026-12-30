@@ -251,12 +251,13 @@ type writeMarkedConn struct {
 }
 
 func (c writeMarkedConn) Write(b []byte) (int, error) {
+	at := time.Now().UnixNano()
 	n, err := c.Conn.Write(b)
 	w := c.wrote
 	w.mu.Lock()
 	if !w.frozen {
 		if err == nil && n == len(b) {
-			w.at = time.Now().UnixNano()
+			w.at = at
 		} else {
 			w.failed = true
 		}
