@@ -186,7 +186,7 @@ export function IssueMarginPanel({
       left === "parent"
         ? [parentControl.current, parentValue.current?.querySelector<HTMLElement>("a[href]")]
         : [routeControl.current];
-    firstUsable(...rowControls, developmentHeading.current)?.focus();
+    firstUsable(...rowControls, developmentHeading.current);
   }, [editingField]);
   const fieldFailure = useSaidFailure(writes.updateIssue);
   const routeStopped = fieldFailure?.error instanceof SendStoppedError;

@@ -271,7 +271,6 @@ function keepFocusIn(root: HTMLElement): () => void {
     if (target === replacement) {
       press.follow(replacement);
     }
-    target.focus({ preventScroll: true });
   }
 
   for (const type of PRESSES) {
