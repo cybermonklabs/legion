@@ -26,10 +26,21 @@ func AwaitOwingNothingOn(t *testing.T, database *store.Store, document string, c
 	}, clocks...)
 }
 
-func SettleNow(t *testing.T, documents *docs.Service, database *store.Store, document string, settles *clocktest.Fake) {
+// SettleNow settles document and returns once that settlement has ended. A document that owes none
+// can still have one running: the service starts one at once, whether or not the document owes it.
+func SettleNow(t *testing.T, documents *docs.Service, database *store.Store, document string, clocks ...*clocktest.Fake) {
 	t.Helper()
 	documents.SettleNow(document)
-	AwaitOwingNothingOn(t, database, document, settles)
+	ctx := testwait.Context(t)
+	AwaitSettledOn(t, fmt.Sprintf("document %s to owe no settlement and its document service to run none (what is left)", document), func() (string, bool) {
+		if DocumentOwesSettlement(t, database, document) {
+			return "it owes one", false
+		}
+		if err := documents.IdleForTest(ctx); err != nil {
+			return err.Error(), false
+		}
+		return "nothing", true
+	}, clocks...)
 }
 
 func CloseIssueThroughPatch(t *testing.T, handler http.Handler, database *store.Store, issue string) {

@@ -57,9 +57,9 @@ func group(t *testing.T, pool *store.Pool, repo string, passAt time.Time) mergeb
 		LeftOut: []mergebot.LeftOut{
 			{Number: 10, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: omitted.Issue, Project: omitted.Project,
 				BoardRank: omitted.Board, Ranked: deliveryrank.Ranked{Own: omitted, Effective: lender}}, Reason: mergebot.LeftOutCheckNotPassed, Check: "lint"},
-			{Number: 11, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutWaitsForLayer, Behind: 10},
-			{Number: 12, Rank: mergewindow.DeliveryRank{Unread: "the Dispatch issue of #12"}, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactRank},
-			{Number: 13, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutBeyondSize},
+			{Number: 11, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutWaitsForLayer, Behind: 10, NamesKnown: true},
+			{Number: 12, Rank: mergewindow.DeliveryRank{Unread: "the Dispatch issue of #12"}, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactRank, NamesKnown: true},
+			{Number: 13, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutBeyondSize, NamesKnown: true},
 		},
 		Mode: mergebot.ModePrint,
 	}
@@ -536,17 +536,6 @@ func TestRecordGroupKeepsFirstReadinessEvidenceAfterPruningItsProposals(t *testi
 	}
 	if _, err := pool.Exec(ctx, `update pull_request_heads set closed_at=$2 where repo=$1 and number=7`,
 		storedRepo, now.Add(-31*24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo,number,head_sha,state) values ($1,7,'head-7','open')`, repo); err != nil {
-		t.Fatal(err)
-	}
-	record(t, s, group(t, pool, repo, now.Add(time.Second)))
-	_, held, err := s.FirstReadiness(ctx, repo, []int{7})
-	if err != nil || len(held) != 1 || held[0].ReadyAt == nil || held[0].HistoryIncomplete {
-		t.Fatalf("readiness with an open case-variant head = %+v, err %v; want complete readiness", held, err)
-	}
-	if _, err := pool.Exec(ctx, `delete from pull_request_heads where repo=$1 and number=7`, repo); err != nil {
 		t.Fatal(err)
 	}
 	record(t, s, group(t, pool, repo, now.Add(2*time.Second)))

@@ -779,6 +779,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.natsReplicas > 0 {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_REPLICAS", strconv.Itoa(s.natsReplicas)))
 	}
+	if s.streamsOperatorMade {
+		appEnv = append(appEnv, valueEnv(bus.StreamsOperatorMadeEnvVar, "1"))
+	}
 	if s.consumerNames != "" {
 		appEnv = append(appEnv, valueEnv(core.EnvConsumerNames, s.consumerNames))
 	}
@@ -816,9 +819,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.appClientID != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_APP_CLIENT_ID", s.appClientID), valueEnv("DISPATCH_APP_ID", s.appID), secretEnv("DISPATCH_APP_PEM_B64", s.appKeySecretName, s.appKeySecretKey))
-		if s.verdictAppID != "" {
-			appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
-		}
+	}
+	if s.verdictAppID != "" && s.githubRead.profile == "" {
+		appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
 	}
 	if s.githubLinkClientSecretName != "" {
 		appEnv = append(appEnv,
@@ -1017,6 +1020,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	servingPod := func(container corev1.ContainerArgs) corev1.PodSpecArgs {
 		if s.broker.serviceAccount != "" {
 			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
+		}
+		if readerEnv := s.githubRead.env(); len(readerEnv) > 0 {
+			if s.verdictAppID != "" {
+				readerEnv = append(readerEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
+			}
+			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), readerEnv...)
 		}
 		container.Lifecycle, container.StartupProbe, container.LivenessProbe, container.ReadinessProbe = appPreStop, appStartup, appLiveness, appReady
 		return appPod(container)

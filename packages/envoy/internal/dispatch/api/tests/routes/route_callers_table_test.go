@@ -23,9 +23,9 @@ import (
 )
 
 const (
-	callerAnswersBaseCommit = "1a701dfbe2c74cef3108465d2bb2387057d38d89"
+	callerAnswersBaseCommit = "66864c278c0cd2c45f7ea766f56c32b17fc9751b"
 	callerAnswersCommand    = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json " +
-		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
+		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/tests/routes/ -args -capture-caller-answers"
 	callerAnswersPath = "../../testdata/caller_answers_base.json"
 )
 
@@ -305,53 +305,11 @@ func callerEntries() []callerEntry {
 	return entries
 }
 
-const callerAnswersNewRoutesPath = "../../testdata/caller_answers_new_routes.json"
-
 func readCallerAnswers(t *testing.T) callerAnswers {
 	t.Helper()
 	var table callerAnswers
 	readCallerAnswerJSON(t, callerAnswersPath, &table)
-	// The base capture predates these six operations. The separate answers hold their
-	// full wire contract from the c8cfea40 run, including refusals and both project settings.
-	// Evidence: dispatch://INFRA-3570/artifact/c8cfea40-dispatch-api-baseline-tar-zst@v1.
-	var newRoutes []struct {
-		Method, Pattern string
-		Private, Public map[string]string
-	}
-	readCallerAnswerJSON(t, callerAnswersNewRoutesPath, &newRoutes)
-	if len(newRoutes) == 0 {
-		t.Fatalf("%s holds no mounts", callerAnswersNewRoutesPath)
-	}
-	for _, route := range newRoutes {
-		private := callerAnswersByCaller(t, route.Pattern, route.Private)
-		public := maps.Clone(private)
-		for caller, reply := range callerAnswersByCaller(t, route.Pattern, route.Public) {
-			if _, ok := private[caller]; !ok {
-				t.Fatalf("%s: %s has a public override for %s without a private answer", callerAnswersNewRoutesPath, route.Pattern, caller)
-			}
-			public[caller] = reply
-		}
-		table.Mounts = append(table.Mounts,
-			callerMountAnswers{Method: route.Method, Pattern: route.Pattern, Hooks: callerSetting(false), Answers: private},
-			callerMountAnswers{Method: route.Method, Pattern: route.Pattern, Hooks: callerSetting(false),
-				Projects: callerServer{public: true}.projectsSetting(), Answers: public},
-		)
-	}
 	return table
-}
-
-func callerAnswersByCaller(t *testing.T, pattern string, groups map[string]string) map[string]string {
-	t.Helper()
-	answers := map[string]string{}
-	for reply, group := range groups {
-		for _, caller := range strings.Fields(group) {
-			if _, twice := answers[caller]; twice {
-				t.Fatalf("%s: %s has two answers for %s in the same project setting", callerAnswersNewRoutesPath, pattern, caller)
-			}
-			answers[caller] = reply
-		}
-	}
-	return answers
 }
 
 func readCallerAnswerJSON(t *testing.T, path string, target any) {

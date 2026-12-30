@@ -30,6 +30,26 @@ func TestEachAuditDrillMaySendTheOneDeleteAndReadItsOwnInboxAlone(t *testing.T) 
 	}, natsgrant.AuditDrillControl())
 }
 
+func TestTheAuthServicesAnswerKeepsEachAuditDrillsOneDeleteAndNoOtherStreamCall(t *testing.T) {
+	t.Parallel()
+	const drillDelete = "$JS.API.STREAM.DELETE.audit/drill"
+	mayPublish := func(grant natsgrant.Permissions, subject string) bool {
+		return admits(grant.Publish, subject) && !admits(grant.PublishDeny, subject)
+	}
+	for name, grant := range map[string]natsgrant.Permissions{
+		"AuditDrill()": natsgrant.AuditDrill(), "AuditDrillControl()": natsgrant.AuditDrillControl(),
+	} {
+		answered := natsgrant.ForCallout(grant)
+		require.True(t, mayPublish(answered, drillDelete), "%s may not send its delete: %+v", name, answered)
+		for _, call := range []string{"CREATE", "UPDATE", "DELETE", "RESTORE"} {
+			require.False(t, mayPublish(answered, "$JS.API.STREAM."+call+".ENVOY_NOTIFICATIONS"), "%s may %s a stream", name, call)
+		}
+		require.Equal(t, []string{drillDelete}, streamWriters(answered), "%s holds another stream create, update, delete or restore", name)
+	}
+	wide := natsgrant.ForCallout(natsgrant.Permissions{Publish: []string{"$JS.API.>"}})
+	require.False(t, mayPublish(wide, drillDelete), "a grant that names no drill's delete may send it: %+v", wide)
+}
+
 func TestNoOtherGrantMaySubscribeTheAuditSubject(t *testing.T) {
 	t.Parallel()
 	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, tableDaemonAccount, tableGeneration)
