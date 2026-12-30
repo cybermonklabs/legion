@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { B, bench, SESSION, START } from "../../test/native/session-mail/bench";
+import { B, bench, C, lost, openLost, SESSION, START } from "../../test/native/session-mail/bench";
 
 test("a lost equal base brings its current recorded gap in changed", async () => {
   const { service, program } = bench();
@@ -76,4 +76,82 @@ test("a full record returns its gap-only page even without a list", async () => 
     copies: [],
     through: new Map(),
   });
+});
+
+test("a base that a log of a new identity still holds is no loss while the records alone have the newer list", async () => {
+  const { service, program } = bench();
+  const first = await program.signIn();
+  const base = (await program.stored({ start: false, base: first, add: [B] })).list;
+  const { log } = service.moment();
+  const newest = (await program.stored({ start: false, base, add: [C] })).list;
+  service.restore({ log }, { log: "log-2" });
+  const answer = await program.list({ start: false, base });
+  expect(answer).toMatchObject({ status: "changed", list: { write: newest.write } });
+  expect(answer).not.toHaveProperty("gap");
+  expect(service.gaps(SESSION)).toEqual([lost(0)]);
+  expect(service.moment().records.sessions.get(SESSION)?.whole_wanted).toBeUndefined();
+});
+
+test("a base that names the list in force is no loss, though a log of a new identity lacks it", async () => {
+  const { service, program } = bench();
+  const { log: empty } = service.moment();
+  const base = await program.signIn();
+  service.restore({ log: empty });
+  service.growLog(3n);
+  service.restore({ log: service.moment().log }, { log: "log-2" });
+  const answer = await program.list({ start: false, base });
+  expect(answer).toMatchObject({ status: "changed", list: { write: base.write, list_seq: 4n } });
+  expect(answer).not.toHaveProperty("gap");
+  expect(service.gaps(SESSION)).toEqual([lost(0)]);
+  expect(service.moment().records.sessions.get(SESSION)?.whole_wanted).toBeUndefined();
+});
+
+test("a base that the log still has is no loss beside a newer list whose number is of the former identity", async () => {
+  const { service, program } = bench();
+  const first = await program.signIn();
+  const { log, records } = service.moment();
+  const newest = (await program.stored({ start: false, base: first, add: [B] })).list;
+  const { records: later } = service.moment();
+  service.restore({ log, records }, { log: "log-2" });
+  const base = service.list(SESSION);
+  if (base === undefined) throw new Error("no list");
+  expect(base).toMatchObject({ log_id: "log-2", write: first.write });
+  service.restore({ records: later });
+  const answer = await program.list({ start: false, base });
+  expect(answer).toMatchObject({ status: "changed", list: { write: newest.write } });
+  expect(answer).not.toHaveProperty("gap");
+  expect(service.gaps(SESSION)).toEqual([lost(0)]);
+  expect(service.moment().records.sessions.get(SESSION)?.whole_wanted).toBeUndefined();
+});
+
+test("a base that counts under a new identity is lost where the log has something else at its number", async () => {
+  const { service, program } = bench();
+  const { log, records, fanout } = service.moment();
+  const base = await program.signIn();
+  service.restore({ log, records, fanout });
+  service.growLog(1n);
+  const other = await program.signIn();
+  await program.receipt({ gaps: service.gaps(SESSION) });
+  service.restore({ log: service.moment().log }, { log: "log-2" });
+  expect(await program.list({ start: false, base })).toMatchObject({
+    status: "changed",
+    list: { write: other.write },
+    gap: openLost(0),
+  });
+});
+
+test("a base above the first number of a renewed list is lost in both stores, though the renewal stands higher", async () => {
+  const { service, program, pass } = bench();
+  const first = await program.signIn();
+  const { log, records } = service.moment();
+  const { list: base } = await program.stored({ start: false, base: first, add: [B] });
+  service.restore({ log, records });
+  expect(await program.list({ start: false, base })).toEqual({ status: "no_list" });
+  service.growLog(5n);
+  await pass(60_000);
+  expect(await program.known()).toMatchObject({ list_seq: first.list_seq });
+  expect(service.moment().log.last).toBeGreaterThan(5n);
+  const later = { ...first, list_seq: 4n, write: "f".repeat(32) };
+  expect(await program.list({ start: false, base: later })).toEqual({ status: "no_list" });
+  expect(service.moment().records.sessions.get(SESSION)?.whole_wanted).toMatchObject({ above: 4n });
 });
