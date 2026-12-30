@@ -11,6 +11,7 @@ import {
   createIssue,
   createProject,
   getAsk,
+  getIssueEvents,
   requestApproval,
   resolveAsk,
   withOpenedAsk,
@@ -20,6 +21,8 @@ import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { pressOnceTheShellListens } from "./keyboard";
+import { watchWrites } from "./keyed-writes";
+import { stopTrying } from "./pick-writes";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
@@ -360,3 +363,64 @@ test("the decline dialog counts what is left of the note's bound and takes a not
     })
     .toBe(DISPATCH_EVENT_BODY_MAX);
 });
+
+for (const width of [1440, 390]) {
+  test(`trial: a stopped decline is retried once under its key at ${width}`, async ({ page }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Rollout order" });
+    const ask = await createAsk(
+      issue.key,
+      { options: shipOrHold, question: "Which service moves first?" },
+      session
+    );
+    const path = `/api/v1/asks/${ask.id}/decline`;
+    const posts = watchWrites(page, "POST", path);
+    let lost = true;
+    await page.route(`**${path}`, (route) => (lost ? route.abort("failed") : route.fallback()));
+    await page.setViewportSize({ height: 900, width });
+    await page.goto("/");
+    const card = await askCard(page, ask.id);
+    await pressMenuItem(card, "decline");
+    const dialog = declineDialog(page);
+    await dialog.getByLabel("Note (optional)").fill("The release owner decides.");
+    await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+    await expect.poll(() => posts.length).toBeGreaterThan(0);
+
+    const early = await stopTrying(page, "Decline of")
+      .click({ timeout: 8_000 })
+      .then(
+        () => "pressed over the dialog",
+        () => "not reachable over the dialog"
+      );
+    if (early !== "pressed over the dialog") {
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await stopTrying(page, "Decline of").click();
+      await expect(card.getByRole("alert").or(card.getByText(/not confirmed/u)).first()).toBeVisible();
+      await page.screenshot({ path: test.info().outputPath(`beside-${width}.png`) });
+      await pressMenuItem(card, "decline");
+    }
+    await expect(dialog).toBeVisible();
+    const alert = dialog.getByRole("alert");
+    await expect(alert).toContainText("Dispatch has not confirmed your decline: it may have been made.");
+    const retry = dialog.getByRole("button", { exact: true, name: "Retry" });
+    await expect(retry).toBeVisible();
+    await dialog.getByLabel("Note (optional)").fill("Another note.");
+    await expect(retry).toHaveCount(0);
+    await dialog.getByLabel("Note (optional)").fill("The release owner decides.");
+    await expect(retry).toBeVisible();
+    const sent = posts.length;
+    lost = false;
+    await retry.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(inboxRow(page, ask.id)).toHaveCount(0);
+    expect(posts.slice(sent)).toEqual([posts[0]]);
+    expect((await getAsk(ask.id)).ask.resolution).toMatchObject({
+      kind: "declined",
+      reason: "The release owner decides.",
+    });
+    const events = (await getIssueEvents(issue.key)).filter((event) => event.type === "ask.resolved");
+    expect(events).toHaveLength(1);
+    expect(early, "TRIAL: this row fails on purpose to print").toBe("print");
+  });
+}
