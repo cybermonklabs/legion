@@ -10,6 +10,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { VersionControl } from "./ApprovalDocumentPicks";
+import { DOCUMENT_NAME } from "./ApprovalRequestReview";
 
 export interface DocumentLineFacts {
   readonly createdAt: string | undefined;
@@ -37,9 +38,9 @@ export function DocumentLine({
       data-approval-document-line=""
     >
       {route === undefined ? (
-        <span className={`font-medium ${textSecondaryOnSurface}`}>{named}</span>
+        <span className={`${DOCUMENT_NAME} ${textSecondaryOnSurface}`}>{named}</span>
       ) : (
-        <Link className={`font-medium underline ${linkText} ${linkHoverText}`} to={route}>
+        <Link className={`${DOCUMENT_NAME} underline ${linkText} ${linkHoverText}`} to={route}>
           {named}
         </Link>
       )}

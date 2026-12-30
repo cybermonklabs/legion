@@ -157,7 +157,7 @@ function invalidateRequestReviewReads(
   }
 }
 
-const DOCUMENT_NAME =
+export const DOCUMENT_NAME =
   "inline-flex items-center font-medium touch-floor:min-h-11 touch-floor:min-w-11";
 const WIDEST_STATE_WORDS = [APPROVAL_REQUEST_WORDS.awaiting, "Changes requested"] as const;
 
