@@ -748,18 +748,18 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 	replay := func(evidence string) {
 		t.Helper()
 		ctx := t.Context()
-		var payload model.IssueEventPayload
-		if err := tour.Database.Pool.QueryRow(ctx, `select payload from events where id = $1::text::bigint`,
-			evidence).Scan(&payload); err != nil {
-			t.Fatal(err)
-		}
 		tx, err := tour.Database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err := api.ServerDepsForTest(tour.Served).Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(child.Issue.Key),
-			"issue.closed", model.Actor{Kind: "system", ID: "verified-close"}, payload)); err != nil {
+		replayed, err := api.ServerDepsForTest(tour.Served).Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(child.Issue.Key),
+			"issue.closed", model.Actor{Kind: "system", ID: "verified-close"}, model.IssueEventPayload{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `update events set payload = (select payload from events where id = $1::text::bigint) where id = $2`,
+			evidence, replayed.ID); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
