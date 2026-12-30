@@ -85,6 +85,10 @@ func CheckProjectAppCoverage(ctx context.Context, now time.Time, pool *store.Poo
 		}
 		repositories, err := github.ListInstallationRepositoriesByID(ctx, installation.ID)
 		if err != nil {
+			if ctx.Err() != nil {
+				githubreads.NoteFailure(ctx, err)
+				return
+			}
 			unread[account] = struct{}{}
 			logger.Warn(caller+" did not read the repositories of an App installation",
 				"installation", installation.ID, "account", installation.AccountLogin,
