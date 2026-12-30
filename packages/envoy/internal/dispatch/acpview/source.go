@@ -170,8 +170,12 @@ func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID, write
 		}
 		select {
 		case reason = <-ended:
-		case <-c.conn.Done():
-			return nil, agentstream.ErrNoAnswer
+		case <-c.conn.Delivered():
+			select {
+			case reason = <-ended:
+			default:
+				return nil, agentstream.ErrNoAnswer
+			}
 		case <-reply.Done():
 			return nil, agentstream.ErrNoAnswer
 		}
@@ -232,9 +236,7 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 	if !ours || at.picture != noPicture {
 		return s.history(ctx, c, sessionID, at, ours)
 	}
-	reading, cancel := s.clock.WithTimeout(s.ctx, readTimeout)
-	defer cancel()
-	return s.oneRead(reading, sessionID, at, func() (agentstream.Frame, error) { return s.history(reading, c, sessionID, at, ours) })
+	return s.oneRead(s.ctx, sessionID, at, func() (agentstream.Frame, error) { return s.history(s.ctx, c, sessionID, at, ours) })
 }
 
 func (s *Source) history(ctx context.Context, c *client, sessionID string, at place, ours bool) (agentstream.Frame, error) {
@@ -291,6 +293,7 @@ type pictureRead struct {
 
 type client struct {
 	conn  *acpclient.Conn
+	clock clock.Clock
 	log   logID
 	first int64
 	last  int64
@@ -307,7 +310,7 @@ func (s *Source) join(ctx context.Context, sessionID, writer string, take func(l
 	if err != nil {
 		return nil, fmt.Errorf("open a connection to the agent: %w", err)
 	}
-	c := &client{take: take}
+	c := &client{clock: s.clock, take: take}
 	c.conn, err = acpclient.Connect(ctx, rw, acpclient.Options{
 		Client: acp.Implementation{Name: "dispatch", Version: "1"}, Handler: c, Log: slog.Default(),
 	})
@@ -485,8 +488,14 @@ func (v *view) join(ctx context.Context) error {
 }
 
 func (v *view) connect(j *joining, f *fold) {
-	ctx, cancel := v.source.clock.WithTimeout(v.source.ctx, joinTimeout)
+	ctx, cancel := context.WithCancel(v.source.ctx)
 	defer cancel()
+	v.mu.Lock()
+	v.leave = cancel
+	if v.closed {
+		cancel()
+	}
+	v.mu.Unlock()
 	err := v.start(ctx, f)
 	v.mu.Lock()
 	v.joining, j.err = nil, err
@@ -495,10 +504,12 @@ func (v *view) connect(j *joining, f *fold) {
 }
 
 func (v *view) start(ctx context.Context, f *fold) error {
+	again := f != nil
 	var early []line
-	size, missed, joined := 0, false, false
-	var c *client
-	c, err := v.source.join(ctx, v.sessionID, "", func(l line) {
+	size, missed, joined := 0, again, false
+	joining, cancel := v.source.clock.WithTimeout(ctx, joinTimeout)
+	defer cancel()
+	c, err := v.source.join(joining, v.sessionID, "", func(l line) {
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		if !joined {
@@ -508,73 +519,70 @@ func (v *view) start(ctx context.Context, f *fold) error {
 			early = append(early, l)
 			return
 		}
-		if v.client == c {
-			v.take(l)
-		}
+		v.take(l)
 	})
 	if err != nil {
 		return err
 	}
-	reading, cancel := v.source.clock.WithTimeout(v.source.ctx, readTimeout)
-	defer cancel()
-	v.mu.Lock()
-	v.leave = cancel
-	if v.closed {
-		cancel()
-	}
-	v.mu.Unlock()
-	again := f != nil
-	if again && (c.log != f.log || c.first > f.last+1) {
-		_ = c.conn.Close()
-		return errors.New("the lines after the last one that the view has are gone")
-	}
-	if !again {
-		_, err = v.source.oneRead(reading, v.sessionID, place{}, func() (agentstream.Frame, error) {
+	_, err = v.source.oneRead(ctx, v.sessionID, place{}, func() (agentstream.Frame, error) {
+		if !again {
 			var err error
-			f, _, err = v.source.read(reading, c, span{session: c.log.root, to: c.last, live: true}, contracts.AgentStreamHistoryBytes)
-			return nil, err
-		})
-		if err != nil {
-			_ = c.conn.Close()
-			return err
-		}
-		for _, l := range c.state {
-			if l.number >= f.from {
-				f.setState(l)
+			if f, err = v.source.newest(ctx, c); err != nil {
+				return nil, err
 			}
-		}
-		if c.turn != f.turnID {
-			f.turn(f.last, c.turn)
-		}
-	}
-	v.mu.Lock()
-	for missed = missed || again; missed; {
-		early, size, missed = nil, 0, false
-		v.mu.Unlock()
-		if err := v.source.catchUp(reading, c, f, again); err != nil {
-			_ = c.conn.Close()
-			return err
+		} else if c.log != f.log || c.first > f.last+1 {
+			return nil, errors.New("the lines after the last one that the view has are gone")
 		}
 		v.mu.Lock()
-	}
-	defer v.mu.Unlock()
-	if v.closed {
-		_ = c.conn.Close()
-		return errors.New("the page left")
-	}
-	v.client, v.fold, v.since, joined = c, f, v.source.clock.Now(), true
-	if again {
-		v.sendSoon()
-	} else {
-		v.sent = f.last
-	}
-	for _, l := range early {
-		if l.number > f.last {
-			v.take(l)
+		defer v.mu.Unlock()
+		for missed {
+			early, size, missed = nil, 0, false
+			v.mu.Unlock()
+			err := v.source.catchUp(ctx, c, f, again)
+			v.mu.Lock()
+			if err != nil {
+				return nil, err
+			}
 		}
+		if v.closed {
+			return nil, errors.New("the page left")
+		}
+		if !again {
+			v.sent = f.last
+		}
+		v.client, v.fold, v.since, joined = c, f, v.source.clock.Now(), true
+		for _, l := range early {
+			if l.number > f.last {
+				v.take(l)
+			}
+		}
+		if again {
+			v.sendSoon()
+		}
+		return nil, nil
+	})
+	if err != nil {
+		_ = c.conn.Close()
+		return err
 	}
 	go v.waitForLoss(c)
 	return nil
+}
+
+func (s *Source) newest(ctx context.Context, c *client) (*fold, error) {
+	f, _, err := s.read(ctx, c, span{session: c.log.root, to: c.last, live: true}, contracts.AgentStreamHistoryBytes)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range c.state {
+		if l.number >= f.from {
+			f.setState(l)
+		}
+	}
+	if c.turn != f.turnID {
+		f.turn(f.last, c.turn)
+	}
+	return f, nil
 }
 
 func (v *view) joinAgain() bool {
@@ -592,7 +600,8 @@ func (v *view) joinAgain() bool {
 }
 
 func (v *view) waitForLoss(c *client) {
-	<-c.conn.Done()
+	<-c.conn.Delivered()
+	v.send()
 	if v.joinAgain() {
 		return
 	}

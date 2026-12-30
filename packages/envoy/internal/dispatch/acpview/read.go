@@ -79,7 +79,7 @@ func (s *Source) oneRead(ctx context.Context, sessionID string, before place, re
 		return nil, ctx.Err()
 	}
 	defer func() { <-reads.slot }()
-	if before.line != 0 && reads.answer != nil && reads.before == before {
+	if reads.answer != nil && reads.before == before {
 		return reads.answer, nil
 	}
 	answer, err := read()
@@ -280,6 +280,8 @@ func firstTime(lines []json.RawMessage, start, otherwise int64) int64 {
 }
 
 func (c *client) lines(ctx context.Context, session string, from, to int64) (int64, []json.RawMessage, error) {
+	ctx, cancel := c.clock.WithTimeout(ctx, readTimeout)
+	defer cancel()
 	raw, err := c.conn.Call(ctx, legionacp.MethodSessionHistory, legionacp.SessionHistoryParams{SessionID: session, From: from, To: to})
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the agent's earlier lines: %w", err)

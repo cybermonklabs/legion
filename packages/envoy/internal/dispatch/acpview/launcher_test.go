@@ -144,6 +144,11 @@ func (l *launcher) serve(conn net.Conn) {
 				l.mu.Unlock()
 				continue
 			}
+			if params.To > int64(len(l.lines)) {
+				l.refuse(conn, asked.ID, `{"code":-32602,"message":"Invalid params"}`)
+				l.mu.Unlock()
+				continue
+			}
 			if params.To <= l.dropped {
 				l.refuse(conn, asked.ID, fmt.Sprintf(`{"code":-32602,"message":"Invalid params","data":{"error":"these lines are gone","dev.theorem.legion/first":%d}}`, l.dropped+1))
 				l.mu.Unlock()

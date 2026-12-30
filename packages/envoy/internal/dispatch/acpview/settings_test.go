@@ -45,6 +45,7 @@ func (l *launcher) changes() []string {
 }
 
 func TestAPersonChangesASetting(t *testing.T) {
+	t.Parallel()
 	for name, row := range map[string]struct{ options, setting, value, asked string }{
 		"the model of Claude Code":          {claudeOptions, "model", "haiku", "root model=haiku"},
 		"the thinking level of Claude Code": {claudeOptions, "thinking", "max", "root effort=max"},
@@ -69,6 +70,7 @@ func TestAPersonChangesASetting(t *testing.T) {
 }
 
 func TestAnAgentThatRefusesASetting(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("no ", 1000)
 	for name, row := range map[string]struct{ options, setting, answer, want string }{
 		"with a message alone":          {codexOptions, "model", `{"code":-32602,"message":"Invalid params"}`, "Invalid params"},
@@ -99,6 +101,7 @@ func TestAnAgentThatRefusesASetting(t *testing.T) {
 }
 
 func TestASettingThatNobodyConfirms(t *testing.T) {
+	t.Parallel()
 	for name, lost := range map[string]bool{"in time": false, "because the connection ended": true} {
 		t.Run(name, func(t *testing.T) {
 			l := startLauncher(t)
@@ -118,6 +121,7 @@ func TestASettingThatNobodyConfirms(t *testing.T) {
 }
 
 func TestASettingOfASessionThatNobodyServes(t *testing.T) {
+	t.Parallel()
 	l := startLauncher(t)
 	l.gone = true
 	if err := newSource(t, l, agentstream.NewMemory()).Set(t.Context(), dispatchSession, "model", "x", ana); !errors.Is(err, agentstream.ErrNoResponder) {

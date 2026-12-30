@@ -36,6 +36,7 @@ func overNATS(t *testing.T, conn *nats.Conn, r registration) *Source {
 }
 
 func TestAnAgentBehindTheRelay(t *testing.T) {
+	t.Parallel()
 	_, url := testnats.Start(t)
 	l := startLauncher(t)
 	l.say(programSession, claudeTurn...)
@@ -75,6 +76,7 @@ func TestAnAgentBehindTheRelay(t *testing.T) {
 }
 
 func TestASessionWithoutTheMarkIsNeverDialed(t *testing.T) {
+	t.Parallel()
 	_, url := testnats.Start(t)
 	dispatch, all := testnats.Connect(t, url), testnats.Connect(t, url)
 	heard, err := all.SubscribeSync("envoy.acp.>")
