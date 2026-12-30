@@ -406,6 +406,7 @@ go_library(
         "//packages/envoy/checknames",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",

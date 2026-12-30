@@ -404,7 +404,8 @@ func consumerDeleteSubject(name string) string {
 func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.ConsumerConfig {
 	keys := append(slices.Clone(projects), spec.Project)
 	slices.Sort(keys)
-	filters := []string{"notifications.dispatch.issue.>", "private." + spec.Project + ".notifications.dispatch.issue.>"}
+	issues := subjectforms.IssueTopicPrefix + ">"
+	filters := []string{issues, subjectforms.PrivateSubject(spec.Project, issues)}
 	for _, project := range slices.Compact(keys) {
 		for _, eventType := range projectRankEventTypes {
 			filters = append(filters, projectEventSubject(project, eventType))
@@ -1343,7 +1344,7 @@ func (c *Consumers) wantsDelivery(subject string) bool {
 }
 
 func intakeSubject(project, subject string) string {
-	plain, found := strings.CutPrefix(subject, "private."+project+".")
+	plain, found := strings.CutPrefix(subject, subjectforms.PrivateSubject(project, ""))
 	if _, legacy, _ := subjectforms.IssueEventKey(plain); !found || legacy {
 		return subject
 	}

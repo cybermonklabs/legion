@@ -31,11 +31,11 @@ func envelopeMetadata(event model.Event, slug string, record *recordIssue) (cont
 		if event.Project == "" || slug == "" {
 			return contracts.Envelope{}, fmt.Errorf("document event requires project and slug")
 		}
-		topic = documentTopicPrefix + event.Project + "." + slug + "." + event.Type
+		topic = contracts.DispatchDocumentSubject(event.Project, slug, event.Type)
 	} else if event.IssueKey != nil {
 		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
 	} else if event.Project != "" {
-		topic = dispatchTopicPrefix + "project." + event.Project + "." + event.Type
+		topic = contracts.DispatchProjectSubject(event.Project, event.Type)
 	} else {
 		return contracts.Envelope{}, fmt.Errorf("event requires an owner")
 	}

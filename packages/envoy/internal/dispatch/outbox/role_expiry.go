@@ -364,7 +364,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 	if event.item, err = scopedEnvelope(event.event, event.slug, nil, event.visibility); err != nil {
 		return nil, false, err
 	}
-	event.item.Topic = contracts.RoleTopicPrefix + held.role
+	event.item.Topic = contracts.RoleTopic(held.role)
 	event.item.DedupeKey = held.dedupeKey
 	if !carriesMentionIntents(event.event) {
 		return event, false, nil

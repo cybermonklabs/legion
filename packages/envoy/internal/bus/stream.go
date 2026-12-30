@@ -370,7 +370,7 @@ func IsLegionWakeSubject(topic string) bool {
 // project's wake subject (contracts.LegionWakeSubject). No program of this module publishes on the
 // lane; the account layout crosses it from fan-out's account (natslayout).
 func PrivateLegionWakeSubjects() string {
-	return "private.*." + contracts.LegionWakeSubject("*")
+	return contracts.PrivateSubject("*", contracts.LegionWakeSubject("*"))
 }
 
 // LegionReportSubject is where the listener stores a Legion project's role message reports,
@@ -655,6 +655,11 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
+// KeptFilter names the whole kept lane, including role copies, cursors and notices.
+func KeptFilter() string {
+	return KeptTopicPrefix + ">"
+}
+
 // ListTopicPrefix begins each session's list of topics and rights, which the read service stores and
 // services alone read. A list is no message, so no session may register a topic under it, its own list
 // included (ReachesPrivateStreamSubject), and no consumer filter of the listener's covers it
@@ -774,7 +779,7 @@ var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
 	contracts.PrivateDispatchIssueSubjects,
-	contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"),
+	contracts.PrivateDispatchRecordSubjects,
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",

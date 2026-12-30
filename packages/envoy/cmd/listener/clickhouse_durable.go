@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 type clickHouseDurableCreator interface {
@@ -41,7 +42,7 @@ func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edg
 			if err == nil {
 				subjects = append([]string{}, stream.Config.Subjects...)
 				captured = slices.ContainsFunc(stream.Config.Subjects, func(subject string) bool {
-					return bus.SubjectContains(subject, "private.*.notifications.dispatch.record.>")
+					return bus.SubjectContains(subject, contracts.PrivateDispatchRecordSubjects)
 				})
 			}
 		}

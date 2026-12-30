@@ -31,6 +31,7 @@ import {
   type MessageRead,
   type MessageReplyInput,
   perSessionForm,
+  PRIVATE_PREFIX,
   publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
@@ -1715,7 +1716,7 @@ export function renderInbound(
   const { envelope, parseIssues } = reading;
   const physical = subject ?? envelope.topic;
   if (
-    physical?.startsWith("private.") === true &&
+    physical?.startsWith(PRIVATE_PREFIX) === true &&
     (privateIssueSubjectParts(physical) !== undefined ||
       physical.includes(".notifications.dispatch.issue.")) &&
     !privateDispatchMatches(physical, envelope)

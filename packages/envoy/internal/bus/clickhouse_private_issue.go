@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -19,6 +20,7 @@ func (c *Client) MigrateClickHousePrivateIssueFilter(ctx context.Context) error 
 		return err
 	}
 	consumer, err := js.Consumer(ctx, Stream, ClickHouseDurable)
+	eventline.APIError("Client.MigrateClickHousePrivateIssueFilter", "CONSUMER.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read ClickHouse's durable before its private issue migration: %w", err)
 	}
@@ -42,10 +44,12 @@ func (c *Client) MigrateClickHousePrivateIssueFilter(ctx context.Context) error 
 	config.FilterSubjects = slices.DeleteFunc(slices.Clone(filters), func(filter string) bool { return SubjectContains(family, filter) })
 	config.FilterSubjects = append(config.FilterSubjects, family)
 	updated, err := js.UpdateConsumer(ctx, Stream, config)
+	eventline.APIError("Client.MigrateClickHousePrivateIssueFilter", "CONSUMER.CREATE", err)
 	if err != nil {
 		return fmt.Errorf("add private issues to ClickHouse's durable in place: %w", err)
 	}
 	after, err := updated.Info(ctx)
+	eventline.APIError("Client.MigrateClickHousePrivateIssueFilter", "CONSUMER.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read back ClickHouse's private issue migration: %w", err)
 	}

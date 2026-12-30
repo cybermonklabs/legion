@@ -24,7 +24,7 @@ func privateRecordVerdict(scope copyScope, projects []string) (frameVerdict, boo
 
 func privateSubject(subject, origin string) string {
 	for _, named := range [...]string{subject, origin} {
-		if strings.HasPrefix(named, "private.") {
+		if strings.HasPrefix(named, contracts.PrivatePrefix) {
 			return named
 		}
 	}

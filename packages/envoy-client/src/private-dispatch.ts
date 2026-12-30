@@ -1,4 +1,9 @@
-import { dispatchRecordSubjectParts, publicForm, readDispatchPayload } from "@legion/contracts";
+import {
+  dispatchRecordSubjectParts,
+  PRIVATE_PREFIX,
+  publicForm,
+  readDispatchPayload,
+} from "@legion/contracts";
 import { parseFrameJSON } from "./frame-json";
 
 export function privateIssueSubjectParts(
@@ -50,7 +55,7 @@ export function privateDispatchMatches(
     readonly payload?: string;
   }
 ): boolean {
-  if (!subject.startsWith("private.")) return true;
+  if (!subject.startsWith(PRIVATE_PREFIX)) return true;
   if (
     envelope.source !== "dispatch" ||
     envelope.payload === undefined ||

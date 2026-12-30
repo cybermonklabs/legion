@@ -57,7 +57,7 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 		return consumernames.DaemonConsumerName(project, kind)
 	}
 	dispatch := name(consumernames.DaemonDispatch)
-	privatePrefix := "private." + project + "."
+	privatePrefix := contracts.PrivateSubject(project, "")
 	issues := contracts.DispatchIssueTopicPrefix + ">"
 	updated := func(key string) string { return bus.DispatchTopicPrefix + "project." + key + ".project.updated" }
 	wake := name(consumernames.DaemonWake)

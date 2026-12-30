@@ -1,6 +1,5 @@
-import { PRIVATE_PROJECT_SUBJECT_PREFIX } from "../src/envoy-native-subjects";
 import { legionProjectToken } from "../src/legion-roles";
-import { legionWakeSubject, SUBJECT_MAX_BYTES } from "../src/subject";
+import { legionWakeSubject, PRIVATE_PREFIX, SUBJECT_MAX_BYTES } from "../src/subject";
 import { goConcat, splitAtSentinels } from "./gen-go-words";
 
 const sentinel = "zzvaluezz";
@@ -53,7 +52,7 @@ func LegionProjectToken(project string) (string, error) {
 
 // ProjectWakeSubject is the wake lane of project: the wake subject of its token
 // (LegionProjectToken), so INFRA wakes on ${legionWakeSubject("infra")}; a private project's lane
-// is ${JSON.stringify(PRIVATE_PROJECT_SUBJECT_PREFIX)}, the project and a dot, then that subject, which needs the
+// is ${JSON.stringify(PRIVATE_PREFIX)}, the project and a dot, then that subject, which needs the
 // project to be one subject token. A subject past the bus's longest is refused.
 func ProjectWakeSubject(project string, private bool) (string, error) {
 	token, err := LegionProjectToken(project)
@@ -69,7 +68,7 @@ func ProjectWakeSubject(project string, private bool) (string, error) {
 	}) {
 		return "", fmt.Errorf("private project %q is not one subject token", project)
 	}
-	subject = ${JSON.stringify(PRIVATE_PROJECT_SUBJECT_PREFIX)} + project + "." + subject
+	subject = ${JSON.stringify(PRIVATE_PREFIX)} + project + "." + subject
 	if len(subject) > ${SUBJECT_MAX_BYTES} {
 		return "", fmt.Errorf("the wake subject of private project %q is longer than ${SUBJECT_MAX_BYTES} bytes", project)
 	}

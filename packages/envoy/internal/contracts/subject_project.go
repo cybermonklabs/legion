@@ -231,7 +231,7 @@ func PrivateRecordFilter(topic string) (string, bool) {
 		var token string
 		token, rest, more = strings.Cut(rest, ".")
 		if token == ">" && !more {
-			return PrivatePrefix + "*." + DispatchRecordTopicPrefix + ">", true
+			return PrivateDispatchRecordSubjects, true
 		}
 		if token != "*" && token != literal {
 			return "", false
@@ -256,7 +256,7 @@ func PrivateRecordFilter(topic string) (string, bool) {
 	if project == ">" {
 		project = "*"
 	}
-	return PrivatePrefix + project + "." + DispatchRecordTopicPrefix + rest, true
+	return PrivateSubject(project, DispatchRecordTopicPrefix+rest), true
 }
 
 func SubjectProject(subject string) (project, repo string, ok bool) {

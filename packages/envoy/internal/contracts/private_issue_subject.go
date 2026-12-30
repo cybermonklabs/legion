@@ -2,7 +2,10 @@ package contracts
 
 import "strings"
 
-const PrivateDispatchIssueSubjects = "private.*.notifications.dispatch.issue.>"
+const (
+	PrivateDispatchIssueSubjects  = PrivatePrefix + "*." + DispatchIssueTopicPrefix + ">"
+	PrivateDispatchRecordSubjects = PrivatePrefix + "*." + DispatchRecordTopicPrefix + ">"
+)
 
 func PrivateDispatchIssueSubjectParts(subject string) (project, issue, kind string, ok bool) {
 	project, plain, private := SplitPrivate(subject)
