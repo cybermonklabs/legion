@@ -90,9 +90,10 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
-// WriteDestinationResolver reads destinations for stored events without publishing them.
+// WriteDestinationResolver reads destinations for stored events without publishing them. It asks
+// Envoy within the context that envoy returns, and the database within ctx.
 // It can return partial destinations with an error.
-type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
+type WriteDestinationResolver func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error)
 
 // Deps are the API's application dependencies. A module's new field goes in its part, in
 // deps_<module>.go.
@@ -1079,6 +1080,9 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	if splitting := indexesSplittingReaders(searchRowNodeKinds, graphstore.Visibilities(), rowVisibilityAdmitted); len(splitting) > 0 {
+		panic("api.Register: the search indexes would hold rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
+	}
 	set := deps.ProcessRoles
 	if set == 0 {
 		set = roles.All
@@ -1489,17 +1493,12 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 // process's own calls by, unless a narrower kind tags the call: the results read's (ResultsCaller).
 const GitHubCaller = "api"
 
-// GitHubProxyCaller is the caller kind of every call to GitHub the GitHub proxy makes
-// (/api/github/rest/*), which the routes package mounts beside the route table and tags apart
-// from the API's (TagGitHubCalls).
-const GitHubProxyCaller = "proxy"
-
 // TagGitHubCalls tags the request's calls to GitHub as kind's (githubrate.WithCaller): the
 // handler's own, those of the keyed layer's run of it, which keeps the request's values past its
 // cancel, and those of an architecture sync a route starts, whose flight keeps its starter's
 // values. The route table's rows take GitHubCaller with their transaction tracking
-// (routeContext); the routes package's GitHub proxy, which is no row, takes GitHubProxyCaller
-// alone.
+// (routeContext); the routes package's GitHub proxy, which is no row, takes
+// githubapi.GitHubProxyCaller alone.
 func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(githubrate.WithCaller(r.Context(), kind)))

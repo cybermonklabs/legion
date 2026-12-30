@@ -14,6 +14,7 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/home" "$work/tmp" "$output"
 
 export HOME=$work/home
+export XDG_CONFIG_HOME=$HOME/.config
 export TMPDIR=$work/tmp
 export GOROOT=${go%/bin/go}
 export CGO_ENABLED=0
@@ -25,6 +26,7 @@ export GOTOOLCHAIN=local
 export GOPROXY=file://$proxy
 export GOSUMDB=off
 export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
+"$go" telemetry off
 
 for served in "$@"; do
   IFS='=' read -r name source <<<"$served"
