@@ -1,6 +1,7 @@
 # cycle.sh: one round of measurement of the newest head, in the Job whose database the stage script built.
 # Sourced in a subshell. A stage runs once for each head and each epoch; a newer head ends the round.
 L=/work/tmp/live; S=/work/tmp/state; MIX=$KIT/mix.tsv; KIT=$L; N=$NAME; export Z_STOP=/work/tmp/stop; rc=0
+[ $N != Rs ] || [ ! -d "$L/host/${HOSTNAME:-none}" ] || cp "$L/host/$HOSTNAME/"* $L/  # one small Job may have settings of its own, by the name of its pod; the full-size one never
 grep -qx "$N" $L/GO || exit 0
 BRANCH=infra-7377-search-rank; PAR=infra-7377-par-wip; SMALL=infra-7377-small-points
 tip() { git ls-remote $URL refs/heads/$1 2>/dev/null | cut -c1-40; }
@@ -203,7 +204,9 @@ do_recount() { [ "$(chosen)" = par ] || { echo "NAMED NOT NEEDED: the head witho
   [ $c = 0 ] || { [ $N = Rs ] && { [ $c = 3 ] || [ $c = 4 ]; }; } || { echo "PROVES NOTHING: rows of $T miss their load at the head with the table"; return 1; }
   local a=$L/list-targets.json; [ $N != Rs ] || a=$O/small-targets.json; stands || return 1; serve main base 18201 Z_NO_QUERIES=1 && serve par par 18202 Z_NO_QUERIES=1 || return 1; python3 $L/pairedlists.py $a $O/$T-paired-par.jsonl 18201 18202 $([ $N = Rs ] || echo 290 26) 2>&1 | say "$T-paired at the head with the table:"; s=${PIPESTATUS[0]}; down; emit $O/$T-paired-par.jsonl
   [ $s != 4 ] || { echo "NAMED RED recount of $T: the median list is above 290 ms at the head with the table"; s=0; }; [ $s = 0 ]; }  # the rows' load and the lists again, at the head that the workload is of
-switched() { local d=packages/envoy/internal/dispatch/store/migrations f; [ -n "$REF" ] || return 0; for f in $(comm -23 <(ls /work/tmp/rank/$d | grep '\.up\.sql$' | sort) <(ls /work/tmp/par/$d | grep '\.up\.sql$' | sort) | sort -r); do [ "$(q z_kept_$N -c "select count(*) from public.schema_migrations where version = ${f%%_*}")" = 1 ] || continue
+switched() { local d=packages/envoy/internal/dispatch/store/migrations f own; { [ -n "$REF" ] && [ -n "$P" ]; } || return 0; [ "$(chosen)" = par ] || { echo "PROVES NOTHING: the second head was not chosen, so its database is not made"; return 1; }
+  own=$(comm -23 <(ls /work/tmp/rank/$d | grep '\.up\.sql$' | sort) <(ls /work/tmp/par/$d | grep '\.up\.sql$' | sort) | sort -r); [ $(wc -w <<< "$own") -le 3 ] || { echo "PROVES NOTHING: the first head has $(wc -w <<< "$own") migrations that the second has not, more than the step may take back"; return 1; }
+  for f in $own; do [ "$(q z_kept_$N -c "select count(*) from public.schema_migrations where version = ${f%%_*}")" = 1 ] || continue
     psql "$(dsn)" -XAtq -v ON_ERROR_STOP=1 --single-transaction -f /work/tmp/rank/$d/${f%.up.sql}.down.sql -c "delete from public.schema_migrations where version = ${f%%_*}" || { echo "PROVES NOTHING: the first head's migration $f could not be taken back"; return 1; }; echo "NAMED SWITCH of $T: the first head's own migration $f is taken back, since the second head has it not"; done
   sed -i "/^$(ls /work/tmp/rank/$d | sha256sum | cut -c1-12)$/d" $S/forward; brought par; }  # the second head stands on its own database, as the first one did
 do_vectors() { [ "$(chosen)" != rank ] || { echo "NAMED NOT NEEDED: the head without the table goes on"; return 0; }; switched || return 1; tabled || { notable 'no head of this round has the table'; return; }; local v t0=$SECONDS
