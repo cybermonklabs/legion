@@ -254,8 +254,9 @@ export function takePage(
 } {
   const isDone =
     state.reading === "stands" && after.after.size === 0 && after.otherStore === undefined;
+  const isOtherStore = state.store !== undefined && state.store !== page.mailbox_id;
   if (
-    isDone ||
+    (isDone && !(after.isFirst && isOtherStore)) ||
     after.version !== state.version ||
     (after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id)
   )
@@ -265,7 +266,7 @@ export function takePage(
       gaps: [],
       copies: [],
     };
-  if (after.isFirst && state.store !== undefined && state.store !== page.mailbox_id)
+  if (after.isFirst && isOtherStore)
     return {
       kind: "stale",
       state: { ...state, otherStore: page.mailbox_id },
@@ -289,10 +290,7 @@ export function takePage(
       copies: [],
     };
   }
-  let current =
-    state.store !== undefined && state.store !== page.mailbox_id
-      ? move(state, page.mailbox_id)
-      : state;
+  let current = isOtherStore ? move(state, page.mailbox_id) : state;
   const { answered, ownPlace, ...unplaced } = current;
   const stands = (place: Spot | undefined): place is Spot =>
     place !== undefined &&
@@ -302,10 +300,10 @@ export function takePage(
   current = {
     ...unplaced,
     ...(stands(answered) && !isBack ? { answered } : {}),
-    ...(stands(ownPlace) ? { ownPlace } : {}),
+    ...(stands(ownPlace) ? { ownPlace: ownPlace.seq === through.seq ? through : ownPlace } : {}),
   };
   const lastHandled = handled(current);
-  const number = from === undefined || through.seq > current.number.seq ? through : current.number;
+  const number = from === undefined || through.seq >= current.number.seq ? through : current.number;
   const known = new Set([
     ...keep,
     ...[...current.identities]

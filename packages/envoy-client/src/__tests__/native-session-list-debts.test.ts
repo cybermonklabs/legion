@@ -116,7 +116,9 @@ for (const prior of [false, true]) {
       { topic: "T", reason: "private_project" },
     ]);
     rig.answer("list", { ...STORED, list: { ...list, list_seq: 13n } });
-    expect(rig.last("list").request).toMatchObject({ request: { start: false, add: ["T"] } });
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: false, add: prior ? ["T"] : [] },
+    });
   });
 }
 

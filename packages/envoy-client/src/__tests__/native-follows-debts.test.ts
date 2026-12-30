@@ -213,7 +213,7 @@ for (const wasSaved of [false, true]) {
     );
     expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });
     state = saved(answer(saved(state), stored(list(13))));
-    expect(nextList(state, 0)).toMatchObject({ add: ["T"] });
+    expect(nextList(state, 0)?.add ?? []).toEqual(wasSaved ? ["T"] : []);
   });
 }
 

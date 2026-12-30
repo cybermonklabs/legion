@@ -4,6 +4,8 @@ import {
   ack,
   copy,
   currentReceipt,
+  gap,
+  giveGap,
   known,
   messages,
   page,
@@ -90,4 +92,21 @@ test("section 2: a read whose answer is lost keeps no finished message in memory
   });
   expect(rig.state.mailbox.identities.size).toBe(0);
   expect(rig.state.mailbox.passed).toEqual([]);
+});
+
+test("rule 13: an empty mailbox confirms a gap after its log was restored under another name", () => {
+  const empty = (log_id: string, gaps = page().gaps) => ({
+    ...page([], 0n, { gaps }),
+    log_id,
+    through: new Map([[session, { seq: 0n, log_seq: 0n, log_id }]]),
+  });
+  const rig = new Rig().start().answer("mail", empty("l1"));
+  ack(rig);
+  reconnect(rig).answer("mail", empty("l2", [gap()]));
+  giveGap(rig, "handled");
+  expect(currentReceipt(rig)).toMatchObject({
+    gaps: [gap()],
+    places: new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l2" }]]),
+  });
+  expect(rig.acts.filter(({ kind }) => kind === "line")).toEqual([]);
 });

@@ -220,3 +220,32 @@ test("LO11: a lower list in a signed-in program adds the host's topics back with
   rig.answer("mail", page([], 0n, { gaps: [gap()] }));
   expect(slept(rig)).toEqual([false]);
 });
+
+for (const stop of ["before", "after"] as const)
+  test(`FO12: a topic that the service took off is not followed again when the program stops ${stop} the save that tells of it`, () => {
+    const host = new SessionRecord({
+      changes: [{ id: "t", topic: "T", kind: "follow", wasFollowed: true }],
+      isNew: false,
+      savedList,
+    });
+    const off = {
+      status: "changed",
+      context_id: "c",
+      list: {
+        ...list,
+        list_seq: 12n,
+        topics: [],
+        taken_off: new Map([["private_project", ["T"]]]),
+      },
+    };
+    const first = host.start().answer("list", off);
+    if (stop === "after") host.saveAll(first);
+    const rig = host.start().answer("list", off);
+    host.saveAll(rig);
+    rig.answer("list", { ...stored(13n), list: { ...list, list_seq: 13n, topics: [] } });
+    host.saveAll(rig);
+    for (const { request } of rig.calls("list"))
+      expect(request).toMatchObject({ request: { whole: false, add: [] } });
+    expect(host.told().on).toEqual([]);
+    expect(host.options.changes).toEqual([]);
+  });

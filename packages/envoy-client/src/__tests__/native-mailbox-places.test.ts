@@ -207,6 +207,22 @@ test("LV7: a first page of another mailbox than the one heard since asks once mo
   }
 });
 
+test("LV7: the page of the first read's second try that names another mailbox than the first page asks once more", () => {
+  const empty = newMailbox("s");
+  const first = read(empty);
+  const one = answer(empty, first, [copy(1, "x")], 1, { store: "m1" }).state;
+  const two = answer(one, first, [], 0, { store: "m2" });
+  expect(two).toMatchObject({ kind: "stale", copies: [] });
+  const again = read(two.state);
+  expect(again.after.size).toBe(0);
+  expect(again.mailbox_id).toBeUndefined();
+  for (const store of ["m1", "m2"]) {
+    const next = answer(two.state, again, [], 1, { store }).state;
+    expect(next.store).toBe(store);
+    expect(next.otherStore).toBeUndefined();
+  }
+});
+
 test("rule 4: a handled message that the first page shows again is confirmed again before it is forgotten", () => {
   let state = started(copy(1, "x"), copy(2, "y"));
   state = complete(complete(state, "x", true), "y", true);
@@ -215,4 +231,30 @@ test("rule 4: a handled message that the first page shows again is confirmed aga
   expect(place(state)).toEqual(spot(2));
   expect(state.identities.get("y")?.completed).toBe("host");
   expect(place(complete(state, "z", true))).toEqual(spot(3));
+});
+
+test("rule 13: a numbered page at the own place gives that number the name of the restored log", () => {
+  const first = answer(newMailbox("s"), read(newMailbox("s")), [copy(1, "x")], 1).state;
+  const state = complete(first, "x", true);
+  const numbered = readWanted(state, { ...FREE, gaps: true });
+  if (numbered === undefined) throw new Error("no read is wanted");
+  const through = { seq: 1n, log_seq: 4n, log_id: "l2" };
+  const page = {
+    mailbox_id: "m1",
+    log_id: "l2",
+    copies: [],
+    gaps: [],
+    given_again: [],
+    more: false,
+  };
+  const next = takePage(
+    state,
+    numbered,
+    { ...page, through: new Map([["s", through]]) },
+    new Set(),
+    0,
+    () => 0
+  ).state;
+  expect(next.ownPlace).toEqual(through);
+  expect(isSafe(next, [], new Map(), next.ownPlace)).toBe(true);
 });

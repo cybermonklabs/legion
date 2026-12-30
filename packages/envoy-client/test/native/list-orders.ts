@@ -910,7 +910,13 @@ export class ListOrder {
         (this.#told.has(topic) ? due.mayOff : due.off).add(offWord(topic, ELSEWHERE));
       if (!before.includes(topic) && list.topics.includes(topic)) due.added.add(topic);
     }
-    for (const topic of off) if (!this.#told.has(topic)) due.off.add(offWord(topic, CLOSED));
+    for (const topic of off) {
+      if (this.#told.has(topic)) continue;
+      due.off.add(offWord(topic, CLOSED));
+      const wish = this.#newest(topic);
+      if (wish?.kind === "follow" && wish.wasFollowed)
+        this.#settle(topic, new Set(this.#open().map(({ id }) => id)));
+    }
     for (const topic of this.#words.keys()) if (!off.has(topic)) this.#words.set(topic, "may");
     if (before === undefined)
       for (const topic of [T, U])

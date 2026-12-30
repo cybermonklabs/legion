@@ -1,0 +1,155 @@
+import { MailboxOrder } from "./mailbox-orders";
+
+/** All that can happen. An event that cannot happen now says so, and changes nothing. */
+const EVENTS = {
+  "a message is stored": (one) => one.sends(one.service.stores()),
+  "a message is stored by an older list": (one) =>
+    one.service.list > 1n && one.sends(one.service.stores(undefined, one.service.list - 1n)),
+  "the last message is copied again": (one) => one.sends(one.service.storesAgain("last")),
+  "the first message is copied again": (one) => one.sends(one.service.storesAgain("first")),
+  "a lost message is copied again": (one) => one.sends(one.service.storesLost()),
+  "fan-out stores a gap": (one) => one.sends(one.service.storesGap()),
+  "a copy is hidden": (one) => one.service.hides(true),
+  "a hidden copy comes to light": (one) => one.service.hides(false),
+  "another program confirms one": (one) => one.service.confirmsElsewhere("one"),
+  "another program confirms all": (one) => one.service.confirmsElsewhere("all"),
+  "the records are restored": (one) => one.service.restoresRecords(),
+  "the mailboxes are restored": (one) => one.service.restoresMailboxes(),
+  "the log is restored": (one) => one.service.restoresLog(),
+  "a live copy arrives": (one) => one.arrives(),
+  "a live copy is lost": (one) => one.loses(),
+  "the read is asked": (one) => one.openReads === 0 && one.asks(),
+  "the read is asked once more": (one) =>
+    one.openReads === 1 && one.passes(30_000) && (one.asks() || true),
+  "the read is judged": (one) => one.judges("whole"),
+  "the read is judged as far as a copy": (one) => one.judges("waits before a copy"),
+  "the read is judged by a server that is behind": (one) => one.judges("behind"),
+  "the read is answered": (one) => one.answers(0),
+  "the newer read is answered": (one) => one.openReads > 1 && one.answers(1),
+  "the host handles the first": (one) => one.says("handled", 0),
+  "the host handles the last": (one) => one.says("handled", -1),
+  "the host puts off the first": (one) => one.says("not now", 0),
+  "the host puts off the last": (one) => one.says("not now", -1),
+  "the host can never take the first": (one) => one.says("never", 0),
+  "the refusal is answered": (one) => one.refusalIsAnswered(),
+  "the receipt is asked": (one) => one.sendsReceipt(),
+  "the receipt reaches the service": (one) => one.receiptReaches(false),
+  "the receipt reaches a service that holds the place back": (one) => one.receiptReaches(true),
+  "the receipt is answered": (one) => one.receiptIsAnswered(),
+  "the receipt is lost": (one) => one.receiptIsLost(),
+  "a heartbeat is answered": (one) => one.beats(),
+  "the connection breaks": (one) => one.breaks(),
+  "the rights change": (one) => one.changesRights(),
+  "five seconds pass": (one) => one.passes(5_000),
+} satisfies Record<string, (one: MailboxOrder) => boolean>;
+
+export type Event = keyof typeof EVENTS;
+
+const ALL = Object.keys(EVENTS) as Event[];
+
+/** What a message needs from its storing to its receipt: a random order draws these more often. */
+const ONWARD: readonly Event[] = [
+  "a message is stored",
+  "a live copy arrives",
+  "the read is asked",
+  "the read is judged",
+  "the read is answered",
+  "the host handles the first",
+  "the host handles the last",
+  "the receipt is asked",
+  "the receipt reaches the service",
+  "the receipt is answered",
+];
+
+/** The first order that breaks a statement, and the shortest one within it that does so too. */
+export interface Find {
+  readonly seed: number;
+  readonly fault: string;
+  readonly order: readonly Event[];
+}
+
+/** Which orders are drawn: `count` of them from `seed` on, each with `steps` events. */
+export interface Draw {
+  readonly seed: number;
+  readonly count: number;
+  readonly steps: number;
+}
+
+function random(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The part of a fault that names its statement. */
+export function statementOf(fault: string): string {
+  return fault.slice(0, fault.indexOf(":"));
+}
+
+/** An event counts if it happens, or if the library breaks a statement by what it does not do. */
+function happens(one: MailboxOrder, event: Event): boolean {
+  const isPossible = EVENTS[event](one);
+  if (isPossible) one.passes(1);
+  return isPossible || one.faults.length > 0;
+}
+
+/** Plays an order and lets it heal. An order that cannot happen has no fault. */
+export function faultsOf(order: readonly Event[]): readonly string[] {
+  const one = new MailboxOrder();
+  for (const event of order) {
+    if (!happens(one, event)) return [];
+    if (one.faults.length > 0) return one.faults;
+  }
+  one.heals();
+  return one.faults;
+}
+
+function reduced(order: readonly Event[], fault: string): readonly Event[] {
+  const statement = statementOf(fault);
+  let best = order;
+  for (let at = 0; at < best.length; ) {
+    const shorter = best.filter((_event, index) => index !== at);
+    if (faultsOf(shorter).some((other) => statementOf(other) === statement)) {
+      best = shorter;
+      at = 0;
+    } else at += 1;
+  }
+  return best;
+}
+
+/** Each order that breaks a statement, with the first fault that it shows. */
+export function* findMailbox({ seed, count, steps }: Draw): Generator<Find> {
+  for (let offset = 0; offset < count; offset += 1) {
+    const pick = random(seed + offset);
+    const one = new MailboxOrder();
+    const order: Event[] = [];
+    while (order.length < steps && one.faults.length === 0) {
+      const events = pick() < 0.6 ? ONWARD : ALL;
+      const event = events[Math.floor(pick() * events.length)];
+      if (event !== undefined && happens(one, event)) order.push(event);
+    }
+    if (one.faults.length === 0) one.heals();
+    const [first] = one.faults;
+    if (first === undefined) continue;
+    const short = reduced(order, first);
+    const fault = faultsOf(short).find((other) => statementOf(other) === statementOf(first));
+    yield { seed: seed + offset, fault: fault ?? first, order: short };
+  }
+}
+
+/** The shortest order for each statement that is broken. */
+export function searchMailbox(draw: Draw): ReadonlyMap<string, readonly Event[]> {
+  const found = new Map<string, Find>();
+  for (const find of findMailbox(draw)) {
+    const statement = statementOf(find.fault);
+    if (find.order.length < (found.get(statement)?.order.length ?? Infinity))
+      found.set(statement, find);
+  }
+  return new Map(
+    [...found.values()].map(({ seed, fault, order }) => [`${fault} [${seed}]`, order])
+  );
+}

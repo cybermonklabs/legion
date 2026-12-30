@@ -111,6 +111,7 @@ function takeChanged(state: Follows, call: ListCall, { list }: Exclude<Taken, St
 
 function afterList(state: Follows, list: SessionList, addsBack: boolean): Follows {
   const news = {
+    answered: endedByRemoval(state, list),
     ...differences(state, list, { addsBack }),
     ...listNews(state, list),
   };
@@ -174,7 +175,7 @@ function takeStored(
       split: state.split.filter((id) => !answered.includes(id)),
     },
     {
-      answered,
+      answered: [...new Set([...answered, ...endedByRemoval(state, answer.list)])],
       ...(made.length === 0 ? {} : { changes: made }),
       refused: newRefusals(state, call, answer, answered),
       ...differences(state, answer.list, { stored: { call, answer } }),
@@ -232,6 +233,16 @@ function settle(
     changes.set(topic, { ...word, until, before: open === undefined ? [] : chain(open) });
   }
   return { changes, answered, made };
+}
+
+function endedByRemoval(state: Follows, list: SessionList): readonly string[] {
+  return unsavedRemovals(state, list.taken_off).flatMap(({ topic }) => {
+    const word = state.changes.get(topic);
+    if (word?.kind !== "follow" || !word.wasFollowed) return [];
+    return chain(word)
+      .map(({ id }) => id)
+      .filter((id) => !isAnswerBeingSaved(state, id));
+  });
 }
 
 function newRefusals(
