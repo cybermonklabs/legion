@@ -31,7 +31,7 @@ export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full
 
 export const pictureFrameClassName = `not-prose inline-block h-48 w-full max-w-md overflow-hidden rounded border align-bottom ${borderDefault}`;
 
-const framedPictureClassName = "block size-full cursor-zoom-in object-contain object-left";
+const framedPictureClassName = "block size-full object-contain object-left";
 
 const framedCaptionClassName = "block size-full overflow-hidden p-1 text-left text-xs break-all";
 
@@ -115,7 +115,9 @@ function BlockPicture({
   return (
     <img
       alt={caption}
-      className={framed ? framedPictureClassName : pictureClassName}
+      className={
+        framed ? `${framedPictureClassName} ${linked ? "" : "cursor-zoom-in"}` : pictureClassName
+      }
       loading="lazy"
       onError={onError}
       ref={picture}

@@ -169,6 +169,7 @@ for (const [kind, words, src] of [
       expect(frameOf(picture).className.split(" ")).toEqual(expect.arrayContaining(FRAME_SIZE));
       expect(question.getByRole("link", { name: "Flip rate" })).toContainElement(picture);
       expect(question.queryByRole("button", { name: "Flip rate" })).toBeNull();
+      expect(picture).not.toHaveClass("cursor-zoom-in");
 
       await user.click(picture);
       expect(followed).toEqual(["https://ci.example.test/run"]);
