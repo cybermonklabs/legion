@@ -1,11 +1,11 @@
-# nats-held-rows-exposed-to-another-store: at the containment cut JETSTREAM imports MAILBOXES' stream deletes, so one store account's held operator reaches another's streams.
+# nats-held-rows-exposed-to-another-store: at the step session $G imports MAILBOXES' stream deletes, so one store account's held operator reaches another's streams.
 # package: ./infra/core/
-# must fail: TestEachStoreAccountsOperatorUserReachesOnlyItsAccount/jetstream
+# must fail: TestEachStoreAccountsOperatorUserReachesOnlyItsAccount/$g
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -371,6 +371,7 @@
+@@ -361,6 +361,7 @@
  	for _, source := range in.ContextSourceStreams {
- 		b.stream(holder(contextStream), JetStreamAccount, source.Subject)
+ 		b.stream(holder(contextStream), holder(bus.Stream), source.Subject)
  	}
 +	b.service(storeAccounts[1], storeAccounts[0], jsAPI+"STREAM.DELETE.>", Response{})
  	if b.err != nil {

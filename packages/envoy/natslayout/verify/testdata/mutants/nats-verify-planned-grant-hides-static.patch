@@ -1,4 +1,4 @@
-# nats-verify-planned-grant-hides-static: at the containment cut a planned grant replaces the rendered grant of a static user of the same name, so no rule judges the grant that the hub gives it.
+# nats-verify-planned-grant-hides-static: at the step session a planned grant replaces the rendered grant of a static user of the same name, so no rule judges the grant that the hub gives it.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/planned-static-user-publishes-a-catchup-session
 # must fail: TestTheVerifierRefuses/planned-static-user-creates-the-context-consumer

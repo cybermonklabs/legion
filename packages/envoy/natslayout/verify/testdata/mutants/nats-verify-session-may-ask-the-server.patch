@@ -1,0 +1,14 @@
+# nats-verify-session-may-ask-the-server: session-server-call reads the JetStream subjects alone, so a session may ask the server itself under $SYS.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/session-may-ask-the-server
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1057,7 +1057,7 @@
+ 	for _, o := range j.placed(natslayout.SessionAccount) {
+ 		for _, allow := range o.grant.Publish {
+ 			allowed := natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}
+-			if publishes(allowed, "$JS.>") || publishes(allowed, "$SYS.>") {
++			if publishes(allowed, "$JS.>") {
+ 				j.refuse(RuleSessionServerCall, o.account, allow, "%s may ask the server itself, whose answer could leave %s by the streams of the sessions' calls", occupantName(o.Occupant), o.account)
+ 			}
+ 		}

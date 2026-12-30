@@ -1,6 +1,6 @@
 # nats-verify-jsapi-info-any-exporter: jsapi-info takes $JS.API.INFO from any exporter.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/reader-info-from-legacy
+# must fail: TestTheVerifierRefuses/reader-info-from-another-store
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -347,7 +347,7 @@

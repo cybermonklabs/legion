@@ -236,7 +236,7 @@ func TestTheBarrierReadCommandRunsTheRead(t *testing.T) {
 // opening nothing, on a usage error, such as no --expected-render.
 func TestTheStepReadCommandRunsTheRead(t *testing.T) {
 	expected := filepath.Join(t.TempDir(), "auth.conf")
-	if err := os.WriteFile(expected, []byte(readsAuthorization(t, natslayout.StepContainment)), 0o600); err != nil {
+	if err := os.WriteFile(expected, []byte(readsAuthorization(t, natslayout.StepSession)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	args := append([]string{"step-read"}, append(barrierReadArgs(), "--render-release", "9.9.9", "--expected-render", expected)...)
