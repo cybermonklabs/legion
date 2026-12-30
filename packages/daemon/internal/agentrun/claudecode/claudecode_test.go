@@ -127,8 +127,19 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 			options := opened.Meta.Claude.Options
 			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || opened.Meta.SystemPrompt.Append != "You are the implementer." ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
-				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 5 {
+				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" {
 				t.Fatalf("the program got %s", requests[1].Params)
+			}
+			for _, message := range []string{
+				`{"type":"command_lifecycle","state":"started"}`,
+				`{"type":"result","subtype":"success"}`,
+				`{"type":"system","subtype":"session_state_changed","state":"running"}`,
+				`{"type":"system","subtype":"api_retry"}`,
+				`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`,
+			} {
+				if !passesOn(t, opened.Meta.Claude.Raw, message) {
+					t.Errorf("the adapter does not pass on %s, so the launcher never reads it", message)
+				}
 			}
 			var option struct{ ConfigID, Value string }
 			if err := json.Unmarshal(requests[2].Params, &option); err != nil || option.ConfigID != "mode" || option.Value != "bypassPermissions" {
@@ -136,6 +147,19 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// passesOn is the adapter's rule for Claude Code's own messages: one of the asked ones has the same type, and
+// the same subtype when it names one.
+func passesOn(t *testing.T, asked []map[string]string, message string) bool {
+	t.Helper()
+	var said struct{ Type, Subtype string }
+	if err := json.Unmarshal([]byte(message), &said); err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(asked, func(one map[string]string) bool {
+		return one["type"] == said.Type && (one["subtype"] == "" || one["subtype"] == said.Subtype)
+	})
 }
 
 func TestOpenOfAnUnknownConversationHasItsOwnError(t *testing.T) {
