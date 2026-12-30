@@ -10,17 +10,13 @@
 //!
 //! All of it goes by the one name of a place ([`crate::name`]).
 //!
-//! Units can be at work at the same time, so one can change what another one did. A question says what was there before the
-//! run, and after that nothing would be true of it: what one unit made and another one took away is "nothing", as before. So
-//! it is kept what each left at a place that another one changed after it. Only where a unit finds that again can it be told
-//! what the other one did ([`Owned::is_undone`]).
+//! Units can be at work at the same time, so one can change what another one did. No question of the other one says that, and
+//! nobody asks here who came first: [`crate::races`] says who changed what beside whom.
 
-use crate::Got;
 use crate::answer::{self, Stamp};
-use crate::mem;
 use crate::name::{Names, Place};
 use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
-use crate::span::{By, FILE, LINK, NAMES, right};
+use crate::span::{By, FILE, LINK, right};
 use libc::*;
 use std::collections::{HashMap, HashSet};
 
@@ -59,53 +55,6 @@ pub enum Owner {
     Via,
 }
 
-/// What a span left at a place.
-#[derive(Clone, PartialEq, Eq)]
-enum Left {
-    Nothing,
-    File(Stamp),
-    Link(Got),
-    /// A directory or what is no file, by what it is.
-    Other(u32),
-    /// Its mode, its owner and its group.
-    Rights(u32, u32, u32),
-    /// A change could have come since that nothing shows.
-    Unknown,
-}
-
-impl Left {
-    fn at(path: &[u8]) -> Self {
-        let there = answer::stat(path, false);
-        match &there {
-            Err(_) => Self::Nothing,
-            // A write within one tick of the clock would not move the stamp. What is empty shows each write by its size.
-            Ok(it) if it.st_mode & S_IFMT == S_IFREG => {
-                let stamp = answer::stamp(it);
-                if stamp.size > 0 && mem::age_ms(stamp.mtime) < 20 { Self::Unknown } else { Self::File(stamp) }
-            }
-            Ok(it) if it.st_mode & S_IFMT == S_IFLNK => Self::Link(answer::link(path, &there)),
-            Ok(it) => Self::Other(it.st_mode & S_IFMT),
-        }
-    }
-
-    fn rights(path: &[u8]) -> Self {
-        let there = answer::stat(path, true);
-        there.map_or(Self::Nothing, |it| Self::Rights(it.st_mode, it.st_uid, it.st_gid))
-    }
-
-    fn is_still(&self, path: &[u8]) -> bool {
-        match self {
-            Self::Unknown => false,
-            Self::Rights(..) => *self == Self::rights(path),
-            Self::File(was) => answer::stat(path, false).is_ok_and(|now| {
-                let is_empty = was.size == 0 && now.st_size == 0;
-                now.st_mode & S_IFMT == S_IFREG && (is_empty || was.is_content_of(&answer::stamp(&now)))
-            }),
-            _ => *self == Self::at(path),
-        }
-    }
-}
-
 /// All that the work did to the files.
 #[derive(Default)]
 pub struct Owned {
@@ -123,10 +72,8 @@ pub struct Owned {
     /// Which span said last who may do what at a path, with the stamp from before.
     rights: HashMap<Vec<u8>, (usize, Stamp)>,
     taken: HashMap<Vec<u8>, Doer>,
-    /// Which span changed a place last, also by the number of a file, and for its rights ([`rights_of`]).
-    last: HashMap<Vec<u8>, usize>,
-    /// What each span left at such a place, where another one changed it after that.
-    left: HashMap<Vec<u8>, Vec<(usize, Left)>>,
+    /// Each place that the work changed, also by the number of a file, and for its rights ([`rights_of`]).
+    changed: HashSet<Vec<u8>>,
     /// A clock of its own, which goes on at each listing and at each name that comes or goes.
     clock: usize,
     /// When a name came or went by the work, by which span, and whether it was there until then.
@@ -203,7 +150,7 @@ impl Owned {
     /// Whose the answer to a question of this kind about a place is. `is_own` says whether what another span did counts for
     /// `target` too.
     pub fn owner(&self, place: &Place, kind: u8, target: usize, is_own: &dyn Fn(usize) -> bool) -> Owner {
-        if self.last.is_empty() {
+        if self.changed.is_empty() {
             Owner::Outside
         } else if self.is_own(&place.name, kind, target, is_own) {
             Owner::Own
@@ -253,31 +200,9 @@ impl Owned {
         false
     }
 
-    /// Whether another span changed what one of these had left at a place, so that no question says what is there now.
-    pub fn is_undone(&self, place: &Place, kind: u8, is_own: &dyn Fn(usize) -> bool) -> bool {
-        if self.left.is_empty() {
-            return false;
-        }
-        let is_other = |key: &[u8], at: &[u8]| {
-            let left = self.left.get(key).into_iter().flatten();
-            left.filter(|(by, _)| is_own(*by)).any(|(_, left)| !left.is_still(at))
-        };
-        let name = &place.name[..];
-        let is_in_it = |at: &[u8]| {
-            let is_there = answer::stat(at, false).is_ok();
-            let left = self.left[at].iter().filter(|(by, _)| is_own(*by));
-            left.into_iter().any(|(_, left)| (*left == Left::Nothing) == is_there)
-        };
-        is_other(name, name)
-            || place.by.iter().any(|at| is_other(at, at))
-            || self.by_number(name).is_some_and(|number| is_other(&number, name))
-            || right(kind).is_some() && is_other(&rights_of(name), name)
-            || kind == NAMES && self.left.keys().any(|at| split(at).0 == name && at.starts_with(b"/") && is_in_it(at))
-    }
-
     /// Whether the work changed what is at a place.
     pub fn is_changed(&self, name: &[u8]) -> bool {
-        self.last.contains_key(name) || self.by_number(name).is_some_and(|number| self.last.contains_key(&number))
+        self.changed.contains(name) || self.by_number(name).is_some_and(|number| self.changed.contains(&number))
     }
 
     /// Under what a file is kept that has more names, where any is.
@@ -286,26 +211,9 @@ impl Owned {
         Some(number(&there))
     }
 
-    /// A span is about to change a place. What is there now is what the one before it left.
-    fn acts(&mut self, key: &[u8], by: usize, now: impl FnOnce() -> Left) {
-        let before = self.last.insert(key.to_vec(), by);
-        if let Some(left) = self.left.get_mut(key) {
-            left.retain(|(one, _)| *one != by);
-        }
-        if let Some(before) = before.filter(|before| *before != by) {
-            let left = self.left.entry(key.to_vec()).or_default();
-            if !left.iter().any(|(one, _)| *one == before) {
-                left.push((before, now()));
-            }
-        }
-        if self.left.get(key).is_some_and(Vec::is_empty) {
-            self.left.remove(key);
-        }
-    }
-
     /// Whether the work changed anything yet.
     pub fn has_changes(&self) -> bool {
-        !self.last.is_empty()
+        !self.changed.is_empty()
     }
 
     pub fn tick(&mut self) -> usize {
@@ -387,20 +295,20 @@ impl Owned {
     /// The content of the file at a path is about to be another one. Each name of the file whose first content has a question
     /// has to be given.
     pub fn write(&mut self, name: &[u8], by: Doer) {
-        self.races.note(name, by.span, CONTENT, false);
-        self.acts(name, by.span, || Left::at(name));
+        self.races.note(name, by.span, CONTENT);
+        self.changed.insert(name.to_vec());
         let maker = self.made.get(name).map(|made| made.by);
         let mut keys = vec![name.to_vec()];
         // A file that had more names stays under its number: who wrote to it by another name did not see this.
         if let Ok(there) = answer::stat(name, true)
             && (there.st_nlink > 1
-                || self.has_numbers && self.last.contains_key(&number(&there))
+                || self.has_numbers && self.changed.contains(&number(&there))
                 || self.races.has(&number(&there)))
         {
             self.has_numbers = true;
             let number = number(&there);
             self.races.note_number(&number, name, by.span, CONTENT);
-            self.acts(&number, by.span, || Left::at(name));
+            self.changed.insert(number.to_vec());
             keys.push(number);
         }
         for key in keys {
@@ -414,18 +322,18 @@ impl Owned {
     pub fn sets_rights(&mut self, name: &[u8], by: usize, was: Stamp, there: &stat64) {
         // Whether a file may be run is in the answer about its content too.
         let how = if there.st_mode & S_IFMT == S_IFREG { RIGHTS | CONTENT } else { RIGHTS };
-        self.races.note(name, by, how, false);
+        self.races.note(name, by, how);
         if how & CONTENT != 0 && there.st_nlink > 1 {
             self.races.note_number(&number(there), name, by, how);
         }
-        self.acts(&rights_of(name), by, || Left::rights(name));
+        self.changed.insert(rights_of(name).to_vec());
         self.rights.insert(name.to_vec(), (by, was));
     }
 
     /// What is at a path is about to go.
     pub fn take(&mut self, name: &[u8], by: Doer) {
-        self.races.note(name, by.span, ENTRY, false);
-        self.acts(name, by.span, || Left::at(name));
+        self.races.note(name, by.span, ENTRY);
+        self.changed.insert(name.to_vec());
         self.mix(name, by);
         // Another file can get its number.
         if self.has_numbers
@@ -434,8 +342,7 @@ impl Owned {
         {
             let number = number(&there);
             self.written.remove(&number);
-            self.last.remove(&number);
-            self.left.remove(&number);
+            self.changed.remove(&number);
         }
         self.forget(name);
         self.turns(name, by.span, true);
@@ -445,8 +352,8 @@ impl Owned {
 
     /// Something is about to be made at a path. `new` says that nothing is there now.
     pub fn make(&mut self, name: &[u8], by: Doer, new: bool, is_link: bool) {
-        self.races.note(name, by.span, ENTRY, !new);
-        self.acts(name, by.span, || Left::at(name));
+        self.races.note(name, by.span, ENTRY);
+        self.changed.insert(name.to_vec());
         self.mix(name, by);
         self.forget(name);
         if is_link {
@@ -480,12 +387,12 @@ impl Owned {
         let is_mixed = self.mixed.contains(from);
         let moved = answer::stat(from, false).ok().map(|there| (there.st_dev, there.st_ino));
         if is_dir {
-            self.carry(from, to, by);
+            self.carry(from, to);
         }
         self.take(from, by);
         self.make(to, by, new, is_link);
-        self.races.note(from, by.span, BELOW, false);
-        self.races.note(to, by.span, BELOW, false);
+        self.races.note(from, by.span, BELOW);
+        self.races.note(to, by.span, BELOW);
         if let Some(made) = self.made.get_mut(to) {
             made.moved = moved;
         }
@@ -495,7 +402,7 @@ impl Owned {
     }
 
     /// The same for all below a directory. It stays at its old names too, since the kernel can refuse the move.
-    fn carry(&mut self, from: &[u8], to: &[u8], by: Doer) {
+    fn carry(&mut self, from: &[u8], to: &[u8]) {
         let is_below = |path: &[u8]| path.len() > from.len() && below(path, from);
         let new = |path: &[u8]| [to, &path[from.len()..]].concat();
         let links: Vec<_> = self.links.iter().filter(|path| is_below(path)).map(|path| new(path)).collect();
@@ -510,25 +417,10 @@ impl Owned {
             .collect();
         let taken: Vec<_> =
             self.taken.iter().filter(|(path, _)| is_below(path)).map(|(path, by)| (new(path), *by)).collect();
-        // Whoever did something there did it under the old name, and finds it under the new one by what this span does.
-        let others = made.iter().map(|(path, made)| (path, made.by.span));
-        let others = others.chain(written.iter().flat_map(|(path, all)| all.iter().map(move |one| (path, one.span))));
-        for (path, one) in others.filter(|(_, one)| *one != by.span) {
-            let left = self.left.entry(path.clone()).or_default();
-            if !left.iter().any(|(before, _)| *before == one) {
-                left.push((one, Left::Nothing));
-            }
-        }
         self.links.extend(links);
         self.mixed.extend(mixed);
         self.made.extend(made);
         self.written.extend(written);
         self.taken.extend(taken);
-        let gone: Vec<_> = self.last.keys().filter(|path| is_below(path)).cloned().collect();
-        for key in gone {
-            let name = key.split(|byte| *byte == 0).next().unwrap_or(&key).to_vec();
-            let is_rights = name.len() < key.len();
-            self.acts(&key, by.span, || if is_rights { Left::rights(&name) } else { Left::at(&name) });
-        }
     }
 }

@@ -543,10 +543,6 @@ impl Spans {
         with.chain([&self.targets[target]])
     }
 
-    pub fn name(&self, target: usize) -> &str {
-        &self.targets[target].name
-    }
-
     /// Whether it is noted which programs use what.
     pub fn tells_programs(&self) -> bool {
         self.by_family

@@ -18,9 +18,9 @@ use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::name::Place;
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
-use crate::races::{self, Look as Looked, Rule};
+use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
-use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
+use crate::{Ask, Digest, Fact, Got, Raced, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -119,41 +119,12 @@ struct State {
     timers: HashSet<i32>,
 }
 
-/// What the last call of a thread asked for, which the kernel may not have made yet: it makes it once the recorder has let the
-/// thread go, and nobody hears of that.
-struct Flight {
-    span: usize,
-    /// The number of the call.
-    nr: i32,
-    at: Vec<(Arc<Place>, u8)>,
-    /// Whether the call can change what is at a path, so that others do not know what it leaves where it met another one.
-    changes: bool,
-    /// What it changes.
-    makes: Vec<Reach>,
-}
-
-/// Whether a change strikes the answer to a question of this kind about a place.
-type Reach = Box<dyn Fn(&Place, u8) -> bool + Send>;
-
-/// What a look finds of the changes by others.
-#[derive(PartialEq)]
-enum Others {
-    /// None of them is on its way.
-    Rest,
-    /// The kernel can be at one of them right now, for this span.
-    AtWork(usize),
-    /// One was made in the meantime.
-    Made,
-}
-
 /// What one watched process used.
 pub struct World {
     settings: Settings,
     /// The value of each variable as the work was given it.
     given: BTreeMap<String, Got>,
     st: Mutex<State>,
-    /// By their threads. Whoever has the state may take this too, and never the other way round.
-    flights: Mutex<HashMap<i32, Flight>>,
     cache: Mutex<Cache>,
     /// The files that were read, until the client takes them.
     read: Mutex<Vec<Digest>>,
@@ -198,7 +169,6 @@ impl World {
         Self {
             mark: settings.mark.as_deref().map(Mark::new),
             st: Mutex::new(state),
-            flights: Mutex::default(),
             cache: Mutex::new(Cache::open(settings.cache.as_deref(), settings.known.clone())),
             read: Mutex::default(),
             settings,
@@ -218,10 +188,6 @@ impl World {
     /// A thread that failed wrote that into the record ([`World::take`]), so what it held is still good to read.
     fn state(&self) -> MutexGuard<'_, State> {
         self.st.lock().unwrap_or_else(|held| held.into_inner())
-    }
-
-    fn flights(&self) -> MutexGuard<'_, HashMap<i32, Flight>> {
-        self.flights.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     fn digests(&self) -> MutexGuard<'_, Cache> {
@@ -297,11 +263,6 @@ impl World {
 }
 
 impl State {
-    /// Whether what one of the two does is the other one's own.
-    fn are_one(&self, one: usize, other: usize) -> bool {
-        self.spans.is_own(one, other) || self.spans.is_own(other, one)
-    }
-
     /// Whose the answer to a question of this kind about a place is.
     fn owner(&self, at: &Place, kind: u8, target: usize) -> Owner {
         self.owned.owner(at, kind, target, &|by| self.spans.is_own(by, target))
@@ -412,36 +373,13 @@ impl World {
             state.spans.gap(target, "identity", b"", what.to_owned());
         }
         let known = state.places.get(&*key(path, kind)).copied();
-        let mut to = state.leads(known, path, kind);
-        let mut others = self.is_met(&state, tid, target, &to, kind);
-        while others == Others::Made {
-            // The path was followed before that.
-            to = Arc::new(state.owned.place(path, kind != LINK));
-            others = self.is_met(&state, tid, target, &to, kind);
-        }
-        if let Others::AtWork(by) = others {
-            let what = "another unit was about to change it when the work asked for it";
-            self.has_moved(&mut state, target, kind, path, what);
-            if self.flights().get(&tid).is_some_and(|flight| flight.changes) {
-                self.has_moved(&mut state, by, kind, path, what);
-            }
-        }
-        self.flies(tid, target, &to, kind);
+        let to = state.leads(known, path, kind);
         if let Some(place) = known
             && state.spans.has_with(target, &Item::Path(place, kind), who.program)
             // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
             && !(state.spans.is_given(target) && self.is_another_now(&mut state, place))
         {
             return false;
-        }
-        if state.owned.is_undone(&to, kind, &|by| state.spans.is_own(by, target)) {
-            self.has_moved(
-                &mut state,
-                target,
-                kind,
-                path,
-                "another unit changed what this one had made or changed there",
-            );
         }
         match state.owner(&to, kind, target) {
             Owner::Own if kind != NAMES || state.owned.is_alone_in(&to.name, target) => {
@@ -491,9 +429,6 @@ impl World {
         state.spans.note(target, Item::Path(place, kind), who.program);
         // Once the work has changed something, another way of the links could lead to that. So they are asked too.
         let pins_way = !to.by.is_empty() && state.owned.has_changes();
-        if matches!(others, Others::AtWork(_)) {
-            self.close_one(&mut state, place); // the next one that asks gets the answer after the change
-        }
         if let Some((kind, what)) = gap {
             state.spans.gap(target, kind, path, what);
         }
@@ -516,79 +451,6 @@ impl World {
         let to = self.state().owned.place(path, follow);
         self.by_way_of(tid, &to);
         to
-    }
-
-    /// What a unit was told of a path is uncertain. What the client does not want compared is no gap.
-    fn has_moved(&self, state: &mut State, target: usize, kind: u8, path: &[u8], what: &str) {
-        if races::rule() != Rule::Ordered {
-            return;
-        }
-        let question = question(kind);
-        races::log(format_args!("ordered\t{}\t\t{}\t{question}\t{what}", state.spans.name(target), self.named(path)));
-        if self.is_left_out(question, &self.named(path)) {
-            state.spans.gap(target, question, path, String::new());
-        } else {
-            state.spans.gap(target, "moved", path, what.to_owned());
-        }
-    }
-
-    /// The call of this thread asks for a place.
-    fn flies(&self, tid: i32, span: usize, to: &Arc<Place>, kind: u8) {
-        if let Some(flight) = self.flights().get_mut(&tid) {
-            flight.span = span;
-            flight.at.push((to.clone(), kind));
-        }
-    }
-
-    /// The work is about to change a place, and the call of another unit that asked for it can still be on its way in the
-    /// kernel. Nobody knows then which of the two it makes first.
-    fn meets(&self, state: &mut State, tid: i32, target: usize, is_it: Reach) {
-        if races::rule() != Rule::Ordered {
-            return;
-        }
-        let mut met = Vec::new();
-        let mut flights = self.flights();
-        for (other, flight) in flights.iter() {
-            if *other != tid
-                && !state.are_one(flight.span, target)
-                && let Some((to, kind)) = flight.at.iter().find(|(to, kind)| is_it(to, *kind))
-                && mem::may_be_in(*other, flight.nr)
-            {
-                met.push((flight.span, to.clone(), *kind, flight.changes));
-            }
-        }
-        if let Some(flight) = flights.get_mut(&tid) {
-            flight.span = target;
-            flight.makes.push(is_it);
-        }
-        drop(flights);
-        for (span, to, kind, changes) in met {
-            let what = "another unit changed it while the call that asked for it was under way";
-            self.has_moved(state, span, kind, &to.name, what);
-            if changes {
-                self.has_moved(state, target, kind, &to.name, what);
-            }
-        }
-    }
-
-    /// The same from the other side: the work is about to look at a place, and the change of another unit can still be on its
-    /// way.
-    fn is_met(&self, state: &State, tid: i32, target: usize, to: &Place, kind: u8) -> Others {
-        let mut found = Others::Rest;
-        if races::rule() != Rule::Ordered {
-            return found;
-        }
-        for (other, flight) in self.flights().iter_mut() {
-            if *other != tid && !state.are_one(flight.span, target) && flight.makes.iter().any(|is_it| is_it(to, kind))
-            {
-                if mem::may_be_in(*other, flight.nr) {
-                    return Others::AtWork(flight.span);
-                }
-                flight.makes.clear();
-                found = Others::Made;
-            }
-        }
-        found
     }
 
     /// Asks what is at the end of a path and what is in it.
@@ -696,7 +558,7 @@ impl World {
         let name = self.way(tid, path, true).name;
         let mut state = self.state();
         let target = state.spans.target(tid);
-        self.close_rights(&mut state, tid, target, &name);
+        self.close_rights(&mut state, &name);
         if there.st_nlink > 1 {
             // The file has them under its other names too.
             let is_it = |place: &&usize| {
@@ -814,10 +676,8 @@ impl World {
     }
 
     /// A name is about to come to the directory of a place or to go from it: who lists that from now on gets other names.
-    fn close_listing(&self, state: &mut State, tid: i32, target: usize, name: &[u8]) {
+    fn close_listing(&self, state: &mut State, name: &[u8]) {
         let dir = split(name).0;
-        let at = dir.to_vec();
-        self.meets(state, tid, target, Box::new(move |to, kind| kind == NAMES && to.name == at));
         for place in state.open_at(dir) {
             if state.answers[place].names.is_some() {
                 self.end(state, place);
@@ -898,18 +758,14 @@ impl World {
 
     /// Something else is at this very place from now on: every answer about it is closed, and every one that a path gave which
     /// went through it.
-    fn close(&self, state: &mut State, tid: i32, target: usize, name: &[u8]) {
-        let at = name.to_vec();
-        self.meets(state, tid, target, Box::new(move |to, _| to.name == at || to.by.contains(&at)));
+    fn close(&self, state: &mut State, name: &[u8]) {
         self.settle_file(state, name);
         for place in state.open_at(name) {
             self.end(state, place);
         }
     }
 
-    fn close_rights(&self, state: &mut State, tid: i32, target: usize, name: &[u8]) {
-        let at = name.to_vec();
-        self.meets(state, tid, target, Box::new(move |to, kind| right(kind).is_some() && to.name == at));
+    fn close_rights(&self, state: &mut State, name: &[u8]) {
         for place in state.open_at(name) {
             if state.answers[place].right != 0 {
                 self.end(state, place);
@@ -936,10 +792,8 @@ impl World {
     }
 
     /// Something else is at a place from now on, with all that is below it.
-    fn close_below(&self, state: &mut State, tid: i32, target: usize, name: &[u8]) {
+    fn close_below(&self, state: &mut State, name: &[u8]) {
         let is_below = |to: &Place, name: &[u8]| below(&to.name, name) || to.by.iter().any(|at| below(at, name));
-        let at = name.to_vec();
-        self.meets(state, tid, target, Box::new(move |to, _| is_below(to, &at)));
         let is_it = |place: &&usize| state.answers[**place].leads.iter().flatten().any(|to| is_below(to, name));
         let places: Vec<usize> = state.places.values().filter(is_it).copied().collect();
         for place in places {
@@ -963,10 +817,10 @@ impl World {
         let name = self.way(tid, path, false).name;
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
-        self.close(&mut state, tid, who.span, &name);
-        self.close_listing(&mut state, tid, who.span, &name);
+        self.close(&mut state, &name);
+        self.close_listing(&mut state, &name);
         if is_link {
-            self.close_below(&mut state, tid, who.span, &name);
+            self.close_below(&mut state, &name);
         }
         state.owned.make(&name, who, true, is_link);
     }
@@ -983,8 +837,6 @@ impl World {
         let name = self.way(tid, path, true).name;
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
-        let at = name.clone();
-        self.meets(&mut state, tid, who.span, Box::new(move |to, kind| to.name == at && right(kind).is_none()));
         let mut names = vec![name.clone()];
         for place in self.settle_file(&mut state, &name) {
             // Under a name that is closed another one may have taken it away since.
@@ -1026,9 +878,6 @@ impl World {
 
     /// The call is to change what is at a path, whatever the recorder finds there ([`races::Races::means`]).
     fn means(&self, tid: i32, path: &[u8], follow: bool) {
-        if races::rule() == Rule::Ordered {
-            return;
-        }
         let name = self.way(tid, path, follow).name;
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
@@ -1053,8 +902,8 @@ impl World {
         let name = self.way(tid, path, false).name;
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
-        self.close(&mut state, tid, who.span, &name);
-        self.close_listing(&mut state, tid, who.span, &name);
+        self.close(&mut state, &name);
+        self.close_listing(&mut state, &name);
         state.moved.remove(&name);
         state.owned.take(&name, who);
     }
@@ -1160,10 +1009,10 @@ impl World {
         let (from, to) = (&from_to.name[..], &to_to.name[..]);
         for name in [from, to] {
             if is_dir || is_link || answer::stat(name, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK) {
-                self.close_below(&mut state, tid, target, name);
+                self.close_below(&mut state, name);
             }
-            self.close(&mut state, tid, target, name);
-            self.close_listing(&mut state, tid, target, name);
+            self.close(&mut state, name);
+            self.close_listing(&mut state, name);
         }
         if let Some(by) = state.bound.remove(&Peer::Unix(from.to_vec())) {
             state.bound.insert(Peer::Unix(to.to_vec()), by);
@@ -1469,21 +1318,7 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
-        self.lands(call);
         self.surely(call, || self.read(call));
-    }
-
-    /// A thread stops at this call, so the kernel has made the one before it.
-    fn lands(&self, call: &Call) {
-        let mut flights = self.flights();
-        // Threads end, and nobody says so.
-        if flights.len() >= 256 && flights.len().is_power_of_two() && !flights.contains_key(&call.tid) {
-            flights.retain(|tid, _| !mem::is_gone(*tid));
-        }
-        flights.insert(
-            call.tid,
-            Flight { span: SHARED, nr: call.nr, at: Vec::new(), changes: changes(call), makes: Vec::new() },
-        );
     }
 
     fn surely(&self, call: &Call, what: impl FnOnce()) {
@@ -2467,70 +2302,45 @@ impl World {
         self.facts(&items, SHARED, &[]).0
     }
 
-    /// With whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place.
-    fn raced(&self, state: &State, target: usize) -> Vec<Gap> {
-        let rule = races::rule();
-        if rule == Rule::Ordered {
-            return Vec::new();
-        }
+    /// Notes with whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place. What
+    /// changed there and belongs to no unit is a gap, since nothing can keep the two apart the next time.
+    fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
         let (spans, all) = (&state.spans, &state.owned.races);
         let beside = |change: &races::Change| spans.who_changed(change, target);
-        let mut found: BTreeMap<String, Gap> = BTreeMap::new();
-        // For the log: how often by the changes in one directory, with one of them.
-        let mut dirs: BTreeMap<(&'static str, Vec<u8>), (usize, String)> = BTreeMap::new();
-        let mut strike = |path: &[u8], kind: u8, key: &[u8], unit: String| {
+        let mut found: BTreeMap<String, String> = BTreeMap::new();
+        let mut strike = |path: &[u8], kind: u8, unit: String| {
             let named = self.named(path);
-            if self.is_left_out(question(kind), &named) {
-                return;
+            if !self.is_left_out(question(kind), &named) && !parts.iter().any(|part| below(path, part)) {
+                found.entry(unit).or_insert(named);
             }
-            let what = answer::text(if key.starts_with(b"\0") { path } else { key });
-            let dir = split(if key.starts_with(b"\0") { path } else { key }).0.to_vec();
-            dirs.entry((question(kind), dir)).or_insert_with(|| (0, format!("{named}\t{unit}\t{what}"))).0 += 1;
-            found.entry(unit).or_insert_with_key(|unit| match unit.is_empty() {
-                true => {
-                    let what = format!("what belongs to no unit changed {what} while this one ran");
-                    Gap { kind: "moved", at: path.to_vec(), what }
-                }
-                false => {
-                    Gap { kind: "raced", at: path.to_vec(), what: format!("{unit} changed {what} beside this one") }
-                }
-            });
         };
         for with in spans.looks_of(target) {
             for (place, kind) in &with.own_places {
-                let look = Looked { place, kind: *kind, was_there: None, names: None, number: None };
-                for (key, unit) in all.hits(&look, false, &beside) {
-                    strike(&place.name, *kind, &key, unit);
-                }
+                let look = Looked { place, kind: *kind, number: None };
+                all.hits(&look, &beside).into_iter().for_each(|(_, unit)| strike(&place.name, *kind, unit));
             }
             for item in &with.items {
                 let Item::Path(at, kind) = item else { continue };
                 let had = &state.answers[*at];
-                let is_there = |got: &Option<Got>| got.as_ref().map(|got| *got != Got::Absent);
-                let was_there = match *kind {
-                    FILE => is_there(&had.file).or(had.stamp.map(|_| true)),
-                    LINK => is_there(&had.link),
-                    NAMES => had.names.as_ref().map(|_| true),
-                    _ => is_there(&had.may),
-                };
+                let Some(place) = &had.leads[usize::from(*kind != LINK)] else { continue };
                 let number = had.stamp.filter(|_| *kind == FILE).map(|(stamp, _)| number_of(stamp.dev, stamp.ino));
-                if let Some(place) = &had.leads[usize::from(*kind != LINK)] {
-                    let look =
-                        Looked { place, kind: *kind, was_there, names: had.names.as_deref(), number: number.clone() };
-                    for (key, unit) in all.hits(&look, rule == Rule::Once, &beside) {
-                        strike(&had.path, *kind, &key, unit);
-                    }
-                }
+                let look = Looked { place, kind: *kind, number };
+                all.hits(&look, &beside).into_iter().for_each(|(_, unit)| strike(&had.path, *kind, unit));
             }
         }
-        for (name, unit) in all.numbers(&beside) {
-            strike(&name, FILE, &name, unit);
+        all.numbers(&beside).into_iter().for_each(|(name, unit)| strike(&name, FILE, unit));
+        for (unit, path) in found {
+            if !unit.is_empty() {
+                seen.raced.push(Raced { path, unit });
+                continue;
+            }
+            let what = format!("{path}: what belongs to no unit changed it while this one ran");
+            if self.accepts("moved", &what) {
+                seen.accepted.insert(format!("moved: {what}"));
+            } else {
+                seen.gaps.push(format!("moved: {what}"));
+            }
         }
-        for ((kind, dir), (times, one)) in dirs {
-            let name = spans.name(target);
-            races::log(format_args!("{rule:?}\t{name}\t{kind}\t{}\t{times}\t{one}", answer::text(&dir)));
-        }
-        found.into_values().collect()
     }
 
     /// What a unit used, or what belongs to no unit where none is named. `results` says what that unit was to make, and
@@ -2582,7 +2392,7 @@ impl World {
             }
         }
         if target != SHARED {
-            self.raced(&state, target).into_iter().for_each(|gap| *gaps.entry(gap).or_default() += 1);
+            self.raced(&state, target, &parts, &mut seen);
         }
         for (Gap { kind, at, what }, times) in gaps {
             let name = state.owned.place(&at, true).name;
@@ -2631,21 +2441,6 @@ fn is_by_way_of_proc(path: &[u8], there: &There, follows: bool) -> bool {
         if follows { mem::realpath(path) } else { mem::realpath(dir).map(|dir| join(&dir, name)) }
     };
     answer::is_on_made_up(path, found) && real().and_then(about_me).unwrap_or(false)
-}
-
-/// The gap of such a path. The recorder looks from its own process, so there it sees its own files and not those of the work.
-/// Whether a call can change what is at a path.
-fn changes(call: &Call) -> bool {
-    let writes = |flags: u64| flags as i32 & (O_ACCMODE | O_CREAT | O_TRUNC) != O_RDONLY;
-    match call.nr as c_long {
-        SYS_open => writes(call.args[1]),
-        SYS_openat => writes(call.args[2]),
-        SYS_openat2 | SYS_creat | SYS_mkdir | SYS_mkdirat | SYS_mknod | SYS_mknodat | SYS_symlink | SYS_symlinkat
-        | SYS_link | SYS_linkat | SYS_rename | SYS_renameat | SYS_renameat2 | SYS_unlink | SYS_unlinkat | SYS_rmdir
-        | SYS_truncate | SYS_chmod | SYS_fchmodat | SYS_fchmodat2 | SYS_chown | SYS_lchown | SYS_fchownat
-        | SYS_utime | SYS_utimes | SYS_utimensat | SYS_futimesat | SYS_bind => true,
-        _ => false,
-    }
 }
 
 fn by_way_of_proc(is_so: bool) -> Option<(&'static str, String)> {

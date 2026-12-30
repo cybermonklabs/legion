@@ -462,23 +462,6 @@ pub fn is_dead(tid: i32) -> bool {
     }
 }
 
-/// Whether a thread that was let go with this call can still be on its way through it. The kernel says where a thread waits, and
-/// of one that runs only that it runs, in the call or after it. Nearly each comes to its next call at once, so it is given a
-/// moment for that.
-pub fn may_be_in(tid: i32, nr: i32) -> bool {
-    let since = std::time::Instant::now();
-    loop {
-        match std::fs::read_to_string(format!("/proc/{tid}/syscall")) {
-            Ok(text) => match text.split_ascii_whitespace().next() {
-                Some("running") if since.elapsed().as_millis() < 2 => std::thread::yield_now(),
-                Some("running") | None => return true,
-                Some(now) => return now.parse() == Ok(nr),
-            },
-            Err(_) => return !is_gone(tid),
-        }
-    }
-}
-
 /// Whether the kernel has no such thread any more. It says so itself, since `/proc` can hide a thread that is there.
 pub fn is_gone(tid: i32) -> bool {
     unsafe { syscall(SYS_tkill, tid, 0) == -1 && errno() == ESRCH }

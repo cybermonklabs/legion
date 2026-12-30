@@ -212,15 +212,31 @@ pub struct Seen {
     pub gaps: Vec<String>,
     /// The gaps that the client accepted and that this record has. They are named and not compared.
     pub accepted: std::collections::BTreeSet<String>,
+    /// The units that ran beside this one and changed something that it looked at. It can have seen what it would not have seen
+    /// alone, so its record may not be used either. No order counts: the next time the two must not run beside each other.
+    pub raced: Vec<Raced>,
+}
+
+/// Another unit that changed what this one looked at while both ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Raced {
+    /// The first such place, as the unit's questions name it.
+    pub path: String,
+    /// The other one, by the name in its begin mark.
+    pub unit: String,
 }
 
 impl Seen {
-    /// Why the record of this unit may not be used, or `None` where nothing is missing. It names ten gaps at most.
+    /// Why the record of this unit may not be used, or `None` where nothing is missing. It names ten reasons at most, and among them
+    /// those with whom it raced, so that a client that does not know [`Seen::raced`] keeps none of these units.
     pub fn missing(&self) -> Option<String> {
         const NAMED: usize = 10;
-        let more = self.gaps.len().saturating_sub(NAMED);
-        let named = self.gaps[..self.gaps.len() - more].join("; ");
-        match (self.gaps.is_empty(), more) {
+        let raced =
+            self.raced.iter().map(|Raced { path, unit }| format!("raced: {path}: {unit} changed it beside this one"));
+        let all: Vec<String> = self.gaps.iter().cloned().chain(raced).collect();
+        let more = all.len().saturating_sub(NAMED);
+        let named = all[..all.len() - more].join("; ");
+        match (all.is_empty(), more) {
             (true, _) => None,
             (_, 0) => Some(named),
             _ => Some(format!("{named} (and {more} more)")),

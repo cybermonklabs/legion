@@ -292,7 +292,8 @@ impl Cases {
         ask(&format!("b end {}", units[1]));
         let seen = units.map(|unit| {
             let seen = worker.watched.seen(&unit, &[], &[]);
-            (seen.gaps.clone(), self.lists.all(&seen))
+            let raced = seen.raced.iter().map(|one| format!("raced: {}: {}", one.path, one.unit));
+            (seen.gaps.iter().cloned().chain(raced).collect(), self.lists.all(&seen))
         });
         let states = [first, files(root)];
         let mut both = seen.into_iter().zip(saw).map(|(seen, saw)| self.end_of(&name, &states, seen, saw, always));
