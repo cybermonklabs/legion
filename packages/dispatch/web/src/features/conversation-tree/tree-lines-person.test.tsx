@@ -327,3 +327,32 @@ test("words written after an edit that got no answer take its place, also when t
     restore();
   }
 });
+
+for (const what of ["a new line", "an edit"] as const) {
+  test(`${what} whose send fails after the page was left is not tried again until the page opens`, async () => {
+    const late = Promise.withResolvers<unknown>();
+    const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
+    try {
+      const alice = open("alice");
+      const key = what === "an edit" ? await storedLine(alice.view, "The line.") : undefined;
+      const before = sent.length;
+      state.answer = () => late.promise;
+      if (key === undefined) writeOne(alice.view, "The words.");
+      else rewrite(alice.view, key, "The words.");
+      await waitFor(() => expect(sent).toHaveLength(before + 1));
+      alice.view.unmount();
+      late.reject(new SendStoppedError());
+      state.answer = () => Promise.resolve({ id: "c1" });
+      await Bun.sleep(2_500);
+      expect(sent).toHaveLength(before + 1);
+
+      const again = open("alice");
+      expect(wordsOf(again.view)).toEqual(["The words."]);
+      await waitFor(() => expect(sent).toHaveLength(before + 2));
+      expect(sent[before + 1]).toEqual(sent[before] as Sent);
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
