@@ -46,7 +46,7 @@ func formatRoutePolicyViolations(violations []apirefusal.Violation) string {
 		fmt.Fprintf(&out, "  %s: the %s wrote %s: %s\n", violation.Route, violation.Scope, violation.Code, violation.Detail)
 	}
 	out.WriteString("A handler's refusal is declared by its row (Refusals) or is a code the row's columns derive (handlerRefusalCodes);\n")
-	out.WriteString("a layer's is one the published document names for the row (apiRoute.refusalPolicy).\n")
+	out.WriteString("a layer's is one the published document names for the row (routeRefusalPolicy).\n")
 	return out.String()
 }
 
@@ -174,7 +174,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 		row := declaring(RefusalProblem)
 		row.Pattern = "/probe-another-mount"
 		for _, route := range mountRow(row) {
-			if route.Version == apiV1 && route.refusalPolicy() != nil {
+			if route.Version == apiV1 && routeRefusalPolicy(route) != nil {
 				t.Errorf("%s carries a refusal policy", route.Pattern)
 			}
 		}

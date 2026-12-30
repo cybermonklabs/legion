@@ -18,7 +18,7 @@ import (
 
 const heldGroups = 4
 
-// Every /api/v2 row in the problem form is held to its policy (apiRoute.refusalPolicy) by the
+// Every /api/v2 row in the problem form is held to its policy (routeRefusalPolicy) by the
 // requests that reach it: each step's own request and the refusals the tour draws of each step (a
 // query key the route does not declare, each path value naming no stored object, no credential,
 // and tourRefusals). Each request carries a receiver of the violations its writes make (sendHeld),
@@ -31,7 +31,7 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	t.Parallel()
 	rows := map[string]apiRoute{}
 	for _, route := range readOnlyTable() {
-		if route.refusalPolicy() != nil {
+		if routeRefusalPolicy(route) != nil {
 			rows[route.Method+" "+route.Pattern] = route
 		}
 	}

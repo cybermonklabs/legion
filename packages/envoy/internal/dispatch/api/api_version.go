@@ -26,9 +26,9 @@ type mount struct {
 }
 
 func withMountedRoute(route apiRoute, loneCRs loneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
-	policy := route.refusalPolicy()
+	policy := routeRefusalPolicy(route)
 	mounted := withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs,
-		policy: policy, planWrite: route.planWritePolicy(policy)}, handler)
+		policy: policy, planWrite: planWritePolicy(route, policy)}, handler)
 	hold := heldV2Answers
 	if hold == nil || route.refusalForm() != apirefusal.V2Problem {
 		return mounted
