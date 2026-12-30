@@ -221,12 +221,6 @@ import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
-import {
-  type InboxNarrowing,
-  narrowingOf,
-  useRememberedView,
-  withRemembered,
-} from "./remembered-view";
 import { ReadingPane } from "./ReadingPane";
 import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
 import {
@@ -236,6 +230,12 @@ import {
   useAnswerFocusAcrossInboxSplit,
   useReadingViewLanding,
 } from "./ReadingView";
+import {
+  type InboxNarrowing,
+  narrowingOf,
+  useRememberedView,
+  withRemembered,
+} from "./remembered-view";
 import { RowsLeftContext } from "./rows-left";
 import { BulkSnoozingContext, ROW_SNOOZE_SELECTOR, SnoozePick } from "./SnoozeControl";
 import {
@@ -373,11 +373,7 @@ function pick<T extends string>(values: readonly T[], next: string): T | undefin
 const BULK_PICKER_ATTRIBUTE = "data-inbox-bulk-snooze";
 const BULK_PICKER_MARKS: ListMarks = { trigger: { [BULK_PICKER_ATTRIBUTE]: "" } };
 const PHONE_READING_STRIP = "[data-inbox-reading-bar]";
-const PHONE_ITEM_CONTROLS = [
-  "[data-inbox-back]",
-  "[data-inbox-previous]",
-  "[data-inbox-next]",
-];
+const PHONE_ITEM_CONTROLS = ["[data-inbox-back]", "[data-inbox-previous]", "[data-inbox-next]"];
 /** The bulk bar's snooze picker, its list's trigger: `h` hands it focus and Escape takes it back
  *  to the list. */
 const BULK_PICKER_SELECTOR = `[${BULK_PICKER_ATTRIBUTE}]`;
@@ -1299,7 +1295,9 @@ function InboxBody({
     insideColumns !== columns ? null : header.kind === "page" ? (
       columns ? (
         <div
-          className={tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
+          className={
+            tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"
+          }
           data-inbox-head=""
         >
           <h1 className="sr-only">Inbox</h1>
@@ -1314,9 +1312,7 @@ function InboxBody({
       )
     ) : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
-        <h2
-          className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}
-        >
+        <h2 className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}>
           Inbox
         </h2>
         <SearchBox
@@ -1731,8 +1727,7 @@ function InboxBody({
    *  decline (`ownSend.landed`), or an approval's Request changes, which the Inbox hands on at
    *  the write's answer (`ownSend.reviewLanded`). What tells the column's hand-off that the item
    *  in the pane went with that answer (`useInboxHandOff`). */
-  const answerRecorded = (id: string): boolean =>
-    ownSend.landed(id) || ownSend.reviewLanded(id);
+  const answerRecorded = (id: string): boolean => ownSend.landed(id) || ownSend.reviewLanded(id);
   /** Whether the reader's own write took the row with this id out of the list - their answer,
    *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own: what the
    *  selection reads (`usePaneSelection`). A write Dispatch refused or the reader stopped still
@@ -2737,7 +2732,10 @@ function InboxBody({
    *  mounted its card yet, and every thread row, which asks nothing. Outside the column the
    *  keys act on the focused row, as all of them do. */
   const answerHand = () => {
-    if (mode === "cards" && document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")) {
+    if (
+      mode === "cards" &&
+      document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")
+    ) {
       return closestMatching(document.activeElement, "[data-ask-card]");
     }
     if (!keysOnShownRow) return focusedRow();
@@ -4417,7 +4415,9 @@ function InboxBody({
               />
             )}
           </>
-        ) : header.kind === "page" && !tightHead ? doneControl : null
+        ) : header.kind === "page" && !tightHead ? (
+          doneControl
+        ) : null
       }
     </ControlRow>
   );
@@ -4578,16 +4578,24 @@ function InboxBody({
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
-                style={columns ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) } : undefined}
+                style={
+                  columns
+                    ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) }
+                    : undefined
+                }
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                {columns ? headerLineOf(loaded === undefined ? undefined : listControls, true) : null}
+                {columns
+                  ? headerLineOf(loaded === undefined ? undefined : listControls, true)
+                  : null}
                 <div
-                  className={columns
-                    ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
-                    : "contents"}
+                  className={
+                    columns
+                      ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
+                      : "contents"
+                  }
                 >
                   <div className="contents">{loaded === undefined ? null : selectionBar}</div>
                   <div hidden={readingView}>
