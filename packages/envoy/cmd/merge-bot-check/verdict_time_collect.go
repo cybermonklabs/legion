@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,16 +16,37 @@ import (
 
 func collectVerdictTime(ctx context.Context, c *apiClient, o options, r *verdictTimeRecord) error {
 	r.Repo, r.Day, r.verdictTimeTarget = o.repo, o.day, o.verdictTime
-	r.CollectionStartedAt = c.clock.Now().UTC()
 	day, _ := time.Parse(time.DateOnly, o.day)
 	manifest, digest, err := readVerdictSourceManifest(o.sourceManifest, r.Repo, r.Day)
 	if r.readOK(err) {
 		r.SourceManifest = manifest
 		r.SourceManifestPath, r.SourceManifestSHA256 = o.sourceManifest, digest
 	}
+	if r.Branch == "" {
+		// No --branch: the bot merges into the repository's default branch. Without it the
+		// day's pushes and required checks cannot be read, so the read stops here.
+		branch, err := c.verdictDefaultBranch(ctx, r.Repo)
+		if !r.readOK(err) {
+			return nil
+		}
+		r.Branch = branch
+	}
 	c.collectVerdictGitHub(ctx, r, day)
 	c.collectVerdictDispatch(ctx, r, day)
 	return nil
+}
+
+func (c *apiClient) verdictDefaultBranch(ctx context.Context, repo string) (string, error) {
+	var answer struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := c.get(ctx, "/repos/"+repo, &answer); err != nil {
+		return "", err
+	}
+	if validBranch(answer.DefaultBranch) != nil {
+		return "", fmt.Errorf("GitHub /repos/%s names no default branch", repo)
+	}
+	return answer.DefaultBranch, nil
 }
 
 func (r *verdictTimeRecord) readOK(err error) bool {
@@ -51,24 +71,6 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 		decisions = append(decisions, rows...)
 	}
 	r.Decisions = decisions
-	var writes []labelWrite
-	var err error
-	for _, offset := range []int{-1, 0, 1} {
-		var rows []labelWrite
-		if rows, err = dispatchList[labelWrite](ctx, c, "merge-window/labels", verdictDayQuery(r.Repo, day.AddDate(0, 0, offset)), "writes"); err != nil {
-			break
-		}
-		writes = append(writes, rows...)
-	}
-	var status *dispatchStatusError
-	switch {
-	case err == nil:
-		r.LabelWrites = orEmpty(writes)
-	case errors.As(err, &status) && status.status == http.StatusNotFound:
-		r.LabelsAbsent = true
-	default:
-		r.readOK(err)
-	}
 	if changes, err := dispatchList[designGateChange](ctx, c, "design-gate-changes", url.Values{"day": {r.Day}}, "changes"); r.readOK(err) {
 		r.DesignGateChanges = changes
 	}
@@ -128,8 +130,9 @@ func (c *apiClient) verdictEvents(ctx context.Context, day time.Time) ([]dispatc
 		}
 		for _, logged := range page {
 			event := dispatchEvent{ID: logged.ID, IssueKey: logged.IssueKey, Type: logged.Type, CreatedAt: logged.CreatedAt}
-			if logged.CreatedAt.Before(day) || !slices.Contains(journalEventTypes, logged.Type) ||
-				!logged.CreatedAt.Before(end) && logged.Type != attributionEvent {
+			// An event with no time is kept: the check names it as a time it cannot read.
+			if !slices.Contains(journalEventTypes, logged.Type) || !logged.CreatedAt.IsZero() &&
+				(logged.CreatedAt.Before(day) || !logged.CreatedAt.Before(end) && logged.Type != attributionEvent) {
 				continue
 			}
 			if err := json.Unmarshal(logged.Payload, &event.Payload); err != nil {
@@ -140,7 +143,7 @@ func (c *apiClient) verdictEvents(ctx context.Context, day time.Time) ([]dispatc
 				events = append(events, event)
 			}
 		}
-		if len(page) < limit || page[len(page)-1].CreatedAt.Before(day) {
+		if oldest := page[len(page)-1].CreatedAt; len(page) < limit || !oldest.IsZero() && oldest.Before(day) {
 			return events, nil
 		}
 		query.Set("before", strconv.FormatInt(page[len(page)-1].ID, 10))
@@ -152,6 +155,11 @@ func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeReco
 	end := day.AddDate(0, 0, 1)
 	if rulesets, err := c.dayRulesets(ctx, r.Repo, day, end); r.readOK(err) {
 		r.Rulesets = rulesets
+		// No --merge-bot-app-id: the App is the one the rules take merge-bot from. Rules that
+		// take it from more than one App leave it unset, and the check names them.
+		if app, err := r.mergeBotApp(day, end); err == nil {
+			r.MergeBotAppID = app
+		}
 	}
 	if activity, err := c.activitySince(ctx, r.Repo, day); r.readOK(err) {
 		r.Activity = activity

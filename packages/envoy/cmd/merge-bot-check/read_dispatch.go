@@ -36,13 +36,53 @@ type dispatchStaging struct {
 	Retried   []string                `json:"retried"`
 	Left      []dispatchStagingLeft   `json:"left"`
 	Tester    string                  `json:"tester" enum:"github|build"`
+	// MainRuns are the build service's runs of the branch at the commit of the staging's last
+	// merge, ahead of the producer: legion#15158 serves them at 5088277b, for a staging the build
+	// service tested.
+	MainRuns []dispatchMainRun `json:"main_runs,omitempty"`
+}
+
+// dispatchMainRun is a run of the branch that the build service ran after a staging landed:
+// legion#15158's MergeBotMainRunV2 at 5088277b.
+type dispatchMainRun struct {
+	closedObject
+	Commit     string           `json:"commit"`
+	IntendedAt time.Time        `json:"intended_at"`
+	Build      dispatchBuildRun `json:"build"`
 }
 
 type dispatchStagingMember struct {
 	closedObject
-	Number int    `json:"number"`
-	Head   string `json:"head"`
-	Rank   int    `json:"rank"`
+	Number int                `json:"number"`
+	Head   string             `json:"head"`
+	Rank   dispatchMemberRank `json:"rank"`
+}
+
+// dispatchMemberRank is a member's delivery rank as the staging route serves it: MergeBotRankV2.
+type dispatchMemberRank struct {
+	closedObject
+	Known            bool                  `json:"known"`
+	Unread           string                `json:"unread"`
+	HasIssue         bool                  `json:"has_issue"`
+	IssueKey         string                `json:"issue_key"`
+	Project          string                `json:"project"`
+	ResolvedPriority *int                  `json:"resolved_priority"`
+	BoardRank        string                `json:"board_rank"`
+	Ranked           *dispatchMemberRanked `json:"ranked"`
+}
+
+type dispatchMemberRanked struct {
+	closedObject
+	Own       dispatchRankBase `json:"own"`
+	Effective dispatchRankBase `json:"effective"`
+}
+
+type dispatchRankBase struct {
+	closedObject
+	Issue     string    `json:"issue"`
+	Project   string    `json:"project"`
+	Board     string    `json:"board"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type dispatchStagingPush struct {
@@ -57,7 +97,6 @@ type dispatchStagingPush struct {
 	Retry      []dispatchRetryPair `json:"retry"`
 	BaseRuns   []dispatchBaseRun   `json:"base_runs"`
 	Build      *dispatchBuildRun   `json:"build,omitempty"`
-	MainRuns   []dispatchBaseRun   `json:"main_runs,omitempty"`
 }
 
 type dispatchRetryPair struct {
@@ -167,19 +206,27 @@ func readDispatchStagings(source string, raw []byte) ([]dispatchStaging, gaps) {
 		_, pushes := uniqueBy(at+".pushes", staging.Pushes, func(p dispatchStagingPush) int { return p.N })
 		g = append(g, pushes.under("").from(source)...)
 		for j, push := range staging.Pushes {
-			if push.Build == nil {
-				continue
+			if push.Build != nil {
+				g = append(g, buildRunRepeats(source, fmt.Sprintf("%s.pushes[%d].build", at, j), *push.Build)...)
 			}
-			pushAt := fmt.Sprintf("%s.pushes[%d].build", at, j)
-			_, jobs := uniqueBy(pushAt+".jobs", push.Build.Jobs, func(job dispatchBuildJob) string { return job.Run })
-			g = append(g, jobs.from(source)...)
-			for k, job := range push.Build.Jobs {
-				_, objects := uniqueBy(fmt.Sprintf("%s.jobs[%d].objects", pushAt, k), job.Objects, func(o dispatchBuildObject) string { return o.Name })
-				g = append(g, objects.from(source)...)
-			}
+		}
+		for j, run := range staging.MainRuns {
+			g = append(g, buildRunRepeats(source, fmt.Sprintf("%s.main_runs[%d].build", at, j), run.Build)...)
 		}
 	}
 	return view.Stagings, g
+}
+
+// buildRunRepeats reports a Job run key, or an object name of one Job, that a build-service run
+// names twice.
+func buildRunRepeats(source, at string, run dispatchBuildRun) gaps {
+	_, g := uniqueBy(at+".jobs", run.Jobs, func(job dispatchBuildJob) string { return job.Run })
+	g = g.from(source)
+	for k, job := range run.Jobs {
+		_, objects := uniqueBy(fmt.Sprintf("%s.jobs[%d].objects", at, k), job.Objects, func(o dispatchBuildObject) string { return o.Name })
+		g = append(g, objects.from(source)...)
+	}
+	return g
 }
 
 type dispatchJournal struct {
