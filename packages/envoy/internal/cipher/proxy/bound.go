@@ -1091,10 +1091,10 @@ func panicText(p any) string {
 // call's checks, both made under the bound of this read: recipient, which the broker runs before it
 // asks GitHub (requests.WithScopeTokenHandoff), and the handoff's fence, which runs once the
 // transport of that ask holds its connection to GitHub (recheckedOnConnection), so a recipient
-// whose authority ended by then sends GitHub nothing. A refusal of the fence's ends the ask, unless
-// the bound ended it first, with requests.ScopeTokenConfirmRefused, which tells the broker that the
-// ask said nothing of the token, so it starts no quiet period and counts no check. Both are nil
-// for any other call.
+// whose authority ended by then sends GitHub nothing. The fence holds the ask from when it starts
+// until it passes (requests.WithScopeTokenFence), so an ask that ends in it, refused or at the
+// bound, tells the broker that it said nothing of the token, whatever its context's cause: it
+// starts no quiet period and counts no check. Both are nil for any other call.
 func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuser, token string, recipient, fence func(context.Context) error) {
 	// It runs on a goroutine of its own, where a panic would end the broker: net/http recovers
 	// one only on a handler's own goroutine.
@@ -1107,12 +1107,14 @@ func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuse
 	defer cancel()
 	if fence != nil {
 		bounded := check
+		var holding atomic.Bool
 		check = requests.WithScopeTokenHandoff(recheckedOnConnection(bounded, func() error {
-			if err := fence(bounded); err != nil {
-				return requests.ScopeTokenConfirmRefused{Err: err}
-			}
-			return nil
+			holding.Store(true)
+			err := fence(bounded)
+			holding.Store(err != nil)
+			return err
 		}), recipient)
+		check = requests.WithScopeTokenFence(check, holding.Load)
 	}
 	names := refuser.ScopeTokenRefused(check, token)
 	for _, name := range names {
