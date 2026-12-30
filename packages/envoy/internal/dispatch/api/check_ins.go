@@ -73,8 +73,6 @@ type checkInView struct {
 	NextDueAt     *time.Time    `json:"next_due_at" description:"Null while the check-in is paused or removed, or its issue is closed."`
 	Now           time.Time     `json:"now" description:"Dispatch's check-in clock at the read: wait next_due_at - now, not a time of your own clock."`
 	Mark          checkins.Mark `json:"mark"`
-
-	issueOpen bool
 }
 
 type checkInReminderView struct {
@@ -617,26 +615,45 @@ func checkInSettingsOf(ctx context.Context, q core.Queryer, issueKey string) (*c
 	return &settings, nil
 }
 
-// checkInViews reads the check-ins where holds, oldest first, as Dispatch's check-in clock judges
-// them now.
-func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string, args ...any) ([]checkInView, error) {
-	rows, err := q.Query(ctx, `select `+checkins.RowColumns+`, `+checkins.SilentSinceSQL+` `+checkins.RowFrom+`
-		where `+where+` order by ci.created_at, ci.id`, args...)
+// checkInRead is one check-in and, where the read asked for it, the time its silence counts from.
+type checkInRead struct {
+	row    checkins.Row
+	silent *time.Time
+}
+
+// readCheckIns reads the check-ins where holds, oldest first. With silence, each carries the time
+// its silence counts from; a read that shows no mark leaves that column out.
+func readCheckIns(ctx context.Context, q core.Queryer, silence bool, where string, args ...any) ([]checkInRead, error) {
+	columns := checkins.RowColumns
+	if silence {
+		columns += ", " + checkins.SilentSinceSQL
+	}
+	rows, err := q.Query(ctx, `select `+columns+` `+checkins.RowFrom+` where `+where+` order by ci.created_at, ci.id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read check-ins: %w", err)
 	}
-	type read struct {
-		row    checkins.Row
-		silent *time.Time
-	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (read, error) {
-		var one read
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (checkInRead, error) {
+		var one checkInRead
+		var extra []any
+		if silence {
+			extra = append(extra, &one.silent)
+		}
 		var err error
-		one.row, err = checkins.ScanRow(row, &one.silent)
+		one.row, err = checkins.ScanRow(row, extra...)
 		return one, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read check-ins: %w", err)
+	}
+	return found, nil
+}
+
+// checkInViews reads the check-ins where holds, oldest first, as Dispatch's check-in clock judges
+// them now.
+func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string, args ...any) ([]checkInView, error) {
+	found, err := readCheckIns(ctx, q, true, where, args...)
+	if err != nil {
+		return nil, err
 	}
 	sessions := make([]string, 0, len(found))
 	for _, one := range found {
@@ -650,16 +667,12 @@ func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string,
 	views := make([]checkInView, 0, len(found))
 	for _, one := range found {
 		row := one.row
-		next := checkins.NextDue(row.AnchorAt, row.IntervalHours)
-		view := checkInView{
+		mark, next := checkins.Judge(row, one.silent, now)
+		views = append(views, checkInView{
 			ID: row.ID, IssueKey: row.IssueKey, ThreadID: row.ThreadID, Owner: row.OwnerLogin, SessionID: row.SessionID,
-			SessionTitle: titles[row.SessionID], State: row.State, IntervalHours: row.IntervalHours, Prompt: row.Prompt, Now: now,
-			Mark: checkins.MarkOf(row.State, row.IssueOpen, next, one.silent, now), issueOpen: row.IssueOpen,
-		}
-		if row.State == model.CheckInStateActive && row.IssueOpen {
-			view.NextDueAt = &next
-		}
-		views = append(views, view)
+			SessionTitle: titles[row.SessionID], State: row.State, IntervalHours: row.IntervalHours, Prompt: row.Prompt,
+			NextDueAt: next, Now: now, Mark: mark,
+		})
 	}
 	return views, nil
 }
@@ -712,17 +725,20 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A session reads its own check-ins of every project: the prompt reaches it whatever its
-	// credential can see.
-	views, err := s.checkInViews(r.Context(), pool, `ci.session_id = $1 and ci.state <> 'removed'`, session.ID)
+	// credential can see. It shows no mark, so it reads no silence.
+	found, err := readCheckIns(r.Context(), pool, false, `ci.session_id = $1 and ci.state <> 'removed'`, session.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := sessionCheckInsView{Now: s.CheckInClock().Now(), CheckIns: make([]sessionCheckInView, 0, len(views))}
-	for _, view := range views {
+	now := s.CheckInClock().Now()
+	answer := sessionCheckInsView{Now: now, CheckIns: make([]sessionCheckInView, 0, len(found))}
+	for _, one := range found {
+		row := one.row
+		_, next := checkins.Judge(row, nil, now)
 		answer.CheckIns = append(answer.CheckIns, sessionCheckInView{
-			ID: view.ID, IssueKey: view.IssueKey, ThreadID: view.ThreadID, ThreadURL: checkInThreadURL(view.IssueKey, view.ThreadID),
-			State: view.State, IssueOpen: view.issueOpen, IntervalHours: view.IntervalHours, Prompt: view.Prompt, NextDueAt: view.NextDueAt,
+			ID: row.ID, IssueKey: row.IssueKey, ThreadID: row.ThreadID, ThreadURL: checkInThreadURL(row.IssueKey, row.ThreadID),
+			State: row.State, IssueOpen: row.IssueOpen, IntervalHours: row.IntervalHours, Prompt: row.Prompt, NextDueAt: next,
 		})
 	}
 	core.WriteJSON(w, http.StatusOK, answer)

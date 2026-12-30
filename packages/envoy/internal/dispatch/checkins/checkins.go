@@ -69,6 +69,19 @@ func MarkOf(state string, issueOpen bool, nextDue time.Time, silentSince *time.T
 	return Mark{}
 }
 
+// Judge is the mark of the check-in row at now, where silent is the time its silence counts from
+// (SilentSinceSQL), and its next due time. Only an active check-in of an open issue has a next due
+// time, since no reminder comes otherwise. The interval is the row's, which ScanRow reads as
+// DefaultIntervalHours for an issue that has no settings.
+func Judge(row Row, silent *time.Time, now time.Time) (Mark, *time.Time) {
+	next := NextDue(row.AnchorAt, row.IntervalHours)
+	mark := MarkOf(row.State, row.IssueOpen, next, silent, now)
+	if row.State != model.CheckInStateActive || !row.IssueOpen {
+		return mark, nil
+	}
+	return mark, &next
+}
+
 // SilentSinceSQL is the recorded_at of the first reminder of the check-in ci to its current
 // session that no comment of that session in the thread followed. A comment is ordered against a
 // reminder by inserted_at, the database's clock, which is the clock of comments.created_at.
