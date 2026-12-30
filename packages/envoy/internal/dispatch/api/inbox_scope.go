@@ -11,7 +11,7 @@ import (
 
 var inboxReadPriorityLevels = map[string]int32{"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
-const inboxReadNone = "none"
+const inboxReadNone = core.QueryNone
 
 type inboxScopeFilters struct {
 	Priority []string `json:"priority"`

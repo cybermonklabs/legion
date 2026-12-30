@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -316,30 +317,54 @@ var openAPIMembersOfOtherSets = map[string]string{
 
 // An issue's status, an ask's state and an urgency are closed sets that Go holds as plain strings,
 // so a field of one that has no closedset tag reaches a client as any string. A member named for
-// one of them lists that set, lists values of its own, or has a row in openAPIMembersOfOtherSets
-// saying what it holds. The sets are also read against the server's checks of a value, since a
-// check with a list of its own would refuse a value that the document offers.
+// one of them lists that set, lists values that are none of the set's, or is named here. A member
+// lists null only where the server takes a null. The sets are also read against each check that the
+// server makes of a value, since a check with a list of its own would refuse a value that the
+// document offers, and so are the states that a write of an issue or of an ask takes.
 func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	t.Parallel()
+	type check struct {
+		name  string
+		takes func(string) bool
+		also  []string
+	}
 	type closedSet struct {
 		values []string
-		takes  []func(string) bool
+		checks []check
 	}
 	sets := map[string]closedSet{
-		"status": {values: model.IssueStatuses, takes: []func(string) bool{model.IsIssueStatus}},
-		"state": {values: pmdoc.AskStateChoices, takes: []func(string) bool{func(value string) bool {
+		"status": {values: model.IssueStatuses, checks: []check{{name: "an issue's status", takes: model.IsIssueStatus}}},
+		"state": {values: pmdoc.AskStateChoices, checks: []check{{name: "an ask's state", takes: func(value string) bool {
 			return new(asks.NodeAnswer).Read(graphstore.TupleAnswerState, value) == nil
-		}}},
-		"urgency": {values: pmdoc.AskUrgencyChoices, takes: []func(string) bool{core.ValidMessageUrgencyForTest}},
+		}}}},
+		"urgency": {values: pmdoc.AskUrgencyChoices, checks: []check{
+			{name: "a message's urgency", takes: core.ValidMessageUrgencyForTest},
+			{name: "an ask's urgency, where a blank one is none given", also: []string{""}, takes: func(value string) bool {
+				return askroutes.RefuseNewAsk(askroutes.CreateAskInput{Urgency: value}, false) == nil
+			}},
+			{name: "the Inbox's urgency filter", also: []string{core.QueryNone}, takes: func(value string) bool {
+				_, err := api.ParseInboxScopeFiltersForTest(api.InboxScopeFiltersForTest{Urgency: []string{value}})
+				return err == nil
+			}},
+		}},
 	}
-	otherNames := map[string]string{"WorkflowStatus.value": "status"}
-	withNone := map[string]bool{"InboxThreadFilters.urgency": true}
+	otherNames := map[string]string{"IssueStateInput.state": "status", "WorkflowStatus.value": "status"}
+	listsOfTheirOwn := map[string]bool{"InvocationStep.state": true, "IssueCloseState.state": true}
+	alsoLists := map[string]any{
+		"InboxThreadFilters.urgency": core.QueryNone,
+		"CreateMessageInput.urgency": nil,
+		"EditAskV2Input.urgency":     nil,
+		"PatchIssueV2Input.status":   nil,
+	}
 
 	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
 	seen, offered, listing := map[string]bool{}, map[string]bool{"": true}, map[string]int{}
 	apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
-		for _, value := range openAPIStringEnum(node) {
-			offered[value] = true
+		enum, _ := node["enum"].([]any)
+		for _, entry := range enum {
+			if value, isString := entry.(string); isString {
+				offered[value] = true
+			}
 		}
 		properties, _ := node["properties"].(map[string]any)
 		for name, declared := range properties {
@@ -360,29 +385,25 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 				continue
 			}
 			seen[key] = true
-			listed, want := openAPIStringEnum(member), set.values
-			if withNone[key] {
-				want = slices.Concat(want, []string{"none"})
-			}
-			shared := 0
-			for _, value := range listed {
-				if slices.Contains(set.values, value) {
-					shared++
-				}
+			listed, _ := member["enum"].([]any)
+			want := openAPIEnumOf(set.values)
+			if also, more := alsoLists[key]; more {
+				want = append(want, also)
 			}
 			holds, elsewhere := openAPIMembersOfOtherSets[key]
 			switch {
 			case elsewhere && len(listed) > 0:
 				t.Errorf("%s lists %v, and openAPIMembersOfOtherSets says that it holds %s and lists nothing", key, listed, holds)
 			case elsewhere:
+			case listsOfTheirOwn[key] && len(listed) > 0:
 			case slices.Equal(listed, want):
 				listing[word]++
-			case len(listed) == 0 || 2*shared > len(listed):
+			case len(listed) == 0 || slices.ContainsFunc(want, func(value any) bool { return slices.Contains(listed, value) }):
 				t.Errorf("%s lists %v, want %v: give its Go field the closedset tag, or say in openAPIMembersOfOtherSets what it holds", key, listed, want)
 			}
 		}
 	})
-	for _, keys := range []iter.Seq[string]{maps.Keys(openAPIMembersOfOtherSets), maps.Keys(otherNames), maps.Keys(withNone)} {
+	for _, keys := range []iter.Seq[string]{maps.Keys(openAPIMembersOfOtherSets), maps.Keys(otherNames), maps.Keys(listsOfTheirOwn), maps.Keys(alsoLists)} {
 		for key := range keys {
 			if !seen[key] {
 				t.Errorf("the document has no string member %s, which this test names", key)
@@ -393,25 +414,58 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		if listing[word] == 0 {
 			t.Errorf("no member of the document lists the values of a %s, so this test proves nothing for it", word)
 		}
-		for value := range offered {
-			for index, takes := range set.takes {
-				if took, lists := takes(value), slices.Contains(set.values, value); took != lists {
-					t.Errorf("check %d of a %s takes %q: %v, and the document lists it: %v", index, word, value, took, lists)
+		for _, check := range set.checks {
+			want := slices.Concat(set.values, check.also)
+			for value := range offered {
+				if took, wanted := check.takes(value), slices.Contains(want, value); took != wanted {
+					t.Errorf("the check of %s takes %q: %v, want %v", check.name, value, took, wanted)
 				}
 			}
 		}
 	}
-}
 
-func openAPIStringEnum(schema map[string]any) []string {
-	enum, _ := schema["enum"].([]any)
-	var values []string
-	for _, entry := range enum {
-		if value, isString := entry.(string); isString {
-			values = append(values, value)
+	for _, list := range []struct {
+		query any
+		want  []string
+	}{
+		{askroutes.AskListV2Query{}, slices.Concat(pmdoc.AskStateChoices, []string{asks.StateAll})},
+		{askroutes.IssueAsksV2Query{}, slices.Concat([]string{asks.StateAll}, pmdoc.AskStateChoices)},
+	} {
+		schema, err := core.CompileV2Query(list.query)
+		if err != nil {
+			t.Fatalf("compile %T: %v", list.query, err)
+		}
+		if state, _ := schema.Field("state"); !slices.Equal(state.Enum, list.want) {
+			t.Errorf("the state key of %T takes %v, want %v", list.query, state.Enum, list.want)
 		}
 	}
-	return values
+
+	for _, write := range []struct {
+		route       string
+		states      []string
+		never, also []string
+	}{
+		{route: "PUT /api/v2/issues/{key}/state", states: model.IssueStatuses},
+		{
+			route: "PUT /api/v2/asks/{id}/state", states: pmdoc.AskStateChoices,
+			never: []string{asks.StateOpen}, also: []string{model.AskResolutionDeclined, "retracted"},
+		},
+	} {
+		want := slices.DeleteFunc(slices.Clone(write.states), func(state string) bool { return slices.Contains(write.never, state) })
+		want = append(want, write.also...)
+		slices.Sort(want)
+		if arms := slices.Sorted(maps.Keys(testserver.TableRoute(t, write.route).Body.Arms)); !slices.Equal(arms, want) {
+			t.Errorf("%s takes the states %v, want %v: every state of the set but %v, and the changes %v", write.route, arms, want, write.never, write.also)
+		}
+	}
+}
+
+func openAPIEnumOf(values []string) []any {
+	enum := make([]any, len(values))
+	for index, value := range values {
+		enum[index] = value
+	}
+	return enum
 }
 
 // JSON Schema 2020-12 §6.5.3 says the entries of an object's `required` are unique, so a

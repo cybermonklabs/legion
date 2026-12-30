@@ -26,13 +26,9 @@
         "testing",
         "needs_review",
         "retro",
-        "done",
-        null
+        "done"
       ],
-      "type": [
-        "null",
-        "string"
-      ]
+      "type": "string"
     },
     "write_id": {
       "type": "string"

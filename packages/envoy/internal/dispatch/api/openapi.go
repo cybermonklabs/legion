@@ -370,10 +370,10 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
-		openAPIAllowNullEnum(p.PropertySchema)
 		if p.PropertySchema != nil && p.Field.Tag.Get("nullable") == "false" {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
+		openAPIAllowNullEnum(p.PropertySchema)
 		return nil
 	}
 	if p.PropertySchema != nil {
@@ -447,9 +447,14 @@ func (e *openAPIEmitter) listClosedSet(schema *jsonschema.Schema, field reflect.
 		return nil
 	}
 	name, option, _ := strings.Cut(tag, ",")
-	values, known := closedSets[name]
-	if !known || schema == nil || option != "" && option != "v1" {
-		return fmt.Errorf("the closedset tag %q of the field %s does not name a set of closedSets for a member with a schema", tag, field.Name)
+	values, known := core.ClosedSets[name]
+	switch {
+	case !known:
+		return fmt.Errorf("the closedset tag of the field %s names %q, which is no set of core.ClosedSets", field.Name, name)
+	case option != "" && option != "v1":
+		return fmt.Errorf("the closedset tag of the field %s has the option %q, and its one option is v1: list the set in the /api/v1 document too", field.Name, option)
+	case schema == nil:
+		return fmt.Errorf("the closedset tag of the field %s names the set %q, and the field has no schema to list it in", field.Name, name)
 	}
 	if e.version == core.ApiV1 && option != "v1" {
 		return nil
@@ -1147,6 +1152,9 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 		key, tagged := field.Tag.Lookup("query")
 		if !tagged {
 			return nil, fmt.Errorf("%s.%s carries no query tag", structure.Name(), field.Name)
+		}
+		if _, tagged := field.Tag.Lookup("closedset"); tagged {
+			return nil, fmt.Errorf("%s.%s carries a closedset tag, which the decoder of an /api/v1 query does not read: list its values in an enum tag", structure.Name(), field.Name)
 		}
 		reflected, err := e.reflector.Reflect(reflect.New(field.Type).Interface(), jsonschema.InlineRefs)
 		if err != nil {
