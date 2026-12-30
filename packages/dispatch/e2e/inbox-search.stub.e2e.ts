@@ -130,7 +130,7 @@ test.describe("inbox search", () => {
       "data-agent-state",
       "not-running"
     );
-    await expect(card.getByRole("button", { name: /^Reaches \d+$/ })).toBeVisible();
+    await expect(card.getByRole("button", { exact: true, name: "Recipients" })).toBeVisible();
   });
 
   test("the row last clicked and the row under the pointer drop with the rest", async ({

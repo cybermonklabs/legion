@@ -711,8 +711,10 @@ a later version does to an approval.
 
 ## How an ask reaches its agents
 
-On an Inbox card the asking agent's name opens its live view, **More** (⋯) in the card's head copies the session's ID, and its title and tmux target where it has them, and **Reaches N** stands in the card's foot.
+On an Inbox card the asking agent's name opens its live view, **More** (⋯) in the card's head copies the session's ID, and its title and tmux target where it has them, and **Recipients** stands in the card's foot.
 On a card in a document the agent's name opens a panel that holds all three.
+Opening an ask reads no subscribers: the card reads them when you open **Recipients**, and then the
+control says **Reaches N**. Once they are read, the closed control says **Reaches N** too.
 **Reaches N** lists every agent session that receives this ask's answer and replies, in two groups:
 
 - **Followers.** The session that opened the ask, every session that replied to it, and any session

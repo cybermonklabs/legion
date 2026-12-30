@@ -1394,7 +1394,7 @@ test("at 1024 and 1280 px the approval's foot holds its box, then Reaches and ev
     const card = await openCard(page, width, id);
     const controls = heldFoot(card).locator("[data-ask-box-controls]");
     await expect(controls.locator("[data-approval-request-approve]")).toBeVisible();
-    await expect(controls.locator("[data-ask-reaches]")).toHaveText("Reaches 1");
+    await expect(controls.locator("[data-ask-reaches]")).toHaveText("Recipients");
     const row = await controls.evaluate((line) => {
       const pane = line.closest('[data-testid="inbox-pane"]');
       const foot = line.closest("[data-held-foot]");
@@ -1420,7 +1420,7 @@ test("at 1024 and 1280 px the approval's foot holds its box, then Reaches and ev
     expect(
       row.parts.map(({ name }) => name),
       `${width} px: the foot's controls`
-    ).toEqual(["Reaches 1", "Reply", "More actions", "Approve", "Request changes"]);
+    ).toEqual(["Recipients", "Reply", "More actions", "Approve", "Request changes"]);
     const reaches = row.parts[0]?.middle;
     for (const part of row.parts) {
       expect(part.middle, `${width} px: ${part.name} on the line of Reaches`).toBe(reaches);
