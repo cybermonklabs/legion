@@ -189,6 +189,60 @@ test("the card head names the issue first, then priority, urgency, status and ac
   }
 });
 
+// SLOW(>=2s): two approvals seeded, and the head of each read at 1024 px.
+test("at 1024 px an approval's head keeps its kind in words beside a short issue title, and leaves half the head to a long one", async ({
+  page,
+}) => {
+  await createProject({ key: "LEDGER", name: "Ledger" });
+  const approvalOf = async (title: string): Promise<string> => {
+    const issue = await createIssue({
+      project: "LEDGER",
+      spec: `# ${SPEC_HEADING}\n\nThe mirror moves first and the ledger one day later.\n`,
+      title,
+    });
+    return withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, { summary: "The mirror-first plan." }, agent)
+    ).ask.id;
+  };
+  const short = "Dry-run flag spec";
+  const long = "Move the ledger cluster to the mirror before the export window closes on Sunday";
+  const shortId = await approvalOf(short);
+  const longId = await approvalOf(long);
+  const head = async (id: string) => {
+    const band = (await openCard(page, 1024, id)).locator("[data-ask-card-head]");
+    return {
+      band,
+      title: band.locator("[data-card-issue-title]"),
+      word: band.locator("[data-ask-kind-word]"),
+    };
+  };
+
+  const beside = await head(shortId);
+  await expect(beside.title, "the short title is whole").toHaveText(short);
+  await expect(beside.word).toHaveText("Approval request");
+  await expect
+    .poll(async () => (await boxOf(beside.word, "the kind's word")).height, {
+      message: "the kind's word is drawn beside the short title",
+    })
+    .toBeGreaterThan(10);
+
+  const under = await head(longId);
+  await expect(under.title, "the long title is cut after a whole word").toHaveText(/ \S+…$/u);
+  await expect
+    .poll(async () => (await boxOf(under.word, "the kind's word")).height, {
+      message: "the kind gives its word's room to the long title",
+    })
+    .toBeLessThanOrEqual(1);
+  const [band, title] = await Promise.all([
+    boxOf(under.band, "the head"),
+    boxOf(under.title, "the long title"),
+  ]);
+  expect(
+    title.right - title.left,
+    "the long title keeps at least half the head"
+  ).toBeGreaterThanOrEqual((band.right - band.left) / 2);
+});
+
 async function questionAndFirstControl(
   card: Locator,
   at: string
