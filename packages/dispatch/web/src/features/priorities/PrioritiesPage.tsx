@@ -183,9 +183,7 @@ export function PrioritiesPage(): ReactNode {
   return (
     <section>
       <header className="flex flex-wrap items-center gap-2 md:min-h-12 md:flex-nowrap">
-        <h1 className={`shrink-0 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Priorities
-        </h1>
+        <h1 className={`shrink-0 text-xl font-semibold ${textPrimaryOnCanvas}`}>Priorities</h1>
         <div className="min-w-0 max-w-full">
           <Tabs
             activeTab={tab}

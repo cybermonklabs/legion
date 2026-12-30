@@ -52,15 +52,15 @@ const COUNT_SEGMENT = `px-2 ${SEGMENT_TYPE} md:px-3`;
 
 const COUNT_SEGMENT_MIN = 24;
 
-const STRIP_BOX = `rounded-xl border p-3 ${borderDefault}`;
+const STRIP_BOX = `rounded-lg border p-3 ${borderDefault}`;
 
-const STRIP_COUNTS = `mb-2 h-7 truncate text-sm leading-7 ${textSecondaryOnCanvas}`;
+const STRIP_COUNTS = `mb-2 h-7 truncate text-xl ${textSecondaryOnCanvas}`;
 
-const STRIP_COUNT = `text-lg leading-none tabular-nums ${textPrimaryOnCanvas}`;
+const STRIP_COUNT = `text-xl font-semibold tabular-nums ${textPrimaryOnCanvas}`;
 
 const STRIP_BAR = `h-11 rounded-md md:h-7 touch-floor:h-11 ${surfaceMutedBg}`;
 
-const STRIP_LEGEND = `mt-2 grid grid-cols-1 text-xs leading-4 ${textSecondaryOnCanvas}`;
+const STRIP_LEGEND = `mt-2 grid grid-cols-1 text-xs ${textSecondaryOnCanvas}`;
 
 const STRIP_LEGEND_NAMES =
   "col-start-1 row-start-1 flex min-w-0 flex-wrap content-start gap-x-3 md:flex-nowrap";
@@ -70,7 +70,7 @@ function StripLegendName({ copy, status }: { copy?: boolean; status: IssueStatus
   return (
     <li className="flex items-center gap-1 md:min-w-0">
       <span
-        className={`size-3 shrink-0 rounded-sm border ${borderDefault} ${issueStatusScale[status]}`}
+        className={`size-3 shrink-0 rounded-xs border ${borderDefault} ${issueStatusScale[status]}`}
       />
       {copy === true ? (
         <span
@@ -139,13 +139,13 @@ export function IssueTableStatus({
         className={STRIP_COUNTS}
         title={`${queuedCount} in Legion's queue, ${runningCount} running, ${epics.length} ${epicWord}`}
       >
-        <span className="mr-5">
+        <span className="mr-4 text-sm">
           <b className={STRIP_COUNT}>{queuedCount}</b> in Legion's queue
         </span>
-        <span className="mr-5">
+        <span className="mr-4 text-sm">
           <b className={STRIP_COUNT}>{runningCount}</b> running
         </span>
-        <span>
+        <span className="text-sm">
           <b className={STRIP_COUNT}>{epics.length}</b> {epicWord}
         </span>
       </p>
@@ -221,7 +221,7 @@ export function IssueTableStatusWaiting({
   return (
     <div className={STRIP_BOX} data-testid={STRIP_TEST_ID}>
       <p aria-live={failed ? undefined : "polite"} className={STRIP_COUNTS} title={counts}>
-        {counts}
+        <span className="text-sm">{counts}</span>
       </p>
       <div aria-hidden className={STRIP_BAR} />
       <div className={STRIP_LEGEND}>

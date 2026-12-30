@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 
 import { Chip } from "../../components/Chip";
+import { pageChrome } from "../issue-page/page-structure";
 import type { ComposerKind } from "./composer-model";
+import type { OutlineKind } from "./MentionComposer";
 
 export function OutlineKindChips({
   kind,
@@ -9,10 +11,7 @@ export function OutlineKindChips({
   onKindChange,
 }: {
   readonly kind: ComposerKind;
-  readonly kinds: readonly {
-    readonly kind: Exclude<ComposerKind, "suggestion">;
-    readonly label: ReactNode;
-  }[];
+  readonly kinds: readonly OutlineKind[];
   readonly onKindChange?: (kind: ComposerKind) => void;
 }): ReactNode {
   return kinds.map((choice) => (
@@ -23,7 +22,8 @@ export function OutlineKindChips({
       pageShape={{ composerKind: choice.kind }}
       selected={kind === choice.kind}
     >
-      {choice.label}
+      <span aria-hidden="true">{choice.label.mark}</span>
+      <span {...pageChrome}>{choice.label.words}</span>
     </Chip>
   ));
 }

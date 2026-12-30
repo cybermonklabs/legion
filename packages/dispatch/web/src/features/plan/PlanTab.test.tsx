@@ -412,6 +412,28 @@ test.each(["/issues/CORE-1/steps?task=second", "/issues/CORE-1/steps"])(
   }
 );
 
+test("a task's address lands on its Plan card, with the task's name above its runs", async () => {
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [{ ...defaultFlow, task: "t1", steps: [stepRecord({ id: "run", task: "t1" })] }],
+  });
+  const revealed: (string | null)[] = [];
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+    this: Element
+  ) {
+    revealed.push(this.getAttribute("data-plan-task"));
+  });
+  try {
+    renderTab(plan(), blocks, "/issues/CORE-1/plan?task=t1");
+    await screen.findByRole("table", { name: "Steps of task t1" });
+    await waitFor(() => expect(revealed.at(-1)).toBe("t1"));
+    expect(new Set(revealed)).toEqual(new Set(["t1"]));
+  } finally {
+    scroll.mockRestore();
+    listSteps.mockRestore();
+  }
+});
+
 test.each([
   {
     read: new ApiError(503, { code: "UNAVAILABLE", error: "blocks unavailable" }),

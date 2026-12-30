@@ -425,7 +425,7 @@ function outlineDeafMessage(
 
 export interface OutlineKind {
   readonly kind: Exclude<ComposerKind, "suggestion">;
-  readonly label: ReactNode;
+  readonly label: { readonly mark: string; readonly words: string };
 }
 
 export interface OutlineLook {

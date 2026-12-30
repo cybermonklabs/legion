@@ -94,6 +94,10 @@ function Pointers({
   );
 }
 
+function landingOf(disclosure: HTMLElement | null): HTMLElement | null {
+  return disclosure?.closest<HTMLElement>("[data-plan-task]") ?? disclosure;
+}
+
 function RunDisclosure({
   addressed,
   addressedTask,
@@ -115,7 +119,8 @@ function RunDisclosure({
   useEffect(() => {
     if (!addressed) return;
     setOpenedBy("address");
-    if (addressedTask === undefined) disclosure.current?.scrollIntoView?.({ block: "start" });
+    if (addressedTask === undefined)
+      landingOf(disclosure.current)?.scrollIntoView?.({ block: "start" });
   }, [addressed, addressedTask]);
   useLayoutEffect(() => {
     const previous = placed.current;
@@ -126,11 +131,11 @@ function RunDisclosure({
     if (openedBy === "address" && !addressed) return;
     const landing =
       addressedTask === undefined
-        ? container
+        ? landingOf(container)
         : [...container.querySelectorAll<HTMLElement>("[data-step-task]")].find(
             (section) => section.dataset.stepTask === addressedTask
           );
-    if (landing === undefined) return;
+    if (landing == null) return;
     // The reader can leave while either Steps or the document above it is loading.
     const position = {
       target: landing,
@@ -150,7 +155,7 @@ function RunDisclosure({
   }, [addressed, addressedTask, openedBy, placement]);
   return (
     <details
-      className="min-w-0 scroll-mt-20 space-y-2"
+      className="min-w-0 scroll-mt-4 space-y-2"
       open={openedBy !== null}
       onToggle={({ currentTarget }) => {
         if (currentTarget.open) {
@@ -189,19 +194,19 @@ function newestRunTask(steps: IssueSteps | undefined): string | undefined {
 }
 
 function Task({
+  children,
   recordedNeeds,
   task,
-  runs,
   targets,
 }: {
+  children: ReactNode;
   recordedNeeds: boolean;
   task: PlanTask;
-  runs: ReactNode;
   targets: ReadonlyMap<string, ReferenceTarget>;
 }): ReactNode {
   return (
     <li
-      className={`space-y-2 rounded-lg p-3 ${card}`}
+      className={`scroll-mt-4 space-y-2 rounded-lg p-3 ${card}`}
       data-plan-task={task.id}
       data-testid="plan-task"
     >
@@ -221,7 +226,7 @@ function Task({
         />
       ) : null}
       <BlockReferences reference={task.reference} />
-      {runs}
+      {children}
     </li>
   );
 }
@@ -384,24 +389,23 @@ function Tasks({
             <Task
               key={task.id}
               recordedNeeds={runs !== undefined && taskNeedsLine(runs) !== null}
-              runs={
-                <RunDisclosure
-                  addressed={active && target === task.id}
-                  label="Steps and runs"
-                  onOpen={receiveRuns}
-                  placement={placement(active && target === task.id)}
-                >
-                  {disclosureNotice}
-                  {query.data === undefined ? null : (
-                    <TaskSection
-                      task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
-                    />
-                  )}
-                </RunDisclosure>
-              }
               task={task}
               targets={targets}
-            />
+            >
+              <RunDisclosure
+                addressed={active && target === task.id}
+                label="Steps and runs"
+                onOpen={receiveRuns}
+                placement={placement(active && target === task.id)}
+              >
+                {disclosureNotice}
+                {query.data === undefined ? null : (
+                  <TaskSection
+                    task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
+                  />
+                )}
+              </RunDisclosure>
+            </Task>
           );
         })}
       </ul>

@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useState } from "react";
+import { type RefObject, useState } from "react";
 
 import { type AskOptionDraft, type SeededMention, withoutOpeningSeeds } from "./composer-draft";
 import { hasUnsavedInput } from "./composer-model";
@@ -19,7 +19,7 @@ interface ComposerMovesInput extends SentDraft {
   readonly lastFocusedFieldRef: RefObject<HTMLElement | null>;
   readonly onCancelReply: ((draft: SentDraft) => void) | undefined;
   readonly onClose: (byReader: boolean, emptyEscape?: boolean) => void;
-  readonly outline: { readonly target?: ReactNode; readonly end: () => void } | undefined;
+  readonly outline: { readonly target?: unknown; readonly end: () => void } | undefined;
   readonly sendingNow: () => boolean;
   readonly setConfirmingDiscard: (confirming: boolean) => void;
 }

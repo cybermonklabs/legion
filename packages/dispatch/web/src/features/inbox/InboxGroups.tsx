@@ -3,26 +3,23 @@ import type { ReactNode } from "react";
 
 import { ListGroupRow } from "../../components/list/ListFrame";
 import type { InboxGroup } from "./grouping";
-import type { InboxListRow } from "./list-row";
 
 export const GROUP_PAGE = 50;
 
 export function groupItems({
+  children,
   folded,
   group,
   held,
   onShowMore,
   onToggleFold,
-  renderRow,
-  rows,
 }: {
+  children: readonly ReactNode[];
   folded: boolean;
   group: InboxGroup;
   held: number;
   onShowMore: (key: string) => void;
   onToggleFold: (key: string) => void;
-  renderRow: (row: InboxListRow) => ReactNode;
-  rows: readonly InboxListRow[];
 }): ReactNode[] {
   const heading =
     group.label === undefined ? null : (
@@ -36,7 +33,7 @@ export function groupItems({
     );
   return [
     heading,
-    ...rows.map((row) => renderRow(row)),
+    ...children,
     held > 0 && !folded ? (
       <li key={`more-${group.key}`}>
         <Button data-inbox-show-more={group.key} onClick={() => onShowMore(group.key)}>

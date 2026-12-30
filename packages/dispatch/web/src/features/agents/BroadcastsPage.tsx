@@ -41,13 +41,11 @@ export function BroadcastsPage(): ReactNode {
 
   return (
     <section aria-label="Broadcasts">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
+      <header className={`mb-4 border-b pb-4 ${borderDefault}`}>
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">
           ← Agents
         </Link>
-        <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Broadcasts
-        </h1>
+        <h1 className={`mt-1 text-xl font-semibold ${textPrimaryOnCanvas}`}>Broadcasts</h1>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           One message sent to many agents, and how each of them answered.
         </p>
@@ -60,7 +58,7 @@ export function BroadcastsPage(): ReactNode {
       ) : (
         <ul className="space-y-3">
           {broadcasts.data.map((sent) => (
-            <li className={`rounded-xl border ${card} ${borderDefault}`} key={sent.id}>
+            <li className={`rounded-lg border ${card} ${borderDefault}`} key={sent.id}>
               {}
               <p className={`min-w-0 break-words px-3 pt-3 text-xs ${textMutedOnCanvas}`}>
                 <AgentName actor={sent.author} />

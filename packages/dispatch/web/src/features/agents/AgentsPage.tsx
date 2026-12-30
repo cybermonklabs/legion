@@ -191,27 +191,6 @@ function AgentExchangeReply({
     <ReplyTurn
       at={reply.created_at}
       author={reply.author}
-      body={
-        <QuotableText
-          onQuote={
-            onQuoteReply === undefined || postDeletion(reply) !== null
-              ? undefined
-              : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
-          }
-        >
-          <div className={textPrimaryOnCanvas}>
-            <PostBody
-              taskComments={WHOLE_TEXT}
-              deleted={postDeletion(reply)}
-              markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
-              surface="agents-row-reply"
-              tree={reply.body_tree}
-              wholeText
-            />
-          </div>
-        </QuotableText>
-      }
       delivery={
         (reply.deliveries ?? []).length === 0
           ? undefined
@@ -250,7 +229,27 @@ function AgentExchangeReply({
       }
       replyDisabled={replyDisabled}
       turnID={`message:${reply.id}`}
-    />
+    >
+      <QuotableText
+        onQuote={
+          onQuoteReply === undefined || postDeletion(reply) !== null
+            ? undefined
+            : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
+        }
+      >
+        <div className={textPrimaryOnCanvas}>
+          <PostBody
+            taskComments={WHOLE_TEXT}
+            deleted={postDeletion(reply)}
+            markdown={reply.body}
+            source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
+            surface="agents-row-reply"
+            tree={reply.body_tree}
+            wholeText
+          />
+        </div>
+      </QuotableText>
+    </ReplyTurn>
   );
 }
 

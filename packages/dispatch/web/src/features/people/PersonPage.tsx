@@ -50,11 +50,11 @@ export function PersonPage(): ReactNode {
 
   return (
     <section aria-label="Person">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
+      <header className={`mb-4 border-b pb-4 ${borderDefault}`}>
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/">
           ← Inbox
         </Link>
-        <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
+        <h1 className={`mt-1 text-xl font-semibold ${textPrimaryOnCanvas}`}>
           {nodes.data.pages[0]?.person ?? login}
         </h1>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
@@ -72,7 +72,7 @@ export function PersonPage(): ReactNode {
             const deleted = postDeletion(row);
             return (
               <li
-                className={`rounded-xl border p-3 ${card} ${borderDefault}`}
+                className={`rounded-lg border p-3 ${card} ${borderDefault}`}
                 key={`${row.kind}:${row.id}`}
               >
                 <div className={`flex flex-wrap items-center gap-2 text-xs ${textMutedOnCanvas}`}>

@@ -119,7 +119,7 @@ function BroadcastRecipientRow({
   const stranded =
     latest?.state === "pending" && Date.now() - Date.parse(latest.createdAt) > CLAIM_LEASE_MS;
   return (
-    <article aria-label={label} className={`rounded-xl border p-3 ${card} ${borderDefault}`}>
+    <article aria-label={label} className={`rounded-lg border p-3 ${card} ${borderDefault}`}>
       <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
         <AgentName
           className="break-words"
@@ -210,11 +210,11 @@ export function BroadcastPage(): ReactNode {
   const broadcastMode = deliveryMode(sent.delivery) ?? "steer";
   return (
     <section aria-label="Broadcast">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
+      <header className={`mb-4 border-b pb-4 ${borderDefault}`}>
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents/broadcasts">
           ← All broadcasts
         </Link>
-        <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
+        <h1 className={`mt-1 text-xl font-semibold ${textPrimaryOnCanvas}`}>
           Broadcast to {recipients.length} {recipients.length === 1 ? "agent" : "agents"}
         </h1>
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>

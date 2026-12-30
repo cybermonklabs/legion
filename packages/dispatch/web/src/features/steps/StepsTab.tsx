@@ -121,7 +121,7 @@ function StateLabel({ shown }: { shown: ShownState }): ReactNode {
     case "running":
       return (
         <span
-          className={`rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+          className={`-my-1 inline-flex min-h-5 items-center rounded-full px-2 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
         >
           running
         </span>
@@ -199,7 +199,7 @@ export function TaskSection({
   return (
     <section
       aria-label={`Task ${task}`}
-      className="min-w-0 scroll-mt-20 space-y-2"
+      className="min-w-0 scroll-mt-4 space-y-2"
       data-step-task={task}
     >
       {standalone ? (
@@ -245,7 +245,7 @@ function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
 
 function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): ReactNode {
   return (
-    <div className={`overflow-hidden rounded-xl border ${card}`}>
+    <div className={`overflow-hidden rounded-lg border ${card}`}>
       <TableShell fadeTrailing label={`Steps of task ${task}`} size="dense">
         <TableHead>
           {COLUMNS.map((column) => (
@@ -259,7 +259,7 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
                 {row.label}
                 {row.fixOf === null ? null : (
                   <span
-                    className={`mt-0.5 block w-fit rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+                    className={`mt-1 flex min-h-5 w-fit items-center rounded-full px-2 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
                   >
                     Fix of {row.fixOf}
                   </span>

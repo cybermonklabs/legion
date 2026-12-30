@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api, isArtifactDeleted } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
@@ -95,31 +95,34 @@ export function DocumentPage(): ReactNode {
     const keptEdits = (
       <KeptEditsNotFound owner={{ project: documentRoute.project }} slug={documentRoute.slug} />
     );
+    if (isArtifactDeleted(artifact.error)) {
+      return (
+        <DeletedDocumentRoute
+          missing={
+            <ArtifactNotFound
+              label="Document not found"
+              linkText={notFoundLinkText}
+              to={notFoundTo}
+            >
+              {keptEdits}
+            </ArtifactNotFound>
+          }
+          owner={{ project: documentRoute.project }}
+          slug={documentRoute.slug}
+        />
+      );
+    }
     return (
       <ArtifactQueryStates
-        deleted={
-          <DeletedDocumentRoute
-            missing={
-              <ArtifactNotFound
-                label="Document not found"
-                linkText={notFoundLinkText}
-                to={notFoundTo}
-              >
-                {keptEdits}
-              </ArtifactNotFound>
-            }
-            owner={{ project: documentRoute.project }}
-            slug={documentRoute.slug}
-          />
-        }
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"
-        notFoundBeside={keptEdits}
         notFoundLabel="Document not found"
         notFoundLinkText={notFoundLinkText}
         notFoundTo={notFoundTo}
         query={artifact}
-      />
+      >
+        {keptEdits}
+      </ArtifactQueryStates>
     );
   }
   if (artifact.data === undefined) {
