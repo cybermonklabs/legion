@@ -740,6 +740,8 @@ Turn the check on only when every writer uses a subject its source may stand on,
 With the check on, the send and publish routes answer `400` naming `source` or `source_session` and its value before storing, waking or handing over a message that a reader would refuse.
 A program sending a session's message must use source `agent` or name no source, and must name a session's id in `source_session` or leave it out.
 Before turning the check on, search every caller of both routes, including scripts and programs outside the deployment.
+A pod keeps the image it was made with, also while it is paused, so a new release of a writer does not reach the pods that already exist.
+Look for pods on an older image of each writer, and replace them before both waits start.
 Dispatch must set `DISPATCH_SESSION_COPY_FORM=on` and send its role messages by another way than the listener's role publish route, which refuses them with `400`.
 This release of Dispatch has no setting that changes that way, so the check cannot be turned on beside it yet.
 

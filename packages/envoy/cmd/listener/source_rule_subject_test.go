@@ -184,6 +184,11 @@ func TestSourceRuleDurableCountsNoneOfTheListenersOwnReports(t *testing.T) {
 		}
 		callerKeyCount(t, client, bus.ExceptionTopicPrefix+topic, 1)
 	}
+	for _, lane := range []string{bus.KeptRoleSubject(role), bus.KeptDaemonSubject(project, "source-reported"), bus.SessionResumeSubjectPrefix + target} {
+		forged := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "source-own-lane-"+id.New())
+		forged.Source = "github"
+		sourceRuleStore(t, client, lane, forged, "")
+	}
 	notice := contracts.LegionNoticeTopicPrefix + project + contracts.ControllerNoticeSuffix
 	forged := listenerTestEnvelope(notice, "source-controller-"+id.New())
 	forged.Source = "github"

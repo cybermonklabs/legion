@@ -211,7 +211,7 @@ func handedToNoSession(subject string) bool {
 }
 
 func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessage, header nats.Header) bool {
-	if !cfg.client.SourceCheckEnabled() {
+	if !cfg.client.SourceCheckEnabled() || bus.ListenerOwnLaneOf(message.subject) != "" || bus.IsReaderOwnLane(message.subject) {
 		return false
 	}
 	judged := judgeSource(cfg, message.subject, bus.KeepOf(message.subject, header).Origin, message.data)

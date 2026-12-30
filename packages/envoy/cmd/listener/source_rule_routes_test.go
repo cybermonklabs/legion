@@ -260,7 +260,7 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 				}
 				requireHanded(route.body)
 			}
-			durable, lane := jetStreamDeliveryHandler(*rig.deps.delivery), coreTestHandler(t, *rig.deps.delivery)
+			durable, lane := uncancelled(jetStreamDeliveryHandler(*rig.deps.delivery)), coreTestHandler(t, *rig.deps.delivery)
 			own, forwards := callerKeyName(), 0
 			for _, raw := range []struct{ sender, add, read string }{
 				{own, "", own},

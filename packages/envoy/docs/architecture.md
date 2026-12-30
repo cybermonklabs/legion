@@ -211,7 +211,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - Publisher sources and stored topics: `ENVOY_LISTENER_SOURCE_CHECK=true` enables both checks; empty, unset and `false` leave them off, and every other value refuses startup naming the variable.
   One switch reaches the listener and bus so the source rule and its origin-header size rule cannot differ.
   The relay checks before takeover or delivery, the role lane before forwarding or keeping, the durable reader before holding, waking or handing off, the takeover and handover passes before copying, and the kept drain before forwarding.
-  The durable reader acknowledges without a judgment what it hands no session: the delivery exceptions, and every `notifications.legion.` subject but a project's controller notice lane.
+  The durable reader acknowledges without a judgment what it hands no session: the delivery exceptions, every `notifications.legion.` subject but a project's controller notice lane, and the lanes that only the listener or another reader of its own reads (`bus.ListenerOwnLaneOf`, `bus.IsReaderOwnLane`).
   With the switch on, the send and publish routes answer `400` before storing, waking or handing over any request that the source rule would refuse.
   The answer names `source` or `source_session`, its value and what to send instead: source `agent` or none, and a session's id or no `source_session`.
   The send route judges the subject it would store on; the publish route judges its requested topic, including Dispatch's messages to a role.
@@ -3003,7 +3003,7 @@ A pending pass sends the claimant one Envoy message for each role and pair of re
 Its record `notifications.envoy.takeover.<role>.<previous>.notice-<successor>` (`bus.HandoverNoticeSubject`) is created by compare-and-swap before the first publish and holds its nonce, event id and minted dedupe key (`bus.Client.HandoverNoticeIdentity`).
 No reader of hand-overs takes that record for one, whatever the successor is named.
 Every sender reuses that identity, so the stream keeps one copy within its duplicate window.
-The notice uses the no-project notice lane where the stream stores it, or the claimant's agent subject otherwise (`handoverPendingNotice`, `publishSessionNotice`).
+The notice uses the no-project notice lane where the stream stores it, or, with source checking off, the claimant's agent subject otherwise (`chooseSessionNoticePath`).
 It says the handover is pending, that the messages wait until both records name one principal, and when the handover record ends as that pass reads it.
 It names no role, project, message count, sender, topic or summary.
 Each pending pass that finds a message a pass would copy on one of the
@@ -3470,7 +3470,7 @@ Where that listener is down, such a message wakes nobody until the listener runs
 
 At most 64 deliveries wait at once, for the agent wait and for a session's consumer together
 — a quarter of the durable's 256 ack-pending slots, one
-of which a waiting message holds for its whole wait — and a first delivery that finds that cap
+of which a waiting message holds for its whole wait — and a delivery that finds that cap
 reached is decided at once: a live session's on one read of its consumer, and one of a session with no record as above. With the 9 s hold that is about seven held messages a second
 of steady traffic to live sessions before one is decided at once. A message sent back after a report the stream did not store, or
 after a read of the record or of the session's consumer that did not answer, takes a free slot when there is one and is sent back whether or

@@ -144,7 +144,7 @@ func TestSourceRuleMalformedBodiesKeepTheirExistingOutcomes(t *testing.T) {
 					case "core":
 						coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: data})
 					case "durable":
-						jetStreamDeliveryHandler(cfg)(&natsgo.Msg{Subject: contracts.LegacyAgentSubject(sid), Data: data})
+						jetStreamDeliveryHandler(cfg)(t.Context(), &natsgo.Msg{Subject: contracts.LegacyAgentSubject(sid), Data: data})
 					case "drain", "takeover", "handover":
 						subject := contracts.LegacyAgentSubject(sid)
 						if path == "drain" {

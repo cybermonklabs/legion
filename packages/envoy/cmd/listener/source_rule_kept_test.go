@@ -260,7 +260,7 @@ func TestSourceRuleEveryReaderRefusesTheSameStoredCopy(t *testing.T) {
 	data := marshalListenerEnvelope(t, item)
 	for _, durableFirst := range []bool{false, true} {
 		runDurable := func() {
-			jetStreamDeliveryHandler(harness.config)(&natsgo.Msg{Subject: item.Topic, Data: data})
+			jetStreamDeliveryHandler(harness.config)(t.Context(), &natsgo.Msg{Subject: item.Topic, Data: data})
 		}
 		runRelay := func() {
 			relays := &sessionRelays{cfg: harness.config, logger: harness.config.logger}
