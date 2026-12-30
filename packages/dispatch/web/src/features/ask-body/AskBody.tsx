@@ -27,6 +27,7 @@ import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
+  bgTransparent,
   growingField,
   inlineWarningText,
   pageKindBullet,
@@ -105,8 +106,7 @@ const ON_PAGE = {
 
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
-const OUTLINE_FIELD =
-  "block w-full resize-none bg-transparent p-0 text-page-ink outline-none placeholder:text-page-quiet forced-colors:outline-1 forced-colors:outline-solid";
+const OUTLINE_FIELD = `block w-full resize-none p-0 text-page-ink outline-none placeholder:text-page-quiet forced-colors:outline-1 forced-colors:outline-solid ${bgTransparent}`;
 
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
