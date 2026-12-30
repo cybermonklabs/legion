@@ -23,24 +23,28 @@ func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.V
 	})
 }
 
-func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer model.Viewer) error {
+// projectEventPage hides what viewer may not see from the events of a page, and from its recorded
+// plans what chosePlans, the access that chose them, may not see.
+func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, chosePlans model.Viewer) error {
 	seesUnknownReplySource := s.EventSeesUnknownReplySource(ctx, viewer)
+	hides, hidesInPlans := !access.SeesEveryRow(viewer), !access.SeesEveryRow(chosePlans)
 	var plans []recordedPlan
 	for i := range events {
-		if events[i].Type != model.PlanRecordedEventType {
+		switch isPlan := events[i].Type == model.PlanRecordedEventType; {
+		case isPlan && hidesInPlans:
+			hideWorkflowEventActor(&events[i], chosePlans)
+			plan, err := decodeRecordedPlan(&events[i])
+			if err != nil {
+				return err
+			}
+			plans = append(plans, plan)
+		case !isPlan && hides:
 			if _, err := s.ProjectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
 				return err
 			}
-			continue
 		}
-		hideWorkflowEventActor(&events[i], viewer)
-		plan, err := decodeRecordedPlan(&events[i])
-		if err != nil {
-			return err
-		}
-		plans = append(plans, plan)
 	}
-	_, err := s.projectRecordedPlans(ctx, plans, viewer)
+	_, err := s.projectRecordedPlans(ctx, plans, chosePlans)
 	return err
 }
 
