@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -2955,6 +2956,17 @@ func (r *wholeHistoryRig) recoverOnceTheIDIsRecorded(t *testing.T) {
 	r.wantBothRows(t, "after the refresh with the id recorded", r.issues.own)
 }
 
+func storeIssueOfOldOwner(t *testing.T, r *wholeHistoryRig) string {
+	t.Helper()
+	const issue = "ZZOL-5"
+	seedProjectRepository(t, r.ctx, r.pool, "ZZOL", "Old owner", gadgetsRepo)
+	if _, err := r.pool.Exec(r.ctx, `insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ($1, 'ZZOL', 5, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1)`, issue); err != nil {
+		t.Fatal(err)
+	}
+	return issue
+}
+
 func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 	t.Parallel()
 	const label, laterLabel, latestLabel = "2026-11-28T14:00:00Z", "2026-11-28T15:00:00Z", "2026-11-28T16:00:00Z"
@@ -3054,22 +3066,12 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	storeOldOwner := func(t *testing.T, r *wholeHistoryRig) string {
-		t.Helper()
-		const issue = "ZZOL-5"
-		seedProjectRepository(t, r.ctx, r.pool, "ZZOL", "Old owner", gadgetsRepo)
-		if _, err := r.pool.Exec(r.ctx, `insert into issues (key, project_key, number, title, status, created_by, rank)
-			values ($1, 'ZZOL', 5, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1)`, issue); err != nil {
-			t.Fatal(err)
-		}
-		return issue
-	}
 	for _, row := range []struct {
 		name string
 		run  func(t *testing.T, r *wholeHistoryRig)
 	}{
 		{name: "a refresh gives a qualified issue the credit of an old owner without an id", run: func(t *testing.T, r *wholeHistoryRig) {
-			r.issues.bystander = storeOldOwner(t, r)
+			r.issues.bystander = storeIssueOfOldOwner(t, r)
 			r.h.history = pullRequest300(r.h.number, r.issues.own, r.issues.bystander).history
 			r.storeCutCredit(t)
 			r.loseRepositoryID(t, "ZZOL", false)
@@ -3077,7 +3079,7 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			r.wantBothRows(t, "after the refresh", r.issues.own)
 		}},
 		{name: "a backfill gives a qualified issue the credit of an old owner without an id", run: func(t *testing.T, r *wholeHistoryRig) {
-			r.issues.bystander = storeOldOwner(t, r)
+			r.issues.bystander = storeIssueOfOldOwner(t, r)
 			r.h.history = pullRequest300(r.h.number, r.issues.own, r.issues.bystander).history
 			r.storeCutCredit(t)
 			r.loseRepositoryID(t, "ZZOL", false)
@@ -3085,7 +3087,7 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			r.wantBothRows(t, "after the backfill", r.issues.own)
 		}},
 		{name: "an old owner with an id gives way to an issue without one", run: func(t *testing.T, r *wholeHistoryRig) {
-			r.issues.bystander = storeOldOwner(t, r)
+			r.issues.bystander = storeIssueOfOldOwner(t, r)
 			r.h.history[279].message = r.issues.bystander + ": do a newer step"
 			r.storeCutCredit(t)
 			r.loseRepositoryID(t, "GDGT", false)
@@ -3174,20 +3176,27 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			r.h.setUpdated("2026-11-28T12:30:00Z")
 			moves := len(attributionEvents(t, r.ctx, r.pool, r.issues.bystander))
 			r.legacyBackfill(t)
-			r.wantWaitingForID(t, "after the backfill")
-			r.wantProvedDelivery(t, "after the backfill")
-			r.wantOneMoveToNobody(t, "after the backfill", moves)
+			r.wantCredit(t, "after the backfill", r.issues.bystander)
+			r.wantHeadState(t, "after the backfill",
+				storedHeadState{offered: true, base: wholeHistoryBase, issue: r.issues.bystander, origin: creditCut})
+			r.h.setUpdated("2026-11-28T13:00:00Z")
+			r.refresh(t)
+			r.wantWaitingForID(t, "after a current refresh")
+			r.wantOneMoveToNobody(t, "after a current refresh", moves)
+			r.legacyBackfill(t)
+			r.wantWaitingForID(t, "after a current backfill")
+			r.wantProvedDelivery(t, "after a current backfill")
 			r.recoverOnceTheIDIsRecorded(t)
 		}},
 		{name: "a late, older event whose body trailer names an issue without an id", run: func(t *testing.T, r *wholeHistoryRig) {
-			old := storeOldOwner(t, r)
+			old := storeIssueOfOldOwner(t, r)
 			r.storeCutCredit(t)
 			r.loseRepositoryID(t, "ZZOL", false)
 			r.h.body = "Dispatch: " + old
 			r.labeled(t, "late", "2026-11-28T10:00:00Z")
 			r.wantCredit(t, "after the late event", r.issues.bystander)
 			r.wantHeadState(t, "after the late event",
-				storedHeadState{read: true, base: wholeHistoryBase, issue: r.issues.bystander, origin: creditCut})
+				storedHeadState{offered: true, base: wholeHistoryBase, issue: r.issues.bystander, origin: creditCut})
 		}},
 		{name: "a mark made during the read is owed another", run: func(t *testing.T, r *wholeHistoryRig) {
 			r.storeCutCredit(t)
@@ -3283,6 +3292,366 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			wantKept("after a label")
 		})
 	}
+}
+
+func TestTheTextOfAnOlderWholeReadDecidesNoCredit(t *testing.T) {
+	t.Parallel()
+	const older, stored = "2026-11-28T10:00:00Z", "2026-11-28T12:57:00Z"
+	follows := func(issue string) string { return "Follows " + issue }
+	withText := func(r *wholeHistoryRig, body, updated string, read func()) {
+		current, at := r.h.body, r.h.updatedAt()
+		r.h.body = body
+		r.h.setUpdated(updated)
+		read()
+		r.h.body = current
+		r.h.setUpdated(at)
+	}
+	late := func(t *testing.T, r *wholeHistoryRig, delivery, body string, edit func(envelope map[string]string)) {
+		t.Helper()
+		var envelope map[string]string
+		withText(r, body, older, func() { envelope = r.h.envelope(t, "labeled") })
+		edit(envelope)
+		if _, err := r.intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, delivery), &r.settings, envelope); err != nil {
+			t.Fatalf("handle #%d's late label: %v", r.h.number, err)
+		}
+	}
+	lateEvent := func(t *testing.T, r *wholeHistoryRig, body string) {
+		t.Helper()
+		late(t, r, "late", body, func(map[string]string) {})
+	}
+	cutBody := func(envelope map[string]string) {
+		envelope["body_truncated"] = "true"
+		delete(envelope, "body_inputs")
+	}
+	laggingAnswer := func(t *testing.T, r *wholeHistoryRig, body string) {
+		t.Helper()
+		withText(r, body, older, func() { r.refresh(t) })
+	}
+	wantSettled := func(t *testing.T, r *wholeHistoryRig, issue string) {
+		t.Helper()
+		if got := r.refresh(t); got.compare != 0 {
+			t.Errorf("the current refresh made %+v calls, want no comparison: the older read filed the whole keys", got)
+		}
+		r.wantCredit(t, "after the current refresh", issue)
+		r.wantHeadState(t, "after the current refresh", storedHeadState{read: true, base: wholeHistoryBase, issue: issue, origin: creditWhole})
+		if !headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number).complete {
+			t.Errorf("after the current refresh #%d's head row is incomplete", r.h.number)
+		}
+	}
+	for _, route := range []struct {
+		name string
+		read func(t *testing.T, r *wholeHistoryRig, body string)
+	}{
+		{name: "a late event", read: lateEvent},
+		{name: "a lagging answer", read: laggingAnswer},
+	} {
+		for _, row := range []struct {
+			name          string
+			commit        func(t *testing.T, r *wholeHistoryRig) string
+			current, held func(r *wholeHistoryRig) string
+			old           func(t *testing.T, r *wholeHistoryRig) string
+		}{
+			{name: "only the old body names an issue",
+				current: func(*wholeHistoryRig) string { return "" }, held: func(*wholeHistoryRig) string { return "" },
+				old: func(_ *testing.T, r *wholeHistoryRig) string { return follows(r.issues.own) }},
+			{name: "the bodies name two issues",
+				current: func(r *wholeHistoryRig) string { return follows(r.issues.bystander) },
+				held:    func(r *wholeHistoryRig) string { return r.issues.bystander },
+				old:     func(_ *testing.T, r *wholeHistoryRig) string { return follows(r.issues.own) }},
+			{name: "only the current body names an issue",
+				current: func(r *wholeHistoryRig) string { return follows(r.issues.bystander) },
+				held:    func(r *wholeHistoryRig) string { return r.issues.bystander },
+				old:     func(*testing.T, *wholeHistoryRig) string { return "" }},
+			{name: "a commit past the list mentions another issue",
+				commit:  func(_ *testing.T, r *wholeHistoryRig) string { return "Work for " + r.issues.own },
+				current: func(r *wholeHistoryRig) string { return follows(r.issues.bystander) },
+				held:    func(r *wholeHistoryRig) string { return r.issues.bystander },
+				old:     func(*testing.T, *wholeHistoryRig) string { return "" }},
+			{name: "a commit past the list mentions an issue without an id",
+				commit: func(t *testing.T, r *wholeHistoryRig) string {
+					issue := storeIssueOfOldOwner(t, r)
+					r.loseRepositoryID(t, "ZZOL", false)
+					return "Work for " + issue
+				},
+				current: func(r *wholeHistoryRig) string { return follows(r.issues.bystander) },
+				held:    func(r *wholeHistoryRig) string { return r.issues.bystander },
+				old:     func(*testing.T, *wholeHistoryRig) string { return "" }},
+			{name: "the old body names an issue without an id",
+				current: func(r *wholeHistoryRig) string { return follows(r.issues.bystander) },
+				held:    func(r *wholeHistoryRig) string { return r.issues.bystander },
+				old: func(t *testing.T, r *wholeHistoryRig) string {
+					issue := storeIssueOfOldOwner(t, r)
+					r.loseRepositoryID(t, "ZZOL", false)
+					return follows(issue)
+				}},
+		} {
+			t.Run(route.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				r := newWholeHistoryRig(t, 22641, true)
+				r.h.history = pullRequest300(r.h.number, "", "").history
+				if row.commit != nil {
+					r.h.history[19].message = row.commit(t, r)
+				}
+				r.h.body = row.current(r)
+				held := row.held(r)
+				r.readThrough(t, events.NewBroker())
+				var credited *string
+				if held != "" {
+					credited = &held
+				}
+				storeListedDelivery(t, r, credited)
+				r.wantHeadState(t, "before the older read", storedHeadState{read: true, base: wholeHistoryBase, issue: held, origin: creditCut})
+				old := row.old(t, r)
+				moves := len(attributionEvents(t, r.ctx, r.pool, r.issues.own)) + len(attributionEvents(t, r.ctx, r.pool, r.issues.bystander))
+
+				route.read(t, r, old)
+				r.wantCredit(t, "after the older read", held)
+				r.wantHeadState(t, "after the older read", storedHeadState{offered: true, base: wholeHistoryBase, issue: held, origin: creditCut})
+				if got := r.calls.compare.Load(); got != 2 {
+					t.Errorf("the older read asked for %d comparison pages, want the 2 of one whole read", got)
+				}
+				wantSettled(t, r, held)
+				if got := len(attributionEvents(t, r.ctx, r.pool, r.issues.own)) + len(attributionEvents(t, r.ctx, r.pool, r.issues.bystander)); got != moves {
+					t.Errorf("the reads appended %d attribution events, want none: the credit never moved", got-moves)
+				}
+			})
+		}
+		t.Run(route.name+"/an issue that the old body names is made during the read", func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22641, true)
+			r.h.history = pullRequest300(r.h.number, "", "").history
+			r.h.body = follows(r.issues.bystander)
+			r.wantCutListStamp(t)
+			storeListedDelivery(t, r, &r.issues.bystander)
+			pause := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+			pause.skip.Store(math.MaxInt32)
+			r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
+				if what == "compare" && page == 2 {
+					pause.skip.Store(0)
+				}
+				return false
+			}
+			traced := *r
+			traced.pool = storetest.Traced(t, r.pool, pause, nil)
+			traced.intake = newIntake(tuningFor(t), nil, traced.pool, deliveryTestLeases(t, r.pool), r.client, events.NewBroker(), nil, NewAttributor())
+			read, made := make(chan struct{}), make(chan error, 1)
+			go func() {
+				select {
+				case <-pause.paused:
+				case <-read:
+					made <- errors.New("the older read ended before its whole history was judged")
+					return
+				}
+				_, err := r.pool.Exec(r.ctx, `insert into issues (key, project_key, number, title, status, created_by, rank)
+					values ('GDGT-977', 'GDGT', 977, 'GDGT-977', 'todo', '{"kind":"system","id":"test"}'::jsonb, 'GDGT-977')`)
+				close(pause.release)
+				made <- err
+			}()
+			route.read(t, &traced, follows("GDGT-977"))
+			close(read)
+			if err := <-made; err != nil {
+				t.Fatalf("make GDGT-977 between the judgement and the write: %v", err)
+			}
+			r.wantCredit(t, "after the older read", r.issues.bystander)
+			r.wantHeadState(t, "after the older read",
+				storedHeadState{offered: true, base: wholeHistoryBase, issue: r.issues.bystander, origin: creditCut})
+			wantSettled(t, r, r.issues.bystander)
+		})
+		t.Run(route.name+"/a commit's trailer outranks both bodies", func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22641, false)
+			r.h.body = follows(r.issues.bystander)
+			r.wantCutListStamp(t)
+			storeListedDelivery(t, r, &r.issues.bystander)
+			moves := len(attributionEvents(t, r.ctx, r.pool, r.issues.own))
+			route.read(t, r, "")
+			r.wantBothRows(t, "after the older read", r.issues.own)
+			appended := attributionEvents(t, r.ctx, r.pool, r.issues.own)[moves:]
+			if len(appended) != 1 || creditedTo(appended[0].Payload.From) != r.issues.bystander || creditedTo(appended[0].Payload.To) != r.issues.own {
+				t.Errorf("the older read appended the attribution events %+v, want one move from %s to %s", appended, r.issues.bystander, r.issues.own)
+			}
+		})
+	}
+	t.Run("the cut credit is written during a late event's read", func(t *testing.T) {
+		t.Parallel()
+		r := newWholeHistoryRig(t, 22641, true)
+		r.h.history = pullRequest300(r.h.number, "", "").history
+		r.h.body = follows(r.issues.bystander)
+		storeListedDelivery(t, r, &r.issues.bystander)
+		var written atomic.Bool
+		r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
+			if what == "compare" && page == 2 && written.CompareAndSwap(false, true) {
+				if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, events.NewBroker(), gadgetsRepo, r.h.headSHA(), time.Now()); err != nil {
+					t.Errorf("read #%d through its head during the event's read: %v", r.h.number, err)
+				}
+			}
+			return false
+		}
+		lateEvent(t, r, follows(r.issues.own))
+		if !written.Load() {
+			t.Fatal("the late event did not reach the comparison's page 2")
+		}
+		r.wantHeadState(t, "after the late event",
+			storedHeadState{offered: true, base: wholeHistoryBase, issue: r.issues.bystander, origin: creditCut})
+		wantSettled(t, r, r.issues.bystander)
+	})
+	for _, delivered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a merge completion with a lagging answer runs again, a delivery row stored %t", delivered), func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22641, true)
+			r.h.history = pullRequest300(r.h.number, "", "").history
+			r.h.body = follows(r.issues.bystander)
+			r.wantCutListStamp(t)
+			stored := 0
+			if delivered {
+				storeListedDelivery(t, r, &r.issues.bystander)
+				stored = 1
+			}
+			merge := r.h.envelope(t, "closed")
+			complete := func() (bool, error) {
+				return NewAttributor().storeMergedDelivery(withDeliveryID(r.ctx, "merge"), noPageWaits{}, silentLog, r.pool, events.NewBroker(), r.client,
+					r.settings, merge, r.h.number, nil)
+			}
+			withText(r, "Dispatch: "+r.issues.own, older, func() {
+				if wrote, err := complete(); err == nil || wrote {
+					t.Errorf("the completion with a lagging answer stored a delivery row %t, %v; want an error, so that the merge comes again", wrote, err)
+				}
+			})
+			r.wantHeadState(t, "after the lagging completion",
+				storedHeadState{offered: true, base: wholeHistoryBase, issue: r.issues.bystander, origin: creditCut})
+			if got := count(t, r.ctx, r.pool, `select count(*) from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, r.h.number); got != stored {
+				t.Errorf("after the lagging completion #%d has %d delivery rows, want %d", r.h.number, got, stored)
+			}
+			if wrote, err := complete(); err != nil || !wrote {
+				t.Errorf("the merge delivered again stored a delivery row %t, %v; want true, nil", wrote, err)
+			}
+			r.wantBothRows(t, "after the merge delivered again", r.issues.bystander)
+		})
+	}
+	t.Run("a commit's trailer credits no row that waits for its own body's trailer", func(t *testing.T) {
+		t.Parallel()
+		r := newWholeHistoryRig(t, 22641, true)
+		r.storeCutCredit(t)
+		named := storeIssueOfOldOwner(t, r)
+		r.loseRepositoryID(t, "ZZOL", false)
+		r.h.body = "Dispatch: " + named
+		r.labeled(t, "named", "2026-11-28T14:00:00Z")
+		r.wantWaitingForID(t, "after the body names an issue without an id")
+		seedProjectRepositoryID(t, r.ctx, r.pool, "ZZOL", gadgetsRepo, testRepositoryID(gadgetsRepo))
+		lateEvent(t, r, "")
+		r.wantCredit(t, "after the late event", "")
+		r.wantHeadState(t, "after the late event", storedHeadState{read: true, offered: true, base: wholeHistoryBase, origin: creditCut})
+		r.refresh(t)
+		r.wantBothRows(t, "after the current refresh", named)
+	})
+	for _, row := range []struct {
+		name string
+		edit func(envelope map[string]string)
+	}{
+		{"whose body was cut", cutBody},
+		{"that names no head repository", func(envelope map[string]string) { delete(envelope, "head_repo") }},
+		{"whose head repository was deleted", func(envelope map[string]string) {
+			delete(envelope, "head_repo")
+			envelope["head_repo_deleted"] = "true"
+		}},
+		{"that carries no repository id", func(envelope map[string]string) {
+			delete(envelope, "pull_repository_id")
+			delete(envelope, "pull_request_id")
+		}},
+		{"whose title decides without the commits", func(envelope map[string]string) { envelope["title"] = "GDGT-48: the work" }},
+	} {
+		t.Run("a late event "+row.name+" owes a read", func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22641, true)
+			r.h.history = pullRequest300(r.h.number, "", "").history
+			r.h.body = follows(r.issues.bystander)
+			r.wantCutListStamp(t)
+			storeListedDelivery(t, r, &r.issues.bystander)
+			late(t, r, "late", "", row.edit)
+			if got := r.calls.compare.Load(); got != 0 {
+				t.Errorf("the late event asked for %d comparison pages, want none", got)
+			}
+			r.wantCredit(t, "after the late event", r.issues.bystander)
+			r.wantHeadState(t, "after the late event",
+				storedHeadState{offered: true, base: wholeHistoryBase, issue: r.issues.bystander, origin: creditCut})
+			r.refresh(t)
+			r.wantBothRows(t, "after the current refresh", r.issues.bystander)
+		})
+	}
+	t.Run("an older answer whose commit list fails clears the credit", func(t *testing.T) {
+		t.Parallel()
+		r := newWholeHistoryRig(t, 22641, true)
+		r.h.history = pullRequest300(r.h.number, "", "").history
+		r.h.body = follows(r.issues.bystander)
+		r.wantCutListStamp(t)
+		storeListedDelivery(t, r, &r.issues.bystander)
+		withText(r, "", older, func() {
+			r.h.fail = failing("list", 1, http.StatusBadGateway)
+			r.readThrough(t, events.NewBroker())
+			r.h.fail = nil
+		})
+		r.wantCredit(t, "after the older answer", "")
+		r.refresh(t)
+		r.wantBothRows(t, "after the current refresh", r.issues.bystander)
+	})
+	t.Run("an older backfill's cited issue is linked later", func(t *testing.T) {
+		t.Parallel()
+		const cited = "https://github.com/acme/gadgets/issues/795"
+		r := newWholeHistoryRig(t, 22641, false)
+		r.h.body = follows(r.issues.bystander)
+		r.wantCutListStamp(t)
+		storeListedDelivery(t, r, &r.issues.bystander)
+		if _, err := r.pool.Exec(r.ctx, `update delivery_pull_requests set attribution_inputs_stale = true where repo = $1 and number = $2`,
+			gadgetsRepo, r.h.number); err != nil {
+			t.Fatal(err)
+		}
+		withText(r, "Fixes "+cited, older, func() { r.legacyBackfill(t) })
+		r.wantCredit(t, "after the older backfill", r.issues.own)
+		if !deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number).stale {
+			t.Errorf("after the older backfill #%d's delivery inputs are fresh, want them stale", r.h.number)
+		}
+		if _, err := r.pool.Exec(r.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, r.unrelated, cited); err != nil {
+			t.Fatalf("link %s to the cited issue: %v", r.unrelated, err)
+		}
+		r.attributeStoredRows(t)
+		r.wantCredit(t, "after the stored walk", r.issues.own)
+		r.legacyBackfill(t)
+		r.wantCredit(t, "after a current backfill", r.issues.own)
+		r.wantProvedDelivery(t, "after a current backfill")
+	})
+	t.Run("late events leave a waiting row as it is", func(t *testing.T) {
+		t.Parallel()
+		r := newWholeHistoryRig(t, 22641, true)
+		r.h.history = pullRequest300(r.h.number, "", "").history
+		r.h.body = follows(r.issues.bystander)
+		r.storeCutCredit(t)
+		r.loseRepositoryID(t, "GDGT", true)
+		r.refresh(t)
+		r.wantWaitingForID(t, "after the refresh without the id")
+		late(t, r, "whole", "", func(map[string]string) {})
+		r.wantWaitingForID(t, "after a late event that read the commits")
+		late(t, r, "cut", "", cutBody)
+		r.wantWaitingForID(t, "after a late event whose body was cut")
+		seedProjectRepositoryID(t, r.ctx, r.pool, "GDGT", gadgetsRepo, testRepositoryID(gadgetsRepo))
+		wantSettled(t, r, r.issues.bystander)
+	})
+	t.Run("a waiting row takes no credit from stored keys", func(t *testing.T) {
+		t.Parallel()
+		r := newWholeHistoryRig(t, 22641, true)
+		r.h.history = pullRequest300(r.h.number, "", "").history
+		r.h.body = follows(r.issues.bystander)
+		r.storeCutCredit(t)
+		r.loseRepositoryID(t, "GDGT", true)
+		r.refresh(t)
+		r.wantWaitingForID(t, "after the refresh without the id")
+		seedProjectRepositoryID(t, r.ctx, r.pool, "GDGT", gadgetsRepo, testRepositoryID(gadgetsRepo))
+		for _, read := range []func(*testing.T, *wholeHistoryRig, string){lateEvent, laggingAnswer} {
+			read(t, r, follows(r.issues.own))
+			r.wantCredit(t, "after an older read", "")
+			r.wantHeadState(t, "after an older read", storedHeadState{read: true, offered: true, base: wholeHistoryBase, origin: creditCut})
+		}
+		wantSettled(t, r, r.issues.bystander)
+	})
 }
 
 func TestARefusedHeadOfUnknownCreditCompletesAtItsNextEvent(t *testing.T) {
