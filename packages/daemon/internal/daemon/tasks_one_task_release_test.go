@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -275,6 +276,9 @@ func (r *leftIssueRig) wentOnFromItsTask() {
 	if r.left.place > 1 {
 		r.keptTheImplementationResult(view, attempt)
 	}
+	if r.left.held {
+		r.retryTheFailedTester(client, attempt)
+	}
 }
 
 func (r *leftIssueRig) keptTheActiveLaunch(client *dispatch.HTTPClient, attempt dispatch.WorkflowAttempt, role claim.Role) {
@@ -355,4 +359,31 @@ func (r *leftIssueRig) keptTheFailedTester(attempt dispatch.WorkflowAttempt) {
 		}
 		return false
 	})
+}
+
+func (r *leftIssueRig) retryTheFailedTester(client *dispatch.HTTPClient, attempt dispatch.WorkflowAttempt) {
+	r.t.Helper()
+	role := claim.RoleTester
+	token := r.token(role)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true)
+	if status != http.StatusAccepted && status != http.StatusOK {
+		r.t.Fatalf("retry the failed tester %s: HTTP %d %s", token, status, body)
+	}
+	ctx := r.t.Context()
+	var current dispatch.WorkflowAttempt
+	if !testwait.Holds(8*time.Second, testwait.Poll, func() bool {
+		view, err := client.WorkflowSnapshot(ctx, r.key)
+		if err != nil {
+			r.t.Fatalf("read the plan after the retry: %v", err)
+		}
+		current, _ = taskAttemptOf(view, attempt.ID)
+		return current.Current && len(current.Launches) != 0
+	}) {
+		tester, _, err := r.st.ReadClaim(ctx, token)
+		r.t.Fatalf("the operator's retry answered %d %s. Attempt %+v has no current launch; the tester is %s at generation %d with %d failures (%v)",
+			status, body, current, tester.State, tester.Generation, tester.Budgets.LaunchFailures, err)
+	}
+	r.meet(role)
+	r.resumedInItsSession(role)
+	r.keptTheActiveLaunch(client, current, role)
 }
