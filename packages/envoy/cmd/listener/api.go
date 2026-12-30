@@ -912,6 +912,49 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 	return valid && millis <= now.Add(daemonCleanStopSkew).UnixMilli() && daemonCaller(r)
 }
 
+// daemonStopsWithin answers whether a Legion daemon's clean stop may remove entry: a registration
+// whose projects are exactly the daemon's one project, or one made without a broker token and
+// recorded as naming no project. An entry that names no project because its broker token named none,
+// or because nothing recorded its scope (a refused registration's narrowing leaves one,
+// NarrowCredentialWithin), is refused.
+func daemonStopsWithin(r *http.Request, entry session.SessionEntry) bool {
+	caller, _ := brokerCaller(r)
+	scope := entryScope(entry)
+	return scope.known && ((len(scope.projects) == 0 && !entry.BrokerToken) || slices.Equal(scope.projects, caller.Projects))
+}
+
+// sameStopScope answers whether two revisions of a registration have the scope a daemon's clean stop
+// judges: the same projects, the same broker-token mark, and the credential recorded in both or in
+// neither (SessionEntry.CredentialRecorded).
+func sameStopScope(a, b session.SessionEntry) bool {
+	return a.BrokerToken == b.BrokerToken && a.CredentialRecorded() == b.CredentialRecorded() && slices.Equal(a.Projects, b.Projects)
+}
+
+// writeDaemonStopError answers a Legion daemon's clean stop that ended on err
+// (session.StopWithinAdmitted), each answer naming what the stop's last observation leaves true: a
+// revision it may not remove is 403. A changed registration the stop can no longer delete at its
+// earlier revision is 409. A deadline before the delete could start and an unanswered delete are
+// 503s that say whether the delete may have landed. Any other failure is 503 with the bus's error.
+func writeDaemonStopError(w http.ResponseWriter, r *http.Request, logger *logging.Logger, sessionID string, err error) {
+	switch {
+	case errors.Is(err, session.ErrStopNotAdmitted):
+		writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
+		return
+	case errors.Is(err, session.ErrStopContended):
+		writeJSONError(w, http.StatusConflict, "a write changed the registration after the stop read it, and the stop can no longer delete at the revision it read", "session_id")
+		return
+	}
+	w.Header().Set("Retry-After", "1")
+	switch {
+	case errors.Is(err, session.ErrStopDeadline):
+		writeJSONError(w, http.StatusServiceUnavailable, "the stop's deadline ended before it could delete the registration; nothing was deleted")
+	case errors.Is(err, session.ErrStopDeleteUnanswered):
+		writeJSONError(w, http.StatusServiceUnavailable, "the stop sent its delete and got no answer; the delete may have landed")
+	default:
+		writeJSONError(w, http.StatusServiceUnavailable, "the stop failed and deleted nothing: "+err.Error())
+	}
+}
+
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
@@ -926,7 +969,9 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			return
 		}
 		moment, named, valid := notRegisteredAfter(r)
-		if daemonCleanStop(r, moment, valid, time.Now()) {
+		caller, _ := brokerCaller(r)
+		daemonStop := daemonCleanStop(r, moment, valid, time.Now()) && caller.Session != sessionID
+		if daemonStop {
 			answer.caller = eventline.DeregistrationByDaemonCleanStop
 		} else if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
@@ -943,6 +988,24 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
+		var first session.SessionEntry
+		if daemonStop {
+			stored, found, err := d.sessions.StoredByWriter(ctx, sessionID)
+			if err != nil {
+				// No read of the stop has answered yet, so the end of its deadline is the stop's
+				// deadline answer; any other failure is the bus's own.
+				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+					err = session.ErrStopDeadline
+				}
+				writeDaemonStopError(w, r, logger, sessionID, err)
+				return
+			}
+			if !found || !daemonStopsWithin(r, stored) {
+				writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
+				return
+			}
+			first = stored
+		}
 		_, entryErr := d.sessions.Get(sessionID)
 		held := entryErr == nil
 		recordStop := func() {
@@ -956,16 +1019,31 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		copyScope := func(ctx context.Context, stopping session.Stopping) error {
 			err := d.known.RecordStopScopeWithin(ctx, sessionID, stopping, sentSeries(d.checkCounters.RecordWrites, "term", "clean_stop"))
-			if err != nil && !errors.Is(err, session.ErrStopRevisionMoved) {
+			if err != nil && !errors.Is(err, session.ErrStopRevisionMoved) && !errors.Is(err, session.ErrStopNotAdmitted) {
 				logger.Warn("listener could not copy a stopping session's scope onto its known-session record; the stop is answered as failed and deletes nothing",
 					slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			}
 			return err
 		}
-		outcome, err := d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
-		if err != nil {
-			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
-			return
+		var outcome session.DeleteOutcome
+		var err error
+		if daemonStop {
+			// Each revision the stop reads must pass daemonStopsWithin and keep the scope of the
+			// revision the stop was first allowed for.
+			admits := func(entry session.SessionEntry) bool {
+				return daemonStopsWithin(r, entry) && sameStopScope(first, entry)
+			}
+			outcome, err = d.sessions.StopWithinAdmitted(ctx, sessionID, conditions, admits, copyScope)
+			if err != nil {
+				writeDaemonStopError(w, r, logger, sessionID, err)
+				return
+			}
+		} else {
+			outcome, err = d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
+			if err != nil {
+				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+				return
+			}
 		}
 		deleting := context.WithoutCancel(r.Context())
 		if conditions == (session.DeleteConditions{}) {

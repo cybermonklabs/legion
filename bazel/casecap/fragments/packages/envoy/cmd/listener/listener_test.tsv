@@ -12,7 +12,6 @@
 ["TestACleanStopReportsNoFilterLeftOnTheSessionItTookAway"]	270
 ["TestACleanStopUnderEachConditionKeepsTheKnownSessionRecord"]	270
 ["TestACleanStopsRelayHandOverNeverPromisesAFurtherDelivery"]	270
-["TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing"]	270
 ["TestACompleteEmptyCopyListsNothingAndCountsZero"]	270
 ["TestAConditionalRoleClaimAtRevisionZeroTakesOnlyARoleWithNoClaimRecord"]	270
 ["TestAConditionalStopThatKeepsTheRegistrationReadsNoKnownRecord"]	270

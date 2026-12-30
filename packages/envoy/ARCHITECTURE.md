@@ -1113,9 +1113,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only a person's act removes a project from it, and the list can make a project private in Dispatch's database, never public: a restore of the database from an older backup must not open a private project.
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
   Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads no listing.
-  Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
-  With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
-  A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
+  Startup and refresh require the same evidence.
+  A missing bucket, a bucket missing `synced`, or a refused read leaves the list unknown until a synced read succeeds.
   An unchanged stream may reuse the list for less than 3 seconds after its last full read; the next 2-second refresh reads every key again, and after a failed full read each refresh does until one succeeds.
   The last complete list serves for 30 seconds from the moment the listener last asked the stream's leader and learned that nothing was written since that list, also where the full read then fails: Dispatch tells nobody that a project is private before its entry is stored.
   Where the stream moved and the full read fails, or no leader answers, as on a client of a server that knows none, the 30 seconds run out, and the listener then refuses acts for projects the token does not name.
@@ -1127,7 +1126,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   NATS puts each watch on a copy at random, and a watch on a copy that cannot open the block of an entry never reaches the last sequence, so a listing makes up to three watches of a second each.
   The reads of the listed keys end after 6 seconds, so that the watches fit into the 10 seconds that a listener gives a listing.
   Where no copy reads a listed project or the completion marker, the listing is a failed read, never a complete list with that key omitted (`bus.UnreadKeysError`).
-  A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
+  While the list is unknown, a registration that reaches renewal can still renew the holding process's role claims, and a failed list read frees no claim.
+  A registration that needs the list to check a stated holder epoch or a stored role lane gets `503` before renewal.
+  The receiving listener records the renewal failure in its own registry and refuses a second process's soft claim under the same session while the failure is within the live window.
+  Other listeners decide whether to grant an aged claim using their own role view and records of renewal failures.
 
 - The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.

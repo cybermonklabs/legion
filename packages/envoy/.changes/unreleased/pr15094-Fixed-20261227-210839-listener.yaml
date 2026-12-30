@@ -1,0 +1,37 @@
+kind: Fixed
+body: |-
+  Shared listeners that read the private-project bucket return `503 private_projects_unknown`
+  with `Retry-After: 1` for requests that need the list while the bucket is missing or has no
+  `synced` marker, including on the first read after startup. While the list is unknown, a
+  registration that reaches renewal can still renew the holding process's role claims, and a
+  failed list read frees no claim. A registration that needs the list to check a stated holder
+  epoch or a stored role lane gets `503` before renewal. The listener that records the renewal
+  failure refuses a same-session soft claim from another process while that failure is within
+  the live window. Each listener has its own record of renewal failures.
+  Upgrade note: a new installation
+  or a lost bucket answers 503 for what needs the list until the bucket exists and holds a
+  finished list again: a restore brings the bucket back, or a rerun of the provisioning Job's
+  `envoy-infra topology apply` makes it again and Dispatch then writes the list. Dispatch does
+  not make a missing bucket. This replaces what earlier entries say about a missing or unsynced
+  bucket: before its first synced listing a listener no longer reads one as listing no private
+  project, with `ENVOY_STREAMS_OPERATOR_MADE` set or not, and the listeners roll out after
+  Dispatch's first synced listing, not in any order.
+  A Legion daemon's clean stop of another session (`DELETE /v1/sessions/<session>` naming
+  `if_not_registered_after`) removes only a registration whose projects are exactly the daemon's
+  one project, or one made without a broker token and recorded as naming no project, and only
+  while each revision the stop reads keeps the scope the stop first read, the credential's
+  recorded mark included. The stop deletes only a revision it read and judged. The last
+  observation after admission and before the request's 3.5 s budget ends determines the answer.
+  A read that finds the registration gone, or confirmation of the stop's own delete, returns
+  `200 {"deleted":true}`. A read of a revision outside the admitted credential scope returns
+  `403`. A read of one kept by the time or client instance condition returns
+  `200 {"deleted":false,"reason":…}`.
+  The stop retries without a fixed attempt limit. If a write changed the registration after the
+  stop read it and the next read did not answer before the deadline, the stop returns `409`.
+  If the deadline ends with an unchanged admitted revision and no delete sent, or with no
+  observation yet, the stop returns `503` saying nothing was deleted. A delete sent with no
+  answer returns `503` saying the delete may have landed. Other bus errors return `503` with
+  the error.
+time: 2026-12-27T21:08:39Z
+custom:
+    Issue: pr15094

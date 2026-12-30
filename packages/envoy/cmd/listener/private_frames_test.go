@@ -695,7 +695,7 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
 	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, issueWild), http.StatusOK, "the INFRA session's registration of every issue's events")
 
-	offset.Store(int64(privateProjectsStale + time.Minute))
+	offset.Store(int64(documentedStaleBound + time.Minute))
 	waiting, waitingSeq := rig.storeEvent(t, privEvent)
 	marker, markerSeq := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
