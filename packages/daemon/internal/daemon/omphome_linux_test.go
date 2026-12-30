@@ -13,12 +13,13 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/envoy/procchildren"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -121,42 +122,28 @@ func drainOmpProofChildren(deadline time.Time) error {
 }
 
 func killOmpProofChildren() error {
-	const tasks = "/proc/self/task"
-	threads, err := os.ReadDir(tasks)
+	children, err := procchildren.Of(os.Getpid())
 	if err != nil {
 		return err
 	}
-	for _, thread := range threads {
-		children, err := os.ReadFile(filepath.Join(tasks, thread.Name(), "children"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+	for _, pid := range children {
+		fd, err := unix.PidfdOpen(pid, 0)
 		if err != nil {
-			return err
+			return fmt.Errorf("hold proof child %d: %w", pid, err)
 		}
-		for child := range strings.FieldsSeq(string(children)) {
-			pid, err := strconv.Atoi(child)
-			if err != nil || pid <= 0 {
-				return fmt.Errorf("invalid child PID %q", child)
-			}
-			fd, err := unix.PidfdOpen(pid, 0)
-			if err != nil {
-				return fmt.Errorf("hold proof child %d: %w", pid, err)
-			}
-			var info unix.Siginfo
-			err = unix.Waitid(unix.P_PIDFD, fd, &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
-			if err != nil {
-				_ = unix.Close(fd)
-				if errors.Is(err, unix.ECHILD) {
-					continue
-				}
-				return fmt.Errorf("confirm ownership of proof child %d: %w", pid, err)
-			}
-			err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+		var info unix.Siginfo
+		err = unix.Waitid(unix.P_PIDFD, fd, &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+		if err != nil {
 			_ = unix.Close(fd)
-			if err != nil && !errors.Is(err, unix.ESRCH) {
-				return fmt.Errorf("stop proof child %d: %w", pid, err)
+			if errors.Is(err, unix.ECHILD) {
+				continue
 			}
+			return fmt.Errorf("confirm ownership of proof child %d: %w", pid, err)
+		}
+		err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+		_ = unix.Close(fd)
+		if err != nil && !errors.Is(err, unix.ESRCH) {
+			return fmt.Errorf("stop proof child %d: %w", pid, err)
 		}
 	}
 	return nil

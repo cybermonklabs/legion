@@ -436,7 +436,7 @@ func readRelatedTermCounts(
 	ctx context.Context, q Queryer, project string, lexemes []string, exclude relatedExclusion,
 	who model.Actor, viewer model.Viewer,
 ) (int, map[string]int, error) {
-	if !ViewerReads(viewer, project) {
+	if !viewer.Reads(project) {
 		return 0, nil, nil
 	}
 	arguments := []any{lexemes, project, exclude.issueKey, exclude.artifact()}

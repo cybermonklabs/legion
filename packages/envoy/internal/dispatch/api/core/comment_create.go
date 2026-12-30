@@ -269,7 +269,7 @@ func (s *Server) normalizeCommentThreadTarget(
 		if err != nil || input.ReplyToBlock == nil {
 			return target, refs.ItemRepair{}, err
 		}
-		repair, block, err := s.namedReplyBlock(ctx, q, who, refs.ItemComment, parent.ID, *input.ReplyToBlock, input.Quote, input.Occurrence)
+		repair, block, err := s.namedReplyBlock(ctx, q, who, AnsweredComment(parent), *input.ReplyToBlock, input.Quote, input.Occurrence)
 		if err != nil {
 			return CommentThreadTarget{}, refs.ItemRepair{}, err
 		}
@@ -287,7 +287,7 @@ func (s *Server) normalizeCommentThreadTarget(
 	if err != nil || input.ReplyToBlock == nil {
 		return target, refs.ItemRepair{}, err
 	}
-	repair, block, err := s.namedReplyBlock(ctx, q, who, refs.ItemAsk, askID, *input.ReplyToBlock, input.Quote, input.Occurrence)
+	repair, block, err := s.namedReplyBlock(ctx, q, who, AnsweredAsk(askID), *input.ReplyToBlock, input.Quote, input.Occurrence)
 	if err != nil {
 		return CommentThreadTarget{}, refs.ItemRepair{}, err
 	}
@@ -296,10 +296,10 @@ func (s *Server) normalizeCommentThreadTarget(
 }
 
 func (s *Server) namedReplyBlock(
-	ctx context.Context, q Queryer, who model.Actor, kind refs.ItemKind, itemID, blockID string,
+	ctx context.Context, q Queryer, who model.Actor, post AnsweredPost, blockID string,
 	quote *string, occurrence *int,
 ) (refs.ItemRepair, *NamedBlock, error) {
-	return s.PlanReplyBlock(ctx, q, who, kind, itemID, blockID, "reply_to_block", apicode.InvalidComment, quote, occurrence)
+	return s.PlanReplyBlock(ctx, q, who, post, blockID, "reply_to_block", apicode.InvalidComment, quote, occurrence)
 }
 
 func (s *Server) ThreadHeadOf(

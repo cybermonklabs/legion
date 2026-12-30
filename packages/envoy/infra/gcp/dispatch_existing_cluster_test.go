@@ -302,6 +302,13 @@ func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *t
 			a.ChatModel = pulumi.StringRef("example-chat-model")
 			a.ChatTokenSecret = pulumi.String("projects/example-project/secrets/dispatch-chat")
 		}, addOnOff, refused + "has the Secret Manager add-on off: the app's pod mounts chatTokenSecret through it"},
+		{"the Secret Manager add-on off and webSearchKeySecret", func(a *gcp.DispatchArgs) {
+			a.WebSearchKind = pulumi.StringRef("parallel")
+			a.WebSearchKeySecret = pulumi.String("projects/example-project/secrets/dispatch-web-search")
+		}, addOnOff, refused + "has the Secret Manager add-on off: the app's pod mounts webSearchKeySecret through it"},
+		{"the Secret Manager add-on off and a web search with no key", func(a *gcp.DispatchArgs) {
+			a.WebSearchKind = pulumi.StringRef("model")
+		}, addOnOff, ""},
 		{"the Secret Manager add-on off, azureEmbedKeySecret and legionStateTokens", func(a *gcp.DispatchArgs) { setAzureKey(a); setLegionStateToken(a) }, addOnOff,
 			refused + "has the Secret Manager add-on off: the app's pod mounts azureEmbedKeySecret and legionStateTokens through it"},
 	} {
