@@ -316,6 +316,12 @@ func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
 				standIn := rig.attach(t, answerDone)
 				frame := rig.awaitNoticeFrame(t, standIn)
 				trace.note(fmt.Sprintf("STEP notice in %d", frame.seq))
+				stored := time.Now()
+				next := rig.store(t, rig.inbox())
+				if got := standIn.receive(t, 1)[0]; got.seq != next {
+					t.Fatalf("got %d, want %d", got.seq, next)
+				}
+				trace.note(fmt.Sprintf("STEP next message %d came %s after its store", next, time.Since(stored)))
 				rig.requireFrameNames(t, frame, rig.lossKeys(t, permitted)...)
 				awaitAcked(t, rig.consumers, rig.sessionID, frame.seq)
 				trace.note("STEP acked")
