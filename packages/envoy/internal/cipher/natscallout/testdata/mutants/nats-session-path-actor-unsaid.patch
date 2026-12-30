@@ -4,7 +4,7 @@
 # must fail: TestASessionsPathIsAskedByWhatItsTokenSays/the_token_of_an_actor
 --- a/packages/envoy/internal/cipher/sessionpath/sessionpath.go
 +++ b/packages/envoy/internal/cipher/sessionpath/sessionpath.go
-@@ -109,7 +109,6 @@
+@@ -112,7 +112,6 @@
  		Session: answer.Session,
  		Holder:  HolderOf(answer.Person, answer.Service),
  		Told:    Told{Path: Path(answer.Path.Path), Problem: Problem(answer.Path.Problem)},
