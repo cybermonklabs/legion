@@ -57,10 +57,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"record an older build stored); a cold_dropped step, its outcome timed_out, holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
 			strconv.Itoa(core.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
-			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +
-			"held the process's extended-budget place, holds path besides (document or comment), its us the pass's " +
-			"time, and its outcome ok (a complete count), row_bound (it read past its row bound), timed_out (its " +
-			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live). " +
+			"one for each kind of which a search filtered by status, author or a written time read the filter's items first " +
+			"(documents or comments by a count pass, in a search that held the process's extended-budget place; issues, asks " +
+			"or messages by a list of each large project's), holds path besides (the kind), its us the time of the pass or of " +
+			"the slowest list, and its outcome the worst of ok (a complete count or list), row_bound (it read past its row bound), " +
+			"timed_out (its time bound ended it) and indexes_missing (one of its indexes was not valid, ready and live). " +
 			"Each search also holds statement_count (its separate capped keyword count at the present), " +
 			"statement_page (the page query and the reads that draw its hits), and, where a meaning search joins a vector queue, " +
 			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +

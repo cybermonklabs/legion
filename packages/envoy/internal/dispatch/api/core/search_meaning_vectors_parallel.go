@@ -179,6 +179,7 @@ type meaningItem struct {
 	own      []any
 	filtered *meaningFilteredSlice
 	pass     *meaningFilteredPassState
+	whole    meaningSlice
 }
 
 type meaningItemSeen struct {
@@ -527,8 +528,8 @@ func (q *meaningQueue) lockRelations() []string {
 	if q.cutItems != nil {
 		relations = append(relations, searchAsOfItemRelations...)
 	}
-	if q.filteredSearch() {
-		relations = append(relations, "search_items")
+	if q.filteredSearch() || slices.ContainsFunc(q.arms, q.readsKept) {
+		relations = append(relations, "search_items", "issue_list_times")
 	}
 	slices.Sort(relations)
 	return slices.Compact(relations)
@@ -596,32 +597,14 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 			pass.slices[slice.project] = &meaningFilteredSlice{pass: pass, reach: slice.reach}
 			continue
 		}
-		item := &meaningItem{arm: slice.arm, project: slice.project, copies: slice.reach.Copies}
-		switch slice.reach.State {
-		case store.MeaningReachExact:
+		switch {
+		case slice.reach.State == store.MeaningReachExact:
 			exact[slice.arm] = append(exact[slice.arm], slice)
-			continue
-		case store.MeaningReachWalked:
-			item.kind = meaningWalkItem
-		case store.MeaningReachCold:
-			if !slice.arm.exactWhenUnwalkable {
-				q.causes = append(q.causes, SearchCauseGraphCold)
-				continue
-			}
-			item.kind, item.cold = meaningWalkItem, true
-		case store.MeaningReachMoving:
-			if !slice.arm.exactWhenUnwalkable && (q.cutItems != nil || slice.reach.Copies > int64(q.s.meaningGraphKindOf(slice.arm).ExactBound)) {
-				continue
-			}
-			item.kind = meaningExactItem
+		case q.readsKept(slice.arm):
+			q.queueKept(slice)
 		default:
-			if !slice.arm.exactWhenUnwalkable || q.s.MeaningMissingLeftOut {
-				q.causes = append(q.causes, SearchCauseGraphMissing)
-				continue
-			}
-			item.kind = meaningExactItem
+			q.queueWhole(slice)
 		}
-		q.queue(item)
 	}
 	for _, arm := range q.arms {
 		for _, item := range meaningExactItems(exact[arm], int64(q.s.meaningGraphKindOf(arm).ExactBound)) {
@@ -642,6 +625,32 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 		}
 	}
 	q.changed.Broadcast()
+}
+
+func (q *meaningQueue) queueWhole(slice meaningSlice) {
+	item := &meaningItem{arm: slice.arm, project: slice.project, copies: slice.reach.Copies}
+	switch slice.reach.State {
+	case store.MeaningReachWalked:
+		item.kind = meaningWalkItem
+	case store.MeaningReachCold:
+		if !slice.arm.exactWhenUnwalkable {
+			q.causes = append(q.causes, SearchCauseGraphCold)
+			return
+		}
+		item.kind, item.cold = meaningWalkItem, true
+	case store.MeaningReachMoving:
+		if !slice.arm.exactWhenUnwalkable && (q.cutItems != nil || slice.reach.Copies > int64(q.s.meaningGraphKindOf(slice.arm).ExactBound)) {
+			return
+		}
+		item.kind = meaningExactItem
+	default:
+		if !slice.arm.exactWhenUnwalkable || q.s.MeaningMissingLeftOut {
+			q.causes = append(q.causes, SearchCauseGraphMissing)
+			return
+		}
+		item.kind = meaningExactItem
+	}
+	q.queue(item)
 }
 
 func (item *meaningItem) reads() []string {
@@ -679,7 +688,7 @@ func (q *meaningQueue) queue(item *meaningItem) {
 
 func (q *meaningQueue) cost(item *meaningItem) float64 {
 	switch {
-	case item.kind == meaningCandidatesItem, !item.arm.exactWhenUnwalkable:
+	case item.kind == meaningCandidatesItem, item.kind == meaningKeptItem, !item.arm.exactWhenUnwalkable:
 		return math.MaxFloat64
 	case item.kind == meaningWalkItem && item.arm.graph.Key == "message":
 		return meaningMessageWalkCost
@@ -870,7 +879,7 @@ const meaningWalkSearchTop = 1000
 const meaningWalkSearchRestored = "400"
 
 func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
-	if item.kind == meaningPassItem || item.kind == meaningCodeItem {
+	if item.kind == meaningPassItem || item.kind == meaningCodeItem || item.kind == meaningKeptItem {
 		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
 	}
 	if q.cutItems != nil {
@@ -899,6 +908,8 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 	case meaningCodeItem:
 		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector),
 			slices.Sorted(maps.Keys(item.filtered.counted)), q.walkDepth(item.arm))
+	case meaningKeptItem:
+		arguments = append(arguments, item.project, meaningWalkBreakEvenVectors(q.walkDepth(item.arm), item.copies))
 	}
 	for _, unread := range statement.unread {
 		if unread <= len(arguments) {
@@ -975,7 +986,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	restores := 0
 	if walk {
 		if item.filtered != nil {
-			store.QueueLocalSetting(batch, "hnsw.max_scan_tuples", meaningScanTuplesRestored)
+			store.QueueLocalSetting(batch, "hnsw.max_scan_tuples", strconv.Itoa(meaningScanTuples))
 			restores++
 		}
 		for at := len(q.s.MeaningWalkSettings) - 1; at >= 0; at-- {
@@ -1061,7 +1072,7 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 		switch item.kind {
 		case meaningWalkItem:
 			q.slowestWalk = max(q.slowestWalk, answer.elapsed)
-		case meaningExactItem, meaningShortItem, meaningCodeItem:
+		case meaningExactItem, meaningShortItem, meaningCodeItem, meaningKeptItem:
 			q.slowestExact = max(q.slowestExact, answer.elapsed)
 		}
 	}
@@ -1072,7 +1083,7 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 			q.coldDrops.add(item.arm.kind, item.project)
 			return false
 		case answer.exhausted:
-			q.filteredTimedOut(item)
+			q.filteredTimedOut(item, answer.elapsed)
 			return false
 		}
 		if recordErr := q.record(item, answer); recordErr != nil {
@@ -1091,7 +1102,7 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 		q.causes = append(q.causes, SearchCauseGraphCold)
 		return false
 	case local && item.filteredPath() != 0:
-		q.filteredTimedOut(item)
+		q.filteredTimedOut(item, answer.elapsed)
 		return false
 	case state.Is(pgerrcode.QueryCanceled):
 		q.fatal = cmp.Or(q.fatal, err)
@@ -1173,6 +1184,13 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		rows.exactProjects = append(rows.exactProjects, item.reads()...)
 	case meaningCodeItem:
 		rows.walks[item.project] = read
+	case meaningKeptItem:
+		outcome := meaningKeptOutcome(answer)
+		if outcome == meaningFilteredComplete {
+			rows.exact = append(rows.exact, read...)
+			rows.exactProjects = append(rows.exactProjects, item.project)
+		}
+		q.endKept(item, outcome, answer.elapsed)
 	}
 	return nil
 }

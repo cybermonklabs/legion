@@ -355,6 +355,7 @@ go_library(
         "search_exact_number.go",
         "search_meaning_before_arms.go",
         "search_meaning_filtered.go",
+        "search_meaning_kept.go",
         "search_meaning_vector_arms.go",
         "search_meaning_vector_parts.go",
         "search_meaning_vectors.go",
