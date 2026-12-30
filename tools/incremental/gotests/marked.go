@@ -21,28 +21,89 @@ const markVariable = "INCREMENTAL_MARK"
 const readyVariable = "LEGION_RECORD_READY"
 
 // place is the directory for all that this plug-in makes outside the project. It stays, so that the directory for temporary
-// files holds the same names in each run. It can be entered and not listed: some programs, such as Bun, list each
-// directory above the one they work in, and what runs beside them would be another answer each time.
+// files holds the same names in each run. It and the directory above it can be entered and not listed: some programs, such
+// as Bun, list each directory above the one they work in, and what runs beside them would be another answer each time. Both
+// are in the user's cache, where such a program finds one name of the plug-in. Where there is no such cache, or it is in the
+// project, the place is in the directory for temporary files, which such a program lists.
 func place() (string, error) {
 	const enter = 0o311
-	for n := range 1000 {
-		name := filepath.Join(os.TempDir(), "gotests-"+strconv.Itoa(n))
-		if err := os.Mkdir(name, enter); err != nil && !errors.Is(err, os.ErrExist) {
-			return "", err
-		}
-		// Another user can have made it, and then what is in it is not ours alone.
-		at, err := os.Lstat(name)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return "", err
-		}
-		owner, known := at.Sys().(*syscall.Stat_t)
-		if known && at.IsDir() && int(owner.Uid) == os.Geteuid() && at.Mode().Perm()&^enter == 0 {
-			return name, nil
+	above, prefix := os.TempDir(), "gotests-"
+	if cache, err := os.UserCacheDir(); err == nil && !inProject(cache) && os.MkdirAll(cache, 0o700) == nil {
+		if mine, err := ours(filepath.Join(cache, "gotests"), enter); err == nil && mine {
+			above, prefix = filepath.Join(cache, "gotests"), ""
 		}
 	}
-	return "", fmt.Errorf("each of the 1000 names gotests-* in %s is somebody else's", os.TempDir())
+	for n := range 1000 {
+		name := filepath.Join(above, prefix+strconv.Itoa(n))
+		mine, err := ours(name, enter)
+		if err != nil {
+			return "", err
+		}
+		if !mine {
+			continue
+		}
+		if err := os.Mkdir(filepath.Join(name, "locks"), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		return name, nil
+	}
+	return "", fmt.Errorf("each of the 1000 names %s* in %s is somebody else's", prefix, above)
+}
+
+func ours(name string, mode os.FileMode) (bool, error) {
+	if err := os.Mkdir(name, mode); err != nil && !errors.Is(err, os.ErrExist) {
+		return false, err
+	}
+	// Another user can have made it, and then what is in it is not ours alone.
+	at, err := os.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	owner, known := at.Sys().(*syscall.Stat_t)
+	return known && at.IsDir() && int(owner.Uid) == os.Geteuid() && at.Mode().Perm()&^mode == 0, nil
+}
+
+func inProject(dir string) bool {
+	root, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	inside, err := filepath.Rel(root, dir)
+	return err == nil && inside != ".." && !strings.HasPrefix(inside, "../")
+}
+
+func clearLeft() error {
+	where, err := place()
+	if err != nil {
+		return err
+	}
+	locks := filepath.Join(where, "locks")
+	in, err := os.ReadDir(locks)
+	if err != nil {
+		return err
+	}
+	for _, one := range in {
+		name, isLock := strings.CutSuffix(one.Name(), ".lock")
+		if !isLock {
+			continue
+		}
+		held, err := lock(filepath.Join(locks, one.Name()))
+		if err != nil {
+			return err
+		}
+		if held != nil {
+			release(held, takeAway(filepath.Join(where, name)) == nil)
+		}
+	}
+	return nil
 }
 
 // takeAway removes a directory in the place, with all that is in it. os.RemoveAll cannot: it opens the directory above.
@@ -79,25 +140,25 @@ func claim(units []string) (h home, leave func(), err error) {
 	name := digest(units...)[:12]
 	for n := range 1000 {
 		h = home(filepath.Join(where, name+"-"+strconv.Itoa(n)))
-		free, err := lock(string(h) + ".lock")
+		held, err := lock(filepath.Join(where, "locks", filepath.Base(string(h))+".lock"))
 		if err != nil {
 			return "", nil, err
 		}
-		if free == nil {
+		if held == nil {
 			continue
 		}
 		// A process that was killed can have left it, and a test can leave a file there that nobody but it may remove.
 		if err := takeAway(string(h)); err != nil {
-			free()
+			release(held, false)
 			continue
 		}
-		return h, func() { _ = takeAway(string(h)); free() }, nil
+		return h, func() { release(held, takeAway(string(h)) == nil) }, nil
 	}
 	return "", nil, fmt.Errorf("each of the 1000 directories %s-* is in use or cannot be removed", strings.TrimSuffix(string(h), "-999"))
 }
 
-// lock makes this file and holds it until free, which takes it away. Where another process holds it, free is nil.
-func lock(name string) (free func(), err error) {
+// lock makes this file and holds it until release. Where another process holds it, held is nil.
+func lock(name string) (held *os.File, err error) {
 	for {
 		f, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
 		if errors.Is(err, os.ErrPermission) {
@@ -118,10 +179,17 @@ func lock(name string) (free func(), err error) {
 		// Who held it before can have taken it away since it was opened here, and then it locks nothing.
 		mine, err := f.Stat()
 		if there, thereErr := os.Stat(name); err == nil && thereErr == nil && os.SameFile(mine, there) {
-			return func() { _ = os.Remove(name); _ = f.Close() }, nil
+			return f, nil
 		}
 		_ = f.Close()
 	}
+}
+
+func release(held *os.File, gone bool) {
+	if gone {
+		_ = os.Remove(held.Name())
+	}
+	_ = held.Close()
 }
 
 // temp is empty as the tests start.
