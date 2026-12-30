@@ -521,9 +521,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			info.route = githubRoute(r.Method, r.URL.Path, graphqlCall)
 			bodyRead = true
 		}
-		if operationRefused() {
-			return
-		}
 		// The binding asks GitHub whose repository an id names with the tokens of the App's
 		// installations (githubOwnerLookup), and the call takes the token of the account the body
 		// names, so both are of a read after the body. The account's slot is not known until the
@@ -544,6 +541,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
 		if refusal != nil {
 			refuse(refusal.status, refusal.code, refusal.why)
+			return
+		}
+		if operationRefused() {
 			return
 		}
 		// The create of an event subscription names its repository in its body, which the binding
