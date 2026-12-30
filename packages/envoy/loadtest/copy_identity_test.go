@@ -205,31 +205,40 @@ func TestAScrubWithoutItsCensusIsRefusedByTheScrubsGuard(t *testing.T) {
 	}
 }
 
-// TestADatabaseThatHoldsTwoCensusesRefusesBothCopies finds no advice to go on with either id, since
-// one copy may have written over what the other recorded.
+// TestADatabaseThatHoldsTwoCensusesRefusesBothCopies finishes a copy, which -check-complete then
+// takes, and adds the census of a second. Neither copy finds advice to go on with either id, since
+// one copy may have written over what the other recorded, and -check-complete refuses the finished
+// one in the same words.
 func TestADatabaseThatHoldsTwoCensusesRefusesBothCopies(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	ids := []string{"first-copy", "second-copy"}
-	for _, id := range ids {
-		progress := copyProgress{pool: database.Pool, copyID: id}
-		if err := progress.ensure(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, &copyRecord{CopyID: id, Multiple: 1}); err != nil {
-			t.Fatal(err)
-		}
+	writeSmallCopySource(t, database, "TWICE", 1)
+	c, ids := scrubRulesCopy{t, database}, []string{"first-copy", "second-copy"}
+	if err := c.run(copyOptions{CopyID: ids[0], Multiple: 1, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
 	}
-	c := scrubRulesCopy{t, database}
+	check := copyOptions{CopyID: ids[0], CheckComplete: true}
+	if err := c.run(check); err != nil {
+		t.Fatalf("-check-complete refused a finished copy that is alone: %v", err)
+	}
+	if err := (copyProgress{pool: database.Pool, copyID: ids[1]}).mark(ctx, database.Pool, copyStepCensus, "", 0, &copyRecord{CopyID: ids[1], Multiple: 1}); err != nil {
+		t.Fatal(err)
+	}
 	before := c.state()
-	for _, id := range ids {
-		err := c.run(copyOptions{CopyID: id, Multiple: 1, RecoveryPoint: time.Now().UTC()})
+	for name, opts := range map[string]copyOptions{
+		"copy " + ids[0]:            {CopyID: ids[0], Multiple: 1, RecoveryPoint: time.Now().UTC()},
+		"copy " + ids[1]:            {CopyID: ids[1], Multiple: 1, RecoveryPoint: time.Now().UTC()},
+		"-check-complete " + ids[0]: check,
+	} {
+		err := c.run(opts)
 		if err == nil || !strings.Contains(err.Error(), ids[0]) || !strings.Contains(err.Error(), ids[1]) || !strings.Contains(err.Error(), "restore the dump afresh") || strings.Contains(err.Error(), "-copy-id") {
-			t.Errorf("copy %s with two censuses returned %v, want both IDs and a fresh restore", id, err)
+			t.Errorf("%s with two censuses returned %v, want both IDs and a fresh restore", name, err)
+		} else {
+			t.Errorf("SHOWN %s: %v", name, err)
 		}
 		if c.state() != before {
-			t.Fatalf("copy %s changed the database", id)
+			t.Fatalf("%s changed the database", name)
 		}
 	}
 }
