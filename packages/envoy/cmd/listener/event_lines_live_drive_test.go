@@ -343,6 +343,9 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 	r.publish(t, projectedToken(r.dispatch), contracts.RoleTopicPrefix+linesRole, "agent", "", "role from dispatch", http.StatusOK,
 		&linesRoleSend{"publish", linesRole, "dispatch", linesDispatch})
 	forward("role from dispatch")
+	r.publish(t, projectedToken(r.service), contracts.RoleTopicPrefix+linesRole, "agent", "", "role from a service", http.StatusOK,
+		&linesRoleSend{"publish", linesRole, "service", linesService})
+	forward("role from a service")
 	r.publish(t, sharedToken(), contracts.RoleTopicPrefix+linesRole, "agent", shared, "role under the shared token", http.StatusOK,
 		&linesRoleSend{"publish", linesRole, "shared_token", shared})
 	forward("role under the shared token")
@@ -356,6 +359,22 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 	}, http.StatusAccepted)
 	r.roleSent(linesRoleSend{"send", linesRole, "dispatch", linesDispatch})
 	forward("role marked send")
+	r.must(t, projectedToken(r.dispatch), http.MethodPost, "/v1/messages/send", map[string]any{
+		"target_session": holder, "role": linesRole, "source": "dispatch", "message": linesBody + "role marked send to its holder",
+	}, http.StatusOK)
+	forward("role marked send to its holder")
+	for _, refused := range []struct {
+		method  string
+		message any
+		want    int
+	}{
+		{http.MethodGet, linesBody + "role by a wrong method", http.StatusMethodNotAllowed},
+		{http.MethodPost, 7, http.StatusBadRequest},
+	} {
+		r.must(t, sharedToken(), refused.method, "/v1/messages/publish", map[string]any{
+			"topic": contracts.RoleTopicPrefix + linesRole, "source": "agent", "source_session": shared, "message": refused.message,
+		}, refused.want)
+	}
 	nak := r.storeRoleMarked(t, holder, linesRole, "role nak", 0)
 	nextOf(t, stand, "role nak")
 	nextOf(t, stand, "role nak")
