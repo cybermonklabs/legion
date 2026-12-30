@@ -302,6 +302,7 @@ Such a caller is served as when it calls itself, but for these points:
 
 - A send for a caller that names no session has the kind `unnamed`.
   Nobody hears that such a message ended unread.
+  Without a holder that runs it is refused with `no_source_session`, also where the listener has `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION`: that setting has an effect only on a role that a listener serves.
 
 ## HTTP routes
 
