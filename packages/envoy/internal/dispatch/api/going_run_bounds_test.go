@@ -415,8 +415,11 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		seedPeople(t, db, logins...)
 		model := holdDecisions(t, one, two)
 		slow := func(_ *goingagent.Agent, a *AgentListener) { a.decisionTime = time.Hour }
-		runPlanner(t, one, slow)
-		runPlanner(t, two, slow)
+		named := func(instance string) func(*goingagent.Agent, *AgentListener) {
+			return func(agent *goingagent.Agent, _ *AgentListener) { agent.Instance = instance }
+		}
+		runPlanner(t, one, slow, named("planner-one"))
+		runPlanner(t, two, slow, named("planner-two"))
 		return mux, commandWitness{db: db, server: one}, model, []*server{one, two}
 	}
 	working := func(t *testing.T, w commandWitness, by string) map[string]int {
