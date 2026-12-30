@@ -2221,7 +2221,10 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		ready, tableChecks = false, nil
 		fragment := txn.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, txn)
-		start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOfTransaction(txn, fragment) })
+		start, err := editTree(current, func() (*pmdoc.Node, error) {
+			valid, err := treeInTransaction(txn)
+			return valid.Node(), err
+		})
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
