@@ -6,7 +6,6 @@
 package proxy
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -67,13 +66,42 @@ func newRefusedSession(t *testing.T, working bool) *refusedSession {
 	})
 	id, released := s.grant(t, unboundName, "")
 	s.unbound = sessionGrant{id: id, password: released.ProxyPassword}
-	github := func(target string) sessionGrant {
-		id, released := s.grant(t, profileName, target)
-		return sessionGrant{id, released.ProxyPassword, placeholderOf(t, released, profileName, requests.GitHubSlot("ada"))}
-	}
-	s.refused = github("https://github.com/ada/" + missing)
+	s.refused = s.github(t, "https://github.com/ada/"+missing)
 	if working {
-		s.working = github(profileTarget)
+		s.working = s.github(t, profileTarget)
+	}
+	return s
+}
+
+// github is a GitHub grant of the session for target.
+func (s *refusedSession) github(t *testing.T, target string) sessionGrant {
+	t.Helper()
+	id, released := s.grant(t, profileName, target)
+	return sessionGrant{id, released.ProxyPassword, placeholderOf(t, released, profileName, requests.GitHubSlot("ada"))}
+}
+
+// beside are the sessions a row runs for: the refused grant alone, and beside a working one that comes
+// before or after it in grant id order, which decides the one that handles a call (handling).
+var beside = []struct {
+	what           string
+	working, first bool
+}{
+	{"alone", false, false},
+	{"beside a working grant before it", true, true},
+	{"beside a working grant after it", true, false},
+}
+
+// newOrderedSession is newRefusedSession whose working grant, where it has one, is before the refused
+// one in grant id order or after it, as first says. An id is random, so a grant on the wrong side is
+// revoked and asked for again.
+func newOrderedSession(t *testing.T, working, first bool) *refusedSession {
+	t.Helper()
+	s := newRefusedSession(t, working)
+	for working && (s.working.id < s.refused.id) != first {
+		if err := s.grants.machine.Load().RevokeGrant(t.Context(), s.working.id, s.enrollmentID, nil); err != nil {
+			t.Fatalf("RevokeGrant: %v", err)
+		}
+		s.working = s.github(t, profileTarget)
 	}
 	return s
 }
@@ -100,11 +128,11 @@ func (s *refusedSession) handling(with sessionGrant) sessionGrant {
 // such a call: a method or a path outside them, and a placeholder left in the request, are refused
 // before GitHub.
 func TestACallWithNoPlaceholderReachesGitHubBesideARefusedGrant(t *testing.T) {
-	for _, working := range []bool{false, true} {
-		t.Run(fmt.Sprintf("a working GitHub grant beside it: %t", working), func(t *testing.T) {
-			s := newRefusedSession(t, working)
+	for _, row := range beside {
+		t.Run(row.what, func(t *testing.T) {
+			s := newOrderedSession(t, row.working, row.first)
 			grants := map[string]sessionGrant{"a grant that binds no GitHub host": s.unbound, "the refused grant": s.refused}
-			if working {
+			if row.working {
 				grants["the working grant"] = s.working
 			}
 			lines := 0
@@ -191,8 +219,8 @@ func TestACallWithNoPlaceholderReachesGitHubsOtherHosts(t *testing.T) {
 // stays open past a watch interval goes on, and the watch asks GitHub for no token. A call that
 // carries the refused grant's placeholder meanwhile gets that grant's refusal and leaves the open
 // call alone. The open call depends on the grant of its password and on the grant that handles it,
-// and the end of either ends it. All of it holds also where a working GitHub grant of the session
-// can be the one that handles the open call.
+// and the end of either ends it. All of it holds also beside a working GitHub grant of the session,
+// whichever of the two handles the open call.
 func TestAnOpenCallWithNoPlaceholderOutlivesTheRefusedToken(t *testing.T) {
 	for _, end := range []struct {
 		what string
@@ -201,9 +229,9 @@ func TestAnOpenCallWithNoPlaceholderOutlivesTheRefusedToken(t *testing.T) {
 		{"the grant of its password", func(s *refusedSession) sessionGrant { return s.unbound }},
 		{"the grant that handles it", func(s *refusedSession) sessionGrant { return s.handling(s.unbound) }},
 	} {
-		for _, working := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s ends, a working GitHub grant beside it: %t", end.what, working), func(t *testing.T) {
-				s := newRefusedSession(t, working)
+		for _, row := range beside {
+			t.Run(end.what+" ends, "+row.what, func(t *testing.T) {
+				s := newOrderedSession(t, row.working, row.first)
 				client, handling := s.client(s.unbound.password), s.handling(s.unbound).id
 				open := []*heldCall{startHeld(s.rig, client, heldRepository, "Authorization", commandCredential)}
 				awaitCalls(t, s.registry, 1)
@@ -259,40 +287,6 @@ func TestAValuesReadForAnotherCallEndsNoCallWithNoPlaceholder(t *testing.T) {
 	if asked := len(s.mintsAsked(t)); asked != refused {
 		t.Errorf("the watch asked GitHub for %d tokens for a call that needs none", asked-refused)
 	}
-}
-
-// TestAValuesReadThatFindsTheGrantEndedEndsACallWithNoPlaceholder: two open calls of one grant share
-// its watch, one that carries its value and one that carries no placeholder. The watch's connection
-// read finds the grant live, the grant is revoked while GitHub answers the token request of the
-// watch's values read, and that read finds the grant ended. It ends both calls: the clock stands
-// still after it, so no later reading does.
-func TestAValuesReadThatFindsTheGrantEndedEndsACallWithNoPlaceholder(t *testing.T) {
-	s := newRefusedSession(t, true)
-	client := s.client(s.working.password)
-	carrying := startHeld(s.rig, client, heldRepository, "Authorization", "Bearer "+s.working.placeholder)
-	awaitCalls(t, s.registry, 1)
-	open := startHeld(s.rig, client, heldRepository, "Authorization", commandCredential)
-	awaitCalls(t, s.registry, 2)
-
-	asked, answer := make(chan struct{}, 1), make(chan struct{})
-	s.minting.AnswerWith(func(w http.ResponseWriter, request *http.Request, seen proxyrulestest.Request) bool {
-		if strings.HasSuffix(seen.Path, "/access_tokens") {
-			select {
-			case asked <- struct{}{}:
-			default:
-			}
-			<-answer
-		}
-		return s.stand.Answer(w, request, seen)
-	})
-	s.proxy.DropName(profileName)
-	s.watchTick(t)
-	testwait.Receive(t, "the token request of the watch's values read", asked)
-	if err := s.grants.machine.Load().RevokeGrant(t.Context(), s.working.id, s.enrollmentID, nil); err != nil {
-		t.Fatalf("RevokeGrant: %v", err)
-	}
-	close(answer)
-	endedWith(t, "each open call once the values read found the grant ended", []*heldCall{carrying, open}, http.StatusProxyAuthRequired, codeGrantNotLive, "")
 }
 
 // TestTheWatchStillReadsTheValuesOnceACallWithNoPlaceholderLeft: the watch reads the grant's values

@@ -925,9 +925,9 @@ func TestAnAirlockGrantMintsOnceForEachPodAndGeneration(t *testing.T) {
 
 // TestAGrantOfNamedRepositoriesMintsAtItsFirstCallAndRevokesNothing: a grant whose profile names
 // repositories costs one token of each installation, in either value form, whether its first call
-// comes at once or two minutes after its release. Nothing is minted before that call, the next call
-// mints nothing, and nothing is revoked at any of them. Each row has a pod of its own, which holds no
-// token of the grant's scope.
+// comes at once or once the proxy's clock is two minutes past its release. Nothing is minted before
+// that call, the next call mints nothing, and nothing is revoked at any of them. Each row has a pod
+// of its own, which holds no token of the grant's scope.
 func TestAGrantOfNamedRepositoriesMintsAtItsFirstCallAndRevokesNothing(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)

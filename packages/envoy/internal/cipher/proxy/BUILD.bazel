@@ -120,6 +120,7 @@ go_test(
         "roster_unavailable_test.go",
         "scope_token_test.go",
         "slack_test.go",
+        "slow_reading_test.go",
         "trailer_test.go",
         "upgrade_test.go",
         "value_cache_test.go",

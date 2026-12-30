@@ -1145,13 +1145,12 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // again; that grant's values read failing; and the slot the call was decided for no longer
 // released (slotReleased), the rule a new call of that slot is refused by - a github-app
 // installation gone since the release. The last two, about the values, pass over a call that
-// carries none (connInfo.unswapped), which another call's values read ends only where it found that
-// the grant itself is over, each 407 of grantRefusal: the connection read before it can have found
-// the grant live, and the next is a watch interval away. A call handled for another live grant of
-// the connection's enrollment (connInfo.handledBy) is so held to both grants: the connection's own,
-// whose password every request on it is read by, and the one it is handled for, whose names and
-// values the checks after the readings are about. The checks read nothing, so every call of a grant
-// is checked at each of its reads for the cost of one read.
+// carries none (connInfo.unswapped), whatever another call's values read failed with: a failed
+// values read does not say whether the grant has ended, and the next connection read does. A call
+// handled for another live grant of the connection's enrollment (connInfo.handledBy) is so held to
+// both grants: the connection's own, whose password every request on it is read by, and the one it
+// is handled for, whose names and values the checks after the readings are about. The checks read
+// nothing, so every call of a grant is checked at each of its reads for the cost of one read.
 // A failed presented-grant read does not skip those checks when the handled grant was read:
 // only a missing or inconclusive handled reading leaves its name, values and slot unchecked.
 func (s *Server) carryRefusal(now time.Time, info connInfo, chosen pair, presented, handled *grantReading) *cutCall {
@@ -1171,9 +1170,6 @@ func (s *Server) carryRefusal(now time.Time, info connInfo, chosen pair, present
 		return &cutCall{http.StatusForbidden, codeNoBoundName, chosen.name + " is no longer a name of this grant"}
 	}
 	if info.unswapped != "" {
-		if cut := handled.valuesCut; cut != nil && cut.status == http.StatusProxyAuthRequired {
-			return cut
-		}
 		return nil
 	}
 	values := handled.values
