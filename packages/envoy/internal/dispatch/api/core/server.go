@@ -1575,7 +1575,7 @@ func invalidJSONBody(err error) error {
 
 // WriteJSON writes body as the JSON response with the given status.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(routing.JSONWriter); ok {
+	if writer, ok := w.(interface{ WriteJSON(status int, body any) }); ok {
 		writer.WriteJSON(status, body)
 		return
 	}
