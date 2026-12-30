@@ -2409,17 +2409,18 @@ func TestAnOlderWinnersEntryWriteLeavesANewerWinnersSessionEntry(t *testing.T) {
 	}
 }
 
-// Witness for planted fault 17 (U5: the order-only compare-and-swap
-// a numbered unsubscribe that names a role lane makes before its release, Registry.RemoveOrdered).
-// Schedule: on one listener, a session registered at order 5 follows A and claims a role, whose lane
-// its row then holds. An unsubscribe of that lane at order 6 reads the row from the stream's leader
-// and passes its order check; right after that read (afterOwnLeaderRead) a registration at order 7
-// lands, which writes the row at order 7 and renews the claim. The unsubscribe must then be refused
-// 409 with stored order 7 before it touches the claim the newer registration relies on: the claim
-// still names the session and is not handed back. Fault 17 drops the order-only compare-and-swap,
-// so the release reads the claim from the leader at the revision the newer registration left and
-// hands it back, and the unsubscribe, which then removes nothing, answers 200. Control: no newer
-// registration; the unsubscribe at order 6 answers 200 and hands the claim back.
+// A numbered unsubscribe of a role lane that a newer registration overtakes right after its
+// decision read is refused, and leaves the claim as the newer registration left it. Schedule: on one
+// listener, a session registered at order 5 follows A and claims a role, whose lane its row then
+// holds. An unsubscribe of that lane at order 6 reads the row from the stream's leader and passes its
+// order check; right after that read (afterOwnLeaderRead) a registration at order 7 lands, which
+// writes the row at order 7 and renews the claim, recording order 7 on it. The unsubscribe must answer
+// 409 with stored order 7, and the claim must still name the session and not be handed back, since
+// the newer registration relies on it. Three fences each give that result here: the order-only
+// compare-and-swap refuses the unsubscribe before any release, the release leaves a claim whose
+// recorded order is above the unsubscribe's, and the return that keeps every named lane reads the
+// leader's row and refuses; this test does not tell them apart. Control: no newer registration; the
+// unsubscribe at order 6 answers 200 and hands the claim back.
 func TestALaneUnsubscribeOvertakenByANewerRegistrationLeavesTheClaim(t *testing.T) {
 	t.Parallel()
 	const a = "notifications.team.overtaken-lane-a"

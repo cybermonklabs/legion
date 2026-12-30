@@ -1177,6 +1177,7 @@ go_test(
         "registration_v315_admission_test.go",
         "registration_v315_claims_test.go",
         "registration_v315_lifecycle_test.go",
+        "registration_v315_unsubscribe_order_test.go",
         "relay_answered_test.go",
         "relay_detach_wait_test.go",
         "relay_frame_header_test.go",
