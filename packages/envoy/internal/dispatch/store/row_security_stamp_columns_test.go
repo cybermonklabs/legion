@@ -164,6 +164,7 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"pull_request_former_heads", pullRequest},
 		{"pull_request_reads_owed", pullRequest},
 		{"pull_request_reviews", pullRequest},
+		{"pull_request_window_check_first_reads", pullRequest},
 		{"pull_request_window_checks", pullRequest},
 		{"pull_request_window_facts", pullRequest},
 		{"pull_request_window_files", pullRequest},

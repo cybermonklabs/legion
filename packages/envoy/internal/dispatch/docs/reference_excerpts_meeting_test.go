@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -37,7 +38,7 @@ func TestTheExcerptReconciliationMeetsANewVersionOfAFileAtTheFile(t *testing.T) 
 				Link:     `select 1 from refs where from_kind = 'artifact' and from_id = $1 and to_id = $2 for update`,
 				LinkArgs: []any{document, file + "#two"},
 				Write: func(ctx context.Context) error {
-					outcome, err := service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: 1}, nil, nil)
+					outcome, err := service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: 1}, nil, nil, pmdoc.ServedSchema())
 					if err == nil && outcome != excerptRecorded {
 						err = fmt.Errorf("the record of the document's excerpts answered %d, want it recorded", outcome)
 					}

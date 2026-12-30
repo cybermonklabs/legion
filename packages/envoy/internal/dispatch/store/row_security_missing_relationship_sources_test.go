@@ -109,7 +109,7 @@ func unstoredRelationshipSources() []unstoredSource {
 	for _, table := range []string{
 		"ci_merged_head_runs", "delivery_changes", "delivery_runs", "merge_bot_outcomes", "merge_bot_pull_request_claims", "merge_bot_staging_left", "merge_bot_tells",
 		"merge_window_events", "merge_window_label_writes", "pull_request_attribution_moves", "pull_request_event_window_checks", "pull_request_former_heads",
-		"pull_request_reads_owed", "pull_request_reviews", "pull_request_window_checks", "pull_request_window_facts", "pull_request_window_files",
+		"pull_request_reads_owed", "pull_request_reviews", "pull_request_window_check_first_reads", "pull_request_window_checks", "pull_request_window_facts", "pull_request_window_files",
 	} {
 		values := columnValues{"number": unstoredPullRequestNumber}
 		switch table {
