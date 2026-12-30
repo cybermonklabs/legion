@@ -1156,7 +1156,7 @@ function withReply(row: InboxRow): InboxRow {
 }
 
 for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
-  test(`an approval whose ask is ${state} draws its conversation above the documents it names`, async () => {
+  test(`an approval whose ask is ${state} draws its conversation in the pane's foot, under the documents it names`, async () => {
     const { view } = renderApproval(withReply({ ...twoDocumentApproval(), ...settled }));
 
     try {
@@ -1167,10 +1167,11 @@ for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
       );
       if (documents === null) throw new Error("the card draws the document outside its documents");
       expect({
+        inFoot: thread.closest("[data-held-foot]") !== null,
         nested: thread.contains(documents) || documents.contains(thread),
         threadFirst:
           (thread.compareDocumentPosition(documents) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      }).toEqual({ nested: false, threadFirst: true });
+      }).toEqual({ inFoot: true, nested: false, threadFirst: false });
     } finally {
       view.unmount();
     }

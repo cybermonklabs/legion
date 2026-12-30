@@ -32,6 +32,7 @@ import { askThreadQuery, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AskSnooze, Comment, InboxRow, Issue, MyReplyRow } from "../../api/types";
 import { focusLost, pressMadeIn } from "../../components/focus-place";
+import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
@@ -749,7 +750,11 @@ test("a thread's own Send from the reading column keeps the thread and the focus
       ],
     });
     await act(async () => queryClient.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
-    await waitFor(() => expect(pane).toHaveTextContent("Agreed, raising it."));
+    await waitFor(() =>
+      expect(screen.getByTestId("inbox-pane").querySelector("[data-held-foot]")).toHaveTextContent(
+        "Agreed, raising it."
+      )
+    );
     await afterFrameAndTasks();
     expect(send).toHaveFocus();
   } finally {
@@ -1009,7 +1014,7 @@ async function removeRecipient(
     within(screen.getByRole("dialog", { name: remove })).getByRole("button", { name: "Confirm" })
   );
   await within(listed).findByRole("button", {
-    name: remove === "Unfollow" ? "Unfollowing…" : "Unsubscribing…",
+    name: remove === "Unfollow" ? "Unfollowing…" : UNSUBSCRIBE_SENDING,
   });
   act(() => {
     fireEvent.change(box, { target: { value: "" } });
