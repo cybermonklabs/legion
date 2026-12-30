@@ -74,8 +74,9 @@ func (e *MemberOwns) Unwrap() error { return ErrMemberOwns }
 
 func (e *MemberOwns) Error() string { return e.Message(nil) }
 
-// Message is the refusal in words a caller reads, naming each project sees answers true for and
-// counting the rest, so it names no project the caller may not see; a nil sees names every one.
+// Message is the refusal in words a caller reads, naming each project sees answers true for. It says that
+// there are others in one text whatever their number, because the number of a person's hidden projects is
+// hidden too; a nil sees names every one.
 // Groups are named in full: a group belongs to no project.
 func (e *MemberOwns) Message(sees func(project string) bool) string {
 	var owned []string
@@ -83,11 +84,8 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 	if len(shown) > 0 {
 		owned = append(owned, "the projects "+strings.Join(shown, ", "))
 	}
-	switch hidden := len(e.Projects) - len(shown); {
-	case hidden == 1:
-		owned = append(owned, "1 project you do not see")
-	case hidden > 1:
-		owned = append(owned, fmt.Sprintf("%d projects you do not see", hidden))
+	if len(shown) < len(e.Projects) {
+		owned = append(owned, "one or more projects you do not see")
 	}
 	if len(e.Groups) > 0 {
 		owned = append(owned, "the groups "+strings.Join(e.Groups, ", "))

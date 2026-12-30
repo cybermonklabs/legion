@@ -343,6 +343,12 @@ var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
 
 var ServerAskUsesForTest = (*server).AskUses
 
+var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
+
+func ServerDeleteNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
+	return v.deleteNewIssueSettings
+}
+
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
 
 var ServerFinishIssueListingForTest = (*server).finishIssueListing
