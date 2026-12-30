@@ -3221,7 +3221,7 @@ var copyRules = map[string]copyTableRule{
 		Why:         "the times each issue list is ordered by, beside the issue's key, which the triggers of issues write for each replica as the copy writes its issue",
 	},
 	"artifact_version_pass_owed": {
-		Table:    copyRuleReplicate,
+		Table:    copyRuleOmit,
 		UUIDCols: []string{"artifact_id"},
 		PKCols:   []string{"artifact_id"},
 		Why: "the documents whose older versions the server's version pass has still to store as deltas; the multiply pauses the trigger of artifact_versions that marks a document " +
