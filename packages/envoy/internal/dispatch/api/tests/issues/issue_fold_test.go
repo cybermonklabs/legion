@@ -388,6 +388,123 @@ func TestAnExactFoldRetryAnswersTheClosedChildAfterItsTargetIsHidden(t *testing.
 	requireChildStatusUnchanged(t, rig, closed, child)
 }
 
+// A child folded into a readable issue, then reopened, is not folded again into the
+// same target after the target's project turns private to its architect. The committed close mark
+// still names that fold, so the lock-free target check is skipped; the check after the locks must
+// refuse. Control: with the target still readable the refold is taken.
+func TestAReopenedChildIsNotRefoldedIntoATargetItsArchitectCannotRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		hidden bool
+	}{
+		{name: "the target turned private", hidden: true},
+		{name: "control: the target is still readable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := childStatusRig(t)
+			parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+			child := rig.Issue(t, nil, parent, "testing")
+			owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+			const reason = "Keep the remaining verification in the receiving project."
+			carrier, _ := foldIntoAReadableProject(t, rig, owner, child, reason)
+			testserver.SetChildStatusAsPerson(t, rig, child, "testing")
+			if tc.hidden {
+				apitest.SeedExec(t, rig.Database, "make the receiving project private", `update projects set visibility = 'private' where key = $1`, foldProject)
+				if got := owner.Send(t, http.MethodGet, "/api/v2/issues/"+carrier, nil); got.Code == http.StatusOK {
+					t.Fatalf("premise: the source-project credential can still read the receiving issue: %s", got.Body)
+				}
+			}
+			reopened := childStatusSnapshotOf(t, rig, child)
+			refold := owner.Send(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "done", "folded_into": carrier,
+				"fold_reason": reason, "expected_sequence": apitest.IssueLastSeq(t, rig.Database, child)})
+			if !tc.hidden {
+				apitest.RequireTaken(t, "the refold of the reopened child into the readable target", refold, http.StatusOK)
+				return
+			}
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refold); refold.Code != http.StatusBadRequest || refusal.Code != "INVALID_ISSUE" {
+				t.Fatalf("the refold of the reopened child into the hidden target answered %d %s, want 400 INVALID_ISSUE", refold.Code, refold.Body)
+			}
+			requireChildStatusUnchanged(t, rig, reopened, child)
+		})
+	}
+}
+
+// On the folded child, a fold into the same target with another reason is no retry
+// of the committed fold, so after the target turns private it is refused by the target check, not
+// answered as the committed fold. Control: with the target readable it is refused as a closed issue.
+func TestAFoldWithAnotherReasonIsNoRetryAfterItsTargetIsHidden(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		hidden bool
+		status int
+		code   string
+	}{
+		{name: "the target turned private", hidden: true, status: http.StatusBadRequest, code: "INVALID_ISSUE"},
+		{name: "control: the target is still readable", status: http.StatusConflict, code: "ISSUE_CLOSED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := childStatusRig(t)
+			parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+			child := rig.Issue(t, nil, parent, "testing")
+			owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+			carrier, fold := foldIntoAReadableProject(t, rig, owner, child, "Keep the remaining verification in the receiving project.")
+			if tc.hidden {
+				apitest.SeedExec(t, rig.Database, "make the receiving project private", `update projects set visibility = 'private' where key = $1`, foldProject)
+			}
+			closed := childStatusSnapshotOf(t, rig, child)
+			other := owner.Send(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "done", "folded_into": carrier,
+				"fold_reason": "A different reason.", "expected_sequence": fold["expected_sequence"]})
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, other); other.Code != tc.status || refusal.Code != tc.code {
+				t.Fatalf("the fold with another reason answered %d %s, want %d %s", other.Code, other.Body, tc.status, tc.code)
+			}
+			requireChildStatusUnchanged(t, rig, closed, child)
+		})
+	}
+}
+
+// On the folded child, the exact fold body sent by another proven session is no retry
+// of the committed fold, so after the target turns private it is refused by the target check and the
+// committed fold's answer is not given to that session. Control: with the target readable it is
+// refused as a closed issue.
+func TestTheExactFoldFromAnotherSessionIsNoRetryAfterItsTargetIsHidden(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		hidden bool
+		status int
+		code   string
+	}{
+		{name: "the target turned private", hidden: true, status: http.StatusBadRequest, code: "INVALID_ISSUE"},
+		{name: "control: the target is still readable", status: http.StatusConflict, code: "ISSUE_CLOSED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := childStatusRig(t)
+			parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+			child := rig.Issue(t, nil, parent, "testing")
+			owner := rig.ProvenSession(t, apitest.ChildStatusArchitect)
+			carrier, fold := foldIntoAReadableProject(t, rig, owner, child, "Keep the remaining verification in the receiving project.")
+			if tc.hidden {
+				apitest.SeedExec(t, rig.Database, "make the receiving project private", `update projects set visibility = 'private' where key = $1`, foldProject)
+			}
+			closed := childStatusSnapshotOf(t, rig, child)
+			stranger := rig.ProvenSession(t, "ses-not-the-parents-architect")
+			if got := stranger.Send(t, http.MethodGet, "/api/v2/issues/"+carrier, nil); tc.hidden && got.Code == http.StatusOK {
+				t.Fatalf("premise: the other session can still read the receiving issue: %s", got.Body)
+			}
+			other := stranger.Send(t, http.MethodPatch, "/api/v2/issues/"+child, fold)
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, other); other.Code != tc.status || refusal.Code != tc.code {
+				t.Fatalf("the exact fold from another session answered %d %s, want %d %s", other.Code, other.Body, tc.status, tc.code)
+			}
+			requireChildStatusUnchanged(t, rig, closed, child)
+		})
+	}
+}
+
 // A fold names a target issue that does not exist, sent by a session that may not fold the child.
 // The lock-free read of the target answers the fold's refusal before the write asks the caller's
 // authority, which refuses the same caller's fold into an issue that exists.
