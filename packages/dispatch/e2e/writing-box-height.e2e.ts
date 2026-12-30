@@ -1,12 +1,13 @@
 /** @stack real
  * Dispatch serves each writing box, and a real browser sizes it by its text: the height it starts
  * at, the line it adds for each line of the draft, and the limit from which it scrolls. */
-import { refPicker } from "./ref-picker";
+import { highlightedRow, refPicker } from "./ref-picker";
 import { expect, type Locator, test } from "./textarea-list-test";
 import { type Box, openBox } from "./textarea-lists";
-import { QUERY, seedWritingBoxes } from "./writing-boxes";
+import { keyboardOnly, QUERY, SCROLL_QUERY, SCROLL_ROWS, seedWritingBoxes } from "./writing-boxes";
 
 const QUERY_DOOR = "@";
+const REFUSAL = "Somebody else answered this question while the note was being written.";
 
 const LINE = 20;
 const FRAME = 18;
@@ -52,17 +53,16 @@ test.describe("in a window 900 px high", () => {
 
 test.describe("in a window 900 px high, the thread's message box", () => {
   test.use({ viewport: { height: 900, width: 1440 } });
-  const BOX_LINE = 24;
   const BOX_FRAME = 2;
   // SLOW(>=2s): Seeds a world and opens the message box of a thread on the issue page.
-  test("message: the box starts 26 px high, grows a line at a time and scrolls from 150 px", async ({
+  test("message: the box starts 22 px high, grows a line at a time and scrolls from 150 px", async ({
     page,
   }) => {
     const { field } = await openBox(page, await seedWritingBoxes(), "message");
     await field.fill("");
-    expect(await drawn(field)).toEqual({ height: BOX_FRAME + BOX_LINE, scrolls: false });
+    expect(await drawn(field)).toEqual({ height: BOX_FRAME + LINE, scrolls: false });
     await field.fill(SIX_LINES);
-    expect(await drawn(field)).toEqual({ height: BOX_FRAME + 6 * BOX_LINE, scrolls: false });
+    expect(await drawn(field)).toEqual({ height: BOX_FRAME + 6 * LINE, scrolls: false });
     await field.fill(FORTY_LINES);
     expect(await drawn(field)).toEqual({ height: 150, scrolls: true });
   });
@@ -79,10 +79,61 @@ test.describe("with a mouse in a window 390 px high", () => {
     await field.fill(FORTY_LINES);
     expect(await drawn(field)).toEqual({ height: 78, scrolls: true });
     await field.fill(`${QUERY_DOOR}${QUERY}`);
-    await expect(refPicker(page).getByRole("option").first()).toBeVisible();
+    await expect(highlightedRow(refPicker(page))).toBeInViewport({ ratio: 1 });
     for (const button of await scope.getByRole("button").all()) {
       await expect(button).toBeInViewport({ ratio: 1 });
     }
+  });
+
+  // SLOW(>=2s): Seeds a world, opens the decline dialog from the ask's menu and has a send refused.
+  test("decline note: a refusal and the dialog's buttons stand on the screen under a long note, Tab and Shift+Tab reach both buttons, and Escape closes", async ({
+    page,
+  }) => {
+    const { field, scope } = await openBox(page, await seedWritingBoxes(), "decline note");
+    await page.route("**/api/v1/asks/*/decline", (route) =>
+      route.fulfill({ json: { code: "CONFLICT", error: REFUSAL }, status: 409 })
+    );
+    await field.fill(FORTY_LINES);
+    const cancel = scope.getByRole("button", { name: "Cancel" });
+    const decline = scope.getByRole("button", { name: "Decline to answer" });
+    await decline.click();
+    await expect(scope.getByRole("alert")).toHaveText(REFUSAL);
+    await field.focus();
+    for (const [key, reached] of [
+      ["Tab", cancel],
+      ["Tab", decline],
+      ["Shift+Tab", cancel],
+      ["Shift+Tab", field],
+      ["Shift+Tab", decline],
+    ] as const) {
+      await page.keyboard.press(key);
+      await expect(reached).toBeFocused();
+      await expect(reached).toBeInViewport({ ratio: 1 });
+      await expect(scope.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    }
+    await page.keyboard.press("Escape");
+    await expect(scope).toHaveCount(0);
+  });
+});
+
+test.describe("in a window 430 px wide and 390 px high", () => {
+  test.use({ viewport: { height: 390, width: 430 } });
+  // SLOW(>=2s): Seeds a world, opens the decline dialog and walks twenty rows down its list of names.
+  test("decline note: the name chosen in the list stays chosen and on the screen when the window gets narrower", async ({
+    page,
+  }) => {
+    const { field } = await openBox(page, await seedWritingBoxes(), "decline note");
+    await keyboardOnly(field);
+    await field.fill(SCROLL_QUERY);
+    const names = refPicker(page).getByRole("option");
+    await expect(names).toHaveCount(SCROLL_ROWS);
+    for (let step = 0; step < 20; step++) await field.press("ArrowDown");
+    const chosen = names.nth(20).and(highlightedRow(refPicker(page)));
+    await expect(chosen).toBeInViewport({ ratio: 1 });
+    const width = await field.evaluate((element) => element.clientWidth);
+    await page.setViewportSize({ height: 390, width: 320 });
+    expect(await field.evaluate((element) => element.clientWidth)).toBeLessThan(width);
+    await expect(chosen).toBeInViewport({ ratio: 1 });
   });
 });
 
@@ -95,6 +146,19 @@ test.describe("with a mouse in a window 200 px high", () => {
   });
 });
 
+for (const width of [844, 1440]) {
+  test.describe(`by touch in a window ${width} px wide and 200 px high`, () => {
+    test.use({ hasTouch: true, viewport: { height: 200, width } });
+    // SLOW(>=2s): Seeds a world and opens the comment box of the old Conversation tab.
+    test("comment: the box keeps 44 px, over its 20% limit", async ({ page }) => {
+      const { field } = await openBox(page, await seedWritingBoxes(), "comment");
+      expect(await drawn(field)).toEqual({ height: 44, scrolls: false });
+      await field.fill(FORTY_LINES);
+      expect(await drawn(field)).toEqual({ height: 44, scrolls: true });
+    });
+  });
+}
+
 test.describe("on a phone held sideways", () => {
   test.use({ hasTouch: true, viewport: { height: 390, width: 844 } });
   // SLOW(>=2s): Seeds a world and opens the decline dialog from the ask's menu.
@@ -105,6 +169,12 @@ test.describe("on a phone held sideways", () => {
     for (const button of await scope.getByRole("button").all()) {
       await expect(button).toBeInViewport({ ratio: 1 });
     }
+  });
+
+  // SLOW(>=2s): Seeds a world and opens the message box of a thread on the issue page.
+  test("message: the box starts 44 px high", async ({ page }) => {
+    const { field } = await openBox(page, await seedWritingBoxes(), "message");
+    expect(await drawn(field)).toEqual({ height: 44, scrolls: false });
   });
 
   // SLOW(>=2s): Seeds a world and opens the ask in the Inbox.
