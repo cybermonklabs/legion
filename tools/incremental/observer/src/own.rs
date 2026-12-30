@@ -513,3 +513,24 @@ impl Owned {
         self.taken.extend(taken);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::span::UNKNOWN;
+
+    /// On an overlay, the first write of the work into a directory from below gives it a new time.
+    #[test]
+    fn a_directory_that_is_only_younger_is_another_one_only_below_what_the_work_made() {
+        let mut owned = Owned::default();
+        owned.make(b"/made", Doer { span: 7, program: UNKNOWN }, true, false);
+        let mut is_said = |dir: &[u8], is_only_younger| {
+            owned.names.swapped.push(Swapped { dir: dir.to_vec(), seen: 1, is_only_younger });
+            owned.note_strangers();
+            owned.races.has(dir)
+        };
+        assert!(!is_said(b"/there", true));
+        assert!(is_said(b"/there", false));
+        assert!(is_said(b"/made/sub", true));
+    }
+}
