@@ -32,6 +32,9 @@ type Rooms struct {
 }
 
 func ConnectRooms(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, keys [][]byte) (*Rooms, error) {
+	if err := bus.CheckRoomKeys(keys); err != nil {
+		return nil, err
+	}
 	option, err := bus.WithProcessCredential(credential)
 	if err != nil {
 		return nil, err

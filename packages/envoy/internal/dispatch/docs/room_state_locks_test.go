@@ -416,7 +416,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 			t.Fatalf("read the history before rebuild: %v", err)
 		}
 		claim := judged(t, versioned, traced.Pool, artifactID)
-		if _, err := newTakingProcess(traced).takeRoom(ctx, artifactID); err != nil {
+		if _, err := newTakingProcess(traced).takeRoom(ctx, traced.Pool, artifactID); err != nil {
 			t.Fatalf("take the document after the rebuild judged its owner: %v", err)
 		}
 		standing, err := roomowner.Read(ctx, traced.Pool, artifactID)
@@ -535,7 +535,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	t.Run("take and give-up", func(t *testing.T) {
 		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
 		mark := tracer.mark()
-		if _, err := versioned.takeRoom(ctx, artifactID); err != nil {
+		if _, err := versioned.takeRoom(ctx, versioned.pool(), artifactID); err != nil {
 			t.Fatalf("takeRoom: %v", err)
 		}
 		versioned.giveUpUnlessOpen(versioned.pool(), artifactID)

@@ -580,12 +580,12 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	return state, persistence.Version(version), true, nil
 }
 
-func (p *PgVersioned) takeRoom(ctx context.Context, room string) (roomowner.Held, error) {
-	claim, err := p.owners.Judge(ctx, p.pool(), room)
+func (p *PgVersioned) takeRoom(ctx context.Context, q store.Queryer, room string) (roomowner.Held, error) {
+	claim, err := p.owners.Judge(ctx, q, room)
 	if err != nil {
 		return roomowner.Held{}, err
 	}
-	return p.owners.Take(ctx, p.pool(), claim)
+	return p.owners.Take(ctx, q, claim)
 }
 
 func (p *PgVersioned) giveUpUnlessOpen(q store.Queryer, room string) {
@@ -600,7 +600,7 @@ func (p *PgVersioned) giveUpUnlessOpen(q store.Queryer, room string) {
 }
 
 func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persistence.Version, rolledBack []byte) error {
-	held, err := p.takeRoom(ctx, room)
+	held, err := p.takeRoom(ctx, p.pool(), room)
 	if err != nil {
 		return fmt.Errorf("take the document to prune: %w", err)
 	}

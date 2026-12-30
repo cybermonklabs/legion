@@ -193,6 +193,12 @@ func ConnectRooms(urls []string, keys [][]byte, options ...ConnectOption) (*Room
 	return newRooms(client, seal), nil
 }
 
+// CheckRoomKeys returns the error that ConnectRooms gives for keys, before a caller reads the credential to connect with.
+func CheckRoomKeys(keys [][]byte) error {
+	_, err := newRoomSeal(keys)
+	return err
+}
+
 func newRooms(client *Client, seal roomSeal) *Rooms {
 	r := &Rooms{client: client, seal: seal, subs: make(map[*RoomSubscription]struct{})}
 	client.AddReconnectHook(r.rebind)
