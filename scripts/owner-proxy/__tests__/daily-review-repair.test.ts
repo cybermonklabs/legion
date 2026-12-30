@@ -7,7 +7,7 @@ import {
   type ReviewRepairDelivery,
   repairDailyReviewAct,
 } from "../../../skills/owner-proxy/scripts/lib/daily-review-repair.ts";
-import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const askID = "4dbcfc25-3f8a-4a4f-98d6-bafa8941e2fd";
@@ -16,19 +16,21 @@ const noticeID = "70ce5da6-1154-424c-97f3-53e35f6d21de";
 const item = `dispatch://FIX-10/ask/${askID}`;
 const askPath = `/api/v1/asks/${askID}`;
 const commentsPath = "/api/v1/issues/FIX-10/comments";
+const origin = "https://dispatch.example";
 const document = "dispatch://FIX/artifact/daily-review-md";
 const commentedAt = "2026-12-11T03:05:00.512Z";
 const repairedAt = "2026-12-11T03:06:00.581991Z";
 const editedAt = "2026-12-10T10:43:01.542465Z";
 const answeredAt = "2026-12-10T11:04:59.142043Z";
 const session = "the-review-parent";
+const repairTokenId = "the-repair-token";
 const email = "owner@example.com";
 const originalAnswer = {
   user: email,
   at: answeredAt,
   text: "Choose blue",
   selected: [],
-  act: { session: "the-original-judge" },
+  act: { session: "the-original-judge", token_id: "the-original-token" },
 };
 const original: ProxyEntry = {
   id: "01KAA000000000000000000001",
@@ -75,6 +77,8 @@ async function fixture(
     projects: {},
     shadow_minimum_answers: { questions: 0 },
   } as unknown as ProxyConfig;
+  const priorOrigin = process.env.DISPATCH_URL;
+  process.env.DISPATCH_URL = origin;
   try {
     await ledger.append(original);
     await ledger.append(correction);
@@ -90,13 +94,15 @@ async function fixture(
       entry_ids: [original.id],
       sections: { "review-block": original.id },
     });
-    await body(source(), ledger, config);
+    await body(source(ledger), ledger, config);
   } finally {
+    if (priorOrigin === undefined) delete process.env.DISPATCH_URL;
+    else process.env.DISPATCH_URL = priorOrigin;
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-function source() {
+function source(ledger: ReturnType<typeof openLedger>) {
   const operations: string[] = [];
   const comments: Record<string, unknown>[] = [];
   const comment = {
@@ -130,6 +136,26 @@ function source() {
         if (fault.dropReadback && operations.includes("replace")) throw new Error("read failed");
         return { ask: structuredClone(ask) };
       }
+      if (path === "/api/v1/issues/FIX-10/events?order=desc&limit=200") {
+        operations.push("read-event");
+        return [
+          {
+            id: 89,
+            seq: 11,
+            issue_key: "FIX-10",
+            project: "FIX",
+            type: "ask.answered",
+            actor: { kind: "user", id: email, proven: true, act: ask.answer.act },
+            payload: {
+              id: askID,
+              kind: "question",
+              state: "answered",
+              previous_answer: originalAnswer,
+              answer: ask.answer,
+            },
+          },
+        ];
+      }
       if (path === `${askPath}/answer` && body) {
         operations.push("replace");
         expect(authority).toBe("owner");
@@ -138,12 +164,25 @@ function source() {
         expect(String(body.text)).toBe(
           `Choose green.\n\nThe owner's proxy wrote this.\n\n<!-- owner-proxy-repair:${key} -->`
         );
+        const attempt = (await ledger.readDays()).find((row) => row.id === key);
+        if (!attempt) throw new Error("The repair request was not recorded before the write");
+        const { id, at: _at, ...fields } = attempt;
+        await ledger.append(
+          newEntry({
+            ...fields,
+            stage: "sending",
+            attempt_id: id,
+            judge_session: session,
+            token_id: repairTokenId,
+          }),
+          { ifLatest: id, ifRunning: true }
+        );
         ask.answer = {
           user: email,
           text: String(body.text),
           selected: [],
           at: repairedAt,
-          act: { session: fault.forging ? "another-session" : session },
+          act: { session: fault.forging ? "another-session" : session, token_id: repairTokenId },
         };
         if (fault.loseWrite) throw new Error("response lost");
         return structuredClone(ask);
@@ -174,10 +213,26 @@ test("reads the confirmed question, replaces it under both preconditions and tel
     const result = await repairDailyReviewAct(config, original, correction, ledger, delivery);
     expect(result).toMatchObject({
       state: "confirmed",
-      repair: { link: item, at: repairedAt },
+      repair: {
+        link: `${origin}/api/v1/issues/FIX-10/events?ids=89`,
+        at: repairedAt,
+        source_event_id: 89,
+        decision: "Choose green.",
+      },
       notice: { id: noticeID, link: `dispatch://FIX-10/comment/${noticeID}` },
     });
-    expect(operations).toEqual(["read", "replace", "read", "notice"]);
+    expect(operations).toEqual(["read", "replace", "read", "read-event", "notice"]);
+    const records = await ledger.readDays();
+    const attempt = records.find(
+      (row) => row.type === "review_repair_attempt" && row.stage === "repair"
+    );
+    expect(attempt).toBeDefined();
+    expect(records.find((row) => row.stage === "repaired")).toMatchObject({
+      attempt_id: attempt?.id,
+      receipt: { source_event_id: 89 },
+      judge_session: session,
+      token_id: repairTokenId,
+    });
     const retry = await repairDailyReviewAct(config, original, correction, ledger, delivery);
     expect(retry).toEqual(result);
     expect(operations.filter((s) => s === "replace" || s === "notice")).toEqual([

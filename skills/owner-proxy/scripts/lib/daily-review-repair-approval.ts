@@ -11,6 +11,7 @@ import {
   text,
   time,
 } from "./daily-review-repair-contract.ts";
+import { dispatchRepairReceipt } from "./daily-review-repair-dispatch-receipt.ts";
 import { asObject, field } from "./json.ts";
 
 type Row = Record<string, unknown>;
@@ -153,7 +154,7 @@ export async function approvalRepair(
         bindings.every(({ review }, index) => isDeepStrictEqual(source.latest[index], review))
       );
     },
-    match(source, session, key, tokenId) {
+    async match(source, session, key, tokenId) {
       const replacementAnswer = asObject(source.ask.answer);
       const at = replacementAnswer?.at;
       const reason = repairWords(replacement.reason, key, true);
@@ -188,7 +189,7 @@ export async function approvalRepair(
         })
       )
         return;
-      return { id: `${askId}:${at}`, link: original.item, at, decision: nextChoice };
+      return dispatchRepairReceipt(ctx, ask, answer, replacementAnswer, session, tokenId);
     },
   };
   return prepareRepair(operation, await operation.read());

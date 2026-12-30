@@ -46,6 +46,7 @@ const itemTypes = [
   "next_due",
   "followed",
   "owner_answer",
+  "cover_act",
   "decision_observed",
   "deployment_pending",
   "follow_claim",
@@ -160,6 +161,8 @@ export function parseEntry(value: unknown): ProxyEntry {
       );
     }
   }
+  if (type === "cover_act" && actor !== "manual_cover")
+    throw new Error("entry.actor needs manual_cover");
   if (itemType || raw.item !== undefined) {
     const item = text(raw.item, "item");
     if (!/^dispatch:\/\/|^https:\/\/github\.com\//i.test(item))

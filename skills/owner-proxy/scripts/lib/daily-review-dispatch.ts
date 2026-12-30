@@ -5,6 +5,7 @@ import { type ReviewComment, readReviewComments } from "./daily-review-comments.
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
 import { readDocumentText } from "./record-doc.ts";
+import { assertReportDestination } from "./report-destination.ts";
 
 export type { ReviewComment } from "./daily-review-comments.ts";
 
@@ -50,14 +51,12 @@ export function dailyReviewDispatch(
   const issue = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/.exec(config.report_to ?? "")?.[1];
   if (config.report_to && !issue)
     throw new Error("Daily reports need report_to to name a Dispatch issue");
-  const project =
-    /^dispatch:\/\/([A-Z][A-Z0-9]*)(?:\/|$)/.exec(config.ledger)?.[1] ?? config.report_project;
-  const ownerPath = issue ? `/api/v1/issues/${issue}` : project && `/api/v1/projects/${project}`;
-  const base = issue ? `dispatch://${issue}` : project && `dispatch://${project}`;
+  const ownerPath = issue && `/api/v1/issues/${issue}`;
+  const base = issue && `dispatch://${issue}`;
 
   async function artifact(name: string, markdown: string) {
-    if (!ownerPath || !base)
-      throw new Error("Daily reviews need a Dispatch issue or report project");
+    if (!ownerPath || !base || !issue) throw new Error("Daily review delivery requires report_to");
+    assertReportDestination(config);
     const slug = name.replace(/\./g, "-");
     const path = `${ownerPath}/artifacts/${slug}`;
     let meta = await dispatch(path);
@@ -68,9 +67,8 @@ export function dailyReviewDispatch(
       throw new Error(`Cannot read ${base}/artifact/${slug}`);
     }
     if (meta.status !== 200) {
-      const owner = issue ? ["--issue", issue] : ["--project", String(project)];
       await captureCommand(
-        ["dispatch", "artifact", ...owner, "--name", name, "--content-file", "-"],
+        ["dispatch", "artifact", "--issue", issue, "--name", name, "--content-file", "-"],
         {
           timeoutMs: 30_000,
           stdin: markdown,
@@ -93,11 +91,9 @@ export function dailyReviewDispatch(
     question: string;
     options?: readonly string[];
   }) {
-    const target = issue
-      ? { path: `${ownerPath}/asks`, link: base }
-      : await artifact("owner-proxy-notices.md", "# Owner proxy notices\n").then(
-          ({ id, link }) => ({ path: `/api/v1/artifacts/${id}/asks`, link })
-        );
+    if (!ownerPath || !base) throw new Error("Daily review asks require report_to");
+    assertReportDestination(config);
+    const target = { path: `${ownerPath}/asks`, link: base };
     const marker = `<!-- owner-proxy:${key} -->`;
     const body = `${DAILY_PROXY_ASK_PREFIX}\n\n${question}\n\n${marker}`;
     const readCurrent = async () => {
@@ -168,11 +164,8 @@ export function dailyReviewDispatch(
       return readReviewComments(document, get);
     },
     async postReport(key: string, body: string) {
-      if (!issue) {
-        const report = await artifact(`owner-proxy-${key}.md`, `${body.trimEnd()}\n`);
-        const ask = await createAsk({ key, question: `Read the [daily report](${report.link}).` });
-        return { link: report.link, askId: ask.id };
-      }
+      if (!issue) throw new Error("Daily report delivery requires report_to");
+      assertReportDestination(config);
       const path = `/api/v1/issues/${issue}/comments`;
       const marker = `<!-- owner-proxy:${key} -->`;
       const readCurrent = async () => {

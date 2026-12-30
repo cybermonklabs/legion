@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import type { FeedbackInput } from "./daily-feedback.ts";
+import { dailyCommentSource, matchesRecordedComment } from "./daily-review-comments.ts";
 import { interpretReviewCorrection } from "./daily-review-correction.ts";
 import { type ReviewRepairDelivery, repairDailyReviewAct } from "./daily-review-repair.ts";
 import { newEntry } from "./entry.ts";
 import { reportUsingLedger } from "./failure-report.ts";
-import { asObject } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import { LedgerConflictError } from "./ledger.ts";
 
@@ -32,7 +32,12 @@ export async function processReviewComment({
     return { state: "settled" };
   }
   const target = records.find((row) => row.id === work.entry_id);
-  const review = records.find((row) => row.type === "daily_review" && row.id === work.review_id);
+  const publication = records.find((row) =>
+    work.report_id !== undefined
+      ? row.type === "daily_report" && row.id === work.report_id
+      : row.type === "daily_review" && row.id === work.review_id
+  );
+  const source = publication && dailyCommentSource(publication);
   const append = (fields: Record<string, unknown>) =>
     ledger.append(
       newEntry({
@@ -69,24 +74,14 @@ export async function processReviewComment({
       ledger
     );
   }
-  if (
-    !target ||
-    !review ||
-    typeof review.document !== "string" ||
-    asObject(review.sections)?.[String(work.block)] !== target.id
-  ) {
-    return finish("refused", "Review source and section could not be matched");
+  if (!target || !source?.entryIds.includes(target.id)) {
+    return finish("refused", "Review source and act could not be matched");
   }
   const owner = config.owner.email.toLowerCase();
-  const comment = (await delivery.readComments(review.document)).find(
+  const comment = (await delivery.readComments(source.link)).find(
     (row) =>
-      row.id === work.answer_event_id &&
-      row.block === work.block &&
-      row.at === work.answered_at &&
-      row.link === work.link &&
-      row.body === work.answer &&
-      row.by.toLowerCase() === owner &&
-      row.token === undefined
+      Date.parse(row.at) <= now.getTime() &&
+      matchesRecordedComment(source, row, work, target, owner)
   );
   if (!comment) {
     await report("source_unreadable", `Review comment could not be verified on ${target.item}`);
@@ -122,6 +117,7 @@ export async function processReviewComment({
       corrects: target.id,
       trigger: "correction",
       source: "daily_review",
+      report_id: work.report_id,
       answered_at: comment.at,
       answer_event_id: comment.id,
       answer: comment.body,

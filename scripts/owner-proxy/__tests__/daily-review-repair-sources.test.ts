@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
   type RepairContext,
@@ -12,6 +12,47 @@ const acted = "2026-12-10T11:04:59.142043Z";
 const corrected = "2026-12-11T03:05:00.512Z";
 const repaired = "2026-12-11T03:06:00.581991Z";
 const originalActor = { kind: "user", id: "owner@example.com", act: { session: "judging" } };
+const dispatchOrigin = "https://dispatch.example";
+const priorDispatchOrigin = process.env.DISPATCH_URL;
+const eventPage = "/api/v1/issues/FIX-10/events?order=desc&limit=200";
+
+beforeEach(() => {
+  process.env.DISPATCH_URL = dispatchOrigin;
+});
+
+afterEach(() => {
+  if (priorDispatchOrigin === undefined) delete process.env.DISPATCH_URL;
+  else process.env.DISPATCH_URL = priorDispatchOrigin;
+});
+
+type FixtureAnswer = {
+  at: string;
+  user: string;
+  selected: string[];
+  text: string | null;
+  act: { session: string; token_id: string };
+};
+
+function confirmedAnswerEvent(
+  id: number,
+  ask: string,
+  kind: "question" | "approval",
+  previous_answer: FixtureAnswer,
+  answer: FixtureAnswer
+) {
+  return {
+    id,
+    seq: 11,
+    issue_key: "FIX-10",
+    artifact_id: null,
+    project: "FIX",
+    type: "ask.answered",
+    actor: { ...originalActor, proven: true, act: answer.act },
+    created_at: answer.at,
+    notify: true,
+    payload: { id: ask, kind, state: "answered", previous_answer, answer },
+  };
+}
 
 function context(
   item: string,
@@ -199,6 +240,59 @@ test.each([
   }
 );
 
+test("a question repair reads back only with its saved token", async () => {
+  const id = "55cd34d0-867b-43ad-96a3-dc04e8b82a63";
+  const original = {
+    id: "original-answer",
+    at: acted,
+    user: "owner@example.com",
+    selected: ["blue"],
+    text: null as string | null,
+    act: { session: "judging", token_id: "original-token" },
+  };
+  let answer = original;
+  const ctx = context(
+    `dispatch://FIX-10/ask/${id}`,
+    { answer: original },
+    null,
+    async ({ path }) => {
+      if (path === eventPage) return [confirmedAnswerEvent(91, id, "question", original, answer)];
+      if (path !== `/api/v1/asks/${id}`) throw new Error(`Unexpected path ${path}`);
+      return {
+        id,
+        issue_key: "FIX-10",
+        kind: "question",
+        state: "answered",
+        edited_at: null,
+        author: { kind: "user", id: "asker@example.com" },
+        options: [{ label: "blue" }, { label: "green" }],
+        answer,
+      };
+    }
+  );
+  ctx.original.token_id = "original-token";
+  ctx.correction.answer = "Select: green";
+  const repair = await dispatchRepair(ctx, { kind: "question", selected: ["green"] });
+  expect(repair.current).toBe(true);
+  answer = {
+    ...original,
+    id: "replacement-answer",
+    at: repaired,
+    selected: ["green"],
+    text: "The owner's proxy wrote this.\n\n<!-- owner-proxy-repair:fix -->",
+    act: { session: "repair", token_id: "repair-token" },
+  };
+  expect(await repair.readBack("repair", "fix")).toBeUndefined();
+  expect(await repair.readBack("repair", "fix", "different-token")).toBeUndefined();
+  expect(await repair.readBack("repair", "fix", "repair-token")).toEqual({
+    id: "replacement-answer",
+    link: `${dispatchOrigin}/api/v1/issues/FIX-10/events?ids=91`,
+    at: repaired,
+    decision: "green",
+    source_event_id: 91,
+  });
+});
+
 test("approval action must follow the owner's affirmative choice", () => {
   const { correction } = context("dispatch://FIX-10", {}, null, async () => {
     throw new Error("The decision parser must not read a source");
@@ -266,12 +360,17 @@ test("a closed approval repair binds the complete request and confirms every mem
   const priorReviews = [priorMain, priorSibling];
   const sourceReviews = new Map(priorReviews.map((review) => [review.artifact_id, review]));
   let sourceAsk = observedAsk;
+  let hasAnswerEvent = false;
   const ctx = context(
     `dispatch://FIX-10/ask/${ask}`,
     undefined,
     { documents },
     async ({ path }) => {
       if (path === `/api/v1/asks/${ask}`) return { ask: sourceAsk };
+      if (path === eventPage)
+        return hasAnswerEvent
+          ? [confirmedAnswerEvent(92, ask, "approval", originalAnswer, sourceAsk.answer)]
+          : [];
       for (const document of documents) {
         if (path === `/api/v1/artifacts/${document.artifact_id}/reviews`)
           return [sourceReviews.get(document.artifact_id)];
@@ -342,11 +441,14 @@ test("a closed approval repair binds the complete request and confirms every mem
   });
   expect(await change.readBack("repair", "wrong-key", "new-token")).toBeUndefined();
   expect(await change.readBack("repair", "fix", "different-token")).toBeUndefined();
+  expect(await change.readBack("repair", "fix", "new-token")).toBeUndefined();
+  hasAnswerEvent = true;
   expect(await change.readBack("repair", "fix", "new-token")).toEqual({
     id: `${ask}:${repaired}`,
     at: repaired,
-    link: `dispatch://FIX-10/ask/${ask}`,
-    decision: "Request changes",
+    link: `${dispatchOrigin}/api/v1/issues/FIX-10/events?ids=92`,
+    decision: "Request changes, Add a rollback step.",
+    source_event_id: 92,
   });
 });
 

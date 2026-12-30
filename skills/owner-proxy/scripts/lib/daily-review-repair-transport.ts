@@ -143,6 +143,8 @@ async function withOwnerCredential(
     { preconnect: fetch.preconnect }
   );
   const auth = await authenticatedAct(config, input.source, bearer, input.session, send);
+  if (!auth.tokenId?.trim()) throw new Error("The repair credential did not identify its token");
+
   const { id: _id, at: _at, ...fields } = attempt;
   await ledger.append(
     newEntry({

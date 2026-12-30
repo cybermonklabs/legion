@@ -9,8 +9,8 @@ export class ActAuthError extends Error {
   override name = "ActAuthError";
 }
 
-export function dispatchOrigin(): string {
-  const url = URL.parse(process.env.DISPATCH_URL ?? "");
+export function dispatchOrigin(value = process.env.DISPATCH_URL): string {
+  const url = URL.parse(value ?? "");
   if (
     !url ||
     url.username ||

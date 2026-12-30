@@ -4,8 +4,10 @@ import { KINDS, type ProxyConfig } from "./config.ts";
 import { personalDecision } from "./daily-answer-feedback.ts";
 import { followSummary } from "./daily-follow-summary.ts";
 import { repairDecision } from "./daily-review-repair-contract.ts";
+import { dispatchAnswerDecision, dispatchAnswerEventLink } from "./dispatch-answer-receipt.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
+import type { DailyRunReport } from "./run-report-file.ts";
 
 export interface FeedbackCounts {
   agreements: number;
@@ -66,7 +68,8 @@ export function inlineMarkdown(value: unknown) {
 }
 
 export function sourceLink(label: string, ref: unknown) {
-  return typeof ref === "string" && /^(?:dispatch:\/\/|https:\/\/)[^\s()<>]+$/.test(ref)
+  return typeof ref === "string" &&
+    /^(?:dispatch:\/\/|https:\/\/|http:\/\/127\.0\.0\.1:\d+\/)[^\s()<>]+$/.test(ref)
     ? `[${inlineMarkdown(label)}](${ref})`
     : inlineMarkdown(label);
 }
@@ -75,20 +78,70 @@ function repairKey(entry: ProxyEntry) {
   return JSON.stringify([entry.repair_of, entry.correction_id]);
 }
 
+function confirmedLink(row: ProxyEntry, origin?: string) {
+  const item = row.item ?? "";
+  const receipt = asObject(row.receipt);
+  const exact = dispatchAnswerEventLink(
+    item,
+    row.kind,
+    row.source_event_id ?? receipt?.source_event_id,
+    origin
+  );
+  if (exact) return exact;
+  return [row.link, receipt?.link, row.act_link].find(
+    (link) => typeof link === "string" && (link !== item || !item.startsWith("dispatch://"))
+  );
+}
+
+function previousReports(
+  records: readonly ProxyEntry[],
+  fileReports: readonly DailyRunReport[],
+  from: Date,
+  to: Date
+) {
+  const keys = new Set<string>();
+  const legacy: { start: number; end: number; recorded: number }[] = [];
+  const cutoff = to.toISOString();
+  const duration = to.getTime() - from.getTime();
+  let earliest = from.getTime();
+  const completed = records.filter(
+    (row) => row.type === "daily_report" && (row.state === "sent" || row.state === "local")
+  );
+  for (const row of [...completed, ...fileReports]) {
+    if (typeof row.day !== "string" || row.day >= cutoff.slice(0, 10)) continue;
+    const end = Date.parse(`${row.day}${cutoff.slice(10)}`);
+    if (!Number.isFinite(end)) continue;
+    const start = end - duration;
+    earliest = Math.min(earliest, start);
+    if (Array.isArray(row.act_keys)) {
+      for (const key of row.act_keys) if (typeof key === "string") keys.add(key);
+    } else if (row.acts !== 0) {
+      legacy.push({ start, end, recorded: Date.parse(row.at) });
+    }
+  }
+  return { keys, earliest, legacy };
+}
+
 export async function renderDailyReport({
   records,
+  fileReports = [],
   config,
   from,
   to,
   feedbackCounts,
   reviewWritten,
+  allowCorrectionReply = false,
+  dispatchOrigin,
 }: {
   records: readonly ProxyEntry[];
+  fileReports?: readonly DailyRunReport[];
   config: ProxyConfig;
   from: Date;
   to: Date;
   feedbackCounts?: FeedbackCounts;
   reviewWritten: boolean;
+  allowCorrectionReply?: boolean;
+  dispatchOrigin?: string;
 }) {
   const costs = costByKind(records, from, to);
   const reportDay = to.toISOString().slice(0, 10);
@@ -109,40 +162,85 @@ export async function renderDailyReport({
       : "Inbox feedback counts were unavailable.",
     ""
   );
-  if (!records.some((entry) => entry.type === "cover_act" || entry.source === "manual_cover")) {
+  const coverActs = new Set(
+    records
+      .filter(
+        (entry) =>
+          entry.item &&
+          (entry.type === "cover_act" || entry.source === "manual_cover") &&
+          inDailyWindow(actTime(entry), from, to)
+      )
+      .map((entry) => entry.id)
+  );
+  if (!coverActs.size)
     lines.push("The ledger has no attributable manual cover acts for comparison.", "");
-  }
   const verdicts = new Map<string, ProxyEntry>();
   const corrections = new Map<string, ProxyEntry>();
+  const originals = new Map<string, ProxyEntry>();
   const repairAttempts = new Set<string>();
   for (const row of records) {
     if (row.type === "verdict" && row.item)
       verdicts.set(JSON.stringify([row.kind, row.item, row.revision]), row);
     if (row.type === "owner_answer") corrections.set(row.id, row);
+    if (row.type === "confirmed") originals.set(row.id, row);
     if (
       row.type === "review_repair_attempt" &&
       row.stage === "repair" &&
       typeof row.repair_of === "string" &&
-      typeof row.correction_id === "string"
+      typeof row.correction_id === "string" &&
+      asObject(row.write_request)?.authority === "owner"
     )
       repairAttempts.add(repairKey(row));
   }
-  let acts = 0;
+  const { keys: seenActs, earliest, legacy } = previousReports(records, fileReports, from, to);
+  const actKeys: string[] = [];
+  const correctionEntryIds: string[] = [];
+  function includeAct(row: ProxyEntry, key: string) {
+    const time = Date.parse(actTime(row));
+    const recorded = Date.parse(row.at);
+    if (
+      !Number.isFinite(time) ||
+      time >= to.getTime() ||
+      (time < earliest && recorded < earliest) ||
+      seenActs.has(key) ||
+      legacy.some(
+        (window) => window.start <= time && time < window.end && recorded <= window.recorded
+      )
+    )
+      return false;
+    seenActs.add(key);
+    actKeys.push(key);
+    return true;
+  }
   for (const kind of reportKinds()) {
     lines.push(`## ${kind}`, "", `Model cost: $${(costs[kind] ?? 0).toFixed(4)}.`, "");
-    const seenActs = new Set<unknown>();
-    const day = records.filter((row) => row.kind === kind && inDailyWindow(actTime(row), from, to));
-    for (const row of day) {
+    const kindRows = records.filter((row) => row.kind === kind);
+    const day = kindRows.filter((row) => inDailyWindow(actTime(row), from, to));
+    for (const row of kindRows) {
       const previous = verdicts.get(JSON.stringify([row.kind, row.item, row.revision]));
       if (row.type === "confirmed" && row.item) {
         const receipt = asObject(row.receipt);
-        const key = row.intent_id ?? row.source_id ?? receipt?.id ?? row.id;
-        if (seenActs.has(key)) continue;
-        seenActs.add(key);
-        acts++;
-        const decision = row.action ?? previous?.action ?? row.verdict ?? previous?.verdict;
+        const identity =
+          row.source_event_id ?? row.source_id ?? row.intent_id ?? receipt?.id ?? row.id;
+        const key = JSON.stringify([kind, row.item, String(identity)]);
+        if (!includeAct(row, key)) continue;
+        const correction = allowCorrectionReply
+          ? ` Correction prefix: \`Correct act ${row.id}:\`.`
+          : "";
+        if (allowCorrectionReply) correctionEntryIds.push(row.id);
+        const sourceAnswer = asObject(row.read_back)?.answer ?? receipt?.answer;
+        const decision =
+          dispatchAnswerDecision(sourceAnswer) ??
+          row.act_text ??
+          previous?.act_text ??
+          row.action ??
+          previous?.action ??
+          row.verdict ??
+          previous?.verdict;
+        const link = confirmedLink(row, dispatchOrigin);
+        const act = link ? sourceLink("Act receipt", link) : "Exact act receipt unavailable";
         lines.push(
-          `- Proxy act at ${actTime(row)} on ${sourceLink(row.item, row.item)}. Verdict: ${inlineMarkdown(decision ?? "unavailable")}. ${sourceLink("Act receipt", row.link ?? receipt?.link ?? row.act_link ?? row.item)}.`
+          `- Proxy act at ${actTime(row)} on ${sourceLink(row.item, row.item)}. Verdict: ${inlineMarkdown(decision ?? "unavailable")}. ${act}.${correction}`
         );
       }
       if (row.type === "review_repair_attempt" && row.stage === "repaired" && row.item) {
@@ -150,23 +248,36 @@ export async function renderDailyReport({
         if (
           typeof receipt?.at === "string" &&
           typeof receipt.link === "string" &&
-          repairAttempts.delete(repairKey(row))
+          repairAttempts.has(repairKey(row)) &&
+          includeAct(row, JSON.stringify(["repair", row.repair_of, row.correction_id]))
         ) {
           const correction =
             typeof row.correction_id === "string" ? corrections.get(row.correction_id) : undefined;
-          acts++;
+          const link =
+            dispatchAnswerEventLink(row.item, kind, receipt.source_event_id, dispatchOrigin) ??
+            (receipt.link === row.item && row.item.startsWith("dispatch://")
+              ? undefined
+              : receipt.link);
+          const proof = link
+            ? sourceLink("Repair receipt", link)
+            : "Exact repair receipt unavailable";
+          const corrected =
+            typeof row.repair_of === "string" ? originals.get(row.repair_of) : undefined;
+          const original = corrected && confirmedLink(corrected, dispatchOrigin);
+          const prior = original ? ` ${sourceLink("Original act", original)}.` : "";
           lines.push(
-            `- Corrected act at ${receipt.at} on ${sourceLink(row.item, row.item)}. Verdict: ${inlineMarkdown(receipt.decision ?? repairDecision(correction))}. ${sourceLink("Repair receipt", receipt.link)}.`
+            `- Corrected act at ${receipt.at} on ${sourceLink(row.item, row.item)}. Verdict: ${inlineMarkdown(receipt.decision ?? repairDecision(correction))}. ${proof}.${prior}`
           );
         }
       }
-      const owner = personalDecision(row, config.owner.email);
-      const cover = row.type === "cover_act" || row.source === "manual_cover";
+      if (!inDailyWindow(actTime(row), from, to)) continue;
+      const cover = coverActs.has(row.id);
+      const owner = cover ? undefined : personalDecision(row, config.owner.email);
       if (row.item && (owner || cover)) {
         const actual = owner
           ? [...owner.selected, owner.text].filter(Boolean).join(", ") || "answer unavailable"
           : (row.answer ?? row.action ?? "answer unavailable");
-        const proxy = previous?.action ?? previous?.act_text ?? previous?.verdict;
+        const proxy = previous?.act_text ?? previous?.action ?? previous?.verdict;
         lines.push(
           `- ${owner ? "Owner" : "Manual cover"} on ${sourceLink(row.item, row.link ?? row.item)}: ${inlineMarkdown(actual)}. Proxy verdict: ${inlineMarkdown(proxy ?? "unavailable")}.`
         );
@@ -192,5 +303,12 @@ export async function renderDailyReport({
       `- Principle: ${inlineMarkdown(line.line)}. ${sourceLink("Owner's answer", line.answer_link)}.`
     );
   }
-  return { body: lines.join("\n").trimEnd(), acts };
+  if (correctionEntryIds.length)
+    lines.splice(
+      4,
+      0,
+      "To correct an act, reply directly to this report. Start with the act’s correction prefix and give the replacement.",
+      ""
+    );
+  return { body: lines.join("\n").trimEnd(), acts: actKeys.length, actKeys, correctionEntryIds };
 }

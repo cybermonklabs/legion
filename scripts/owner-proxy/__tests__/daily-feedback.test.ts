@@ -168,8 +168,9 @@ test("only an owner comment on a review block withdraws the bound shadow verdict
       },
     },
   });
-  expect(reads).toBe(0);
+  expect(reads).toBe(1);
   const history = await f.ledger.readDays();
+  expect(history.filter((row) => row.type === "review_comment")).toHaveLength(1);
   expect(interpreted).toBe(1);
   expect(history.find((entry) => entry.trigger === "correction")).toMatchObject({
     actor: `person:${owner}`,

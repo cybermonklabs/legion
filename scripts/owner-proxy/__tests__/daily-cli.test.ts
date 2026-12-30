@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureCommand } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
@@ -9,7 +9,7 @@ import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const feedbackAsk = "01930000-0000-7000-8000-000000000021";
 
-async function fixture() {
+async function fixture({ reportTo = true, attested = true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "test-owner-proxy-daily-"));
   const statePath = join(directory, "dispatch.json");
   const script = String.raw`#!${process.execPath}
@@ -79,7 +79,7 @@ if (command === 'artifact') {
     config,
     `owner: {email: owner@example.test, github: example-owner}
 ledger: ${join(directory, "ledger.md")}
-report_to: dispatch://TEST-7
+${reportTo ? "report_to: dispatch://TEST-7" : ""}
 model: test-model
 kinds: {approvals: off, questions: shadow, code_owner_reviews: off, deployments: off}
 credentials: {dispatch: TEST_READ}
@@ -94,6 +94,8 @@ review_at: 00:00Z
         PATH: `${directory}:${process.env.PATH}`,
         OWNER_PROXY_TEST_DISPATCH: statePath,
         DISPATCH_URL: "http://127.0.0.1:1",
+        OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: attested ? "http://127.0.0.1:1" : "",
+        XDG_STATE_HOME: directory,
         OMP_SESSION_ID: "local-review-parent",
       },
     });
@@ -242,6 +244,80 @@ test("the credentialed correction subprocess rejects the staged ledger", async (
   expect(result.stderr).toMatch(/switch-ledger/);
 });
 
+test.each([undefined, "fixture-token"])(
+  "the credentialed correction subprocess sends only with its token ID (%s)",
+  async (tokenId) => {
+    const f = await fixture();
+    const session = "fixture-review-worker";
+    const item = "dispatch://TEST-7/ask/01930000-0000-7000-8000-000000000030";
+    const attempt = newEntry({
+      type: "review_repair_attempt",
+      stage: "repair",
+      kind: "questions",
+      item,
+      project: "TEST",
+      revision: null,
+      mode: "decide",
+      session,
+      actor: `agent:${session}`,
+    });
+    const write = {
+      source: "dispatch",
+      path: `/api/v1/asks/${item.split("/").at(-1)}/answer`,
+      authority: "owner",
+      key: attempt.id,
+      body: { expected_edited_at: null, selected: ["A"] },
+    };
+    await f.ledger.append({ ...attempt, write_request: write });
+    const requests: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        requests.push(`${request.method} ${path}`);
+        if (path === "/auth/whoami")
+          return Response.json({
+            kind: "user",
+            login: "owner@example.test",
+            session,
+            token_id: tokenId,
+          });
+        if (path === write.path) return Response.json({ ok: true });
+        return new Response(null, { status: 404 });
+      },
+    });
+    try {
+      const child = new URL(
+        "../../../skills/owner-proxy/scripts/lib/daily-review-repair-transport.ts",
+        import.meta.url
+      ).pathname;
+      const result = await captureCommand([process.execPath, child], {
+        timeoutMs: 10_000,
+        env: {
+          PATH: process.env.PATH,
+          OWNER_PROXY_ACT_CREDENTIAL: "fixture-credential",
+          DISPATCH_URL: server.url.origin,
+        },
+        stdin: JSON.stringify({ ...write, configPath: f.config, session }),
+      });
+      const sending = (await f.ledger.readDays()).filter((row) => row.stage === "sending");
+      if (tokenId) {
+        expect(requests).toEqual(["GET /auth/whoami", `POST ${write.path}`]);
+        expect(result.code).toBe(0);
+        expect(sending).toHaveLength(1);
+        expect(sending[0]?.token_id).toBe(tokenId);
+      } else {
+        expect(requests).toEqual(["GET /auth/whoami"]);
+        expect(result.code).toBe(1);
+        expect(sending).toHaveLength(0);
+      }
+    } finally {
+      server.stop(true);
+    }
+  }
+);
+
 test("daily report records an unreadable Inbox source and still reports confirmed acts", async () => {
   const f = await fixture();
   await writeFile(
@@ -285,7 +361,7 @@ test("daily report records an unreadable Inbox source and still reports confirme
   expect(sent.acts).toBe(1);
   expect(await f.invoke("report")).toEqual(sent);
   const source = JSON.parse(await readFile(f.statePath, "utf-8"));
-  expect(source.feedbackReads).toBe(2);
+  expect(source.feedbackReads).toBe(1);
   expect(source.comments).toHaveLength(2);
   expect(source.comments[0].body).toContain("could not read scoped Inbox feedback");
   expect(source.comments[0].body).not.toContain("fixture exact-ask source unavailable");
@@ -299,3 +375,72 @@ test("daily report records an unreadable Inbox source and still reports confirme
     },
   ]);
 }, 20_000);
+
+test("the daily CLI retries the same private report after another receipt arrives", async () => {
+  const f = await fixture();
+  const day = new Date().toISOString().slice(0, 10);
+  const actedAt = new Date(Date.parse(`${day}T00:00:00Z`) - 60_000).toISOString();
+  const act = (item: string) =>
+    newEntry({
+      type: "confirmed",
+      kind: "questions",
+      item: `dispatch://TEST-7/ask/${item}`,
+      revision: null,
+      mode: "decide",
+      acted_at: actedAt,
+      session: "judge",
+      actor: "agent:judge",
+    });
+  expect((await f.invoke("review")).state).toBe("empty");
+  await f.ledger.append(act("first-act"));
+  await writeFile(f.statePath, JSON.stringify({ asks: [], comments: [], failDailyReport: true }));
+  await expect(f.invoke("report")).rejects.toThrow(/Cannot confirm the report on TEST-7/);
+  await f.ledger.append(act("receipt-arrived-during-retry"));
+
+  const result = await f.invoke("report");
+  expect(result.acts).toBe(1);
+  const path = join(f.directory, "legion", "owner-proxy", "reports.jsonl");
+  const reports = (await readFile(path, "utf8"))
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(reports).toHaveLength(1);
+  expect(reports[0].body).toContain("/ask/first-act");
+  expect(reports[0].body).not.toContain("/ask/receipt-arrived-during-retry");
+  const source = JSON.parse(await readFile(f.statePath, "utf8"));
+  expect(source.comments).toHaveLength(1);
+  expect(source.comments[0].body).toContain(reports[0].body);
+  const report = (await f.ledger.readDays()).findLast((row) => row.type === "daily_report");
+  expect(report?.act_keys).toEqual(reports[0].act_keys);
+  expect(report?.correction_entry_ids).toEqual(reports[0].correction_entry_ids);
+  expect(reports[0].correction_entry_ids).toHaveLength(1);
+  expect(source.comments[0].body).toContain(`Correct act ${reports[0].correction_entry_ids[0]}:`);
+}, 30_000);
+
+test.each([
+  { reportTo: false, attested: true },
+  { reportTo: true, attested: false },
+])(
+  "daily report only writes its private file with %j",
+  async (options) => {
+    const f = await fixture(options);
+    expect((await f.invoke("review")).state).toBe("empty");
+    const report = await f.invoke("report");
+    expect(report).toMatchObject({ state: "local", acts: 0 });
+    expect(await f.invoke("report")).toEqual(report);
+    const path = join(f.directory, "legion", "owner-proxy", "reports.jsonl");
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    const rows = (await readFile(path, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(rows.filter((row) => row.type === "daily_report")).toMatchObject([
+      { acts: 0, body: expect.stringContaining("No daily review was written.") },
+    ]);
+    expect(rows.filter((row) => row.type === "destination_refused")).toHaveLength(
+      options.reportTo ? 1 : 0
+    );
+    expect(JSON.parse(await readFile(f.statePath, "utf8"))).toEqual({ asks: [], comments: [] });
+  },
+  30_000
+);

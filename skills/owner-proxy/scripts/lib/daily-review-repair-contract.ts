@@ -24,6 +24,7 @@ export interface ReviewRepairReceipt {
   link: string;
   at: string;
   decision?: string;
+  source_event_id?: number;
 }
 
 export type ReviewRepairResult =
@@ -55,7 +56,12 @@ export interface NoticeTarget {
 export interface RepairOperation<T> {
   read(): Promise<T>;
   write?(key: string): ReviewRepairRequest;
-  match(value: T, session: string, key: string, tokenId?: string): ReviewRepairReceipt | undefined;
+  match(
+    value: T,
+    session: string,
+    key: string,
+    tokenId?: string
+  ): ReviewRepairReceipt | undefined | Promise<ReviewRepairReceipt | undefined>;
   current(value: T): boolean;
   notice: NoticeTarget;
 }

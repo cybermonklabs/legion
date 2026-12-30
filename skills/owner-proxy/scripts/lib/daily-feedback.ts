@@ -3,8 +3,12 @@ import type { ProxyConfig } from "./config.ts";
 import { answerChanged, matchesConfirmedAnswer, selectionLabels } from "./daily-answer-feedback.ts";
 import type { ModeHoldAnswer } from "./daily-mode-holds.ts";
 import { actTime } from "./daily-report.ts";
+import {
+  dailyCommentSource,
+  type ReviewComment,
+  reviewCommentTarget,
+} from "./daily-review-comments.ts";
 import type { ReviewedCorrection } from "./daily-review-correction.ts";
-import type { ReviewComment } from "./daily-review-dispatch.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Ledger } from "./ledger.ts";
@@ -116,49 +120,39 @@ export async function recordDailyFeedback({
     );
   }
 
-  for (const review of records.filter(
-    (entry) => entry.type === "daily_review" && entry.state === "sent"
-  )) {
-    if (
-      typeof review.document !== "string" ||
-      typeof review.ask_id !== "string" ||
-      !Array.isArray(review.entry_ids)
-    )
-      continue;
-    const anchors = asObject(review.sections);
-    if (!anchors) continue;
-    const entryIds = review.entry_ids;
+  const handledComments = new Set(
+    records
+      .filter((row) => row.type === "review_comment" || row.type === "owner_answer")
+      .map((row) => row.answer_event_id)
+  );
+  let sourceError: unknown;
+  for (const row of [...records]) {
+    const source = dailyCommentSource(row);
+    if (!source) continue;
+    const askId = typeof row.ask_id === "string" ? row.ask_id : undefined;
     const expires =
-      typeof review.expires_at === "string" && Date.parse(review.expires_at) <= now.getTime();
-    const settled = records.filter(
-      (row) =>
-        row.review_id === review.id &&
-        (row.type === "review_comment" || row.type === "review_unreviewed")
-    );
-    if (expires && entryIds.every((id) => settled.some((row) => row.entry_id === id))) continue;
-    const reviewed = new Set<unknown>();
-    for (const comment of await delivery.readComments(review.document)) {
+      typeof row.expires_at === "string" && Date.parse(row.expires_at) <= now.getTime();
+    if (source.kind === "review" && !askId) continue;
+    let comments: ReviewComment[];
+    try {
+      comments = await delivery.readComments(source.link);
+    } catch (error) {
+      sourceError ??= error;
+      continue;
+    }
+    const reviewed = new Set<string>();
+    for (const comment of comments) {
+      const targetId = reviewCommentTarget(source, comment, owner);
+      if (!targetId || Date.parse(comment.at) > now.getTime()) continue;
+      const target = records.find((entry) => entry.id === targetId);
       if (
-        comment.by.toLowerCase() !== owner ||
-        comment.token !== undefined ||
-        !(
-          Date.parse(review.at) <= Date.parse(comment.at) && Date.parse(comment.at) <= now.getTime()
-        )
+        !target ||
+        (source.kind === "report" &&
+          (target.type !== "confirmed" || Date.parse(comment.at) < Date.parse(target.at)))
       )
         continue;
-      const target = records.find(
-        (entry) => entry.id === anchors[comment.block] && entryIds.includes(entry.id)
-      );
-      if (!target) continue;
       reviewed.add(target.id);
-      if (
-        records.some(
-          (row) =>
-            row.answer_event_id === comment.id &&
-            (row.type === "review_comment" || row.type === "owner_answer")
-        )
-      )
-        continue;
+      if (handledComments.has(comment.id)) continue;
       await append({
         type: "review_comment",
         kind: target.kind,
@@ -168,29 +162,33 @@ export async function recordDailyFeedback({
         mode: target.mode,
         state: "final",
         entry_id: target.id,
-        review_id: review.id,
+        ...(source.kind === "review" ? { review_id: row.id } : { report_id: row.id }),
         answer_event_id: comment.id,
         answered_at: comment.at,
         link: comment.link,
         block: comment.block,
         answer: comment.body,
       });
+      handledComments.add(comment.id);
     }
-    const unreviewed = review.entry_ids.filter(
+    if (source.kind !== "review" || !askId) continue;
+    const unreviewed = source.entryIds.filter(
       (id) =>
+        typeof id === "string" &&
         !reviewed.has(id) &&
-        !records.some((row) => row.review_id === review.id && row.entry_id === id)
+        !records.some((entry) => entry.review_id === row.id && entry.entry_id === id)
     );
     if (!unreviewed.length) continue;
-    const answer = expires ? undefined : await delivery.readAsk(review.ask_id);
+    const answer = expires ? undefined : await delivery.readAsk(askId);
     if (!expires && (!answer || answer.token !== undefined || answer.by.toLowerCase() !== owner))
       continue;
     for (const id of unreviewed)
       await append({
         type: "review_unreviewed",
         kind: "proxy",
-        review_id: review.id,
+        review_id: row.id,
         entry_id: id,
       });
   }
+  if (sourceError !== undefined) throw sourceError;
 }

@@ -3,6 +3,7 @@ import { scopedOverturns } from "./daily-overturns.ts";
 import { newEntry } from "./entry.ts";
 import { stopIsCurrent } from "./judge-work.ts";
 import type { Ledger } from "./ledger.ts";
+import { appendRunReport, runReportPath } from "./run-report-file.ts";
 
 export interface ModeHoldAnswer {
   id: string;
@@ -29,6 +30,7 @@ export interface ModeHoldInput {
   now: Date;
   session: string;
   delivery: ModeHoldDelivery;
+  localOnly?: boolean;
 }
 
 const RESUME = "Resume decide";
@@ -40,6 +42,7 @@ export async function reconcileModeHolds({
   now,
   session,
   delivery,
+  localOnly = false,
 }: ModeHoldInput) {
   const records = await ledger.readDays();
   const at = now.toISOString();
@@ -93,6 +96,19 @@ export async function reconcileModeHolds({
         (entry) => entry.type === "mode_hold_ask" && entry.hold_id === hold.id
       );
       const message = `The proxy moved ${kind} to shadow ${location} after you overturned two acts within seven days.`;
+      if (localOnly && !savedAsk) {
+        if (
+          !history.some((entry) => entry.type === "mode_hold_notice" && entry.hold_id === hold.id)
+        ) {
+          await appendRunReport({ type: "mode_hold_notice", at, hold_id: hold.id, body: message });
+          await append("mode_hold_notice", {
+            hold_id: hold.id,
+            state: "local",
+            link: runReportPath(),
+          });
+        }
+        continue;
+      }
       let ask: { id: string; link: string };
       if (typeof savedAsk?.ask_id === "string" && typeof savedAsk.ask_link === "string") {
         ask = { id: savedAsk.ask_id, link: savedAsk.ask_link };
@@ -106,8 +122,14 @@ export async function reconcileModeHolds({
         await append("mode_hold_ask", { hold_id: hold.id, ask_id: ask.id, ask_link: ask.link });
       }
       if (
+        !localOnly &&
         config.report_to &&
-        !history.some((entry) => entry.type === "mode_hold_notice" && entry.hold_id === hold.id)
+        !history.some(
+          (entry) =>
+            entry.type === "mode_hold_notice" &&
+            entry.hold_id === hold.id &&
+            entry.state !== "local"
+        )
       ) {
         if (stopIsCurrent(await ledger.readDays())) return;
         const notice = await delivery.postReport(

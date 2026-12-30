@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { registerKind } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import "../../../skills/owner-proxy/scripts/lib/daily-review-repair.ts";
 import { renderDailyReport } from "../../../skills/owner-proxy/scripts/lib/daily-report.ts";
 import { selectDailyReview } from "../../../skills/owner-proxy/scripts/lib/daily-review-selection.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const owner = "owner@example.test";
 const from = new Date("2026-11-05T03:00:00Z");
@@ -156,6 +160,120 @@ test("the report includes each confirmed act by act time even if the item arrive
   expect(body).toContain("$0.1200");
 });
 
+test("an act confirmed after the report is counted on the next day only", async () => {
+  const timely = entry(40, {
+    type: "confirmed",
+    mode: "decide",
+    intent_id: "first-intent",
+    receipt: { link: "dispatch://TEST-7/ask/first-act" },
+    at: "2026-11-06T02:55:00Z",
+  });
+  const late = entry(41, {
+    type: "confirmed",
+    mode: "decide",
+    intent_id: "late-intent",
+    receipt: { link: "dispatch://TEST-7/ask/late-act" },
+    acted_at: "2026-11-06T02:58:00Z",
+    at: "2026-11-06T03:02:00Z",
+  });
+  const config = { owner: { email: owner, github: "example-owner" } } as ProxyConfig;
+  const first = await renderDailyReport({
+    records: [timely],
+    config,
+    from,
+    to,
+    reviewWritten: false,
+  });
+  expect(first.acts).toBe(1);
+  const sent = (day: string, report: { acts: number; actKeys?: readonly string[] }) =>
+    newEntry({
+      type: "daily_report",
+      kind: "proxy",
+      day,
+      at: `${day}T03:01:00Z`,
+      state: "sent",
+      acts: report.acts,
+      act_keys: report.actKeys,
+      actor: "agent:wake",
+      session: "wake",
+    });
+  const records = [timely, sent("2026-11-06", first), late, { ...late, id: entry(42, {}).id }];
+  const secondBoundary = new Date("2026-11-07T03:00:00Z");
+  const second = await renderDailyReport({
+    records,
+    config,
+    from: to,
+    to: secondBoundary,
+    reviewWritten: false,
+  });
+  expect(second.acts).toBe(1);
+  expect(second.body).toContain("2026-11-06T02:58:00Z");
+  expect(second.body).toContain("/ask/late-act");
+  expect(second.body).not.toContain("/ask/first-act");
+  const third = await renderDailyReport({
+    records: [...records, sent("2026-11-07", second)],
+    config,
+    from: secondBoundary,
+    to: new Date("2026-11-08T03:00:00Z"),
+    reviewWritten: false,
+  });
+  expect(third.acts).toBe(0);
+});
+
+test("a session-authored follow-up on a merged pull request is not an owner act", async () => {
+  const item = "https://github.com/example/app/pull/20";
+  const repair = {
+    type: "review_repair_attempt",
+    kind: "code_owner_reviews",
+    item,
+    mode: "decide",
+    repair_of: "reviewed-act",
+    correction_id: "owner-correction",
+  };
+  const link = `${item}#issuecomment-234`;
+  const reply = await renderDailyReport({
+    records: [
+      entry(20, { ...repair, stage: "repair", write_request: { authority: "session" } }),
+      entry(20, { ...repair, stage: "repaired", receipt: { id: "234", link, at } }),
+    ],
+    config: { owner: { email: owner, github: "example-owner" } } as ProxyConfig,
+    from,
+    to,
+    reviewWritten: true,
+  });
+  expect(reply.acts).toBe(0);
+  expect(reply.body).not.toContain(link);
+});
+
+test("the daily report compares a saved manual cover act with the proxy verdict", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "test-owner-proxy-cover-"));
+  const path = join(directory, "ledger.md");
+  const ledger = openLedger(path);
+  const verdict = entry(20, { act_text: "Keep the existing policy" });
+  await ledger.append(verdict);
+  await ledger.append(
+    entry(20, {
+      type: "cover_act",
+      actor: "manual_cover",
+      session: "cover-session",
+      answer: "Change the policy",
+      link: "dispatch://TEST-7/ask/manual-cover-act",
+    })
+  );
+  const report = await renderDailyReport({
+    records: await openLedger(path).readDays(),
+    config: { owner: { email: owner, github: "example-owner" } } as ProxyConfig,
+    from,
+    to,
+    reviewWritten: true,
+  });
+  expect(report.acts).toBe(0);
+  expect(report.body).toContain(
+    "Manual cover on [dispatch://TEST-7/ask/item-20](dispatch://TEST-7/ask/manual-cover-act): Change the policy. Proxy verdict: Keep the existing policy."
+  );
+  expect(report.body).not.toContain("no attributable manual cover acts");
+});
+
 test("the daily report lists a read-back correction by source time and excludes an advisory", async () => {
   const original = entry(20, { type: "confirmed", at: "2026-11-04T02:00:00Z", mode: "decide" });
   const correction = entry(20, {
@@ -179,7 +297,7 @@ test("the daily report lists a read-back correction by source time and excludes 
   const records = [
     original,
     correction,
-    entry(20, { ...repair, stage: "repair" }),
+    entry(20, { ...repair, stage: "repair", write_request: { authority: "owner" } }),
     entry(20, { ...repair, stage: "repaired", receipt, at: "2026-11-06T03:04:00Z" }),
     entry(20, { ...repair, stage: "done", repair: receipt }),
     entry(21, {
@@ -211,6 +329,49 @@ test("the daily report lists a read-back correction by source time and excludes 
   expect(body).toContain(receipt.link);
   expect(body).not.toContain("item-21");
   expect(body).not.toContain(untouchedRun);
+});
+
+test("the report links both Dispatch answer events and shows the choices that were written", async () => {
+  const item = "dispatch://TEST-7/ask/01930000-0000-7000-8000-000000000018";
+  const original = entry(20, {
+    type: "confirmed",
+    item,
+    mode: "decide",
+    action: "answer",
+    source_event_id: 701,
+    link: item,
+    read_back: { answer: { selected: ["Hold"], text: "" } },
+  });
+  const repair = {
+    type: "review_repair_attempt",
+    item,
+    repair_of: original.id,
+    correction_id: "correction-fixture",
+    mode: "decide",
+  };
+  const reportInput = {
+    records: [
+      original,
+      entry(20, { ...repair, stage: "repair", write_request: { authority: "owner" } }),
+      entry(20, {
+        ...repair,
+        stage: "repaired",
+        receipt: { id: "replacement", link: item, at, source_event_id: 702, decision: "Defer" },
+      }),
+    ],
+    config: { owner: { email: owner, github: "example-owner" } } as ProxyConfig,
+    from,
+    to,
+    reviewWritten: true,
+    dispatchOrigin: "https://dispatch.example.test",
+  };
+  const { body, acts } = await renderDailyReport(reportInput);
+  expect(acts).toBe(2);
+  const first = "https://dispatch.example.test/api/v1/issues/TEST-7/events?ids=701";
+  const second = "https://dispatch.example.test/api/v1/issues/TEST-7/events?ids=702";
+  expect(body).toContain(`Verdict: Hold. [Act receipt](${first})`);
+  expect(body).toContain(`Verdict: Defer. [Repair receipt](${second})`);
+  expect(body).toContain(`[Original act](${first})`);
 });
 
 test("an empty kind section receives the day covered by the report", async () => {

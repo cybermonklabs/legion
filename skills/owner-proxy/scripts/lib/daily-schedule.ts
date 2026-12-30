@@ -48,7 +48,10 @@ export function scheduledDailyWork({
   if (
     !window ||
     records.some(
-      (entry) => entry.type === "daily_report" && entry.day === window.day && entry.state === "sent"
+      (entry) =>
+        entry.type === "daily_report" &&
+        entry.day === window.day &&
+        (entry.state === "sent" || entry.state === "local")
     )
   ) {
     return work;

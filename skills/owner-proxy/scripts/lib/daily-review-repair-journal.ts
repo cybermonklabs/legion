@@ -1,5 +1,6 @@
 import type { Kind } from "./config.ts";
 import { type ReviewRepairReceipt, text, time } from "./daily-review-repair-contract.ts";
+import { isDispatchEventId } from "./dispatch-answer-receipt.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Ledger } from "./ledger.ts";
@@ -14,6 +15,7 @@ export function savedRepairReceipt(value: unknown): ReviewRepairReceipt | undefi
       link: data.link,
       at: data.at,
       ...(text(data.decision) && { decision: data.decision }),
+      ...(isDispatchEventId(data.source_event_id) && { source_event_id: data.source_event_id }),
     };
   }
 }

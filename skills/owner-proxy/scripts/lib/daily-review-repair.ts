@@ -102,7 +102,7 @@ export async function repairDailyReviewAct(
       let attempt = journal.find((row) => row.stage === "repair");
       if (attempt) {
         const sent = sender(records, attempt.id);
-        repair = prepared.receipt(
+        repair = await prepared.receipt(
           attempt.session,
           attempt.id,
           text(sent?.token_id) ? sent.token_id : undefined
@@ -133,7 +133,7 @@ export async function repairDailyReviewAct(
             text(sent?.token_id) ? sent.token_id : undefined
           );
         } else {
-          repair = prepared.receipt(delivery.session, "");
+          repair = await prepared.receipt(delivery.session, "");
         }
       } else {
         throw new RepairRefused("The current source does not match the confirmed act");
@@ -146,6 +146,7 @@ export async function repairDailyReviewAct(
         await append(
           "repaired",
           {
+            attempt_id: attempt?.id,
             receipt: repair,
             notice_target: notice,
             judge_session: sent?.judge_session,

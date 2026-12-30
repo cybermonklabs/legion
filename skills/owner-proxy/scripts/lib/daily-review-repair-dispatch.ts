@@ -18,6 +18,7 @@ import {
   text,
   time,
 } from "./daily-review-repair-contract.ts";
+import { dispatchRepairReceipt } from "./daily-review-repair-dispatch-receipt.ts";
 import { asObject, field } from "./json.ts";
 import { dispatchAskTarget } from "./judge-packet.ts";
 
@@ -164,7 +165,7 @@ function questionRepair(
     current(value) {
       return value.edited_at === revision && isDeepStrictEqual(value.answer, previous);
     },
-    match(value, session, key, tokenId) {
+    async match(value, session, key, tokenId) {
       const answer = asObject(value.answer);
       if (
         value.id !== ask.id ||
@@ -172,6 +173,7 @@ function questionRepair(
         value.kind !== "question" ||
         value.state !== "answered" ||
         value.edited_at !== revision ||
+        !text(tokenId) ||
         !answer ||
         !time(answer.at) ||
         answer.at === previous.at ||
@@ -180,12 +182,7 @@ function questionRepair(
         !answerContent(answer, selected, repairWords(answerText, key, true))
       )
         return;
-      return {
-        id: text(answer.id) ? answer.id : `${ask.id}:${answer.at}`,
-        link: original.item,
-        at: answer.at,
-        decision: [...selected, answerText].filter(Boolean).join(", "),
-      };
+      return dispatchRepairReceipt(ctx, ask, previous, answer, session, tokenId);
     },
   };
 }
