@@ -395,3 +395,30 @@ func TestAViewerEndsWhileNATSTakesNothing(t *testing.T) {
 		require.Fail(t, "Write goes on after the end")
 	}
 }
+
+// The program can end while a viewer comes and NATS takes nothing. The launcher must not keep the
+// connection of that viewer until NATS goes on.
+func TestAViewerThatComesWhileNATSTakesNothingEndsWithTheProgram(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	stalled := testnats.StartHandshakeHold(t, url)
+	nc := testnats.Connect(t, stalled.URL())
+	release := stalled.HoldWriteLock(t, nc)
+	ctx, end := context.WithCancel(t.Context())
+	agent, launcher := net.Pipe()
+	dialled, left := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(left)
+		_ = view(ctx, nc, session, Subject(session, "up.a"), func(context.Context) (io.ReadWriteCloser, error) {
+			close(dialled)
+			return agent, nil
+		})
+	}()
+	<-dialled
+	end()
+	require.NoError(t, launcher.SetReadDeadline(time.Now().Add(restWait)))
+	_, err := launcher.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF, "the connection to the launcher waits for NATS")
+	release()
+	<-left
+}
