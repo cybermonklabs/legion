@@ -184,6 +184,18 @@ test("rule 7: before the first answer another log changes nothing, so the saved 
   expect(nextList(saved(lost), 0)).toMatchObject({ whole: true, add: ["T"] });
 });
 
+test("rule 13: a heartbeat of another log during the first sign-in asks for no list, and the next one signs in", () => {
+  const { state, call } = send(remembered(hostList(["T"], 10n)));
+  const heard = beat(state, 3, new Map(), "l2");
+  const signed = saved(takeAnswer(heard, call, stored(list(11, ["T"])), 0, () => 0));
+  expect(nextList(signed, 0)).toBeUndefined();
+  expect(nextList(beat(signed, 3, new Map(), "l2"), 0)).toMatchObject({
+    start: true,
+    whole: false,
+    base: null,
+  });
+});
+
 test("LO16: a live copy of another log begins the sign-in also while the host is asked, and a heartbeat does not", () => {
   let state = saved(answer(remembered(hostList(["T"], 11n)), stored(list(12, ["T"]))));
   state = answer(change(state, [follow("a", "A")]), changed(list(8)));

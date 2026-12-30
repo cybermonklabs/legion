@@ -93,6 +93,7 @@ export interface Follows extends NewsQueue {
   readonly isPastGaps?: true;
   readonly split: readonly (readonly string[])[];
   readonly endIsOut: boolean;
+  readonly wordsOut: ReadonlyMap<string, number>;
 }
 
 /** What had been answered and saved when a call went out: its answer is older than all that came since. */
@@ -126,6 +127,7 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
       askCount: 1,
       split: [],
       endIsOut: false,
+      wordsOut: new Map(options.changes.map(({ id }) => [id, 1])),
     },
     options.changes
   );
@@ -249,6 +251,16 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   };
 }
 
+export function countTries(
+  tries: Follows["wordsOut"],
+  { changes }: Pick<ListCall, "changes">,
+  by: 1 | -1
+): Follows["wordsOut"] {
+  const next = new Map(tries);
+  for (const { id } of changes) next.set(id, (next.get(id) ?? 0) + by);
+  return new Map([...next].filter(([, count]) => count > 0));
+}
+
 export function startList(
   before: Follows,
   now: number
@@ -265,6 +277,7 @@ export function startList(
           calls: call.call,
           open: call,
           trying: new Set([...state.trying, ...call.add]),
+          wordsOut: countTries(state.wordsOut, call, 1),
         },
         call,
       };
@@ -324,9 +337,9 @@ export function underLog(state: Follows, log: string): Follows {
   return isOther ? signIn(state, "log") : state;
 }
 
-function withNumber(state: Follows, { list_seq }: Pick<NamedList, "list_seq">): Follows {
+function withNumber(state: Follows, { log_id, list_seq }: NamedList): Follows {
   if (
-    state.base === undefined ||
+    state.base?.log_id !== log_id ||
     list_seq === state.base.list_seq ||
     list_seq === state.otherList?.listSeq
   )
@@ -338,15 +351,17 @@ function withNumber(state: Follows, { list_seq }: Pick<NamedList, "list_seq">): 
 export function heartbeat(
   state: Follows,
   sent: ListMoment,
-  word: Extract<HeartbeatMail, { readonly state: "known" }>
+  word: Extract<HeartbeatMail, { readonly state: "known" }>,
+  isEnding = false
 ): Follows {
   if (state.endIsOut || sent.answeredCall !== state.answeredCall) return state;
-  const unheard = [...state.told].filter(([topic]) => state.trying.has(topic));
-  const told = new Map([...stillTold(state.told, word, sent.savedNews), ...unheard]);
+  const still = stillTold(state.told, word, sent.savedNews);
+  const unheard = [...state.told].filter(([topic]) => still.has(topic) && state.trying.has(topic));
+  const told = new Map([...still, ...unheard]);
   const takenOff = newRemovals(told, word.taken_off).filter(
     ({ topic }) => !state.trying.has(topic)
   );
-  return queueNews(tell(heard(state, word), told, takenOff, word, sent), {
+  return queueNews(tell(isEnding ? state : heard(state, word), told, takenOff, word, sent), {
     answered: endedBy(state, takenOff),
     takenOff,
   });

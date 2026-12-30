@@ -347,3 +347,121 @@ describe("rule 3: once the sign-in of a recovery is stored, one read goes at onc
     expect(run.isReadDue(held)).toBe(false);
   });
 });
+
+describe("rule 4: a message that only a dropped copy has shown holds the place until a page has gone over it", () => {
+  for (const [what, copies, through] of [
+    ["nothing", [], 1],
+    ["a later copy alone", [copy(2, "b")], 2],
+  ] as const)
+    test(`a late first page shows it after another try showed ${what}`, () => {
+      const run = new MailboxRun();
+      const [first, second] = [run.asks(), run.asks()];
+      run.isAnswered(second, copies, through);
+      for (const { message_id } of copies) run.handles(message_id);
+      run.isConfirmed(run.sends());
+      run.isAnswered(first, [copy(1, "a")], 1);
+      expect(run.sends()).toBeUndefined();
+      expect(run.isReadDue()).toBe(true);
+      const read = run.asks();
+      expect(read.after).toEqual(new Map());
+      run.isAnswered(read, [copy(1, "a"), ...copies], through);
+      expect(run.given).toEqual([...copies.map(({ message_id }) => message_id), "a"]);
+      expect(run.sends()).toBeUndefined();
+      run.handles("a");
+      expect(run.sends()?.place).toBe(BigInt(through));
+    });
+
+  test("the new page does not show it either, and the receipt goes once more", () => {
+    const run = new MailboxRun();
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(second, [], 1);
+    run.isConfirmed(run.sends());
+    run.isAnswered(first, [copy(1, "a")], 1);
+    run.reads([], 1);
+    expect(run.sends()?.place).toBe(1n);
+    expect(run.isReadDue()).toBe(false);
+  });
+
+  test("a page whose read went out before the word does not answer it", () => {
+    const run = new MailboxRun();
+    run.reads([], 0);
+    run.beats(1);
+    const read = run.asks();
+    expect(run.hears(copy(2, "b"))).toBe("read");
+    run.isAnswered(read, [copy(1, "a"), copy(3, "c")], 3);
+    run.handles("a");
+    run.handles("c");
+    expect(run.sends()?.place).toBe(1n);
+    expect(run.isReadDue()).toBe(true);
+    const again = run.asks();
+    expect(again.after).toEqual(new Map());
+    run.isAnswered(again, [], 3);
+    expect(run.sends()?.place).toBe(3n);
+  });
+
+  test("a page whose read went out after the word answers it, though it goes on from the last number", () => {
+    const run = new MailboxRun();
+    run.reads([], 0);
+    expect(run.hears(copy(2, "b"))).toBe("read");
+    run.reads([copy(1, "a"), copy(3, "c")], 3);
+    run.handles("a");
+    run.handles("c");
+    expect(run.sends()?.place).toBe(3n);
+    expect(run.isReadDue()).toBe(false);
+  });
+
+  test("a mailbox that was left is shown by a late page, and comes back by another try that does not show it", () => {
+    const run = new MailboxRun();
+    run.reads([], 0);
+    run.names("m2");
+    run.reads([], 0, { mailbox_id: "m2" });
+    run.names("m1");
+    const [first, second] = [run.asks(), run.asks()];
+    run.names("m2");
+    run.isAnswered(second, [], 1);
+    run.isAnswered(first, [copy(1, "a")], 1);
+    expect(run.state.store).toBe("m1");
+    expect(run.sends()).toBeUndefined();
+    run.reads([copy(1, "a")], 1);
+    expect(run.given).toEqual(["a"]);
+  });
+
+  test("a word on a copy that both places have passed asks for nothing, since the service has ended it", () => {
+    const run = new MailboxRun();
+    run.reads([copy(1, "a")], 1);
+    run.handles("a");
+    run.isConfirmed(run.sends());
+    run.now = 120_000;
+    run.beats(2);
+    run.reads([copy(2, "b")], 2);
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    expect(run.isReadDue()).toBe(false);
+    run.handles("b");
+    expect(run.sends()?.place).toBe(2n);
+  });
+
+  test("a message heard of under two numbers holds the place at the lower one too", () => {
+    const run = new MailboxRun();
+    const read = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    expect(run.hears(copy(2, "a"))).toBe("read");
+    run.isAnswered(read, [], 1);
+    expect(run.sends()).toBeUndefined();
+    const again = run.asks();
+    expect(again.after).toEqual(new Map());
+    run.isAnswered(again, [copy(1, "a")], 2);
+    expect(run.given).toEqual(["a"]);
+  });
+
+  test("a message that comes live under a higher number holds the lower one until the host has finished it", () => {
+    const run = new MailboxRun();
+    const read = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(read, [], 1);
+    expect(run.hears({ ...copy(2, "a"), before: 1n })).toBe("give");
+    expect(run.sends()).toBeUndefined();
+    expect(run.isReadDue()).toBe(false);
+    run.handles("a");
+    expect(run.sends()?.place).toBe(2n);
+  });
+});

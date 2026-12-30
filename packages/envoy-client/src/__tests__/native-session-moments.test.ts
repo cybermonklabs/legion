@@ -142,7 +142,7 @@ describe("a try of a read is heard until its answer, for two minutes at most", (
     rig.advance(5000).advance(10_000);
     const [older, newer] = rig.calls("mail").slice(-2);
     if (older === undefined || newer === undefined) throw new Error("no second try");
-    expect(newer.request.request).toMatchObject({ after: new Map() });
+    expect(newer.request.request).toEqual(expect.objectContaining({ after: new Map() }));
     return { rig, older: older.call, newer: newer.call };
   }
 
@@ -308,15 +308,21 @@ describe("LV12, fourth run: the host puts off a copy of m1 while m2 is present",
     const reads = rig.calls("mail").length;
     rig.word("m1", "not-now");
     expect(rig.calls("mail")).toHaveLength(reads + 1);
-    expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+    expect(rig.last("mail").request).toEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ after: new Map() }),
+      })
+    );
     rig.answer("mail", page([again(4)], 4n, second)).advance(5_999);
     expect(messages(rig)).toEqual(["m1"]);
     rig.advance(6_000);
     expect(messages(rig)).toEqual(["m1", "m1"]);
-    expect(currentReceipt(rig.word("m1", "handled"))).toMatchObject({
-      mailbox_id: "m2",
-      places: new Map([[session, { seq: 4n, log_seq: 40n, log_id: "l1" }]]),
-    });
+    expect(currentReceipt(rig.word("m1", "handled"))).toEqual(
+      expect.objectContaining({
+        mailbox_id: "m2",
+        places: new Map([[session, { seq: 4n, log_seq: 40n, log_id: "l1" }]]),
+      })
+    );
   });
 
   test("m2 has not shown it: that holds neither a read nor a message of m2", () => {
@@ -326,9 +332,11 @@ describe("LV12, fourth run: the host puts off a copy of m1 while m2 is present",
     expect(rig.calls("mail")).toHaveLength(reads);
     moved(rig, 2n);
     expect(rig.calls("mail")).toHaveLength(reads + 1);
-    expect(rig.last("mail").request).toMatchObject({
-      request: { after: new Map([[session, 1n]]) },
-    });
+    expect(rig.last("mail").request).toEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ after: new Map([[session, 1n]]) }),
+      })
+    );
     rig.answer("mail", page([copy(2, { message_id: "y" })], 2n, second));
     expect(messages(rig)).toEqual(["m1", "x", "y"]);
   });
@@ -425,7 +433,11 @@ describe("rule 3 and RD13: the read of a recovery beside an older read", () => {
     rig.answer("mail", page([copy(1)], 1n));
     expect(messages(rig)).toEqual([]);
     expect(rig.calls("mail")).toHaveLength(reads + 1);
-    expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+    expect(rig.last("mail").request).toEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ after: new Map([[session, 0n]]) }),
+      })
+    );
   });
 });
 

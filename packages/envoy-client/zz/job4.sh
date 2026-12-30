@@ -1,0 +1,26 @@
+NEW=$(cat zz/new.txt); P=$PWD; T=$(grep "ts$" zz/changed.txt)
+STEP="$(ls src/__tests__/native-session*.test.ts) src/__tests__/native-row.test.ts src/__tests__/native-hand-over.test.ts"
+(bun run typecheck > /tmp/types.log 2>&1; echo "types exit $?" >> /tmp/types.log) &
+(bunx biome check $T > /tmp/biome.log 2>&1; echo "biome exit $?" >> /tmp/biome.log) &
+wait
+bun test --timeout 60000 $STEP > /tmp/step.log 2>&1; echo "step exit $?" >> /tmp/step.log
+bash zz/neutral.sh > /tmp/neutral.log 2>&1
+for s in 1 5001; do SECONDS=240 bun zz/same.ts "$P/src/native" 4000 80 $s > /tmp/same$s.log 2>&1 & done
+for s in 1 5001 11001; do SECONDS=240 bun zz/same.ts "$P/zz/neutral/src/native" 4000 80 $s > /tmp/neutral$s.log 2>&1 & done
+bun zz/sweep.ts 9 $NEW > /tmp/sweep.log 2>&1
+cp /tmp/sweep.json /tmp/new.json
+wait
+ONLY=$(seq -s, 1001 1120) bun zz/sweep.ts 12 $STEP > /tmp/all.log 2>&1
+python3 zz/hand/hand.py $P/zz/hand /tmp/new.json $P > /tmp/hand.log 2>&1
+mkdir -p /tmp/f && cp zz/hand/run.py /tmp/f/ && cp zz/hand/out/faults.json /tmp/f/ && mkdir -p /tmp/tree/packages && cp -r $P /tmp/tree/packages/envoy-client && rm -rf /tmp/tree/packages/envoy-client/zz && cp -r ../contracts /tmp/tree/packages/ && for d in ../*; do n=$(basename $d); [ -e /tmp/tree/packages/$n ] || ln -s $(realpath $d) /tmp/tree/packages/$n; done; [ -e ../../node_modules ] && ln -s $(realpath ../../node_modules) /tmp/tree/node_modules
+cp ../../package.json /tmp/tree/ 2>/dev/null
+POD_LOCK=/tmp/pod.lock python3 /tmp/f/run.py /tmp/tree /tmp/f/faults.json > /tmp/faults.log 2>&1; echo "faults exit $?" >> /tmp/faults.log
+timeout 900 bun test --timeout 120000 $(ls src/__tests__/native-role*.test.ts) > /tmp/role.log 2>&1; echo "role exit $?" >> /tmp/role.log
+S='^(fail)\|^ *[0-9]* pass\|^ *[0-9]* fail\|^Ran\|^error\|exit'
+echo "=== types"; tail -12 /tmp/types.log; echo "=== biome"; tail -40 /tmp/biome.log | cut -c1-200
+echo "=== step"; grep "$S" /tmp/step.log; echo "=== role"; grep "$S" /tmp/role.log
+echo "=== same"; grep -h played /tmp/same*.log; echo "=== neutral"; cat /tmp/neutral.log /tmp/neutral[0-9]*.log | cut -c1-900
+echo "=== all"; grep -v ' SEEN by' /tmp/all.log | cut -c1-300
+echo "=== hand"; cut -c1-300 /tmp/hand.log
+echo "=== faults"; grep '^FOUND\|^NOT FOUND\|^found\|^baseline\|exit' /tmp/faults.log | cut -c1-420
+echo "=== FILES"; tar -cz -C /tmp new.json f/faults.json f/faults-results.json -C $P/zz/hand/out table.md | base64 -w 0; echo; echo "=== END"
