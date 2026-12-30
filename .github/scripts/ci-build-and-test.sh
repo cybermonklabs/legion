@@ -12,6 +12,7 @@ ci_bazel_prepare() {
   "$script_dir/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
   ci_bazel_started=$SECONDS
   ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
+  ci_bazel_expired='' ci_bazel_outside=''
   # The build service's options when this job may sign in to it, else none (build-service.sh).
   local remote
   remote=$(bash "$script_dir/build-service.sh" sign-in) || return
@@ -75,12 +76,23 @@ ci_bazel_run() {
     if [[ $status == 124 ]] ||
       { [[ $status == 137 && ${ended[1]} != 0 ]] && (( SECONDS >= ci_bazel_deadline + grace )); }; then
       expired=1
-      : > "$state/$command.expired" || return
+      # When this marker cannot be written, the step still exits 124, and .exit gets 124 (in place of timeout's 137
+      # after its KILL, or of a status write that failed) so that record_phase still reads an expiry. The file is read,
+      # and one that holds 124 already is not written again, since a write that fails after the truncation would empty
+      # it. When every write fails, as on a full disk, the record says interrupted, and the step still exits 124.
+      if ! : > "$state/$command.expired"; then
+        local recorded=''
+        read -r recorded 2> /dev/null < "$state/$command.exit" || :
+        [[ $recorded == 124 ]] || printf '124\n' > "$state/$command.exit" || :
+      fi
     fi
   else
     status=124 expired=1
   fi
-  if [[ -n $expired && $command != test ]]; then
+  if [[ -n $expired ]]; then ci_bazel_expired=1; fi
+  case $status in 3[2346789] | 45) ci_bazel_outside=1 ;; esac
+  # A command that the budget gave no time also gets this line, so a budget line follows all of Bazel's in every expiry.
+  if [[ -n $expired ]] && { [[ $command != test ]] || (( remaining <= 0 )); }; then
     judged='with no tests judged'
     if [[ -e "$state/test.exit" ]]; then judged='after the tests had ended'; fi
     printf '::error::Bazel build budget expired %s (budget: %s s, elapsed: %s s).\n' \
@@ -88,6 +100,15 @@ ci_bazel_run() {
   fi
   if [[ -n $unwritten ]] && (( status == 0 || status == 4 )); then return 1; fi
   return "$status"
+}
+
+# ci_bazel_exit ends the step with 124 when the budget ended a Bazel command or left one no time, so that the step's
+# exit code says that the budget ran out: Bazel has no exit code 124. When a command ended with one of Bazel's codes for
+# a failure outside the build (the infrastructure failures of its ExitCode.java), or the budget did not end, the step
+# keeps the status given. It reads what ci_bazel_run noted in this shell, not a file that can be lost.
+ci_bazel_exit() {
+  if [[ -n $ci_bazel_expired && -z $ci_bazel_outside ]]; then exit 124; fi
+  exit "$1"
 }
 
 phase_started() { [[ -e "$state/$1.timeout" || -e "$state/$1.exit" ]]; }
@@ -134,7 +155,7 @@ record_phase() {
   elif phase_started "$phase" || [[ -s "$state/command" && $(<"$state/command") == "$phase" ]]; then
     termination=interrupted
   fi
-  if [[ -e "$state/$phase.expired" ]]; then termination=timed_out; fi
+  if [[ -e "$state/$phase.expired" || $status == 124 ]]; then termination=timed_out; fi
   if [[ $termination != not_started ]]; then args+=(--command "$command" --phase "$phase"); fi
   if [[ $termination == timed_out || $termination == interrupted ]] && [[ -s "$state/$events.size" ]]; then
     args+=(--stopped-at "$(<"$state/$events.size")")

@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -95,9 +96,11 @@ def cut(path, lines):
 
 
 def unwritten_files_left_empty(before=""):
+    """A write to a link to /dev/full leaves an empty file, as on a full disk. A link into an absent directory stays,
+    as a file that could not be made."""
     return ('bazel() { ci_bazel_run "$@"; }',
             'bazel() { ' + before + 'ci_bazel_run "$@"; local status=$?; for path in "$state"/*; do '
-            'if [[ -L $path ]]; then rm -- "$path"; : > "$path"; fi; done; return "$status"; }')
+            'if [[ -L $path && -e $path ]]; then rm -- "$path"; : > "$path"; fi; done; return "$status"; }')
 
 
 def budget(ran):
@@ -579,10 +582,23 @@ class RecorderTest(LocalBuildStep):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        background = cls.enterClassContext(concurrent.futures.ThreadPoolExecutor(2))
+        background = cls.enterClassContext(concurrent.futures.ThreadPoolExecutor(5))
         cls.real_deadlines = {client: background.submit(
             cls.build_and_test, f"real deadline, {client}", deadline=3, BAZEL_EXIT_test_build=client,
             full=("test-build.timeout", "test-build.exit")) for client in ("stops-on-term", "ignores-term")}
+        dangling = 'mkdir -p "$state" && ln -sfn "$RUNNER_TEMP/absent/test.expired" "$state/test.expired"; '
+        cls.killed_unmarked = background.submit(cls.build_and_test, "real deadline, ignores-term, unmade marker",
+                                                before=dangling, deadline=3, BAZEL_EXIT_test="ignores-term")
+        # A write of 124 that fails after its truncation, as on a full disk.
+        failing = "printf() { if [[ $1 == '124\\n' ]]; then return 1; fi; builtin printf \"$@\"; }; "
+        cls.term_unmarked = background.submit(
+            cls.build_and_test, "real deadline, stops-on-term, unmade marker, failed write", before=dangling + failing,
+            deadline=3, BAZEL_EXIT_test="stops-on-term")
+        # The status write of 124 fails after its truncation, as on a full disk, and leaves test.exit empty.
+        unwritten = "printf() { if [[ $1 == '%s\\n' && $2 == 124 ]]; then return 1; fi; builtin printf \"$@\"; }; "
+        cls.status_unwritten = background.submit(
+            cls.build_and_test, "real deadline, stops-on-term, unmade marker, failed status write",
+            before=dangling + unwritten, deadline=3, BAZEL_EXIT_test="stops-on-term")
         cls.both, ran = cls.build_and_test("both", **BOTH)
         cls.both_exit = ran.returncode
 
@@ -763,7 +779,7 @@ class RecorderTest(LocalBuildStep):
         for name, given, step_exit, want, message in (
             ("the tests", dict(BAZEL_EXIT_test="124", BAZEL_EVENTS_test=FAILED, BAZEL_FULL_DISK="test"), 124,
              {"ci-failed-targets": ("test", "timed_out", None, "incomplete", [TESTED], None), "ci-failed-targets-build": not_started}, None),
-            ("the last build", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED, BAZEL_EXIT_build="124", BAZEL_FULL_DISK="test build"), 3,
+            ("the last build", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED, BAZEL_EXIT_build="124", BAZEL_FULL_DISK="test build"), 124,
              {"ci-failed-targets": ("test", "interrupted", None, "incomplete", [TESTED], None),
               "ci-failed-targets-build": ("build", "timed_out", None, "incomplete", [], None)}, "after the tests had ended"),
         ):
@@ -775,7 +791,8 @@ class RecorderTest(LocalBuildStep):
 
     def test_a_full_disk_at_a_real_deadline_keeps_the_timeout_whether_bazel_stops_on_term_or_is_killed(self):
         not_started = (None, "not_started", None, "missing", [], None)
-        for client, step_exit, signals in (("stops-on-term", 124, ["TERM"]), ("ignores-term", 137, ["TERM", "KILL"])):
+        # ci_bazel_exit ends the step with 124 after either, where timeout itself returned 137 after its KILL.
+        for client, step_exit, signals in (("stops-on-term", 124, ["TERM"]), ("ignores-term", 124, ["TERM", "KILL"])):
             with self.subTest(client):
                 runner, ran = self.real_deadlines[client].result()
                 self.assertEqual(ran.returncode, step_exit, ran.stderr)
@@ -784,6 +801,50 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(self.record(runner), {
                     "ci-failed-targets-test-build": ("build", "timed_out", None, "incomplete", [], None),
                     "ci-failed-targets": not_started, "ci-failed-targets-build": not_started})
+
+    def test_a_marker_that_cannot_be_made_keeps_the_timeout_and_starts_no_later_command(self):
+        # test.exit holds the stand-in's 124, and test.expired is a link into an absent directory.
+        dangling = 'mkdir -p "$state" && ln -sfn "$RUNNER_TEMP/absent/test.expired" "$state/test.expired"; '
+        for route in ("pull_request", "required", "larger"):
+            with self.subTest(route):
+                given = dict(LEGION_PACKAGE_TESTS=route) if route != "pull_request" else {}
+                runner, ran = self.build_and_test(f"unmade marker, {route}", before=dangling, BAZEL_EXIT_test="124", **given)
+                self.assertEqual(ran.returncode, 124, ran.stderr)
+                self.assertTrue((runner / "ci-build-and-test/test.expired").is_symlink())
+                self.assertFalse((runner / "ci-build-and-test/test.expired").exists())
+                self.assertFalse((runner / "build.args").exists(), "a build started after the stopped tests")
+                self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "timed_out", 124))
+
+    def test_a_marker_that_cannot_be_made_does_not_rewrite_a_recorded_124(self):
+        # Review round 19: writing 124 again truncates test.exit first, so a write that then failed left it empty, and
+        # the record said interrupted with no exit code.
+        runner, ran = self.term_unmarked.result()
+        self.assertEqual(ran.returncode, 124, ran.stderr)
+        self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), ["TERM"])
+        self.assertTrue((runner / "ci-build-and-test/test.expired").is_symlink())
+        self.assertFalse((runner / "build.args").exists(), "a build started after the stopped tests")
+        self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "timed_out", 124))
+
+    def test_a_marker_that_cannot_be_made_rewrites_a_status_whose_write_failed(self):
+        # Review round 20: the guard read the status in memory, which was 124, so it left the emptied test.exit as it
+        # was, and the record said interrupted with no exit code. It now reads the file.
+        runner, ran = self.status_unwritten.result()
+        self.assertEqual(ran.returncode, 124, ran.stderr)
+        self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), ["TERM"])
+        self.assertTrue((runner / "ci-build-and-test/test.expired").is_symlink())
+        self.assertFalse((runner / "build.args").exists(), "a build started after the stopped tests")
+        self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "timed_out", 124))
+
+    def test_a_kill_at_a_real_deadline_with_a_marker_that_cannot_be_made_records_the_timeout(self):
+        # Review round 18: timeout returns 137 after its KILL. Without the marker, test.exit holds 124 instead, so the
+        # record does not read the kill as an interruption.
+        runner, ran = self.killed_unmarked.result()
+        self.assertEqual(ran.returncode, 124, ran.stderr)
+        self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), ["TERM", "KILL"])
+        self.assertTrue((runner / "ci-build-and-test/test.expired").is_symlink())
+        self.assertFalse((runner / "ci-build-and-test/test.expired").exists())
+        self.assertFalse((runner / "build.args").exists(), "a build started after the stopped tests")
+        self.assertEqual(self.record(runner)["ci-failed-targets"][:3], ("test", "timed_out", 124))
 
     def test_a_disk_under_the_floor_stops_bazel_and_fails_the_step_with_the_reason(self):
         for client, step_exit in (("stops-on-term", 143), ("bazelisk", 8)):
@@ -893,6 +954,119 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(self.record(runner), want)
                 self.assertEqual(sorted(path.name for path in (runner / "bazel-bep").glob("*.json") if "failed" not in path.name),
                                  event_files)
+
+
+TERM = "timeout: sending signal TERM to command 'bash'"
+KILL = "timeout: sending signal KILL to command 'bash'"
+REMOTE = "WARNING: Remote Cache: UNAVAILABLE: io exception"
+
+
+class ExitTest(LocalBuildStep):
+    """The exit code of ci.yaml's own "Build and test", with a stand-in Bazel.
+
+    A short deadline runs out for real, and timeout prints its own lines. A stand-in exit of 124 is what
+    ci-build-and-test.sh reads as an expiry without the wait. The TERM-ignoring client gets 6 s, so that a
+    loaded machine still sets its trap before timeout sends TERM.
+    """
+
+    def builds(self, cases):
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            done = {name: pool.submit(self.build_and_test, name, deadline=deadline, **given)
+                    for name, deadline, given in cases}
+            return {name: future.result()[1] for name, future in done.items()}
+
+    def stand_in(self, folder, script):
+        """A bazel on PATH that runs `script`, then the stand-in Bazel."""
+        (self.temp / folder).mkdir()
+        (self.temp / folder / "bazel").write_text(f"#!/usr/bin/env bash\n{script}exec {self.temp}/bin/bazel \"$@\"\n")
+        (self.temp / folder / "bazel").chmod(0o755)
+        return f"{self.temp / folder}:{self.environment['PATH']}"
+
+    def test_every_expiry_ends_the_step_with_124(self):
+        no_time = '[[ ${ci_bazel_phase:-$1} != build ]] || ci_bazel_deadline=$SECONDS; '
+        ran = self.builds((
+            ("the first build stops on TERM", 3, dict(BAZEL_EXIT_test_build="stops-on-term")),
+            ("the first build ignores TERM", 6, dict(BAZEL_EXIT_test_build="ignores-term")),
+            ("the tests stop on the stand-in's 124", 3590, dict(BAZEL_EXIT_test="124")),
+            ("the build after failed tests", 3, dict(BAZEL_EXIT_test="3", BAZEL_EXIT_build="stops-on-term")),
+            ("the tests after a failed first build", 3, dict(BAZEL_EXIT_test_build="1", BAZEL_EXIT_test="stops-on-term")),
+            ("no time left for the build after failed tests", 3590, dict(before=no_time, BAZEL_EXIT_test="3")),
+        ))
+        # Before this change: 124, 137, 124, 3, 1 and 3.
+        for name, step in ran.items():
+            with self.subTest(name):
+                self.assertEqual(step.returncode, 124, step.stderr)
+        self.assertNotIn("timeout: sending signal", ran["no time left for the build after failed tests"].stderr)
+
+    def test_a_full_disk_ends_an_expiry_with_124_too(self):
+        full = 'mkdir -p "$BEP_DIR" && ln -sfn /dev/full "$BEP_DIR/ci-failed-targets.part"; '
+        ran = self.builds((
+            ("the build after failed tests, on a full disk", 3590,
+             dict(BAZEL_EXIT_test="3", BAZEL_EXIT_build="124", BAZEL_FULL_DISK="test build")),
+            # The recorder runs after the tests and before the build, which does not start after an expiry.
+            ("a full disk for the recorder", 6, dict(before=full, BAZEL_EXIT_test_build="1", BAZEL_EXIT_test="stops-on-term")),
+        ))
+        for name, step in ran.items():
+            with self.subTest(name):
+                self.assertEqual(step.returncode, 124, step.stderr)
+                self.assertIn("No space left on device", step.stderr)
+
+    def test_an_earlier_failure_outside_the_build_keeps_its_exit(self):
+        # Bazel's codes for a failure outside the build, and three that are not. The tests then end on the stand-in's
+        # 124, so no case waits for the budget.
+        codes = {32: True, 33: True, 34: True, 36: True, 37: True, 38: True, 39: True, 45: True,
+                 1: False, 35: False, 44: False}
+        ran = self.builds((f"the first build exits {code}", 3590, dict(BAZEL_EXIT_test_build=str(code), BAZEL_EXIT_test="124"))
+                          for code in codes)
+        for code, outside in codes.items():
+            with self.subTest(code=code):
+                step = ran[f"the first build exits {code}"]
+                self.assertEqual(step.returncode, code if outside else 124, step.stderr)
+
+    def test_tests_that_the_budget_gave_no_time_print_the_budget_line(self):
+        # The first build printed timeout's line as an action's output, then lost its remote cache, and used the budget.
+        path = self.stand_in("remote", f"if [[ ${{ci_bazel_phase:-$1}} == test-build ]]; then printf '%s\\n' {TERM!r} "
+                                       f"{REMOTE!r} >&2; fi\n")
+        no_time = '[[ ${ci_bazel_phase:-$1} != test ]] || ci_bazel_deadline=$SECONDS; '
+        _, ran = self.build_and_test("no time for the tests", before=no_time, PATH=path)
+        self.assertEqual(ran.returncode, 124, ran.stderr)
+        self.assertIn("::error::Bazel build budget expired with no tests judged", ran.stderr)
+        self.assertLess(ran.stderr.index(REMOTE), ran.stderr.index("Bazel build budget expired"))
+
+    def test_a_kill_or_a_test_failure_inside_the_budget_keeps_its_exit(self):
+        ran = self.builds((("a killed client", 3590, dict(BAZEL_EXIT_test_build="137")),
+                           ("failed tests", 3590, dict(BAZEL_EXIT_test="3"))))
+        for name, code in (("a killed client", 137), ("failed tests", 3)):
+            with self.subTest(name):
+                self.assertEqual(ran[name].returncode, code, ran[name].stderr)
+                self.assertNotIn("budget expired", ran[name].stderr)
+
+    def test_a_test_that_prints_the_budget_s_lines_fails_as_itself(self):
+        lines = [TERM, KILL, "::error::Bazel build budget expired with no tests judged (budget: 3 s, elapsed: 8 s).",
+                 "##[error]The action 'Build and test' has timed out after 60 minutes.",
+                 "##[error]Process completed with exit code 124."]
+        path = self.stand_in("printer", f"if [[ ${{ci_bazel_phase:-$1}} == test ]]; then printf '%s\\n' "
+                                        f"{' '.join(map(repr, lines))} >&2; fi\n")
+        _, ran = self.build_and_test("printed budget lines", BAZEL_EXIT_test="3", PATH=path)
+        self.assertEqual(ran.returncode, 3, ran.stderr)
+
+    def test_a_signal_from_outside_keeps_137_until_the_budget_and_grace_have_passed(self):
+        # The client ignores TERM and at TERM_AT sends it to its parent, timeout, which passes it on and sends KILL
+        # after the grace. Just before the budget, that KILL comes after the budget, as at a real expiry's TERM.
+        path = self.stand_in("outside", "if [[ ${ci_bazel_phase:-$1} == test-build ]]; then\n"
+                                        "  trap '' TERM\n"
+                                        "  sleep \"$(python3 -c 'import os, time; print(max(0, float(os.environ[\"TERM_AT\"]) - time.time()))')\"\n"
+                                        "  kill -TERM \"$PPID\"\n"
+                                        "  exec sleep 30\n"
+                                        "fi\n")
+        for name, budget, before in (("at once", 60, 60), ("3 s before the budget", 10, 3)):
+            with self.subTest(name):
+                term_at = time.time() + budget - before
+                _, ran = self.build_and_test(f"outside {budget}", deadline=budget, TERM_AT=str(term_at), PATH=path)
+                self.assertEqual(ran.returncode, 137, ran.stderr)
+                self.assertIn(TERM, ran.stderr)
+                self.assertIn(KILL, ran.stderr)
+                self.assertNotIn("budget expired", ran.stderr)
 
 
 if __name__ == "__main__":
