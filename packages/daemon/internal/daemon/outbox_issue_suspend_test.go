@@ -684,7 +684,11 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		stopController := rig.api.loop(t, rig.api.reconcile)
 		rig.run("the re-entered child's branch and status")
 		rig.run("the re-entered child's architect start")
-		childArchitect := rig.storedClaim(mustClaimToken(t, child.Key, claim.RoleArchitect))
+		architectToken := mustClaimToken(t, child.Key, claim.RoleArchitect)
+		if machine, found := rig.sup.Machine(architectToken); found {
+			testwait.Returns(t, "the re-entered child's architect's launch to end", machine.Wait)
+		}
+		childArchitect := rig.storedClaim(architectToken)
 		pod := rig.api.podUIDOf(child.sandbox)
 		launch, launched, launchErr := read.tryLaunch()
 		stopController()
