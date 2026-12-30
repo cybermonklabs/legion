@@ -446,6 +446,18 @@ func main() {
 		}
 	}
 	g.interfaces()
+	for _, cut := range strings.Fields(os.Getenv("ZZROUTES_CUT")) {
+		found := false
+		for _, n := range g.nodes {
+			if strings.HasSuffix(n.name, cut) {
+				found = true
+				n.edges, n.rules = nil, nil
+			}
+		}
+		if !found {
+			must(fmt.Errorf("no function ends with %s", cut))
+		}
+	}
 	answer := struct {
 		Packages  int
 		Functions map[string][]string
