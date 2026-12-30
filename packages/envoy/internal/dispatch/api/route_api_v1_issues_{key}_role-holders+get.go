@@ -2,16 +2,20 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/{key}/role-holders",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightPath,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightPathForAPI,
 	Description: "The fold of the set the Legion daemon last published, one session per role: {issue, holders}, each {role, session, recorded_at}, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role. A closed issue's read too. An issue Dispatch does not know is 404 ISSUE_NOT_FOUND.",
-	Handler:     (*server).getIssueRoleHolders,
-	Successor:   successorIs(http.MethodGet, "/issues/{key}/role-holder-set"),
-	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: issueRoleHolders{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).getIssueRoleHolders(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/role-holder-set"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: issueRoleHolders{}},
 })

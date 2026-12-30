@@ -10,33 +10,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const controllerRoleName = "controller"
-
 func provesControllerSession(caller model.Actor) bool {
-	return caller.Proven && credentialProvesSession(caller)
-}
-
-func controllerRole(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
-	matched, err := projectP0ControllerMatches(ctx, q, writer, project)
-	if err != nil {
-		return "", fmt.Errorf("read the controller of %s: %w", project, err)
-	}
-	if !matched {
-		return "", nil
-	}
-	return controllerRoleName, nil
+	return caller.Proven && core.CredentialProvesSession(caller)
 }
 
 func lockControllerRole(ctx context.Context, tx pgx.Tx, project, session string) (string, error) {
-	matched, err := lockProjectP0ControllerMatch(ctx, tx, project, session)
+	matched, err := core.LockProjectP0ControllerMatch(ctx, tx, project, session)
 	if err != nil || !matched {
 		return "", err
 	}
-	return controllerRoleName, nil
+	return core.ControllerRoleName, nil
 }
 
 type controllerAdmission struct {
@@ -51,12 +39,7 @@ func controllerRuleRefusal(scope, needer string) string {
 		"which Dispatch binds for P0 and settings writes only when the project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it", scope, needer)
 }
 
-const controllerRuleText = " Where the project's daemon runs under dispatch_token_broker with controller_p0 on, which binds the controller for P0 and settings writes, " +
-	"the project's registered Legion controller writes it without the settings scope, on a " +
-	"broker credential that proves the controller's session, for its own project alone; a controller replaced " +
-	"or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written."
-
-func (s *server) admitController(r *http.Request, route apiRoute, caller model.Actor) (*http.Request, bool, error) {
+func (s *server) admitController(r *http.Request, route core.ApiRoute, caller model.Actor) (*http.Request, bool, error) {
 	if _, admitted := r.Context().Value(controllerAdmissionKey{}).(controllerAdmission); admitted {
 		return r, true, nil
 	}
@@ -64,7 +47,7 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 	if !addressed || !provesControllerSession(caller) {
 		return r, false, nil
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return r, false, err
 	}
@@ -72,29 +55,29 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 	if err != nil || project == "" {
 		return r, false, err
 	}
-	callerProject, _, err := s.callerProject(r)
+	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
 		return r, false, err
 	}
-	role, err := controllerRole(r.Context(), pool, issueWriter{actor: caller, credential: caller.Credential, callerProject: callerProject}, project)
+	role, err := core.ControllerRole(r.Context(), pool, core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: callerProject}, project)
 	if err != nil || role == "" {
 		return r, false, err
 	}
 	admission := controllerAdmission{project: project, session: caller.ID}
 	ctx := store.WithBeforeRequestWriteCommit(context.WithValue(r.Context(), controllerAdmissionKey{}, admission), recheckAdmittedController(admission))
-	if s.afterControllerAdmitted != nil {
-		s.afterControllerAdmitted(ctx)
+	if s.AfterControllerAdmitted != nil {
+		s.AfterControllerAdmitted(ctx)
 	}
 	return r.WithContext(ctx), true, nil
 }
 
-func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.Caller.alternative() != controllerRule {
+func (s *server) gateControllerRule(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if callerRuleAlternative(route.Caller) != core.ControllerRuleForAPI {
 		return handler
 	}
-	scopes := route.Caller.scopes()
+	scopes := callerRuleScopes(route.Caller)
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.admittedCaller(w, r)
+		caller, _, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
@@ -111,11 +94,11 @@ func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) ht
 		}
 		admitted, ok, err := s.admitController(r, route, caller)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if !ok {
-			refuseMissingScope(w, r, missing, controllerRuleRefusal(missing, "this route"))
+			core.RefuseMissingScope(w, r, missing, controllerRuleRefusal(missing, "this route"))
 			return
 		}
 		handler(w, admitted)
@@ -129,7 +112,7 @@ func recheckAdmittedController(admitted controllerAdmission) store.BeforeCommit 
 			return fmt.Errorf("lock the controller of %s: %w", admitted.project, err)
 		}
 		if role == "" {
-			return missingScopeError(model.ScopeSettings, fmt.Sprintf(
+			return core.MissingScopeError(model.ScopeSettings, fmt.Sprintf(
 				"the registered Legion controller of %s changed after this request was admitted, and this request's credential does not hold the %s scope",
 				admitted.project, model.ScopeSettings))
 		}
@@ -137,28 +120,28 @@ func recheckAdmittedController(admitted controllerAdmission) store.BeforeCommit 
 	}
 }
 
-func controllerRuleFaults(routes []apiRoute) []string {
+func controllerRuleFaults(routes []core.ApiRoute) []string {
 	var faults []string
-	placed := func(route apiRoute, scopes routeScopeSet) string {
+	placed := func(route core.ApiRoute, scopes core.RouteScopeSet) string {
 		switch {
 		case route.Method == http.MethodGet:
 			return "names the controller rule on a GET, which writes nothing"
-		case route.Scope != scopeProject:
+		case route.Scope != core.ScopeProjectForAPI:
 			return "names the controller rule on a write not classed as a project's, whose project the rule cannot read"
-		case !slices.Equal(scopes, settingsScope):
+		case !slices.Equal(scopes, core.SettingsScope):
 			return "names the controller rule beside scopes that are not exactly settings, the one scope it stands in for"
 		}
 		return ""
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.Caller.alternative() == controllerRule {
-			if fault := placed(route, route.Caller.scopes()); fault != "" {
+		if callerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
+			if fault := placed(route, callerRuleScopes(route.Caller)); fault != "" {
 				faults = append(faults, name+": "+fault)
 			}
 		}
 		for _, rule := range route.Authorities {
-			if rule.Alternative != controllerRule {
+			if rule.Alternative != core.ControllerRuleForAPI {
 				continue
 			}
 			if fault := placed(route, rule.Scopes); fault != "" {

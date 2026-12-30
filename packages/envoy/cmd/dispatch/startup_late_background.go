@@ -60,9 +60,6 @@ func (state *startupState) startLateBackgroundLoops() {
 	if runner.recordJob(jobHorizonObserver) {
 		background.StartHorizonObserver()
 	}
-	if runner.recordJob(jobChangePlanner) {
-		background.RunChangePlanner(ctx)
-	}
 }
 
 func (state *startupState) startEventStoreMigrations() {

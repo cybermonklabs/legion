@@ -20,9 +20,9 @@ async function connected(
   return { nc, server };
 }
 
-async function msOf(run: Promise<unknown>): Promise<number> {
+async function msOf(run: () => Promise<unknown>): Promise<number> {
   const started = performance.now();
-  await run;
+  await run();
   return performance.now() - started;
 }
 
@@ -30,7 +30,7 @@ test("a path that answers nothing holds the reconnect back for the bound, and no
   const { nc, server } = await connected();
   server.pause();
   nc.publish("a.b", "x");
-  const waited = await msOf(reconnectAfterFlush(nc, 200, () => true));
+  const waited = await msOf(() => reconnectAfterFlush(nc, () => true, 200));
   expect(waited).toBeGreaterThanOrEqual(190);
   await until("the reconnect", () => server.connections() === 2);
 });
@@ -44,7 +44,7 @@ test("a stream that never pauses does not hold the reconnect back until the boun
     await flush();
     nc.publish("a.b", "row");
   };
-  await reconnectAfterFlush(nc, 60_000, () => true);
+  await reconnectAfterFlush(nc, () => true, 60_000);
   await until("the reconnect", () => server.connections() === 2);
 });
 
@@ -55,5 +55,5 @@ test("a connection that is down is not waited for", async () => {
   })();
   server.dropAll();
   await down;
-  expect(await msOf(reconnectAfterFlush(nc, 10_000, () => true))).toBeLessThan(1_000);
+  expect(await msOf(() => reconnectAfterFlush(nc, () => true, 10_000))).toBeLessThan(1_000);
 });

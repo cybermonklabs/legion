@@ -15,3 +15,10 @@ var OperatorGrant = operatorGrant
 // KeepsSourceDenies is keepsSourceDenies, so a test can hand it a scoped grant that carries a
 // deny WithinProjects never adds itself.
 var KeepsSourceDenies = keepsSourceDenies
+
+// AtNextRetentionGeneration is pc once the notification stream's generation has risen by one.
+func AtNextRetentionGeneration(pc *ProtectedConsumers) *ProtectedConsumers {
+	next := *pc
+	next.retentionGeneration++
+	return &next
+}

@@ -521,7 +521,7 @@ func TestABatchFailureAnswersItsOwnStatusWithWhatItWrote(t *testing.T) {
 	}
 }
 
-func listenerGrant(deny ...string) string {
+func listenerGrantConfig(deny ...string) string {
 	quoted := make([]string, len(deny))
 	for i, subject := range deny {
 		quoted[i] = strconv.Quote(subject)
@@ -536,7 +536,7 @@ authorization {
 func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing.T) {
 	t.Parallel()
 	bucket := "KV_" + bus.LegionAgentBucket
-	server, uri := testnats.StartConfig(t, listenerGrant(
+	server, uri := testnats.StartConfig(t, listenerGrantConfig(
 		"$JS.API.STREAM.*."+bucket, "$JS.API.STREAM.*.*."+bucket,
 		"$JS.API.CONSUMER.*."+bucket, "$JS.API.CONSUMER.*."+bucket+".>",
 		"$JS.API.DIRECT.GET."+bucket+".>", "$KV."+bus.LegionAgentBucket+".>",
@@ -569,7 +569,7 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 		t.Fatalf("%d ERROR records name the failed open, want 1:\n%s", count, listener.Output.String())
 	}
 
-	server.Restart(t, listenerGrant())
+	server.Restart(t, listenerGrantConfig())
 	testwait.Until(t, "the registry PUT to answer 200 after the grant and reconnect", func() (string, bool) {
 		status, answer := callListenerWithinTest(t, ctx, listener.port, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", entry)
 		return fmt.Sprintf("%d %s", status, answer), status == http.StatusOK
@@ -611,6 +611,9 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 		failing.Store(false)
 		testwait.Receive(t, "the registry to open on its own retry and stop retrying", registry.retried)
 	})
+	if served := l.deps.legionAgents.store(); served != store {
+		t.Fatalf("the registry serves another store than the one its last successful open returned")
+	}
 	l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
 	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
 
@@ -651,13 +654,21 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 	if err != nil {
 		t.Fatalf("open the registry bucket on the latest connection: %v", err)
 	}
+	moveErr := firstStore.Reopen(testwait.Context(t), closed)
+	if moveErr == nil {
+		t.Fatalf("the registry bucket moved to a closed connection")
+	}
+	moveCause := moveErr.Error()
 	testwait.Bubble(t, func(t testing.TB) {
 		var registry *legionAgentRegistry
 		started := make(chan struct{})
+		thirdOpen := make(chan struct{})
+		released := make(chan struct{})
+		release := sync.OnceFunc(func() { close(released) })
 		var opens atomic.Int32
 		var openedOn atomic.Pointer[natsgo.Conn]
 		logs := &lockedBuffer{}
-		registry = startLegionAgentRegistry(l.deps.client.Conn, logging.NewWithWriter("test", logs), func(_ context.Context, conn *natsgo.Conn) (*legionagents.Store, error) {
+		registry = startLegionAgentRegistry(l.deps.client.Conn, logging.NewWithWriter("test", logs), func(ctx context.Context, conn *natsgo.Conn) (*legionagents.Store, error) {
 			switch opens.Add(1) {
 			case 1:
 				return nil, errors.New("nats: timeout")
@@ -665,6 +676,12 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 				<-started
 				if err := registry.reconnect(context.Background(), closed); err != nil {
 					t.Errorf("the reconnect hook without a store = %v, want nil", err)
+				}
+			case 3:
+				close(thirdOpen)
+				select {
+				case <-released:
+				case <-ctx.Done():
 				}
 			}
 			openedOn.Store(conn)
@@ -679,16 +696,41 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		}, 10*time.Millisecond, 40*time.Millisecond)
 		close(started)
 		defer registry.close(context.Background())
+		defer release()
 		l.deps.legionAgents = registry
 
-		testwait.Until(t, "the registry to report the failed move", func() (string, bool) {
-			output := logs.String()
-			return output, strings.Contains(output, "legion agent registry did not move to the new NATS connection")
-		})
-		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
-		if !strings.Contains(body, "envoy: the legion agent registry is unavailable: ") {
-			t.Fatalf("the 503 = %s, want it to say the registry is unavailable", body)
+		testwait.Receive(t, "the retry to start its open after the failed move", thirdOpen)
+		moves, failed := 0, 0
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			var record map[string]any
+			if json.Unmarshal([]byte(line), &record) != nil {
+				continue
+			}
+			if msg, _ := record["msg"].(string); strings.HasPrefix(msg, "legion agent registry did not move to the new NATS connection") {
+				moves++
+				if record["level"] == "ERROR" {
+					failed++
+				}
+			}
 		}
+		if moves != 1 || failed != 1 {
+			t.Fatalf("the log holds %d records of a failed move, %d of them ERROR, want one ERROR record:\n%s", moves, failed, logs.String())
+		}
+		if registry.store() != nil {
+			t.Fatalf("the registry serves a store after its move to the new connection failed")
+		}
+		body := l.want(t, http.StatusServiceUnavailable, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
+		var answer struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("the 503's body %s does not decode: %v", body, err)
+		}
+		_, cause, named := strings.Cut(answer.Error, "it opened the legion_agents bucket, then could not move it to the new NATS connection: ")
+		if !named || cause != moveCause || !strings.HasPrefix(cause, "open legion agent ") || strings.Contains(answer.Error, "could not open the") {
+			t.Fatalf("the 503 = %s, want it to name the failed move and its cause %q", body, moveCause)
+		}
+		release()
 
 		if err := registry.reconnect(context.Background(), latest); err != nil {
 			t.Fatalf("the reconnect hook without a store = %v, want nil", err)
@@ -698,6 +740,9 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 			t.Fatalf("the registry serves a store opened on another connection, want the latest")
 		}
 	})
+	if served := l.deps.legionAgents.store(); served != latestStore {
+		t.Fatalf("the registry serves another store than the one its last successful open returned")
+	}
 	l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
 	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,7 +21,7 @@ import (
 )
 
 func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
-	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	s.writeItemBlocks(w, r, refs.ItemComment)
@@ -34,25 +35,25 @@ func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
-	who, ok := s.actingReader(w, r)
+	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
-	answer, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, who, kind, r.PathValue("id"))
+	answer, err := s.itemBlocks(r.Context(), s.Deps.Store.Pool, who, kind, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.withItemBlockTrees(r, &answer)
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
+func (s *server) itemBlocks(ctx context.Context, q core.Queryer, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
 	stored, err := readItemBlockRows(ctx, q, kind, id)
 	if err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
-	if who, err = s.graphReader(ctx, who); err != nil {
+	if who, err = s.GraphReader(ctx, who); err != nil {
 		return displaymodel.ItemBlocks{}, err
 	}
 	item, found, err := refs.Node(ctx, q, who, string(kind), id, false)
@@ -92,7 +93,7 @@ func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kin
 		return displaymodel.ItemBlocks{}, err
 	}
 	for index := range blocks {
-		blocks[index].Embedding = blockEmbedding(embedding, blocks[index].ID)
+		blocks[index].Embedding = core.BlockEmbedding(embedding, blocks[index].ID)
 	}
 	answer.Indexed, answer.Blocks = true, blocks
 	return answer, nil
@@ -151,13 +152,6 @@ func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]pl
 	return blocks, true, nil
 }
 
-func blockEmbedding(states map[string]string, blockID string) string {
-	if state, covered := states[blockID]; covered {
-		return state
-	}
-	return model.BlockNotEmbedded
-}
-
 type storedItemBlocks struct {
 	body         string
 	originalBody string
@@ -207,7 +201,7 @@ var itemBlockRowsQueries = map[refs.ItemKind]string{
 		where m.id = $1`,
 }
 
-func readItemBlockRows(ctx context.Context, q queryer, kind refs.ItemKind, id string) (storedItemBlocks, error) {
+func readItemBlockRows(ctx context.Context, q core.Queryer, kind refs.ItemKind, id string) (storedItemBlocks, error) {
 	var stored storedItemBlocks
 	var ids, types, sums []string
 	var positions []int
@@ -229,13 +223,13 @@ func readItemBlockRows(ctx context.Context, q queryer, kind refs.ItemKind, id st
 		}
 		stored.rows = append(stored.rows, row)
 	}
-	if kind == refs.ItemComment && viewerHidesRows(ctx) {
+	if kind == refs.ItemComment && core.ViewerHidesRows(ctx) {
 		var author model.Actor
 		if err := json.Unmarshal(authorJSON, &author); err != nil {
 			return storedItemBlocks{}, fmt.Errorf("read the author of comment %s: %w", id, err)
 		}
 		if contracts.IsDispatchStatusCommentActor(author.Kind, author.ID) {
-			if body, changed := contracts.RedactDispatchStatusComment(stored.body, projectSeen(ctx)); changed {
+			if body, changed := contracts.RedactDispatchStatusComment(stored.body, core.ProjectSeen(ctx)); changed {
 				stored.originalBody, stored.body = stored.body, body
 			}
 		}

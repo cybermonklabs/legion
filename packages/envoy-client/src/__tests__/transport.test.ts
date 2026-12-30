@@ -16,6 +16,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
+import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
@@ -120,6 +121,7 @@ describe("EnvoyClient", () => {
       delivery: DELIVERY_REQUEST,
       clientInstanceID: "0f8c2b1a4d6e7f90",
       plugin: PLUGIN,
+      transcriptSources: { kind: "sessions", sessions: ["ses_parent", "ses_root"] },
     });
 
     expect(interest).toEqual({
@@ -146,6 +148,7 @@ describe("EnvoyClient", () => {
       machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
+      transcript_sources: { kind: "sessions", sessions: ["ses_parent", "ses_root"] },
     });
   });
 
@@ -170,6 +173,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(recorded.requests).toHaveLength(1);
@@ -200,6 +204,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     const body = (await recorded.requests[0]?.json()) as Record<string, unknown>;
@@ -216,6 +221,7 @@ describe("EnvoyClient", () => {
       machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
+      transcript_sources: { kind: "none" },
     });
   });
 
@@ -239,6 +245,7 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
       });
     const saved = process.env.ENVOY_MACHINE_LABEL;
     try {
@@ -280,6 +287,7 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
         ...(place === undefined ? {} : { place }),
       });
 
@@ -323,6 +331,7 @@ describe("EnvoyClient", () => {
       selfSubscribed: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(result.delivery).toEqual(CONSUMER);
@@ -360,6 +369,7 @@ describe("EnvoyClient", () => {
         selfSubscribed: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
       });
 
     await expect(register()).rejects.toThrow(/answered no delivery for ses_sender/);
@@ -408,6 +418,43 @@ describe("EnvoyClient", () => {
         delivery: { mode: "consumer", stream_id: "s", gap: false },
       })
     ).toThrow(/answered delivery mode consumer/);
+  });
+
+  test("a keyed loss in a registration answer cannot be dropped or malformed", () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+    };
+    const key = { stream_id: "lost-stream", sequence: 12 };
+    expect(
+      parseSubscribeAnswer({
+        ...interest,
+        delivery: { ...CONSUMER, gap: true, gap_key: key },
+      }).delivery
+    ).toMatchObject({ gap: true, gap_key: key });
+    for (const gap_key of [
+      { sequence: 12 },
+      { stream_id: "", sequence: 12 },
+      { stream_id: "s", sequence: 0 },
+      { stream_id: "s", sequence: -1 },
+      { stream_id: "s", sequence: 1.5 },
+      { stream_id: "s", sequence: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect(() =>
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        })
+      ).toThrow();
+    }
+    expect(() =>
+      parseSubscribeAnswer({
+        ...interest,
+        delivery: { ...CONSUMER, gap: false, gap_key: key },
+      })
+    ).toThrow();
   });
 
   test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {
@@ -459,6 +506,7 @@ describe("EnvoyClient", () => {
         driving: true,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
         registrationProof: proof,
       })
       .catch((thrown: unknown) => thrown);
@@ -494,6 +542,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard] });
 
@@ -529,6 +578,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
 
@@ -563,6 +613,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(await recorded.requests[0]?.json()).toMatchObject({
@@ -592,6 +643,7 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       plugin: PLUGIN,
+      transcriptSources: { kind: "none" },
     });
 
     expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [wildcard] });
@@ -611,6 +663,7 @@ describe("EnvoyClient", () => {
           driving: true,
           delivery: DELIVERY_REQUEST,
           plugin: PLUGIN,
+          transcriptSources: { kind: "none" },
         })
       ).rejects.toThrow("concrete base");
     }
@@ -2271,6 +2324,7 @@ describe("EnvoyClient", () => {
                 driving: false,
                 delivery,
                 plugin: PLUGIN,
+                transcriptSources: { kind: "none" },
               }),
             answered: () => undefined,
             drop: () => undefined,
@@ -2728,6 +2782,43 @@ describe("EnvoyClient", () => {
       '("502 Bad Gateway Authorization: DPoP [redacted] X-Echo: DPoP [redacted] X-Raw: [redacted]")'
     );
     expect(message).not.toContain(sent.slice(-12));
+  });
+
+  test("a listener redacts only its five newest distinct presented tokens", async () => {
+    const tokens = Array.from({ length: 6 }, (_, index) => fixtureSecret(`t${index}`));
+    const recorded = recordFetch([
+      ...Array.from({ length: 5 }, () => jsonResponse([])),
+      new Response(`<p>echoed ${tokens.join(" ")}</p>`, {
+        status: 502,
+        headers: { "Content-Type": "text/html" },
+      }),
+    ]);
+    let made = 0;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
+        secret: () => "secret",
+      },
+      retry: false,
+      fetch: recorded.fetch,
+    });
+    for (let request = 0; request < 5; request += 1) {
+      expect(await client.listSessions()).toEqual([]);
+    }
+    const error = await client.listSessions().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(EnvoyApiError);
+    expect(recorded.requests.map((request) => request.headers.get("Authorization"))).toEqual(
+      tokens.map((token) => `Bearer ${token}`)
+    );
+    const message = (error as Error).message;
+    expect(message).toContain(`echoed ${tokens[0]}`);
+    expect(message).toContain("[redacted]");
+    for (const token of tokens.slice(1)) {
+      expect(message).not.toContain(token);
+      expect(message).not.toContain(token.slice(-12));
+    }
   });
 
   // If this test fails because it is brittle, delete it.
@@ -3704,6 +3795,7 @@ describe("EnvoyClient", () => {
         driving: false,
         delivery: DELIVERY_REQUEST,
         plugin: PLUGIN,
+        transcriptSources: { kind: "none" },
         fenced: () => fenced,
       })
       .catch((error: unknown) => error);
@@ -4042,6 +4134,28 @@ describe("a listener answer that redirects to another origin", () => {
       }
     }
   });
+});
+
+test("a session that the listener removed just before its kept connection broke is not reported as refused", async () => {
+  const listener = await spendsEachProof(2, {});
+  const client = createEnvoyClient({
+    baseUrl: listener.url,
+    fetch,
+    credential: newProofEachTime(),
+    retryDelayMs: 1,
+  });
+  await client.unregisterSession({ sessionID: "ses_first" });
+  const failure = await client.unregisterSession({ sessionID: "ses_closed" }).then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  expect(failure).toBeUndefined();
+  const request = "DELETE /v1/sessions/ses_closed";
+  expect(listener.taken).toMatchObject([
+    { request: "DELETE /v1/sessions/ses_first", proof: "proof-1", outcome: "answered" },
+    { request, proof: "proof-2", outcome: "cut" },
+    { request, proof: "proof-3", outcome: "answered" },
+  ]);
 });
 
 describe("newClientInstanceID", () => {

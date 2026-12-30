@@ -34,16 +34,18 @@ func shortCardSourcesReadable(run string, viewer func() string) string {
 
 var (
 	shortCardSourcesStatement = sync.OnceValue(func() string {
-		return `select ` + shortCardSourcesReadable("$1::uuid", nil)
+		return `select not ` + graphstore.RunWithdrawnSQL("$1::uuid") + ` and ` + shortCardSourcesReadable("$1::uuid", nil)
 	})
 	heldShortCardSourcesStatement = sync.OnceValue(func() string {
-		return `select ` + shortCardSourcesReadable("$1::uuid", func() string { return "$2" })
+		return `select not ` + graphstore.RunWithdrawnSQL("$1::uuid") + ` and ` + shortCardSourcesReadable("$1::uuid", func() string { return "$2" })
 	})
 )
 
-// ShortCardSourcesReadable reports whether the short-answer run id still exists and viewer may read
-// every model input, citation and post of it, each of which must still exist. A read of the run's
-// node makes the same decision in the statement that selects its frames (interactionFrames).
+// ShortCardSourcesReadable reports whether the short-answer run id still exists and is not
+// withdrawn (graphstore.RunWithdrawnSQL), and viewer may read every model input, citation and post
+// of it, each of which must still exist. It asks for the withdrawal itself, since a post can be
+// deleted after the statement in which its caller read the run's state. A read of the run's node
+// makes the same decision in the statement that selects its frames (interactionFrames).
 func ShortCardSourcesReadable(ctx context.Context, q store.Queryer, viewer model.Viewer, id string) (bool, error) {
 	statement, args := shortCardSourcesStatement(), []any{id}
 	if !access.SeesEveryRow(viewer) {

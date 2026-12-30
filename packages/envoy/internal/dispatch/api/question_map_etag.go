@@ -4,13 +4,12 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"encoding/base64"
-	"encoding/json"
-	"errors"
+
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -20,33 +19,12 @@ import (
 const QuestionMapETagKeyInfo = "dispatch question-map etag v1"
 
 const (
-	questionMapETagPrefix  = "qm3."
 	questionMapETagMaxList = 8
 	questionMapRoute       = "/api/v1/references/questions"
 )
 
-type questionMapCopyDoc struct {
-	ID  string `json:"id"`
-	Rev int64  `json:"r"`
-}
-
-type questionMapTagState struct {
-	DocID           string               `json:"d"`
-	DocRev          int64                `json:"dr"`
-	OwnerIssueKey   string               `json:"oi,omitempty"`
-	OwnerArtifactID string               `json:"oa,omitempty"`
-	OwnerRev        int64                `json:"or,omitempty"`
-	ProjectKey      string               `json:"p,omitempty"`
-	ProjectRev      int64                `json:"pr,omitempty"`
-	CopyDocs        []questionMapCopyDoc `json:"c,omitempty"`
-}
-
-type questionMapETagSeal struct {
-	aeads []cipher.AEAD
-}
-
-func newQuestionMapETagSeal(keys [][]byte) questionMapETagSeal {
-	var seal questionMapETagSeal
+func newQuestionMapETagSeal(keys [][]byte) core.QuestionMapETagSeal {
+	var seal core.QuestionMapETagSeal
 	for _, key := range keys {
 		block, err := aes.NewCipher(key)
 		if err != nil {
@@ -56,61 +34,16 @@ func newQuestionMapETagSeal(keys [][]byte) questionMapETagSeal {
 		if err != nil {
 			panic(fmt.Sprintf("dispatch: question-map ETag AEAD: %v", err))
 		}
-		seal.aeads = append(seal.aeads, aead)
+		seal.Aeads = append(seal.Aeads, aead)
 	}
 	return seal
 }
 
-func (s questionMapETagSeal) ready() bool {
-	return len(s.aeads) > 0
-}
-
-func (s questionMapETagSeal) seal(aad []byte, state questionMapTagState) (string, error) {
-	if !s.ready() {
-		return "", errors.New("question-map ETag seal has no key")
-	}
-	plain, err := json.Marshal(state)
-	if err != nil {
-		return "", err
-	}
-	ciphertext := s.aeads[0].Seal(nil, nil, plain, aad)
-	return `"` + questionMapETagPrefix + base64.RawURLEncoding.EncodeToString(ciphertext) + `"`, nil
-}
-
-func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapTagState, error) {
-	if !s.ready() {
-		return questionMapTagState{}, errors.New("question-map ETag seal has no key")
-	}
-	encoded, ok := strings.CutPrefix(opaque, questionMapETagPrefix)
-	if !ok {
-		return questionMapTagState{}, fmt.Errorf("question-map ETag does not carry prefix %q", questionMapETagPrefix)
-	}
-	ciphertext, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return questionMapTagState{}, errors.New("question-map ETag is not base64url")
-	}
-	for _, aead := range s.aeads {
-		plain, err := aead.Open(nil, nil, ciphertext, aad)
-		if err != nil {
-			continue
-		}
-		var state questionMapTagState
-		if err := json.Unmarshal(plain, &state); err != nil {
-			return questionMapTagState{}, errors.New("question-map ETag payload is malformed")
-		}
-		if state.OwnerIssueKey != "" && state.OwnerArtifactID != "" {
-			return questionMapTagState{}, errors.New("question-map ETag names two owners")
-		}
-		return state, nil
-	}
-	return questionMapTagState{}, errors.New("question-map ETag does not open under any key for this request")
-}
-
 func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
-	cred, _ := graphstore.ActingCredential(who).([]byte)
+	cred, _ := graphstore.ActingCredentialBytes(who)
 	return fmt.Appendf(nil,
 		"trees=%t\nparser=%d\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
-		trees, pmdoc.DisplayTreeVersionNow(), s.deps.BuildCommit,
+		trees, pmdoc.DisplayTreeVersionNow(), s.Deps.BuildCommit,
 		questionMapRoute, kind, canonicalID, string(cred),
 	)
 }
@@ -133,7 +66,7 @@ func parseQuestionMapIfNoneMatch(headerValues []string) []string {
 			continue
 		}
 		opaque := trimmed[1 : len(trimmed)-1]
-		if !strings.HasPrefix(opaque, questionMapETagPrefix) {
+		if !strings.HasPrefix(opaque, core.QuestionMapETagPrefix) {
 			continue
 		}
 		opaques = append(opaques, opaque)
@@ -173,11 +106,11 @@ func appendIfNoneMatchElements(dst []string, line string) []string {
 
 type openedQuestionMapCandidate struct {
 	quoted string
-	state  questionMapTagState
+	state  core.QuestionMapTagState
 }
 
 func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, ifNoneMatch []string) (string, bool, error) {
-	if !s.questionMapSeal.ready() || len(ifNoneMatch) == 0 {
+	if !s.QuestionMapSeal.Ready() || len(ifNoneMatch) == 0 {
 		return "", false, nil
 	}
 	opaques := parseQuestionMapIfNoneMatch(ifNoneMatch)
@@ -186,7 +119,7 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 	}
 	candidates := make([]openedQuestionMapCandidate, 0, len(opaques))
 	for _, opaque := range opaques {
-		state, err := s.questionMapSeal.openOpaque(aad, opaque)
+		state, err := s.QuestionMapSeal.OpenOpaque(aad, opaque)
 		if err != nil {
 			continue
 		}
@@ -223,7 +156,7 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 		}
 	}
 
-	revisions, err := refs.ReadQuestionMapRevisions(ctx, s.deps.Store.Pool, refs.QuestionMapRevisionKeys{
+	revisions, err := refs.ReadQuestionMapRevisions(ctx, s.Deps.Store.Pool, refs.QuestionMapRevisionKeys{
 		Documents:      sortedMapKeys(docSet),
 		OwnerIssues:    sortedMapKeys(ownerIssueSet),
 		OwnerArtifacts: sortedMapKeys(ownerArtifactSet),
@@ -238,11 +171,11 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 			continue
 		}
 		if c.state.ProjectKey != "" {
-			projects, err := s.requestViewer(ctx)
+			projects, err := s.RequestViewer(ctx)
 			if err != nil {
 				return "", false, err
 			}
-			if !viewerReads(projects, c.state.ProjectKey) {
+			if !core.ViewerReads(projects, c.state.ProjectKey) {
 				continue
 			}
 		}
@@ -260,7 +193,7 @@ func sortedMapKeys(set map[string]struct{}) []string {
 	return keys
 }
 
-func candidateMatchesRevisions(state questionMapTagState, revisions refs.QuestionMapRevisions) bool {
+func candidateMatchesRevisions(state core.QuestionMapTagState, revisions refs.QuestionMapRevisions) bool {
 	if revisions.Documents[state.DocID] != state.DocRev {
 		return false
 	}
@@ -281,19 +214,13 @@ func candidateMatchesRevisions(state questionMapTagState, revisions refs.Questio
 	return true
 }
 
-func copySourceDocsToTag(docs []refs.CopySourceDoc) []questionMapCopyDoc {
+func copySourceDocsToTag(docs []refs.CopySourceDoc) []core.QuestionMapCopyDoc {
 	if len(docs) == 0 {
 		return nil
 	}
-	out := make([]questionMapCopyDoc, len(docs))
+	out := make([]core.QuestionMapCopyDoc, len(docs))
 	for i, d := range docs {
-		out[i] = questionMapCopyDoc{ID: d.ArtifactID, Rev: d.Rev}
+		out[i] = core.QuestionMapCopyDoc{ID: d.ArtifactID, Rev: d.Rev}
 	}
 	return out
-}
-
-type questionMapReadHooks struct {
-	afterScope         func()
-	beforeCopy         func()
-	beforeCopySnapshot func()
 }

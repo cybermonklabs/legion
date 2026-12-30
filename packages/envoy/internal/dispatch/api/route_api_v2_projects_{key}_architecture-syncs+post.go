@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var routePostProjectsKeyArchitectureSyncs = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Import a project's architecture sources now: repos names the sources to import, each " +
 			"owner/name (400 SOURCE_INPUT for one that is not), and absent or [] imports the sources of the project. " +
 			"Each source is imported whatever another's import recorded on its row, and each failure - an access " +
@@ -25,12 +26,14 @@ var routePostProjectsKeyArchitectureSyncs = declareRow(func(s *server) routeRow 
 			"components, and appends architecture.synced or architecture.sync_failed only when the source's state " +
 			"changes. Answers 200 the sources imported in the order they were added: " +
 			architectureSourceText + ". 404 PROJECT_NOT_FOUND for a project that does not exist.",
-		Handler:  s.syncArchitectureV2,
-		Resource: "architecture-syncs", Kind: kindCollection,
-		Body:  requestBody{Kind: bodyJSON, Type: architectureSyncV2Input{}, Optional: true},
-		Shape: routeShape{Status: http.StatusOK, Response: page[model.ArchitectureSource]{}},
-		Scope: scopeProject, ProjectOf: projectPathProject,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, sourceInputRefusal,
+		Handler: (&server{Server: s}).syncArchitectureV2,
+		// A second run finds what the first imported unchanged, and imports the rest.
+		Resumes:  true,
+		Resource: "architecture-syncs", Kind: core.KindCollectionForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: architectureSyncV2Input{}, Optional: true},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[model.ArchitectureSource]{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, sourceInputRefusal,
 			architectureSourceMissingRefusal, projectHasNoSourceRefusal},
 	}
 })

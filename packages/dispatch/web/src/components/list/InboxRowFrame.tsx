@@ -1,4 +1,10 @@
-import { type FocusEvent, type ReactNode, useContext } from "react";
+import {
+  type ComponentProps,
+  createContext,
+  type FocusEvent,
+  type ReactNode,
+  useContext,
+} from "react";
 
 import type { AskUrgency } from "../../api/types";
 import type { PriorityView } from "../../features/issue/issue-priority";
@@ -18,9 +24,12 @@ export function compactInboxRowAge(at: string | undefined, clock: number): strin
   return at === undefined ? undefined : compactAgeWords(at, clock);
 }
 
+export const HostedRowContext = createContext(false);
+
 export function InboxRowShell({
   children,
   group: groupKey,
+  hold,
   id,
   onRelease,
   onSelect,
@@ -29,6 +38,7 @@ export function InboxRowShell({
 }: {
   children: ReactNode;
   group: string;
+  hold?: number | undefined;
   id: string;
   onRelease: (() => void) | undefined;
   onSelect: ((id: string, event?: Event) => void) | undefined;
@@ -49,10 +59,11 @@ export function InboxRowShell({
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
       // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}`}
+      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
+      data-inbox-row-held={hold === undefined ? undefined : ""}
       data-inbox-section={section}
       data-inbox-selected={selected ? "true" : undefined}
       data-index={slot?.index}
@@ -73,6 +84,7 @@ export function InboxRowShell({
       }
       onPointerLeave={onRelease}
       ref={slot?.measure}
+      style={hold === undefined ? undefined : { height: `${hold}px` }}
       tabIndex={-1}
     >
       {children}
@@ -80,13 +92,26 @@ export function InboxRowShell({
   );
 }
 
-export type ShortRowPart = "approval" | "check" | "kind" | "title" | "owner" | "text" | "after";
+function HostedShell({ children }: ComponentProps<typeof InboxRowShell>): ReactNode {
+  return children;
+}
+
+export type ShortRowPart =
+  | "approval"
+  | "check"
+  | "kind"
+  | "title"
+  | "end"
+  | "owner"
+  | "text"
+  | "after";
 
 export function ShortRowFrame({
   age,
   ageWords,
   at,
   children,
+  context = true,
   group: groupKey,
   id,
   onRelease,
@@ -100,6 +125,7 @@ export function ShortRowFrame({
   ageWords?: string;
   at: string;
   children: (part: ShortRowPart) => ReactNode;
+  context?: boolean;
   group: string;
   id: string;
   onRelease: (() => void) | undefined;
@@ -110,8 +136,9 @@ export function ShortRowFrame({
   urgency: AskUrgency | null;
 }): ReactNode {
   const text = children("text");
+  const Shell = useContext(HostedRowContext) ? HostedShell : InboxRowShell;
   return (
-    <InboxRowShell
+    <Shell
       group={groupKey}
       id={id}
       onRelease={onRelease}
@@ -135,16 +162,19 @@ export function ShortRowFrame({
           ) : (
             <Timestamp at={at} className={AGE_CLASS} elementTiming="inbox-content" />
           )}
+          {children("end")}
         </div>
-        <div
-          className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 pl-6"
-          data-inbox-row-context=""
-        >
-          {children("approval")}
-          <PriorityTag priority={priority} tooltip />
-          <UrgencyBadge urgency={urgency} />
-          <div className="flex min-w-0 grow items-baseline gap-2">{children("owner")}</div>
-        </div>
+        {context ? (
+          <div
+            className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 pl-6"
+            data-inbox-row-context=""
+          >
+            {children("approval")}
+            <PriorityTag priority={priority} tooltip />
+            <UrgencyBadge urgency={urgency} />
+            <div className="flex min-w-0 grow items-baseline gap-2">{children("owner")}</div>
+          </div>
+        ) : null}
         {text == null ? null : (
           <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
             {text}
@@ -152,6 +182,6 @@ export function ShortRowFrame({
         )}
         {children("after")}
       </div>
-    </InboxRowShell>
+    </Shell>
   );
 }

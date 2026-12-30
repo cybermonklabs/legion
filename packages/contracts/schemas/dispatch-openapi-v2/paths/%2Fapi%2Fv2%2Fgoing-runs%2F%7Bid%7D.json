@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the caller's run, including its latest plan when it has one. A missing run and another person's run both return 404.",
+    "description": "Read the caller's run, including its latest plan when it has one. reply holds every reply and question that Dispatch gave in the run, the oldest first, or one fixed sentence when the caller can no longer see something that Dispatch read for the run. A missing run and another person's run both return 404.",
     "operationId": "getApiV2GoingRunsById",
     "parameters": [
       {

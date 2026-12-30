@@ -304,6 +304,9 @@ func flatten(request oauth2.Requester) (storedRequest, error) {
 	}, nil
 }
 
+// ErrStoredRequestMalformed is a stored request that the database answered and that does not read as one.
+var ErrStoredRequestMalformed = errors.New("oauthstore: a stored OAuth request is malformed")
+
 func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session, stored *storedRequest) error {
 	switch typed := session.(type) {
 	case nil:
@@ -318,11 +321,14 @@ func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session,
 	}
 	stored.Session = session
 	if err := json.Unmarshal(raw, stored); err != nil {
-		return fmt.Errorf("decode stored OAuth request: %w", err)
+		return fmt.Errorf("%w: decode stored OAuth request: %w", ErrStoredRequestMalformed, err)
+	}
+	if stored.Session == nil {
+		return fmt.Errorf("%w: its session is null", ErrStoredRequestMalformed)
 	}
 	client, err := s.GetClient(ctx, stored.ClientID)
 	if err != nil {
-		return fmt.Errorf("stored OAuth request names client %q, which the provider does not register (%v)", stored.ClientID, err)
+		return fmt.Errorf("%w: it names client %q, which the provider does not register (%v)", ErrStoredRequestMalformed, stored.ClientID, err)
 	}
 	stored.Client = client
 	return nil
@@ -549,6 +555,32 @@ func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, 
 		}
 		return s.insertAccessToken(ctx, signature, request, signer)
 	})
+}
+
+// SetAccessTokenClaims writes the claims of request's session in place of the ones that the stored
+// token of signature holds, and changes nothing else of its row.
+func (s *Store) SetAccessTokenClaims(ctx context.Context, signature string, request oauth2.Requester) error {
+	session, err := sessionOf(request)
+	if err != nil {
+		return err
+	}
+	claims, err := json.Marshal(session.Extra)
+	if err != nil {
+		return fmt.Errorf("encode the token's claims: %w", err)
+	}
+	var tag pgconn.CommandTag
+	if NarrowedRequest(request) {
+		tag, err = s.db(ctx).Exec(ctx, `update oauth_narrowed_access_tokens set request = jsonb_set(request, '{session,extra}', $2) where signature = $1`, signature, claims)
+	} else {
+		tag, err = s.db(ctx).Exec(ctx, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra}', $2) where signature = $1`, signature, claims)
+	}
+	if err != nil {
+		return fmt.Errorf("store the token's claims: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("store the token's claims: no row holds the token")
+	}
+	return nil
 }
 
 func NarrowedRequest(request oauth2.Requester) bool {

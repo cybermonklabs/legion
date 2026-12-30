@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -213,7 +214,7 @@ func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, saf
 const suggestionPageStatementTimeout = 140 * time.Second
 
 func beginSuggestionPage(ctx context.Context, pool *store.Pool) (pgx.Tx, error) {
-	return beginBounded(ctx, pool, suggestionPageStatementTimeout)
+	return core.BeginBounded(ctx, pool, suggestionPageStatementTimeout)
 }
 
 func judgeSuggestionPage(ctx context.Context, tx pgx.Tx, safe int64, page int, settle time.Duration) (full bool, settlesIn time.Duration, err error) {

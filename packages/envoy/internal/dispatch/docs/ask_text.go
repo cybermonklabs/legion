@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -84,7 +85,16 @@ func (s *Service) askedTexts(ctx context.Context, artifactIDs []string, withBloc
 			cold = append(cold, artifactID)
 		}
 	}
-	stamps, stampErr := s.persistence.DocumentStamps(ctx, cold)
+	var stamps []DocumentStamp
+	var stampErr error
+	if len(cold) > 0 {
+		stampErr = whileLoading(ctx, func() error {
+			return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "the heads of stored documents", func(ctx context.Context) (err error) {
+				stamps, err = s.persistence.DocumentStamps(ctx, cold)
+				return err
+			}))
+		})
+	}
 	texts := make([]AskedText, 0, len(held))
 	for index := range held {
 		artifactID := artifactIDs[index]
@@ -372,11 +382,10 @@ func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]as
 	for id, answer := range held {
 		answers[id] = *answer
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		for _, id := range ids {
-			if settled, planned := ledger.settledAsks[id]; planned {
-				answers[id] = plannedAskNodeAnswer(settled.Ask)
-			}
+	unsent := unsentAsks(ctx, tx)
+	for _, id := range ids {
+		if settled, planned := unsent.Settled(id); planned {
+			answers[id] = plannedAskNodeAnswer(settled.Ask)
 		}
 	}
 	return answers, nil

@@ -19,6 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
+const mergesHeld = `<clickhouse>
+    <merge_tree><max_replicated_merges_in_queue>0</max_replicated_merges_in_queue></merge_tree>
+</clickhouse>
+`
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "storestate:", err)
@@ -115,7 +120,7 @@ func run() error {
 		if *before > 0 {
 			_, err = telemetry.MigrateBefore(ctx, schema, *before)
 		} else {
-			_, err = telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+			_, err = telemetry.Migrate(ctx, schema, telemetry.Unlocked)
 		}
 		if err != nil {
 			return err
@@ -137,6 +142,13 @@ func run() error {
 	source := append(slices.Clone(env), "TEST_TMPDIR="+filepath.Join(logs, "source"),
 		"CLICKHOUSE_INTERSERVER_PORT="+ports[4], "CLICKHOUSE_PAUSE_VIEWS=1")
 	if err := serve(*launcher, source, log, url, migrate); err != nil {
+		return err
+	}
+	settings := filepath.Join(logs, "restored", "clickhouse-"+httpPort, "config.d")
+	if err := os.MkdirAll(settings, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(settings, "hold-merges.xml"), []byte(mergesHeld), 0o644); err != nil {
 		return err
 	}
 	env = append(env, "TEST_TMPDIR="+filepath.Join(logs, "restored"))

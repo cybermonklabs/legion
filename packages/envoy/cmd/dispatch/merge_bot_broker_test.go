@@ -19,7 +19,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -119,7 +120,7 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 		t.Fatalf("open the merge bot's writer: %v", err)
 	}
 	pool := storetest.Open(t).Pool
-	bot := newMergeBot(boot, pool, nil, api.Deps{}, nil, writer)
+	bot := newMergeBot(boot, pool, nil, core.Deps{}, nil, writer)
 	authority, err := os.ReadFile(rig.CAFile)
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +242,7 @@ func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
 	}
 	pool := storetest.Open(t).Pool
 	head := fmt.Sprintf("%040d", 7)
-	unbrokered := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{brokerBotRepo: mergebot.ModeLand}}, pool, primary, api.Deps{}, nil, mergeBotWriter{})
+	unbrokered := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{brokerBotRepo: mergebot.ModeLand}}, pool, primary, core.Deps{}, nil, mergeBotWriter{})
 	for _, workflows := range []bool{false, true} {
 		if access, err := unbrokered.Tokens.StagingAccess(t.Context(), brokerBotRepo, workflows); err == nil {
 			t.Fatalf("a bot with no broker handed out access %+v", access)
@@ -301,7 +302,7 @@ func TestMergeBotWritingModeNeedsTheAppKey(t *testing.T) {
 
 func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{mergebot.ModeDrain, mergebot.ModePrint} {
+	for _, mode := range []string{mergebot.Drain("rollback-1"), mergebot.ModePrint} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
@@ -335,7 +336,7 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	env["DISPATCH_MERGE_WINDOW_REPOS"] = brokerBotRepo
 	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = "http://merge-window.example:8780"
-	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain
+	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.Drain("rollback-1")
 	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	process.WaitExit(t, "its step-on boot in drain mode with no App key")
@@ -443,7 +444,7 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the merge bot's writer: %v", err)
 	}
-	bot := newMergeBot(boot, storetest.Open(t).Pool, nil, api.Deps{}, nil, writer)
+	bot := newMergeBot(boot, storetest.Open(t).Pool, nil, core.Deps{}, nil, writer)
 	head := fmt.Sprintf("%040d", 7)
 	for _, mode := range []string{"refusal", "failure", "unreadable"} {
 		proxy.mu.Lock()

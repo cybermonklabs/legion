@@ -1,6 +1,8 @@
 ---
 name: envoy
 description: Use when you send or reply to agent messages, look up a session ID or liveness, get a subagent's reply address, subscribe to a topic (such as pull request, CI, Dispatch or Slack), troubleshoot a silent subscription, publish to a role or team, or wait for CI or a merge.
+metadata:
+  plugins: pi-envoy
 ---
 
 # Envoy
@@ -14,6 +16,7 @@ The Envoy tool descriptions give the topic guide, session states and meanings of
 
 1. **Address the session.** Use the session ID, not a tmux pane: a pane can change sessions.
    Get the ID from the delivery's `reply_with`, its `from` if there is no `reply_with`, or `envoy_sessions` with a `machine`, `dir` or `title` filter.
+   If there is no `reply_with` and `from` starts with `legion-daemon:`, send no reply: a Legion daemon takes no messages.
 2. **Send the content.** In the session's own message, start with the content, not an introduction to yourself or your role: Envoy shows the session as sender.
    Include the URL or path of what you report: the recipient cannot see your files.
    Set `expects_reply=false` when you need no answer.

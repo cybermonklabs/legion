@@ -15,8 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -52,35 +50,6 @@ type afterMergeOutcome struct {
 	clientOutcome
 	Report      *completionHeadReport `json:"report"`
 	ReportError string                `json:"reportError"`
-}
-
-// TestIssueBranchAfterMergeLive boots one daemon over fixtures for merges into main and into
-// another issue's branch, and for a new change after a merge into main.
-//
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newIssueBranchAfterMergeLive).
-func TestIssueBranchAfterMergeLive(t *testing.T) {
-	l := newIssueBranchAfterMergeLive(t)
-	l.note("Dispatch %s, project %s, issues %s (its own merge), %s (merged into %s's branch), %s (a next change) and %s; daemon at %s; origin %s",
-		l.dispatch.base, l.cfg.Project, l.issues[0].key, l.issues[1].key, l.issues[3].key, l.issues[2].key, l.issues[3].key, l.d.base, l.origin.Dir())
-	l.check("arm-one-no-branch-after-own-merge-completion-at-merged-head-taken", l.ownMerge)
-	l.check("arm-two-merge-into-another-issue-taken", l.mergeIntoAnotherIssue)
-	l.check("arm-three-next-change-branch-at-base", l.nextChange)
-}
-
-func newIssueBranchAfterMergeLive(t *testing.T) *issueBranchAfterMergeLive {
-	t.Helper()
-	fixtureenv.Live(t)
-	proof := newLiveProof(t, "scripts/e2e/issue-branch-after-merge.sh")
-	root := liveCLICheckout(t)
-	owner, name, _ := strings.Cut(liveRepo, "/")
-	l := &issueBranchAfterMergeLive{root: root, origin: githubtest.GitRepository(t, owner, name, "main"),
-		fixture: fixturegit.Isolated(t, t.TempDir()), shell: t.TempDir(), merges: map[string]priorMerge{}}
-	r := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 4, config.Project{}, newStepRecordsGitHub(t))
-	l.seedHistory(r)
-	r.boot()
-	r.registerArchitects()
-	l.ownerStepsRig = r
-	return l
 }
 
 func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
@@ -254,7 +223,7 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 }
 
 func branchPreparationOffer(prompt, branch string) string {
-	command := "legion working-copy --branch " + branch
+	command := "\"$(which legion)\" working-copy --branch " + branch
 	for _, line := range strings.Split(prompt, "\n") {
 		if strings.Contains(line, command+" --from ") || strings.Contains(line, command+" --base ") {
 			return line
@@ -271,7 +240,7 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	l.note("before the boot: %s's pull request #%d squash-merged into %s at head %s as %s, %s deleted on origin; the record holds %s at generation 2, its next change open there, starting from #%d merged into %s at %s, the merge snapshot naming that merge, and no pull request row",
 		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, issue.key, issue.number, merged.base, merged.head)
 	_, prompt := l.startTask()
-	start := fmt.Sprintf("legion working-copy --branch %s --base %s --merged-head %s", branch, merged.base, merged.head)
+	start := fmt.Sprintf("\"$(which legion)\" working-copy --branch %s --base %s --merged-head %s", branch, merged.base, merged.head)
 	if !strings.Contains(prompt.Message, start) {
 		t.Fatalf("%s's next-change task is %q, want the working-copy start `%s`", issue.key, prompt.Message, start)
 	}

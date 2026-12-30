@@ -2,12 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var routePatchCommentsId = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPatch, Pattern: "/comments/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPatch, Pattern: "/comments/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Edit a comment's body: its author alone (403 " +
 			"NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own " +
 			"credential - a browser cookie, or a personal token holding the person scope - is that person and names " +
@@ -20,16 +22,18 @@ var routePatchCommentsId = declareRow(func(s *server) routeRow {
 			"does not hold, naming one twice, or giving a from outside the body, inside a character or out of order " +
 			"(blocks sent at another base_revision are not checked, and the ids follow the text), 400 CAP_EXCEEDED " +
 			"past a bound, 404 COMMENT_NOT_FOUND.",
-		Handler:  s.editCommentV2,
-		Resource: "comments", Kind: kindItem, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: editCommentInput{}},
-		Shape: routeShape{Status: http.StatusOK, Response: shapedComment{}},
-		Scope: scopeProject, ProjectOf: projectPathComment,
-		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadComment,
-		Refusals: documentRefusals(
-			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, commentInvalidRefusal, valuePastBoundRefusal,
-			bodyDecisionBlockRefusal, postDeletedRefusal, documentPastSizeBoundRefusal,
+		Handler:  (&server{Server: s}).editCommentV2,
+		Resource: "comments", Kind: core.KindItemForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: editCommentInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: core.ShapedComment{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
+		IDs: v2CommentIDs(),
+		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+			(&server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
+		},
+		Refusals: core.DocumentRefusals(
+			core.UndeclaredKeyRefusal, commentMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal,
+			core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, core.DocumentPastSizeBoundRefusal,
 		),
 	}
 })

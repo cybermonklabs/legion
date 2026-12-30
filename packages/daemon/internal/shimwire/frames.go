@@ -59,6 +59,7 @@ const (
 	TypeLauncherAdoptResult          = "launcher_adopt_result"
 	TypeLauncherRefreshGitHub        = "launcher_refresh_github"
 	TypeLauncherRefreshGitHubResult  = "launcher_refresh_github_result"
+	TypeTurnEndAck                   = "turn_end_ack"
 )
 
 const SyntheticModel = "<synthetic>"
@@ -92,6 +93,9 @@ type Hello2 struct {
 	BootToken    string             `json:"bootToken"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 	ModelTotals  bool               `json:"modelTotals,omitempty"`
+	// TurnEnds says the shim numbers each agent_end (turnEnd) and, after this hello, sends again
+	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
+	TurnEnds bool `json:"turnEnds,omitempty"`
 }
 
 type AgentSecretsEnrollment struct {
@@ -318,9 +322,11 @@ type LauncherExit struct {
 	Generation uint64 `json:"generation"`
 	Code       int    `json:"code"`
 	Signal     string `json:"signal,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
 }
 
 const LauncherExitSetupFailed = -2
+const LauncherExitMissingCheckout = -3
 
 type LauncherState struct {
 	Child    *LauncherChild `json:"child,omitempty"`
@@ -330,10 +336,13 @@ type LauncherState struct {
 type LauncherStart struct {
 	ID               string                    `json:"id"`
 	Generation       uint64                    `json:"generation"`
+	Claim            string                    `json:"claim,omitempty"`
+	TaskScope        bool                      `json:"taskScope,omitempty"`
 	Argv             []string                  `json:"argv"`
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
 	ResumeFile       string                    `json:"resumeFile,omitempty"`
+	ResumeSessionID  string                    `json:"resumeSessionId,omitempty"`
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
@@ -375,18 +384,26 @@ type LauncherStartResult struct {
 }
 
 type LauncherStop struct {
+	ProveScope bool   `json:"proveScope,omitempty"`
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
 	GraceMs    int    `json:"graceMs"`
 }
 
 type LauncherStopResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
 }
 
-type HelloAck struct{}
+// HelloAck answers a shim's hello. TurnEndAcks says the daemon acknowledges each numbered
+// turn end with a TurnEndAck, so the shim sends every turn end it holds unacknowledged again
+// on this connection; an older daemon's hello_ack says nothing, and the shim sends none again.
+type HelloAck struct {
+	RecordTaskScopeEnd bool `json:"recordTaskScopeEnd,omitempty"`
+	TurnEndAcks        bool `json:"turnEndAcks,omitempty"`
+}
 
 type NegotiateProtocol struct {
 	ID              string `json:"id"`
@@ -394,9 +411,10 @@ type NegotiateProtocol struct {
 }
 
 type Prompt struct {
-	ID         string `json:"id"`
-	DeliveryID string `json:"deliveryId"`
-	Message    string `json:"message"`
+	ID         string            `json:"id"`
+	DeliveryID string            `json:"deliveryId"`
+	Message    string            `json:"message"`
+	TaskLaunch *claim.TaskLaunch `json:"taskLaunch,omitempty"`
 }
 
 type Response struct {
@@ -427,9 +445,23 @@ type AgentStart struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-type AgentEnd struct{}
+// AgentEnd is the end of a turn. TurnEnd is the shim's number of it, counted from 1 in each
+// shim process, which the daemon acknowledges with a TurnEndAck once it has recorded the end;
+// it is 0 from a shim that numbers no turn end.
+type AgentEnd struct {
+	TurnEnd uint64 `json:"turnEnd,omitempty"`
+}
 
-const PromptStatusCompleted = "completed"
+// TurnEndAck tells the shim that the daemon has recorded every turn end numbered TurnEnd or
+// lower, so the shim no longer holds them to send again.
+type TurnEndAck struct {
+	TurnEnd uint64 `json:"turnEnd"`
+}
+
+const (
+	PromptStatusCompleted = "completed"
+	PromptStatusAborted   = "aborted"
+)
 
 type PromptResult struct {
 	ID           string       `json:"id"`
@@ -594,13 +626,17 @@ func (ModelTotals) FrameType() string                  { return TypeModelTotals 
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
 func (LegionSetModel) FrameType() string               { return TypeLegionSetModel }
+func (TurnEndAck) FrameType() string                   { return TypeTurnEndAck }
 
 func (f Hello) MarshalJSON() ([]byte, error) {
 	type plain Hello
 	return marshalFrame(TypeHello, plain(f))
 }
 
-func (HelloAck) MarshalJSON() ([]byte, error) { return marshalFrame(TypeHelloAck, struct{}{}) }
+func (f HelloAck) MarshalJSON() ([]byte, error) {
+	type plain HelloAck
+	return marshalFrame(TypeHelloAck, plain(f))
+}
 
 func (f NegotiateProtocol) MarshalJSON() ([]byte, error) {
 	type plain NegotiateProtocol
@@ -632,7 +668,15 @@ func (f AgentStart) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeAgentStart, plain(f))
 }
 
-func (AgentEnd) MarshalJSON() ([]byte, error) { return marshalFrame(TypeAgentEnd, struct{}{}) }
+func (f AgentEnd) MarshalJSON() ([]byte, error) {
+	type plain AgentEnd
+	return marshalFrame(TypeAgentEnd, plain(f))
+}
+
+func (f TurnEndAck) MarshalJSON() ([]byte, error) {
+	type plain TurnEndAck
+	return marshalFrame(TypeTurnEndAck, plain(f))
+}
 
 func (f ToolExecutionStart) MarshalJSON() ([]byte, error) {
 	type plain ToolExecutionStart
@@ -1034,6 +1078,8 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start carries no generation", ErrMalformedFrame)
 	case len(f.Argv) == 0:
 		return fmt.Errorf("%w: launcher_start carries no argv", ErrMalformedFrame)
+	case strings.ContainsAny(f.Claim, "/\x00"):
+		return fmt.Errorf("%w: launcher_start claim %q is not a single path element", ErrMalformedFrame, f.Claim)
 	}
 	for name := range f.Files {
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
@@ -1229,7 +1275,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeHello:
 		return decodeInto[Hello](trimmed)
 	case TypeHelloAck:
-		return HelloAck{}, nil
+		return decodeInto[HelloAck](trimmed)
 	case TypeNegotiateProtocol:
 		return decodeInto[NegotiateProtocol](trimmed)
 	case TypePrompt:
@@ -1243,7 +1289,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeAgentStart:
 		return decodeInto[AgentStart](trimmed)
 	case TypeAgentEnd:
-		return AgentEnd{}, nil
+		return decodeInto[AgentEnd](trimmed)
 	case TypeToolExecutionStart:
 		return decodeInto[ToolExecutionStart](trimmed)
 	case TypeToolExecutionEnd:
@@ -1312,6 +1358,8 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[ModelTotalsFinal](trimmed)
 	case TypeLegionSetModel:
 		return decodeInto[LegionSetModel](trimmed)
+	case TypeTurnEndAck:
+		return decodeInto[TurnEndAck](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

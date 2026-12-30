@@ -270,6 +270,56 @@ func TestASuccessorReceivesAPrivateNoticeOnlyWhenItsTokenNamesTheOriginProject(t
 	}
 }
 
+func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+		t.Fatal(err)
+	}
+	m := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}
+	const other = "ses_w"
+	own, ownScoped := contracts.LegacyAgentSubject(payloadSession), contracts.AgentSubject("INFRA", payloadSession)
+	target := "session:" + payloadSession
+	unread := frameDrops(withheldDispatchProjectUnread)
+	mention := func(issue string) []byte {
+		return sent(t, apiEvent(issue, "comment.created", comment(issue, "@ses_v please look")),
+			map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target},
+			model.CommentMentionIdempotencyKey(commentID, target, "steer", 1), "")
+	}
+	type verdictCase struct {
+		name    string
+		subject string
+		data    []byte
+		want    frameVerdict
+	}
+	cases := []verdictCase{
+		{"a comment of an issue of the private project", own, mention("PRIV-1"), frameDrops(withheldPrivateProject)},
+		{"control: today's direct message", own, sent(t, apiEvent("", "message.created", message("", "Look at the build.", target)),
+			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), framePasses()},
+		{"control: a comment of an issue of the token's project", own, mention("INFRA-1"), framePasses()},
+	}
+	for _, frame := range directPostFrames() {
+		cases = append(cases,
+			verdictCase{frame.name, own, directPost(t, frame.frame), framePasses()},
+			verdictCase{frame.name + ", on the session's new-form subject", ownScoped, directPost(t, frame.frame), framePasses()},
+			verdictCase{frame.name + ", with the command that answers it", own, directPost(t, frame.frame, directPostReplyWith), framePasses()},
+			verdictCase{frame.name + ", on another session's subject", contracts.LegacyAgentSubject(other), directPost(t, frame.frame), unread},
+			verdictCase{frame.name + ", on another session's new-form subject", contracts.AgentSubject("INFRA", other), directPost(t, frame.frame), unread},
+			verdictCase{frame.name + ", to another session", own, directPost(t, frame.frame, payloadSet("direct_session_id", other)), unread},
+			verdictCase{frame.name + ", whose delivery line is aimed at another session", own, directPost(t, frame.frame, deliverySet("target", "session:"+other)), unread},
+			verdictCase{frame.name + ", with a payload key no such frame carries", own, directPost(t, frame.frame, payloadSet("thread_logins", []string{"alice"})), unread})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict := m.privateWithholds(payloadSession, bus.SessionMessage{Subject: tc.subject, Data: tc.data})
+			if verdict != tc.want {
+				t.Fatalf("privateWithholds(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
+			}
+		})
+	}
+}
+
 func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -528,6 +578,73 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 	if got := other.privateWithholds(service, message); got.action != framePass {
 		t.Errorf("service registration from another replica: action %v, want pass", got.action)
 	}
+}
+
+func TestRelayProjectsPlanReferencesAgainstCurrentPrivacy(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const subject = "notifications.dispatch.issue.INFRA.INFRA-1.plan.recorded"
+	const hiddenIssue = "PRIV-42"
+	const hiddenRef = "dispatch://PRIV-42/artifact/plan-md#b-produce@v3"
+	const publicRef = "dispatch://OPEN-7"
+	const localNeed = "local-work"
+	public := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	approved := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, subject), http.StatusOK, "subscribe without the producer project")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "INFRA", "PRIV"), privOwner, subject), http.StatusOK, "subscribe with the producer project")
+	event := issueEvent("INFRA", "plan.recorded", map[string]any{
+		"issue": "INFRA-1", "source": "owner", "tasks": []map[string]any{
+			{"id": "dependent", "needs": []string{localNeed, hiddenRef, publicRef},
+				"qualified_needs": []map[string]string{
+					{"reference": hiddenRef, "issue": hiddenIssue, "task_key": "plan-md#produce@v3"},
+					{"reference": publicRef, "issue": "OPEN-7"},
+				},
+				"dependency_inputs": []map[string]string{
+					{"issue": hiddenIssue, "task_key": "plan-md#produce@v3", "evidence": "private-proof"},
+					{"issue": "OPEN-7", "evidence": "public-proof"},
+				},
+			},
+			{"id": "delegated", "child_issue": hiddenIssue},
+		},
+	})
+	publish := func(key string) {
+		t.Helper()
+		if _, err := rig.harness.client.JS().Publish(subject, routed(t, event, subject, key)); err != nil {
+			t.Fatalf("publish a stored plan: %v", err)
+		}
+	}
+	check := func(standIn *sessionStandIn, delivery string, visible bool) {
+		t.Helper()
+		frame := receiveFrames(t, standIn, 1)[0]
+		if frame.item.DedupeKey != delivery {
+			t.Fatalf("read delivery %q, want %q", frame.item.DedupeKey, delivery)
+		}
+		for _, text := range []string{"dependent", "delegated", localNeed, publicRef, "public-proof"} {
+			if !strings.Contains(frame.item.Payload, text) {
+				t.Errorf("delivery %s lost visible plan data %q", delivery, text)
+			}
+		}
+		for _, text := range []string{hiddenRef, hiddenIssue, "private-proof"} {
+			if present := strings.Contains(frame.item.Payload, text); present != visible {
+				if present {
+					t.Errorf("relay disclosed a newly private plan reference %q in %s", text, delivery)
+				} else {
+					t.Errorf("delivery %s hid authorized plan data %q", delivery, text)
+				}
+			}
+		}
+	}
+	prior, known := rig.private.current()
+	if !known || slices.Contains(prior, "PRIV") {
+		t.Fatalf("the original visibility reading is not public: %v, known=%t", prior, known)
+	}
+	publish("plan-before-private")
+	check(public, "plan-before-private", true)
+	check(approved, "plan-before-private", true)
+	rig.makePrivate(t, "PRIV")
+	publish("plan-after-private")
+	check(public, "plan-after-private", false)
+	check(approved, "plan-after-private", true)
 }
 
 func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWithThatProject(t *testing.T) {

@@ -9,6 +9,7 @@ go_library(
         "new_documents.go",
         "operations.go",
         "planner.go",
+        "wants.go",
         "words.go",
         "writer.go",
     ],
@@ -26,6 +27,7 @@ go_library(
 
 go_test(
     name = "changeplan_test",
+    size = "small",
     srcs = [
         "conversation_test.go",
         "documents_test.go",
@@ -34,6 +36,7 @@ go_test(
         "planner_test.go",
         "requests_test.go",
         "turns_test.go",
+        "wants_test.go",
         "writer_test.go",
     ],
     embed = [":changeplan"],

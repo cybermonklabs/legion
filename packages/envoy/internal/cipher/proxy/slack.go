@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 )
 
 const (
@@ -293,8 +295,9 @@ func readSlackBody(r *http.Request) ([]byte, string) {
 //  2. on slackAPIHost, a GET or a POST of /api/ and one of slackReads, exactly as sent, whose
 //     arguments, in the query and in a JSON or form body, are each one its method documents;
 //  3. on slackAPIHost, a post (readSlackPost with channelsOnlyPostKeys) whose channel is a
-//     channel's id (notAChannel). post is that channel, whose conversation the caller asks Slack
-//     about (slackChannelLookup), and "" for every other call.
+//     channel's id (notAChannel). post is that channel, and "" for every other call. The caller
+//     checks its conversation (slackChannelLookup) where the post carries the grant's
+//     placeholder.
 //
 // Where the body was read, read is true and body is the bytes read, which the caller serves
 // upstream in place of r's own, so the call Slack receives is the call this read.
@@ -329,67 +332,80 @@ func slackChannelsOnly(r *http.Request, host string) (body []byte, read bool, po
 	if err != nil {
 		return nil, false, "", "the query cannot be read"
 	}
-	arguments := slices.Collect(maps.Keys(query))
-	body, why = readSlackBody(r)
-	if why != "" {
-		return nil, false, "", why
-	}
-	named, why := readArguments(r, body)
-	if why != "" {
-		return nil, false, "", why
-	}
-	for _, name := range append(arguments, named...) {
-		if !slices.Contains(names, name) {
-			return nil, false, "", strconv.Quote(name) + " is no argument " + method + " documents, and " + slackAllowed
+	undocumented := func(name string) string {
+		if slices.Contains(names, name) {
+			return ""
 		}
+		return strconv.Quote(answer.Clip(name)) + " is no argument " + method + " documents, and " + slackAllowed
+	}
+	for name := range query {
+		if why := undocumented(name); why != "" {
+			return nil, false, "", why
+		}
+	}
+	body, why = readSlackBody(r)
+	if why == "" {
+		why = argumentsRefused(r, body, undocumented)
+	}
+	if why != "" {
+		return nil, false, "", why
 	}
 	return body, true, "", ""
 }
 
-// readArguments is the name of each argument body, r's body, carries, read as a JSON object, each
-// key once, with nothing after it, or as a form, or why it is neither. An empty body carries none.
-func readArguments(r *http.Request, body []byte) ([]string, string) {
+// argumentsRefused is why the arguments body names may not go, "" when they may or body is empty.
+// Each name is held to undocumented as it is read, so the names a body is compared with stay the
+// few its method documents, however many it carries.
+func argumentsRefused(r *http.Request, body []byte, undocumented func(name string) string) string {
 	if len(body) == 0 {
-		return nil, ""
+		return ""
 	}
 	mediaType, why := slackBodyType(r)
 	if why != "" {
-		return nil, why
+		return why
 	}
 	if mediaType == "application/x-www-form-urlencoded" {
 		form, err := url.ParseQuery(string(body))
 		if err != nil {
-			return nil, "the form body cannot be read"
+			return "the form body cannot be read"
 		}
-		return slices.Collect(maps.Keys(form)), ""
+		for name := range form {
+			if why := undocumented(name); why != "" {
+				return why
+			}
+		}
+		return ""
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return nil, "the JSON body is not one object"
+		return "the JSON body is not one object"
 	}
 	var names []string
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, "the JSON body cannot be read"
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, "the JSON body cannot be read"
+			return "the JSON body cannot be read"
 		}
 		name, _ := token.(string)
+		if why := undocumented(name); why != "" {
+			return why
+		}
 		if slices.Contains(names, name) {
-			return nil, "the JSON body carries a key twice"
+			return "the JSON body carries a key twice"
 		}
 		names = append(names, name)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return "the JSON body cannot be read"
+		}
 	}
 	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
-		return nil, "the JSON body cannot be read"
+		return "the JSON body cannot be read"
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return nil, "something follows the JSON body's object"
+		return "something follows the JSON body's object"
 	}
-	return names, ""
+	return ""
 }
 
 // notAChannel is why id, the channel of a post, is not a Slack channel's id, or "" when it is
@@ -451,10 +467,10 @@ func (c *slackChannelCache) keep(token, channel string, now time.Time) {
 // (askRepositoryOwner), whether channel, the channel of a post slackChannelsOnly passed, is a
 // channel, and answers why the post may not go, or "" when it may. Slack says only is_im and
 // is_mpim, and not an id's prefix, tell a direct message or a group direct message from a
-// channel, and a group direct message may have a C id, so a post goes only where Slack's answer
-// says neither; an answer it cannot read refuses the post too. An answer that named a channel is
-// kept (slackChannelCache). The lookup is bounded by slackLookupTimeout, and nothing it answers
-// holds the token.
+// channel, and a group direct message may have a C id, so every post that carries the grant's
+// placeholder goes only where Slack's answer says neither; an answer it cannot read refuses the post
+// too. An answer that named a channel is kept (slackChannelCache). The lookup is bounded by
+// slackLookupTimeout, and nothing it answers holds the token.
 func (s *Server) slackChannelLookup(ctx context.Context, host, token, channel string) string {
 	if s.slackChannels.known(token, channel, s.clock.Now()) {
 		return ""

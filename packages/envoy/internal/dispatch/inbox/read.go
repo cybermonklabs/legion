@@ -250,7 +250,7 @@ func readHalf(ctx context.Context, q store.Queryer, built statement) (Page, erro
 // sessions' names, so each entry's index stays the index of its row.
 func mergeHalves(asks, threads Page) Page {
 	page := asks
-	page.Threads, page.Agents, page.Titles = threads.Threads, threads.Agents, threads.Titles
+	page.Threads, page.Agents, page.Plans, page.Titles = threads.Threads, threads.Agents, threads.Plans, threads.Titles
 	page.Entries = make([]Entry, 0, len(asks.Entries)+len(threads.Entries))
 	page.ids = make([]string, 0, cap(page.Entries))
 	for a, t := 0, 0; a < len(asks.Entries) || t < len(threads.Entries); {
@@ -269,7 +269,8 @@ func mergeHalves(asks, threads Page) Page {
 	}
 	page.Counts.AsksWaiting += threads.Counts.AsksWaiting
 	page.Counts.ThreadsUnread += threads.Counts.ThreadsUnread
-	page.Counts.NeedsYou = page.Counts.AsksWaiting + page.Counts.ThreadsUnread
+	page.Counts.PlansWaiting += threads.Counts.PlansWaiting
+	page.Counts.NeedsYou = page.Counts.AsksWaiting + page.Counts.ThreadsUnread + page.Counts.PlansWaiting
 	byType := make(map[string]int, len(asks.Counts.ByType)+len(threads.Counts.ByType))
 	for _, counts := range []map[string]int{asks.Counts.ByType, threads.Counts.ByType} {
 		for kind, count := range counts {
@@ -298,6 +299,7 @@ type columns struct {
 	asOf                                  time.Time
 	snapshot                              string
 	total, asksWaiting, threadsUnread     int
+	plansWaiting                          int
 	byType                                map[string]int
 	entries, asks, replies, sides         []pgtype.UndecodedBytes
 	askBlocks, commentBlocks              []pgtype.UndecodedBytes
@@ -305,11 +307,11 @@ type columns struct {
 	parts, rewrites, backlinks            []pgtype.UndecodedBytes
 	reviews, requests, versions           []pgtype.UndecodedBytes
 	threads, answers, threadRanks, agents []pgtype.UndecodedBytes
-	titles, trees                         []pgtype.UndecodedBytes
+	titles, plans, trees                  []pgtype.UndecodedBytes
 }
 
 func (c *columns) targets(counting bool) []any {
-	head := []any{&c.asOf, &c.snapshot, &c.total, &c.asksWaiting, &c.threadsUnread, &c.byType}
+	head := []any{&c.asOf, &c.snapshot, &c.total, &c.asksWaiting, &c.threadsUnread, &c.plansWaiting, &c.byType}
 	if counting {
 		return head
 	}
@@ -317,7 +319,7 @@ func (c *columns) targets(counting bool) []any {
 		&c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
 		&c.edits, &c.followers, &c.reaches, &c.parts, &c.rewrites, &c.backlinks,
 		&c.reviews, &c.requests, &c.versions,
-		&c.threads, &c.answers, &c.threadRanks, &c.agents, &c.titles,
+		&c.threads, &c.answers, &c.threadRanks, &c.agents, &c.titles, &c.plans,
 		&c.trees)
 }
 
@@ -329,7 +331,8 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 		return Page{}, fmt.Errorf("read the inbox: %w", err)
 	}
 	page := Page{
-		Counts:   Counts{AsksWaiting: c.asksWaiting, ThreadsUnread: c.threadsUnread, NeedsYou: c.asksWaiting + c.threadsUnread, ByType: c.byType},
+		Counts: Counts{AsksWaiting: c.asksWaiting, ThreadsUnread: c.threadsUnread, PlansWaiting: c.plansWaiting,
+			NeedsYou: c.asksWaiting + c.threadsUnread, ByType: c.byType},
 		Total:    c.total,
 		AsOf:     c.asOf,
 		snapshot: c.snapshot,
@@ -343,7 +346,7 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	// The records are decoded after the row's connection goes back to the pool, so they decode with
 	// a type map of their own: a connection's map memoizes plans and is not safe to share.
 	types := pgtype.NewMap()
-	asks, threads, agents := map[string]int{}, map[string]int{}, map[string]int{}
+	asks, threads, agents, plans := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	for _, record := range records(types, c.entries) {
 		var entry Entry
 		var id string
@@ -360,6 +363,9 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 		case KindAgent:
 			entry.Index, agents[id] = len(page.Agents), len(page.Agents)
 			page.Agents = append(page.Agents, AgentRow{RootID: id})
+		case KindPlan:
+			entry.Index, plans[id] = len(page.Plans), len(page.Plans)
+			page.Plans = append(page.Plans, PlanRow{RunID: id})
 		default:
 			return Page{}, fmt.Errorf("read an inbox entry of kind %q, which is no kind", entry.Kind)
 		}
@@ -441,6 +447,7 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 		{c.answers, ofIndex(threads, "thread", func(index int, record Record) { page.Threads[index].Answer = record })},
 		{c.threadRanks, ofIndex(threads, "thread", func(index int, record Record) { page.Threads[index].Rank = record })},
 		{c.agents, ofIndex(agents, "agent conversation", func(index int, record Record) { page.Agents[index].Row = record })},
+		{c.plans, ofIndex(plans, "plan", func(index int, record Record) { page.Plans[index].Row = record })},
 	}
 	for _, part := range parts {
 		if err := each(part.raw, 0, part.into); err != nil {

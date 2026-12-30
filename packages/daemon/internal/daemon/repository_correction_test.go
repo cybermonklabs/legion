@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -104,20 +105,37 @@ func (r *correctionRig) event(seq int64, resolved string) {
 
 func (r *correctionRig) move(seq int64, status, resolved string) {
 	r.t.Helper()
-	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("repository-%d", seq), r.prepared(intake.DispatchIssue{Key: correctionKey, Seq: seq, Type: "issue.updated",
-		Status: status, Title: "root", Rank: "A", HandedOver: true, ResolvedRepo: resolved}), r.engine, r.admission)
+	fact := r.prepared(intake.DispatchIssue{Key: correctionKey, Seq: seq, Type: "issue.updated",
+		Status: status, Title: "root", Rank: "A", HandedOver: true, ResolvedRepo: resolved})
+	if status != r.issue().DispatchStatus {
+		fact = asTheIssueWorkerReads(r.t, r.pool, fact)
+	}
+	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("repository-%d", seq), fact, r.engine, r.admission)
 }
 
 func (r *correctionRig) listing(seq int64, resolved string) {
 	r.t.Helper()
-	r.listingAt(seq, "in_progress", resolved)
+	reconcileAdmission(r.t, r.pool, r.admission, []dispatch.IssueSummary{
+		{Key: correctionKey, Title: "root", Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: seq, ResolvedRepo: resolved},
+	}, 0, intake.DispatchConsumerPosition{Idle: true})
 }
 
-func (r *correctionRig) listingAt(seq int64, status, resolved string) {
+// listedTodo is the boot's listing of the root back at todo, with the move at seq that the boot read
+// in the root's event log: a listing re-admits no root whose move back to todo nothing proves.
+func (r *correctionRig) listedTodo(seq int64, resolved string) {
 	r.t.Helper()
-	reconcileAdmission(r.t, r.pool, r.admission, []dispatch.IssueSummary{
-		{Key: correctionKey, Title: "root", Status: status, Rank: "A", HandedOver: true, LastSeq: seq, ResolvedRepo: resolved},
-	}, 0, intake.DispatchConsumerPosition{Idle: true})
+	listed := intake.ListedIssue(dispatch.IssueSummary{Key: correctionKey, Title: "root", Status: "todo", Rank: "A", HandedOver: true,
+		LastSeq: seq, ResolvedRepo: resolved})
+	listed.TodoMoveSeq = seq
+	if err := store.TransactScoped(context.Background(), r.pool, "the boot's reconcile", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx, settle := intake.OpenSettlers(ctx, r.admission)
+		if _, err := r.admission.Reconcile(ctx, tx, []intake.DispatchIssue{listed}, 0, intake.DispatchConsumerPosition{Idle: true}); err != nil {
+			return err
+		}
+		return settle(ctx, tx)
+	}); err != nil {
+		r.t.Fatalf("reconcile: %v", err)
+	}
 }
 
 func (r *correctionRig) follow(seq int64, resolved string) {
@@ -269,7 +287,7 @@ func TestRepositoryCorrectionFollowsAReadmission(t *testing.T) {
 	}{
 		{"a live Dispatch event", func(r *correctionRig) { r.move(3, "todo", "acme/tools") }},
 		{"the boot listing and the follow after it", func(r *correctionRig) {
-			r.listingAt(3, "todo", "acme/tools")
+			r.listedTodo(3, "acme/tools")
 			r.follow(3, "acme/tools")
 		}},
 	} {
@@ -470,7 +488,7 @@ func correctionConsumers(t *testing.T, pool *store.Pool) *intake.Consumers {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	consumers, err := intake.OpenConsumers(context.Background(), js, pool, intake.ConsumerSpec{
-		Project: correctionProject, Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
+		Project: correctionProject,
 		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "correctionConsumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "correctionConsumers"),
 	})
