@@ -175,7 +175,7 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 			}
 		case copyRuleGlobal:
 			for _, c := range cols {
-				if isTextBearingType(c.DataType, c.UDTName) && !classified[c.Name] {
+				if slices.Contains([]string{"text", "varchar", "json", "jsonb", "_text", "_varchar"}, c.UDTName) && !classified[c.Name] {
 					failures = append(failures, fmt.Sprintf("global table %q text column %q (%s/%s) is not classified", table, c.Name, c.DataType, c.UDTName))
 				}
 			}
