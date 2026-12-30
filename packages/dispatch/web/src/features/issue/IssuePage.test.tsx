@@ -71,6 +71,7 @@ import type {
 } from "../../api/types";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
+import { conversationTreeKey } from "../conversation-tree/conversation-wire";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
@@ -2350,6 +2351,64 @@ test("a child's row link whose tree read fails, and a child's plain Conversation
       }
     }
   } finally {
+    restore();
+  }
+});
+
+test("the conversation tree's later read with no answer is said once by the issue's line, whose Retry reads it, on the tabs that draw the tree and on no other", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  let fails = false;
+  const getTree = answerTreeRead(() =>
+    fails
+      ? Promise.reject(noAnswer())
+      : Promise.resolve(
+          conversationPage([
+            treeNode({ id: IDS.post, kind: "comment", text: "An invented post." }),
+            treeNode({ id: IDS.r1, kind: "requirement", text: "An invented requirement." }),
+          ])
+        )
+  );
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const line = "Could not refresh this issue. Showing what was last loaded.";
+  const view = renderIssuePage(
+    "/issues/CORE-1/conversation?conversation=tree",
+    undefined,
+    undefined,
+    queryClient
+  );
+  try {
+    await screen.findByRole("tab", { name: "Conversation", selected: true });
+    await within(conversationPanel()).findAllByText("An invented post.");
+    fails = true;
+    api.getIssue = () => Promise.reject(noAnswer());
+    await act(() => queryClient.refetchQueries({ queryKey: conversationTreeKey("CORE-1") }));
+    expect((await screen.findAllByText(line)).map((said) => said.textContent)).toEqual([line]);
+    expect(within(conversationPanel()).queryAllByText("An invented post.")).not.toEqual([]);
+
+    await act(() => queryClient.refetchQueries({ queryKey: ["issue", "CORE-1"] }));
+    expect(screen.queryAllByText(line), "two failed reads, one line").toHaveLength(1);
+    api.getIssue = () => Promise.resolve(issue);
+    await act(() => queryClient.refetchQueries({ queryKey: ["issue", "CORE-1"] }));
+
+    await user.click(screen.getByRole("tab", { name: "Decisions" }));
+    expect(screen.queryAllByText(line)).toHaveLength(1);
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+    await user.click(screen.getByRole("tab", { name: "Conversation" }));
+    await screen.findByText(line);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    fails = false;
+    const reads = getTree.mock.calls.length;
+    await user.click(retry);
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+    expect(getTree.mock.calls.length).toBe(reads + 1);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getTree.mockRestore();
     restore();
   }
 });

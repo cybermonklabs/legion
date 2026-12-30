@@ -13,12 +13,13 @@ import { appKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import ConversationTreeTab from "./ConversationTreeTab";
-import type {
-  ConversationNode,
-  ConversationPage,
-  NodeOperation,
-  NodeOperationResult,
-  NodeOperationsAnswer,
+import {
+  type ConversationNode,
+  type ConversationPage,
+  conversationTreeKey,
+  type NodeOperation,
+  type NodeOperationResult,
+  type NodeOperationsAnswer,
 } from "./conversation-wire";
 import {
   AGENT,
@@ -65,6 +66,7 @@ const REJECTED_AT = "2026-12-22T09:00:00Z";
 interface Server {
   page: ConversationPage;
   reads: number;
+  fails?: ApiError | undefined;
   sent: NodeOperation[][];
   refuse?: (ops: readonly NodeOperation[]) => ApiError | undefined;
   asks?: IssueAskRow[];
@@ -136,6 +138,7 @@ async function withTree(
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     given.reads += 1;
+    if (given.fails !== undefined) throw given.fails;
     return given.page;
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (request: { body: unknown }) => {
@@ -181,6 +184,52 @@ const drawnRows = () =>
   [...document.querySelectorAll("[data-tree-row]")].map((each) =>
     each.getAttribute("data-tree-row")
   );
+
+test("a later read with no answer leaves the tree as it is, and a refused one gives its place to the error, whose Retry brings the rows, the fold and the words being typed back", async () => {
+  const given = server();
+  await withTree(given, async ({ client, row, user }) => {
+    const readAgain = async (fails: ApiError) => {
+      given.fails = fails;
+      await act(() => client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
+    };
+    const retry = async () => {
+      expect(await screen.findByText(TREE_WORDS.failed)).not.toBeNull();
+      expect(drawnRows()).toEqual([]);
+      given.fails = undefined;
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(screen.queryByText(TREE_WORDS.failed)).toBeNull());
+    };
+    const noAnswer = new ApiError(503, { code: "DATABASE_BUSY" });
+    const refusal = new ApiError(403, { code: "FORBIDDEN" });
+    const whole = drawnRows();
+    await user.click(row(R3));
+    await user.keyboard("{ArrowLeft}");
+    const folded = drawnRows();
+    expect(folded.length).toBeLessThan(whole.length);
+
+    await readAgain(noAnswer);
+    expect(screen.queryByText(TREE_WORDS.failed)).toBeNull();
+    expect(drawnRows()).toEqual(folded);
+    expect(row(R3)).toHaveFocus();
+
+    act(() => row(R3).blur());
+    await readAgain(refusal);
+    await retry();
+    expect(drawnRows()).toEqual(folded);
+
+    await user.click(row(R1));
+    await user.keyboard("e");
+    await user.keyboard(" And it says why.");
+    const words = () =>
+      screen.getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel }).value;
+    const typed = words();
+    expect(typed).toEndWith(" And it says why.");
+    await readAgain(refusal);
+    await retry();
+    expect(words()).toBe(typed);
+    expect(given.sent, "the refused read saved nothing").toEqual([]);
+  });
+});
 
 test("Accept settles the proposal at its revision, leaves the focus on its row, and Ctrl+Z sends one unsettle", async () => {
   const given = server();

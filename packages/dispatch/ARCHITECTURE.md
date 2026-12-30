@@ -98,6 +98,9 @@ Each concern goes through one module (paths under `web/src/`):
   So is a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
   The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
 
+- The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.
+  A read of the tree that Dispatch refuses only for its cursor, each time it begins again, counts as no answer, since the reader still has the tree.
+
 - In the Inbox's Done, a refusal takes away answers and dismissed threads separately: a refused list contributes no rows, while another list that got no answer keeps its rows under the shared stale line and Retry.
   Elsewhere its questions, its threads and its number are one read of the server's (`features/inbox/one-read.ts`), so a refusal of any of them takes all three away.
   Where the reads of a new Assignee choice get no answer, the page keeps its filter and its threads, and the error stands in the place of the questions: the last choice's rows do not come back, also while Retry reads.

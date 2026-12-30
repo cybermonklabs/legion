@@ -11,6 +11,10 @@ import { ApiError, api } from "../../api/client";
 import type { Artifact, DispatchEvent } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { ActivityTab } from "../activity/ActivityTab";
+import ConversationTreeTab from "../conversation-tree/ConversationTreeTab";
+import TreeViewTab from "../conversation-tree/TreeViewTab";
+import { samplePage } from "../conversation-tree/tree-fixtures";
+import { TREE_WORDS } from "../conversation-tree/tree-words";
 import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { CollaboratorsTab } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -111,6 +115,27 @@ const PANELS = {
     part: "main",
     reads: () => spyOn(api, "getIssueEvents").mockResolvedValue([event]),
   },
+  "A view of the conversation tree": {
+    draw: () => (
+      <TreeViewTab
+        hrefOf={(row) => `#${row}`}
+        isClosed={false}
+        issueKey="CORE-1"
+        onOpen={() => {}}
+        view="spec"
+        visible
+      />
+    ),
+    message: TREE_WORDS.failed,
+    part: "[data-tree-view]",
+    reads: () => spyOn(api, "get").mockResolvedValue(samplePage() as never),
+  },
+  "The conversation tree": {
+    draw: () => <ConversationTreeTab isClosed={false} issueKey="CORE-1" />,
+    message: TREE_WORDS.failed,
+    part: "[role=tree]",
+    reads: () => spyOn(api, "get").mockResolvedValue(samplePage() as never),
+  },
   Plan: {
     draw: () => <PlanTab artifact={role("plan")} issueKey="CORE-1" />,
     message: "Could not load the plan's tasks.",
@@ -156,6 +181,7 @@ test.each(Object.keys(PANELS) as (keyof typeof PANELS)[])(
     spies.push(
       read,
       spyOn(api, "listSteps").mockImplementation(none as never),
+      spyOn(api, "listIssueAsks").mockResolvedValue([]),
       spyOn(api, "getReferences").mockResolvedValue({ groups: [] } as never),
       spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never)
     );

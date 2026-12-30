@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, isReadRefusal } from "../../api/client";
 import type { ConversationPage } from "./conversation-wire";
 import { samplePage } from "./tree-fixtures";
 import { CURSOR_RESTARTS, readWholeTree, treeRetry } from "./useConversationTree";
@@ -49,10 +49,15 @@ test("a refused cursor reads the tree again from the first page, and answers eve
   expect(pages.pages.flatMap((page) => [...page.nodes])).toEqual([...samplePage().nodes]);
 });
 
-test("a cursor refused on every read gives up after the last restart and answers the refusal", async () => {
+test("a cursor refused on every read gives up after the last restart, with an error that is no refusal of the tree", async () => {
   const cursors = serve((cursor) => (cursor === null ? first : refused()));
-  const read = readWholeTree("CORE-1", new AbortController().signal);
-  await expect(read).rejects.toMatchObject({ code: "INVALID_QUERY", status: 400 });
+  const error = await readWholeTree("CORE-1", new AbortController().signal).then(
+    () => undefined,
+    (failure: unknown) => failure
+  );
+  expect(error).toMatchObject({ cause: { code: "INVALID_QUERY", status: 400 } });
+  expect(isReadRefusal(error)).toBe(false);
+  expect(treeRetry(0, error as Error)).toBe(false);
   expect(cursors).toHaveLength(2 * (CURSOR_RESTARTS + 1));
 });
 

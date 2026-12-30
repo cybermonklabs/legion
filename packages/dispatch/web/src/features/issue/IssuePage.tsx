@@ -24,7 +24,6 @@ import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { PageError } from "../../components/PageError";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
@@ -48,6 +47,7 @@ import {
   buildIssuePath,
   type IssueRoute,
   type IssueTab,
+  isTreeModeKind,
   parseIssuePath,
   treeRowOf,
   treeRowPath,
@@ -68,6 +68,7 @@ import {
 } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
+import { IssueRefreshFailed } from "./IssueRefreshFailed";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
@@ -576,12 +577,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
       ref={page}
     >
-      <RefreshFailed
-        className="mb-3"
+      <IssueRefreshFailed
+        drawsTree={
+          activeTab === "conversation"
+            ? conversationTree === true
+            : treeViews === "tree" && isTreeModeKind(activeTab)
+        }
+        issueKey={issueKey}
         reads={
           landing?.kind === "turn" ? [issueRead, stateRead, landing.read] : [issueRead, stateRead]
         }
-        what="this issue"
       />
       <IssueHeader
         documentArtifact={spec}

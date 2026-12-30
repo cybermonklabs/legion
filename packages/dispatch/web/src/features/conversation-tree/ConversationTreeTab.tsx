@@ -16,7 +16,7 @@ import {
 
 import { api, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { whatScrolls } from "../doc/readers-place";
@@ -307,7 +307,7 @@ export default function ConversationTreeTab({
     const before = shownBefore.current;
     shownBefore.current = shown;
     const lost = lastFocus.current;
-    if (lost === undefined) return;
+    if (lost === undefined || read.page.replaced) return;
     const stored = lineOf.get(lost.id)?.stored;
     if (stored !== undefined) lost.stands = storedRowId(stored);
     if (document.getElementById(rowDomId(lost.id)) !== null) return;
@@ -331,7 +331,7 @@ export default function ConversationTreeTab({
 
   const opened = useRef(false);
   useEffect(() => {
-    if (opened.current || read.loading || read.error !== null || read.first === undefined) return;
+    if (opened.current || read.page.kind !== "current" || read.first === undefined) return;
     opened.current = true;
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
       lines.open({ after: null, parent: null });
@@ -350,9 +350,8 @@ export default function ConversationTreeTab({
     lines,
     maySettle,
     mayWrite,
-    read.error,
     read.first,
-    read.loading,
+    read.page.kind,
     reader,
     target,
     tree,
@@ -1165,17 +1164,10 @@ export default function ConversationTreeTab({
 
   const pick = (id: string) => showRow(id, true);
 
-  if (read.error !== null && read.nodes.length === 0) {
-    return (
-      <QueryError
-        error={read.error}
-        message={TREE_WORDS.failed}
-        onRetry={read.retry}
-        retrying={read.retrying}
-      />
-    );
+  if (read.page.replaced) {
+    return <PageError error={read.page.error} message={TREE_WORDS.failed} reads={[read.page]} />;
   }
-  if (read.loading) return null;
+  if (read.page.kind === "loading") return null;
   const tabStop = selected !== null && itemOf.has(selected) ? selected : shown[0];
   const mapped = new Set(entries.map((entry) => entry.id));
   let current = items === drawn || zoom === null ? here : zoom;

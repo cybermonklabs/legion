@@ -1,6 +1,7 @@
 import { type InfiniteData, useQuery } from "@tanstack/react-query";
 
 import { ApiError } from "../../api/client";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import { queryRetry } from "../../api/query-client";
 import {
   type ConversationNode,
@@ -16,10 +17,14 @@ export type ConversationPages = InfiniteData<ConversationPage, string | null>;
 export interface ConversationTreeRead {
   readonly nodes: readonly ConversationNode[];
   readonly first: ConversationPage | undefined;
-  readonly loading: boolean;
-  readonly error: Error | null;
-  readonly retrying: boolean;
-  retry(): void;
+  readonly page: PageRead;
+}
+
+export class CursorsRefusedError extends Error {
+  constructor(refusal: unknown) {
+    super("Dispatch refused the cursor of every read of the tree.", { cause: refusal });
+    this.name = "CursorsRefusedError";
+  }
 }
 
 function invalidQuery(error: unknown): boolean {
@@ -27,7 +32,11 @@ function invalidQuery(error: unknown): boolean {
 }
 
 export function treeRetry(failureCount: number, error: Error): boolean {
-  return !invalidQuery(error) && queryRetry(failureCount, error);
+  return (
+    !(error instanceof CursorsRefusedError) &&
+    !invalidQuery(error) &&
+    queryRetry(failureCount, error)
+  );
 }
 
 export async function readWholeTree(
@@ -47,7 +56,8 @@ export async function readWholeTree(
       } while (cursor !== null);
       return { pageParams, pages };
     } catch (error) {
-      if (cursor === null || !invalidQuery(error) || restarts >= CURSOR_RESTARTS) throw error;
+      if (cursor === null || !invalidQuery(error)) throw error;
+      if (restarts >= CURSOR_RESTARTS) throw new CursorsRefusedError(error);
     }
   }
 }
@@ -78,14 +88,9 @@ export function useConversationTree(issueKey: string, visible: boolean): Convers
     ...conversationTreeQuery(issueKey),
     refetchOnWindowFocus: visible ? "always" : false,
   });
-  const { data, refetch } = read;
-  const nodes = nodesOf(data);
   return {
-    error: read.error,
-    first: data?.pages[0],
-    loading: read.isPending,
-    nodes,
-    retry: () => void refetch(),
-    retrying: read.isFetching,
+    first: read.data?.pages[0],
+    nodes: nodesOf(read.data),
+    page: usePageRead(conversationTreeKey(issueKey), read),
   };
 }

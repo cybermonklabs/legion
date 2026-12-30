@@ -3,6 +3,7 @@
  * draws, where the focus is and what Approve does until a read answers again
  */
 import {
+  createComment,
   createIssue,
   createNamedVersion,
   createProject,
@@ -119,6 +120,52 @@ test("the issue page stays drawn, with the focus on the Priority picked, while t
   await expect(page.getByRole("heading", { level: 1, name: "Hang the lanterns" })).toBeVisible();
   await expectFocus(picker, { message: "the focus stays on the Priority picked", timeout: 1000 });
   await approveRefusedThenTaken(page, issue.primary_artifact_id, line, reads.end);
+});
+
+// SLOW(>=2s): wait for a read of the tree to fail with its retries, twice, and for the ones after it.
+test("the conversation tree stays drawn, under the issue's line, while its later read gets no answer, and gives its place to an error with Retry when Dispatch refuses it", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Hang the lanterns" });
+  await createComment(issue.key, { body: "Hang them by the gate." }, { login: "alice" });
+  let answer: 200 | 403 | 503 = 200;
+  await page.route(
+    ({ pathname }) => pathname === `/api/v2/issues/${issue.key}/tree`,
+    (route) =>
+      answer === 200
+        ? route.fallback()
+        : route.fulfill({ json: { code: "FAILED", error: "no tree" }, status: answer })
+  );
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const row = page.locator("[data-tree-row]");
+  await expect(row).toHaveText(/Hang them by the gate\./);
+  await row.focus();
+  answer = 503;
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+  );
+
+  const line = lineOf(page, "this issue");
+  await expect(line).toBeVisible();
+  await expect(row).toBeVisible();
+  await expectFocus(row, { message: "the focus stays on the row", timeout: 1000 });
+
+  answer = 403;
+  await line.getByRole("button", { exact: true, name: "Retry" }).focus();
+  await page.keyboard.press("Enter");
+  const refused = page.getByRole("alert").filter({ hasText: "The tree could not be read." });
+  await expect(refused).toBeVisible();
+  await expect(row).toHaveCount(0);
+  await expect(line).toHaveCount(0);
+  const retry = refused.getByRole("button", { exact: true, name: "Retry" });
+  await expectFocus(retry, { message: "the error's Retry takes the focus", timeout: 1000 });
+
+  answer = 200;
+  await page.keyboard.press("Enter");
+  await expect(row).toBeVisible();
+  await expect(refused).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
 });
 
 for (const width of [WINDOW_WIDTH, 390]) {
