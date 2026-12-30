@@ -56,8 +56,8 @@ test("rule 10: the answer to a call that acknowledged a move ends no removal tha
   state = saved(
     takeAnswer(state, sent.call, stored({ ...list(12, ["A"]), taken_off: off("T") }), 0, () => 0)
   );
+  expect(nextList(state, 0)?.saved).toEqual(["T"]);
   const next = send(state);
-  expect(next.call.saved).toEqual(["T"]);
   state = saved(takeAnswer(next.state, next.call, stored(list(13, ["A"])), 0, () => 0));
   expect(nextList(state, 0)).toBeUndefined();
 });
@@ -115,6 +115,15 @@ test("rule 11: a newer follow of a topic in later waits until the same time, whe
     const again = change(state, [unfollow("e", "T"), follow("h", "T")]);
     expect(nextList(again, 0)).toMatchObject({ add: ["T"], changes: [{ id: "h" }] });
   }
+  const ended = change(sent.state, [unfollow("e", "T")]);
+  expect(
+    nextList(
+      takeAnswer(ended, sent.call, later, 0, () => 0),
+      0
+    )
+  ).toMatchObject({
+    remove: ["T"],
+  });
   expect(nextList(deferred([], unfollow("e", "T")), 0)).toMatchObject({ remove: ["T"] });
   expect(nextList(deferred([unfollow("e", "T")]), 0)).toMatchObject({ remove: ["T"] });
 });
