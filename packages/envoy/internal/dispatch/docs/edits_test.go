@@ -330,7 +330,6 @@ func TestApplyOperationLabelsInvalidRetypeFields(t *testing.T) {
 	}{
 		{name: "unknown type", op: model.EditOp{Op: "retype", Block: blockID, Type: "missing"}, field: "type"},
 		{name: "invalid attributes", op: model.EditOp{Op: "retype", Block: blockID, Type: "ask", Attributes: map[string]json.RawMessage{"urgency": json.RawMessage(`"now"`)}}, field: "attributes"},
-		{name: "an attribute no float holds", op: model.EditOp{Op: "retype", Block: blockID, Type: "plan_task", Attributes: map[string]json.RawMessage{"size": json.RawMessage(`1e999`)}}, field: "attributes"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := applyAlone(tree, test.op)

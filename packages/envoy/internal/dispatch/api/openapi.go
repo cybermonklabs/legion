@@ -127,6 +127,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 		declaredAs:    map[reflect.Type]string{},
 		writeAnswers:  map[string]bool{},
 	}
+	emitter.reflector.InlineDefinition(model.EditAttributes{})
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
 		jsonschema.InterceptProp(emitter.interceptProp),

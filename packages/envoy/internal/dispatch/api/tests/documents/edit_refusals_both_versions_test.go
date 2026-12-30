@@ -3,6 +3,7 @@
 package documents_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -40,11 +41,17 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 			}, http.StatusBadRequest, "FIND_CROSSES_SPAN")
 
 			typed := apitest.CreateInteractionIssue(t, handler, "TYPED", "Typed insert", apitest.TypedInsertSpec)
+			paragraph := testserver.ParagraphIDOf(t, handler, typed.PrimaryArtifactID, "The read succeeds.")
 			refused("a heading inserted in a requirement", typed.PrimaryArtifactID, map[string]any{
-				"ops": []map[string]any{{
-					"op": "insert", "after": "block:" + testserver.ParagraphIDOf(t, handler, typed.PrimaryArtifactID, "The read succeeds."), "markdown": "## Latency",
-				}},
+				"ops": []map[string]any{{"op": "insert", "after": "block:" + paragraph, "markdown": "## Latency"}},
 			}, http.StatusBadRequest, "INSERT_DOES_NOT_FIT")
+			pastFloat := json.RawMessage(`{"size":1e999}`)
+			refused("a retype with a number that no float holds", typed.PrimaryArtifactID, map[string]any{
+				"ops": []map[string]any{{"op": "retype", "block": paragraph, "type": "plan_task", "attributes": pastFloat}},
+			}, http.StatusBadRequest, "INVALID_JSON")
+			refused("a delete with a number that no float holds", typed.PrimaryArtifactID, map[string]any{
+				"ops": []map[string]any{{"op": "delete", "find": "After.", "attributes": pastFloat}},
+			}, http.StatusBadRequest, "INVALID_JSON")
 
 			list := apitest.CreateInteractionIssue(t, handler, "LIST", "Marker delete guard", "- Parent\n  - Child\n- Other\n")
 			artifact := list.PrimaryArtifactID
