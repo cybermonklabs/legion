@@ -145,15 +145,21 @@ export function nativeRuntimeContext(raw: unknown): RuntimeContextRecord | undef
   };
 }
 
-const runtimeContextRecordOnce = readOnce(
-  (value: object): Omit<RuntimeContextRecord, "text"> | undefined => {
-    const entry = fields(value);
-    const record = entry === undefined ? undefined : runtimeContextRecord(entry);
-    if (record === undefined) return undefined;
-    const { after, kind } = record;
-    return { kind, ...(after !== undefined && { after }) };
-  }
-);
+const noteAnchors = new WeakMap<object, string | null>();
+
+export function seedRuntimeNoteAfter(raw: unknown, after: string | undefined): void {
+  const entry = fields(raw);
+  if (entry?.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return;
+  noteAnchors.set(entry, after === undefined ? null : Buffer.from(after, "utf16le").toString("utf16le"));
+}
+
+function noteAfter(entry: Record<string, unknown>): string | undefined {
+  if (entry.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return undefined;
+  const known = noteAnchors.get(entry);
+  if (known !== undefined) return known ?? undefined;
+  seedRuntimeNoteAfter(entry, runtimeContextRecord(entry)?.after);
+  return noteAnchors.get(entry) ?? undefined;
+}
 
 function runtimeContextRecord(entry: Record<string, unknown>): RuntimeContextRecord | undefined {
   if (entry.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return undefined;
@@ -216,12 +222,16 @@ function messageFingerprint(
     JSON.stringify([role === "hookMessage" ? "custom" : role, timestamp, ...identity])
   ).toString(16);
 }
-
-export function journalMessageFingerprint(raw: unknown): string | undefined {
+const journalFingerprint = readOnce((raw) => {
   const entry = fields(raw);
   if (entry?.type === "message") return nativeMessageFingerprint(entry.message);
   if (entry?.type !== "custom_message") return undefined;
   return messageFingerprint(entry, "custom", entryTime(entry));
+});
+
+export function journalMessageFingerprint(raw: unknown): string | undefined {
+  const entry = fields(raw);
+  return entry === undefined ? undefined : journalFingerprint(entry);
 }
 
 export function runtimeTranscriptOrder(
@@ -236,7 +246,7 @@ export function runtimeTranscriptOrder(
   for (let index = start; index < branch.length; index += 1) {
     const raw = branch[index];
     const entry = fields(raw);
-    const after = entry === undefined ? undefined : runtimeContextRecordOnce(entry)?.after;
+    const after = entry === undefined ? undefined : noteAfter(entry);
     if (after !== undefined) {
       if (first === -1) first = index;
       waiting ??= new Map();
@@ -619,24 +629,23 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
   };
 }
 
-const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] => {
+function* asyncResultJobs(stored: object): Generator<AgentStreamBackgroundJob> {
   const entry = fields(stored);
   const custom = entry?.type === "message" ? fields(entry.message) : entry;
   const jobs = fields(custom?.details)?.jobs;
-  if (!Array.isArray(jobs)) return [];
-  return jobs.flatMap((value) => {
-    const job = fields(value);
-    if (job === undefined) return [];
-    return (
-      readAgentStreamBackgroundJob({
-        durationMs: job.durationMs,
-        jobId: job.jobId,
-        status: job.status,
-        toolName: job.type,
-      }) ?? []
-    );
-  });
-});
+  if (!Array.isArray(jobs)) return;
+  for (const value of jobs) {
+    const raw = fields(value);
+    if (raw === undefined) continue;
+    const job = readAgentStreamBackgroundJob({
+      durationMs: raw.durationMs,
+      jobId: raw.jobId,
+      status: raw.status,
+      toolName: raw.type,
+    });
+    if (job !== undefined) yield job;
+  }
+}
 
 function transcriptEvent(
   entry: Record<string, unknown>,
@@ -644,7 +653,8 @@ function transcriptEvent(
 ): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
-  let requiresText: true | undefined;
+  let hiddenWhenEmpty: true | undefined;
+  let note: true | undefined;
   switch (entry.type) {
     case "message": {
       if (message === undefined) return undefined;
@@ -706,27 +716,31 @@ function transcriptEvent(
       switch (entry.customType) {
         case DISPATCH_FIRST_ENTRY:
           origin = "Envoy Dispatch instructions";
+          note = true;
           readContent = () => text(fields(entry.data)?.content);
           break;
         case RUNTIME_CONTEXT_ENTRY: {
           origin = "Oh My Pi runtime";
-          requiresText = true;
+          note = true;
+          hiddenWhenEmpty = true;
           readContent = () => {
             const record = runtimeContextRecord(entry);
             return record === undefined
-              ? undefined
+              ? ""
               : capAgentStreamText(record.text, AGENT_STREAM_LIMITS.partChars);
           };
           break;
         }
         case "date-cwd-reminder":
           origin = "Oh My Pi date and directory reminder";
+          note = true;
           readContent = () => text(fields(entry.data)?.reminder);
           break;
         case "experimental_context_notes":
           origin = "Oh My Pi context notes";
-          requiresText = true;
-          readContent = () => contextNotesText(entry);
+          note = true;
+          hiddenWhenEmpty = true;
+          readContent = () => contextNotesText(entry) ?? "";
           break;
         default:
           return undefined;
@@ -754,9 +768,10 @@ function transcriptEvent(
   return {
     ...event,
     ...(custom?.customType === "async-result" && {
-      readBackgroundJobs: () => asyncResultJobs(entry) ?? [],
+      readBackgroundJobs: () => asyncResultJobs(entry),
     }),
-    ...(requiresText && { requiresText }),
+    ...(hiddenWhenEmpty && { hiddenWhenEmpty }),
+    ...(note && { note, sourceEntryId: id }),
     get content(): ConversationContent {
       return readContent();
     },
@@ -821,7 +836,7 @@ function projectEntry(
 
 export function placedByWholeBranch(entry: unknown): boolean {
   const value = fields(entry);
-  return value !== undefined && runtimeContextRecordOnce(value)?.after !== undefined;
+  return value !== undefined && noteAfter(value) !== undefined;
 }
 
 export interface TranscriptProjection {

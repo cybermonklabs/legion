@@ -67,7 +67,7 @@ claude-envoy is the same design for Claude Code.
   A notice with a lasting id, such as that of an answer that Dispatch did not confirm, is saved before the host gets it and counts as shown only once its line is written: Oh My Pi writes the line later, and drops it from its queue when the session is left.
   Oh My Pi gives a journal no id, so the records name the session in that place.
 
-- Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.
+- Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks.
   The plugin marks its own command receipts with `host_records`, since takeover would otherwise take them for an older plugin's.
   The lookup of older receipts holds only receipts without that mark, so it does not grow with the commands this plugin ran.
   The notes the process keeps beside the journal (a taken line, a task subagent's ended mail, a settled answer for a closed relay, and the subagent inbox's handled list) last 72 hours from when the process handled the message, since Envoy keeps no copy of a message longer (`src/duplicate-window.ts`).

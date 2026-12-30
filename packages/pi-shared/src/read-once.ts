@@ -1,5 +1,6 @@
 import { HandledIdentitySchema, PersonIdentitySchema } from "@legion/envoy-client/host/identity";
-import { readInboundCard } from "@legion/envoy-client/inbound-card";
+import { CARD_HEAD_CAP, readInboundCardHead } from "@legion/envoy-client/inbound-card";
+import type { z } from "zod";
 import { cardContentDigest, cardText } from "./card-content";
 
 export function readOnce<T extends {}>(
@@ -25,6 +26,11 @@ const keptIdentity = HandledIdentitySchema.strip().extend({
 const storedIdentity = keptIdentity.extend({
   endedSubagentMessages: keptIdentity.array().optional(),
 });
+type KeptIdentity = z.output<typeof keptIdentity>;
+type StoredIdentity = z.output<typeof storedIdentity>;
+type LegacyIdentity = Partial<Pick<KeptIdentity, (typeof LEGACY_IDENTITY_FIELDS)[number]>> & {
+  readonly person?: { readonly id: string };
+};
 const CARD_TYPE = "envoy-message";
 const SKILL_PROMPT_TYPE = "skill-prompt";
 
@@ -33,7 +39,7 @@ export interface StoredDetails {
   readonly dedupe_key?: string;
   readonly dispatchMessageId?: string;
   readonly localNotice?: boolean;
-  readonly envoyIdentity?: unknown;
+  readonly envoyIdentity?: StoredIdentity | LegacyIdentity;
   readonly prompt?: string;
   readonly name?: string;
   readonly args?: string;
@@ -58,17 +64,63 @@ function copiedString(value: string): string {
   return Buffer.from(value, "utf16le").toString("utf16le");
 }
 
-function identityFacts(raw: unknown): Record<string, unknown> | undefined {
+function copyIdentity({
+  dedupeKey,
+  eventId,
+  person,
+  publicationDigest,
+  sender,
+  sessionId,
+  sessionMail,
+  silent,
+  source,
+  sourceEventId,
+  wordsDigest,
+}: KeptIdentity): KeptIdentity {
+  return {
+    sessionId: copiedString(sessionId),
+    source: copiedString(source),
+    ...(dedupeKey !== undefined && { dedupeKey: copiedString(dedupeKey) }),
+    ...(eventId !== undefined && { eventId: copiedString(eventId) }),
+    ...(publicationDigest !== undefined && { publicationDigest: copiedString(publicationDigest) }),
+    ...(sender !== undefined && { sender: copiedString(sender) }),
+    ...(sessionMail !== undefined && { sessionMail }),
+    ...(silent !== undefined && { silent }),
+    ...(sourceEventId !== undefined && { sourceEventId: copiedString(sourceEventId) }),
+    ...(wordsDigest !== undefined && { wordsDigest: copiedString(wordsDigest) }),
+    ...(person !== undefined && {
+      person: {
+        attempt: person.attempt,
+        id: copiedString(person.id),
+        mode: person.mode,
+        resource: person.resource,
+        target: copiedString(person.target),
+        ...(person.direct !== undefined && { direct: person.direct }),
+        ...(person.edited_at !== undefined && { edited_at: copiedString(person.edited_at) }),
+      },
+    }),
+  };
+}
+
+function identityFacts(raw: unknown): StoredIdentity | LegacyIdentity | undefined {
   const parsed = storedIdentity.safeParse(raw);
-  if (parsed.success) return JSON.parse(JSON.stringify(parsed.data)) as Record<string, unknown>;
-  const facts: Record<string, unknown> = {};
+  if (parsed.success) {
+    const { endedSubagentMessages, ...identity } = parsed.data;
+    return {
+      ...copyIdentity(identity),
+      ...(endedSubagentMessages !== undefined && {
+        endedSubagentMessages: endedSubagentMessages.map(copyIdentity),
+      }),
+    };
+  }
+  const facts: { -readonly [Field in keyof LegacyIdentity]: LegacyIdentity[Field] } = {};
   for (const field of LEGACY_IDENTITY_FIELDS) {
     const value = stringField(raw, field);
     if (value !== undefined) facts[field] = copiedString(value);
   }
   const person = typeof raw === "object" && raw !== null ? Reflect.get(raw, "person") : undefined;
   const message = stringField(person, "id");
-  if (message !== undefined) facts["person"] = { id: copiedString(message) };
+  if (message !== undefined) facts.person = { id: copiedString(message) };
   return Object.keys(facts).length === 0 ? undefined : facts;
 }
 
@@ -123,7 +175,7 @@ function readFacts(value: object): StoredFacts | undefined {
   const event = stringField(details, "event_id");
   if (event !== undefined) return { ...facts, cardKey: key ?? event };
   const content: unknown = "content" in value ? value.content : undefined;
-  const cardEvent = readInboundCard(cardText(content))?.id;
+  const cardEvent = readInboundCardHead(cardText(content, CARD_HEAD_CAP + 1), CARD_HEAD_CAP)?.id;
   return {
     ...facts,
     cardKey: key ?? stringField(details, "dispatchMessageId") ?? cardContentDigest(content),

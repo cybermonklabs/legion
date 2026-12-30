@@ -62,7 +62,6 @@ export interface AgentStreamToolFrames {
   readonly started: ReadonlyMap<string, number>;
   readonly ended: ReadonlySet<string>;
   readonly calls: WeakMap<object, DescribedCall>;
-  readonly results: WeakMap<object, AgentStreamToolResultFields>;
 }
 
 export const TOOL_STARTS_KEPT = 1_024;
@@ -163,13 +162,10 @@ export function describedProgress(
 
 export function describedResult(
   tools: AgentStreamToolFrames | undefined,
-  stored: object,
+  _stored: object,
   read: () => AgentStreamToolOutcome
 ): AgentStreamToolResultFields {
   if (tools?.describer === undefined) return {};
-  const key = storedKey(stored);
-  const known = tools.results.get(key);
-  if (known !== undefined) return known;
   const outcome = read();
   let fields: AgentStreamToolResultFields;
   try {
@@ -185,7 +181,6 @@ export function describedResult(
     ...(endedAt !== undefined && { endedAt }),
     ...(view !== undefined && { view }),
   };
-  tools.results.set(key, described);
   return described;
 }
 

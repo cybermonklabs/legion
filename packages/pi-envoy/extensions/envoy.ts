@@ -457,6 +457,7 @@ import {
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
   runtimeTranscriptOrder,
+  seedRuntimeNoteAfter,
   transcriptEntryId,
   transcriptMessage,
   transcriptMessages,
@@ -6387,6 +6388,7 @@ function installAgentStream(
       ring.attachHistory(
         session,
         {
+          resolvesCommitted: true,
           read: () => {
             const messages = readActive(projection.messages);
             if (messages === undefined) return undefined;
@@ -6509,9 +6511,7 @@ function installAgentStream(
           session,
           dispatchIdOf
         );
-        for (const message of messages) {
-          stream.record(subject, message, false, dispatchIdOf(message), "journal");
-        }
+        stream.commitBatch(subject, messages, dispatchIdOf);
       } else {
         for (let index = from + 1; index < end; index += 1) {
           const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
@@ -6595,7 +6595,10 @@ function installAgentStream(
               }
             }
           }
+          const before = manager.getLeafId?.();
           pi.appendEntry(RUNTIME_CONTEXT_ENTRY, after === undefined ? note : { ...note, after });
+          const leaf = manager.getLeafId?.();
+          if (leaf != null && leaf !== before) seedRuntimeNoteAfter(manager.getEntry?.(leaf), after);
         } catch (error) {
           logger.warn("envoy: could not record a runtime context event", {
             error: messageFor(error),
@@ -7214,6 +7217,13 @@ function installAgentStream(
     transport: SessionInbound
   ): Promise<void> => {
     let firstWatch = true;
+    const current = (): boolean =>
+      !vars.shuttingDown &&
+      vars.agentStreamControl === subscription &&
+      vars.agentStreamControlSession === session &&
+      !natsConnectionReplaced({ vars, transport }) &&
+      !transport.isClosed() &&
+      sessionOpen(session);
     const warn = (error: unknown): void => {
       logger.warn("envoy: agent stream control message failed", {
         error: messageFor(error),
@@ -7257,7 +7267,7 @@ function installAgentStream(
           }
           const request = parsed as AgentStreamControlMessage;
           if (request.type !== "replay" && request.type !== "watch") continue;
-          if (vars.agentStreamControlSession !== session) continue;
+          if (!current()) continue;
           if (vars.activeSessionContext !== undefined && sessionOpen(session)) {
             refreshAgentStreamBranch(session, vars.activeSessionContext);
           }
@@ -7290,20 +7300,34 @@ function installAgentStream(
             recordStreamBranchEvents(session, vars.activeSessionContext);
           }
           const reply = message.reply;
-          const answer =
-            request.type === "replay" && reply !== undefined
-              ? JSON.stringify(ring.replay(session))
-              : undefined;
+          const context = vars.activeSessionContext;
           const arming = !ring.watched;
-          ring.noteViewer();
+          const replay =
+            request.type === "replay" && reply !== undefined && reply !== ""
+              ? ring.requestReplay(session)
+              : undefined;
+          if (replay === undefined) ring.noteViewer();
           vars.agentStreamViewerAttached = true;
           const subject = agentStreamFramesSubject(session);
-          if (arming) ring.publishState(subject);
-          if (arming || firstWatch) ring.publishReplacement(subject);
+          if (ring.watched) {
+            if (arming) ring.publishState(subject);
+            if (arming || firstWatch) ring.publishReplacement(subject);
+          }
           firstWatch = false;
-          if (answer === undefined || reply === undefined) continue;
-          transport.publish(reply, codec.encode(answer));
-          ring.publishWork(subject);
+          if (replay === undefined || reply === undefined) continue;
+          void Promise.resolve(replay)
+            .then((answer) => {
+              if (
+                !current() ||
+                vars.activeSessionContext !== context ||
+                agentStreams.get(session) !== ring
+              ) {
+                return;
+              }
+              transport.publish(reply, codec.encode(JSON.stringify(answer)));
+              ring.publishWork(subject);
+            })
+            .catch(warn);
         } catch (error) {
           warn(error);
         }
@@ -9517,6 +9541,7 @@ function forgetAgentStreams(
   vars.agentStreamControlSession = "";
   const liveSessionID = context.sessionManager.getSessionId();
   forgetAgentStreamContext();
+  for (const ring of agentStreams.values()) ring.reset();
   agentStreams.clear();
   restoredAgentStreams.clear();
   forgetShownPictures(vars.sessionID);
@@ -9743,6 +9768,7 @@ function installSessionLifecycle(
     await rebind(reason, context, subagent);
   };
   pi.on("session_switch", (event, context) => {
+    agentStreams.get(vars.sessionID)?.discardLive();
     if (event.reason === "new") transcriptSources.began(context.sessionManager);
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
@@ -10156,6 +10182,7 @@ function installRunHooks(
   pi.on("agent_end", async (event, context) => {
     void setImmediate().then(() => unwritten.handNotices());
     const id = eventSessionID(context);
+    if (id !== "") agentStreams.get(id)?.finishLive(agentStreamFramesSubject(id));
     if (
       vars.agentStreamTurn?.session === id &&
       (event.willContinue !== true || event.awaitingAsyncWork === true)

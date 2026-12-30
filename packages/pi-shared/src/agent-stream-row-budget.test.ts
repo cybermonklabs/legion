@@ -1,0 +1,348 @@
+import { expect, test } from "bun:test";
+import { AGENT_STREAM_LIMITS, agentStreamFramesSubject } from "@legion/contracts";
+import {
+  type AssistantMessage,
+  assistant,
+  ids,
+  materializedHistory,
+  older,
+  SESSION,
+} from "../test/history-pages";
+import * as agentStream from "./agent-stream";
+import { historyCursor } from "./agent-stream-history";
+
+const SUBJECT = agentStreamFramesSubject(SESSION);
+const SECRET = new Uint8Array(32);
+const { historyBytes, partChars } = AGENT_STREAM_LIMITS;
+const { AGENT_STREAM_RING_BYTES, ROW_FIXED_BYTES } = agentStream as typeof agentStream & {
+  readonly AGENT_STREAM_RING_BYTES?: number;
+  readonly ROW_FIXED_BYTES?: number;
+};
+
+type Publisher = agentStream.AgentStreamPublisher & {
+  readonly retainedBytes?: number;
+  retainedRows?(): Iterable<{ readonly key: string; readonly bytes: number }>;
+  commitBatch?(subject: string, messages: readonly unknown[], dispatchIdOf: (message: unknown) => undefined): void;
+};
+
+function publisher(ringBytes: number, journalOrder = true): Publisher {
+  const deps = {
+    journalOrder,
+    now: () => 1_000,
+    publish: () => undefined,
+    ringBytes,
+    transcriptSources: () => ({ kind: "none" as const }),
+  };
+  return new agentStream.AgentStreamPublisher(deps);
+}
+
+interface IdentifiedReply extends AssistantMessage {
+  readonly streamId: string;
+}
+
+function row(streamId: string, timestamp: number, text: string): IdentifiedReply {
+  return { ...assistant(timestamp, text), streamId };
+}
+
+function charge(key: string, bodyBytes: number): number {
+  return bodyBytes + 2 * (key.length + 43) + (ROW_FIXED_BYTES ?? 128);
+}
+
+function replyCharge({ content, streamId }: IdentifiedReply): number {
+  const body = { id: streamId, role: "assistant", parts: content };
+  return charge(`m:${streamId}`, Buffer.byteLength(JSON.stringify(body)));
+}
+
+function expectRetainedBytes(stream: Publisher, heldPictureBytes: number, step: string): void {
+  const rows = stream.retainedRows?.();
+  expect(rows, step).toBeDefined();
+  if (rows === undefined) return;
+  const rowBytes = Array.from(rows, ({ key, bytes }) => charge(key, bytes));
+  const total = rowBytes.reduce((sum, bytes) => sum + bytes, heldPictureBytes);
+  expect(stream.retainedBytes, step).toBe(total);
+}
+
+function start(stream: Publisher, transcript: readonly unknown[] = []): void {
+  stream.attachHistory(SESSION, { resolvesCommitted: true, read: () => materializedHistory(transcript) }, () => false, SECRET);
+  stream.replaceConversation(SUBJECT, undefined, undefined, false);
+  stream.noteViewer();
+}
+
+function journal(stream: Publisher, message: unknown, dispatchMessageId?: string): void {
+  stream.record(SUBJECT, message, false, dispatchMessageId, "journal");
+}
+
+test("T4 evicts only the oldest row at one byte over budget and pages it from the transcript", async () => {
+  const oldest = row("first-é", 1, "A\nline");
+  const messages = [oldest, row("middle-雪", 2, "B"), row("last", 3, "C")];
+  const sum = messages.reduce((bytes, message) => bytes + replyCharge(message), 0);
+  const expectedIds = messages.map(({ streamId }) => streamId);
+  const exact = publisher(sum);
+  const over = publisher(sum - 1);
+  for (const stream of [exact, over]) {
+    start(stream, messages);
+    for (const message of messages) journal(stream, message);
+  }
+
+  expect(ids(exact.replay(SESSION).frames)).toEqual(expectedIds);
+  expect(exact.replay(SESSION).earlier).toBeNull();
+  const replay = over.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(expectedIds.slice(1));
+  const page = await older(over, replay.earlier);
+  expect(ids(page.frames)).toEqual(["first-é"]);
+  expect(page.frames[0]).toMatchObject({ kind: "message", seq: 1 });
+  expect(page.frames[0]).not.toHaveProperty("conversationSeq");
+  expect(exact.retainedBytes).toBe(sum);
+  expect(over.retainedBytes).toBe(sum - replyCharge(oldest));
+  expect(AGENT_STREAM_RING_BYTES).toBe(4 * historyBytes);
+});
+
+function generator(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state;
+  };
+}
+
+test("T5 keeps the running byte total exact through 2,000 seeded operations", () => {
+  const large = Buffer.alloc(2_048, 0x61).toString();
+  const budget = 2 * replyCharge(row("evict-2", 2, large));
+  const withOrder = publisher(budget, true);
+  const withoutOrder = publisher(budget, false);
+  start(withOrder);
+  start(withoutOrder);
+
+  const image = {
+    content: [{ data: "AQID", mimeType: "image/png", type: "image" }],
+    role: "assistant",
+    streamId: "with-picture",
+    timestamp: 1,
+  };
+  withOrder.record(SUBJECT, image, false);
+  expectRetainedBytes(withOrder, 3, "before the picture commits");
+  expect(typeof ROW_FIXED_BYTES).toBe("number");
+  journal(withOrder, image);
+  expectRetainedBytes(withOrder, 0, "after the picture commits");
+  withOrder.replaceConversation(SUBJECT, undefined, undefined, false);
+  expectRetainedBytes(withOrder, 0, "after clearing the pictured row");
+
+  withOrder.record(SUBJECT, row("live", 1, "streaming"), true);
+  expect(Array.from(withOrder.retainedRows?.() ?? [])).toMatchObject([{ key: "m:live", bytes: 0 }]);
+  expectRetainedBytes(withOrder, 0, "while a live row has no stored body");
+  withOrder.replaceConversation(SUBJECT, undefined, undefined, false);
+
+  for (const timestamp of [2, 3, 4]) {
+    journal(withOrder, row(`evict-${timestamp}`, timestamp, large));
+    expectRetainedBytes(withOrder, 0, `eviction setup row ${timestamp}`);
+  }
+  expect(ids(withOrder.replay(SESSION).frames)).toEqual(["evict-3", "evict-4"]);
+
+  const next = generator(0x3530);
+  const operations = [
+    "live start",
+    "live update",
+    "message end",
+    "journal commit",
+    "changed Dispatch id",
+    "positioned record",
+    "supersede",
+    "reposition",
+    "restore with journal order",
+    "restore without journal order",
+    "backfill",
+    "clear",
+  ] as const;
+  const selected = new Set<string>();
+  for (let step = 0; step < 2_000; step += 1) {
+    const timestamp = 10 + step * 4;
+    const text = Buffer.alloc(8 + (next() >>> 24), 0x61 + (step % 26)).toString();
+    const entry = row(`reply-${step % 2 === 0 ? "é" : "雪"}-${step}`, timestamp, text);
+    const operation = operations[(next() >>> 16) % operations.length];
+    if (operation === undefined) throw new Error("Expected an operation");
+    selected.add(operation);
+    const stream = operation === "restore without journal order" ? withoutOrder : withOrder;
+    switch (operation) {
+      case "live start":
+        stream.record(SUBJECT, entry, true);
+        break;
+      case "live update":
+        stream.record(SUBJECT, entry, true);
+        stream.record(SUBJECT, row(entry.streamId, timestamp, "updated"), true, undefined, "update");
+        break;
+      case "message end":
+        stream.record(SUBJECT, entry, true);
+        stream.record(SUBJECT, entry, false);
+        break;
+      case "journal commit":
+        stream.record(SUBJECT, entry, false);
+        journal(stream, entry);
+        break;
+      case "changed Dispatch id":
+        journal(stream, entry, "original");
+        journal(stream, entry, "replacement-message-with-a-longer-id");
+        break;
+      case "positioned record":
+        stream.record(SUBJECT, entry, false, undefined, { at: timestamp });
+        break;
+      case "supersede": {
+        const copy = row(`copy-${step}`, timestamp + 1, text);
+        journal(stream, entry);
+        journal(stream, copy);
+        stream.supersede(SUBJECT, `m:${copy.streamId}`, `m:${entry.streamId}`);
+        break;
+      }
+      case "reposition":
+        journal(stream, entry);
+        stream.reposition(SUBJECT, `m:${entry.streamId}`, { at: timestamp + 1 });
+        break;
+      case "restore with journal order":
+      case "restore without journal order":
+        stream.record(SUBJECT, entry, false);
+        stream.restore([entry, row(`restored-${step}`, timestamp + 1, text)]);
+        break;
+      case "backfill":
+        stream.backfill(SUBJECT, [
+          {
+            event: { content: text, id: `event-${step}`, origin: "test", role: "event", timestamp },
+            position: { at: timestamp },
+          },
+        ]);
+        break;
+      case "clear":
+        stream.replaceConversation(SUBJECT, undefined, undefined, false);
+        break;
+    }
+    expectRetainedBytes(stream, 0, `step ${step}, ${operation}`);
+  }
+  expect(selected).toEqual(new Set(operations));
+});
+
+test("T14 keeps each supersede in a 300-step chain and retains the newest 200 ids", () => {
+  const budget = 3 * partChars;
+  const stream = publisher(budget);
+  start(stream);
+  const body = Buffer.alloc(partChars, 0x61).toString();
+  journal(stream, row("survivor", 1, body));
+  const removed: string[] = [];
+
+  for (let index = 0; index < 300; index += 1) {
+    const id = `copy-${index}`;
+    journal(stream, row(id, index + 2, body));
+    stream.supersede(SUBJECT, "m:survivor", `m:${id}`);
+    removed.push(id);
+    const replay = stream.replay(SESSION).frames;
+    expect(ids(replay), id).toEqual(["survivor"]);
+    const frame = replay.find((candidate) => candidate.kind === "message");
+    expect(frame?.kind === "message" && frame.supersedes, id).toEqual(removed.slice(-200));
+    if (stream.retainedBytes !== undefined) {
+      expect(stream.retainedBytes, id).toBeLessThanOrEqual(budget);
+    }
+  }
+});
+
+test("T14 evicts an older row when supersede metadata pushes the ring over budget", async () => {
+  const filler = row("filler", 1, Buffer.alloc(2_048, 0x61).toString());
+  const survivor = row("survivor", 2, Buffer.alloc(2_048, 0x62).toString());
+  const id = Buffer.alloc(500).toString();
+  const streaming = row(id, 3, "transient copy");
+  const budget = replyCharge(filler) + replyCharge(survivor) + charge(`m:${id}`, 0);
+  const stream = publisher(budget);
+  start(stream);
+  journal(stream, filler);
+  journal(stream, survivor);
+  stream.record(SUBJECT, streaming, true);
+  expect(ids(stream.replay(SESSION).frames)).toEqual(["filler", "survivor", id]);
+
+  stream.supersede(SUBJECT, "m:survivor", `m:${id}`);
+  const page = await older(stream, historyCursor(SECRET, undefined));
+  expect(ids(page.frames)).toEqual(["survivor"]);
+  expect(page.frames[0]).toMatchObject({ supersedes: [id] });
+  expect(stream.retainedBytes).toBeLessThanOrEqual(budget);
+});
+
+const BULK_ROWS = 5_000;
+const FULL_RING = AGENT_STREAM_LIMITS.historyMessages;
+
+function countedReplies(first: number, text: string) {
+  let reads = 0;
+  const messages = Array.from({ length: BULK_ROWS }, (_, index) => {
+    const timestamp = first + index;
+    return {
+      role: "assistant" as const,
+      streamId: `reply-${timestamp}`,
+      timestamp,
+      get content() {
+        reads += 1;
+        return [{ text, type: "text" as const }];
+      },
+    };
+  });
+  return { messages, reads: () => reads };
+}
+
+function fillRing(stream: Publisher, first: number): string[] {
+  const kept = Array.from({ length: FULL_RING }, (_, index) => {
+    const timestamp = first + index;
+    return row(`kept-${timestamp}`, timestamp, "already kept");
+  });
+  for (const message of kept) journal(stream, message);
+  const expected = kept.map(({ streamId }) => streamId);
+  expect(ids(stream.replay(SESSION).frames)).toEqual(expected);
+  return expected;
+}
+
+test("T17 reads only the retained tail of 5,000 ascending journal rows", () => {
+  const stream = publisher(4 * historyBytes);
+  start(stream);
+  fillRing(stream, 1);
+  const { messages, reads } = countedReplies(1_000, "journal input");
+  let idsRead = 0;
+  if (stream.commitBatch === undefined) {
+    for (const raw of messages) journal(stream, raw);
+  } else {
+    stream.commitBatch(SUBJECT, messages, () => {
+      idsRead += 1;
+      return undefined;
+    });
+  }
+
+  expect(reads()).toBe(FULL_RING);
+  expect(BULK_ROWS - reads()).toBe(4_800);
+  expect(idsRead).toBe(BULK_ROWS);
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(messages.slice(-FULL_RING).map(({ streamId }) => streamId));
+  expect(replay.earlier).toBeString();
+});
+
+test("T17 skips all content reads for positioned inputs older than a full ring", () => {
+  const stream = publisher(4 * historyBytes);
+  start(stream);
+  const kept = fillRing(stream, 10_000);
+  const { messages, reads } = countedReplies(1_000, "out of range");
+  for (const raw of messages) {
+    stream.record(SUBJECT, raw, false, undefined, { at: raw.timestamp });
+  }
+  expect(reads()).toBe(0);
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(kept);
+  expect(replay.earlier).toBeString();
+});
+
+test("T17 restores only the newest bodies that fit the byte budget", () => {
+  const kept = 8;
+  const first = 1_000;
+  const text = Buffer.alloc(2_048, 0x61).toString();
+  const { messages, reads } = countedReplies(first, text);
+  const singleRow = replyCharge(row("reply-5999", 5_999, text));
+  const stream = publisher(kept * singleRow);
+  start(stream);
+  stream.restore(messages);
+
+  expect(reads()).toBe(kept);
+  const expected = messages.slice(-kept).map(({ streamId }) => streamId);
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(expected);
+  expect(replay.earlier).toBeString();
+  expect(reads()).toBe(kept);
+});

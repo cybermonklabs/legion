@@ -641,23 +641,24 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
     const wantsReplay = request.type === "replay" && replying
     const arming = !publisher.watched
-    const bare = wantsReplay && arming ? JSON.stringify(publisher.replay(forSession)) : undefined
-    publisher.noteViewer()
+    if (!wantsReplay) publisher.noteViewer()
     viewerAttached = true
     const reader = nativeTranscript
     const attempt = restoreTranscript()
+    const replay = wantsReplay ? publisher.requestReplay(forSession, attempt) : undefined
     if (arming || reannounce) statedSources = undefined
     stateChangedSources(agentStreamFramesSubject(forSession))
     if (reannounce) {
       reannounce = false
       publisher.publishReplacement(agentStreamFramesSubject(forSession))
     }
-    if (!wantsReplay || arming) return bare
-    if (attempt === undefined) return JSON.stringify(publisher.replay(forSession))
-    return attempt.then(() => {
-      if (nativeTranscript !== reader) return undefined
-      return JSON.stringify(publisher.replay(forSession))
-    })
+    if (replay instanceof Promise) {
+      return replay.then((answer) => {
+        if (nativeTranscript !== reader) return undefined
+        return JSON.stringify(answer)
+      })
+    }
+    return replay === undefined ? undefined : JSON.stringify(replay)
   }
 
   const moveTo = (next: string): void => {

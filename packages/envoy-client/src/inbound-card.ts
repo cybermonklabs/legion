@@ -26,6 +26,8 @@ const CARD_HEAD = "envoy:";
 
 const TOON_INDENT = "  ";
 
+export const CARD_HEAD_CAP = 2 * 1024 * 1024;
+
 function fieldOf(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? Reflect.get(value, key)
@@ -59,13 +61,26 @@ function senderSession(envoy: unknown, from: string): string | undefined {
 }
 
 export function readInboundCard(text: string): InboundCard | undefined {
-  const lines = text.split("\n");
-  if (lines[0] !== CARD_HEAD) return undefined;
-  let end = 1;
-  while (end < lines.length && lines[end]?.startsWith(TOON_INDENT) === true) end += 1;
+  return readInboundCardHead(text, Infinity);
+}
+
+export function readInboundCardHead(text: string, limit: number): InboundCard | undefined {
+  if (text !== CARD_HEAD && !text.startsWith(`${CARD_HEAD}\n`)) return undefined;
+  const bounded = text.length > limit ? text.slice(0, limit + 1) : text;
+  let end = CARD_HEAD.length;
+  const lines = [CARD_HEAD];
+  while (text.startsWith(TOON_INDENT, end + 1)) {
+    const next = bounded.indexOf("\n", end + 1);
+    const to = next === -1 ? text.length : next;
+    if (to > limit) return undefined;
+    lines.push(text.slice(end + 1, to));
+    end = to;
+  }
+  const head = text.slice(0, end);
+  if (limit !== Infinity && new TextEncoder().encode(head).byteLength > limit) return undefined;
   let decoded: unknown;
   try {
-    decoded = decode(lines.slice(0, end).join("\n"));
+    decoded = decode(head);
   } catch {
     return undefined;
   }
@@ -80,7 +95,7 @@ export function readInboundCard(text: string): InboundCard | undefined {
     }
     if (value === "") return undefined;
     const line = lines.indexOf(`${TOON_INDENT.repeat(depth)}${encode({ [key]: value })}`, 1);
-    return line < 1 || line >= end ? undefined : { text: String(value), line };
+    return line < 1 ? undefined : { text: String(value), line };
   };
   const message = dispatch === undefined ? fieldOf(envoy, "message") : undefined;
   const summary = fieldOf(envoy, "summary");

@@ -1,0 +1,218 @@
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
+import { readAgentStreamImagePiece } from "@legion/contracts";
+import { materializedHistory, SESSION } from "../test/history-pages";
+import { agentStreamKey, AgentStreamPublisher } from "./agent-stream";
+
+const SUBJECT = `agentstream.${SESSION}.frames`;
+
+function pictureBytes(index: number, size: number): Buffer {
+  const bytes = Buffer.alloc(size);
+  bytes.writeUInt32LE(index);
+  return bytes;
+}
+
+function toolResult(index: number, size: number, pictures = [index]) {
+  return {
+    content: [{ text: "Generated a picture", type: "text" }],
+    details: {
+      images: pictures.map((picture) => ({
+        data: pictureBytes(picture, size).toString("base64"),
+        mimeType: "image/png",
+      })),
+    },
+    isError: false,
+    role: "toolResult",
+    timestamp: index,
+    toolCallId: `picture-${index}`,
+    toolName: "generate_image",
+  };
+}
+
+function harness() {
+  let transcript: readonly unknown[] = [];
+  let reads = 0;
+  const stream = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, {
+    resolvesCommitted: true,
+    read: () => {
+      reads += 1;
+      return materializedHistory(transcript);
+    },
+  });
+  stream.noteViewer();
+  return {
+    stream,
+    get transcriptReads() {
+      return reads;
+    },
+    commit(index: number, size: number) {
+      const copy = toolResult(index, size);
+      transcript = [...transcript, copy];
+      stream.record(SUBJECT, copy, false, undefined, "journal");
+    },
+  };
+}
+
+function replayToolResult(stream: AgentStreamPublisher, toolCallId: string) {
+  const frame = stream.replay(SESSION).frames.find(
+    (frame) => frame.kind === "tool-result" && frame.result.toolCallId === toolCallId
+  );
+  if (frame?.kind !== "tool-result") {
+    throw new Error(`Replay has no tool result for ${toolCallId}`);
+  }
+  return frame;
+}
+
+function recordPicture(stream: AgentStreamPublisher, index: number, size: number) {
+  const raw = toolResult(index, size);
+  expect(stream.record(SUBJECT, raw, false)).toBe(true);
+  const frame = replayToolResult(stream, raw.toolCallId);
+  const images = frame.result.images ?? [];
+  expect(images).toHaveLength(1);
+  const [picture] = images;
+  if (picture === undefined) throw new Error(`Replay has no picture for ${raw.toolCallId}`);
+  expect(picture.bytes).toBe(size);
+  return { cursor: picture.cursor, source: new WeakRef(raw) };
+}
+
+async function collect(): Promise<void> {
+  for (let turn = 0; turn < 3; turn += 1) {
+    await setImmediate();
+    Bun.gc(true);
+  }
+}
+
+function expectedDigest(index: number, size: number): string {
+  return createHash("sha256").update(pictureBytes(index, size)).digest("hex");
+}
+
+async function pictureDigest(
+  stream: AgentStreamPublisher,
+  cursor: string
+): Promise<string | undefined> {
+  const hash = createHash("sha256");
+  const seen = new Set<string>();
+  let next: string | undefined = cursor;
+  while (next !== undefined) {
+    expect(seen.has(next)).toBe(false);
+    seen.add(next);
+    const piece = readAgentStreamImagePiece(await stream.history(SESSION, next), SESSION);
+    if (piece === undefined) return undefined;
+    hash.update(Buffer.from(piece.image.data, "base64"));
+    next = piece.image.next;
+  }
+  return hash.digest("hex");
+}
+
+function holdBytes(stream: AgentStreamPublisher): number {
+  let bytes = stream.retainedBytes;
+  for (const { charge } of stream.retainedRows()) bytes -= charge;
+  return bytes;
+}
+
+test("one picture cursor answers after source collection and after transcript commit", async () => {
+  const fixture = harness();
+  const { stream } = fixture;
+  const size = 900_001;
+  const digest = expectedDigest(1, size);
+  const { cursor, source } = recordPicture(stream, 1, size);
+
+  await collect();
+  expect(source.deref()).toBeUndefined();
+  expect(await pictureDigest(stream, cursor)).toBe(digest);
+  expect(fixture.transcriptReads).toBe(0);
+  expect(holdBytes(stream)).toBe(size);
+
+  fixture.commit(1, size);
+  expect(holdBytes(stream)).toBe(0);
+  expect(await pictureDigest(stream, cursor)).toBe(digest);
+  expect(fixture.transcriptReads).toBe(3);
+});
+
+test.each([
+  ["32-picture count", 32, 48],
+  ["6 MiB decoded-byte", 3, 2 * 1024 * 1024],
+] as const)(
+  "the %s bound evicts only the oldest picture until its commit",
+  async (_, count, size) => {
+    const { stream, commit } = harness();
+    const oldest = recordPicture(stream, 1, size);
+    const second = recordPicture(stream, 2, size);
+    for (let index = 3; index <= count; index += 1) recordPicture(stream, index, size);
+
+    await collect();
+    expect(oldest.source.deref()).toBeUndefined();
+    expect(await pictureDigest(stream, oldest.cursor)).toBe(expectedDigest(1, size));
+    expect(holdBytes(stream)).toBe(count * size);
+
+    const overflowSize = 48;
+    const overflow = recordPicture(stream, count + 1, overflowSize);
+    expect(await stream.history(SESSION, oldest.cursor)).toBeUndefined();
+    expect(await pictureDigest(stream, second.cursor)).toBe(expectedDigest(2, size));
+    expect(await pictureDigest(stream, overflow.cursor)).toBe(
+      expectedDigest(count + 1, overflowSize)
+    );
+    expect(holdBytes(stream)).toBe((count - 1) * size + overflowSize);
+    expect([...stream.retainedRows()]).toHaveLength(count + 1);
+
+    commit(1, size);
+    expect(await pictureDigest(stream, oldest.cursor)).toBe(expectedDigest(1, size));
+    expect(holdBytes(stream)).toBe((count - 1) * size + overflowSize);
+  }
+);
+
+test("a picture larger than 6 MiB skips the hold without evicting a smaller picture", async () => {
+  const { stream, commit } = harness();
+  const size = 48;
+  const kept = recordPicture(stream, 1, size);
+
+  await collect();
+  expect(kept.source.deref()).toBeUndefined();
+  expect(await pictureDigest(stream, kept.cursor)).toBe(expectedDigest(1, size));
+
+  const oversized = 6 * 1024 * 1024 + 1;
+  const raw = toolResult(2, oversized);
+  expect(stream.record(SUBJECT, raw, false)).toBe(true);
+  const before = replayToolResult(stream, raw.toolCallId);
+  expect(before.result.images).toBeUndefined();
+  expect(before.result.imagesOmitted).toBe(1);
+  expect(await pictureDigest(stream, kept.cursor)).toBe(expectedDigest(1, size));
+  expect(holdBytes(stream)).toBe(size);
+
+  commit(2, oversized);
+  const cursor = replayToolResult(stream, raw.toolCallId).result.images?.[0]?.cursor;
+  if (cursor === undefined) throw new Error("the committed oversized picture was not listed");
+  expect(await pictureDigest(stream, cursor)).toBe(expectedDigest(2, oversized));
+  expect(holdBytes(stream)).toBe(size);
+});
+
+test("a picture's original cursor survives replacement and repositioning of its row", async () => {
+  const { stream } = harness();
+  const size = 501;
+  const digest = expectedDigest(1, size);
+  const { cursor, source } = recordPicture(stream, 1, size);
+
+  await collect();
+  expect(source.deref()).toBeUndefined();
+  expect(await pictureDigest(stream, cursor)).toBe(digest);
+
+  const replacement = toolResult(1, size, [2, 1]);
+  expect(stream.record(SUBJECT, replacement, false)).toBe(true);
+  const frame = replayToolResult(stream, replacement.toolCallId);
+  expect(frame.result.images).toHaveLength(2);
+  expect(await pictureDigest(stream, cursor)).toBe(digest);
+
+  const key = agentStreamKey(replacement);
+  if (key === null) throw new Error("The replacement tool result has no key");
+  stream.reposition(SUBJECT, key, { at: 42 });
+  expect(replayToolResult(stream, replacement.toolCallId).seq).toBeGreaterThan(frame.seq);
+  expect(await pictureDigest(stream, cursor)).toBe(digest);
+  expect(holdBytes(stream)).toBe(2 * size);
+});

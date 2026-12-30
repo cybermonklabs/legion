@@ -1,3 +1,4 @@
+import { isRope } from "bun:jsc";
 import { expect, test } from "bun:test";
 import { storedFacts } from "./read-once";
 
@@ -66,19 +67,54 @@ test("a cached identity drops unused fields at both levels without changing deli
   expect(facts.details?.envoyIdentity).toEqual(identity);
 });
 
-test("a cached identity keeps the ended subagent mail a notice card names, with the same fields dropped from each", () => {
-  const ended = { eventId: "event-2", sessionId: "child-1", source: "envoy", dedupeKey: "key-2" };
+test("T16 projects every known identity field and copies strings in ended subagent mail", () => {
+  const backing = Buffer.alloc(128 * 1024, 120).toString();
+  const eventId = backing.slice(5, 517);
+  expect(isRope(eventId)).toBe(true);
+  const person = {
+    attempt: 2,
+    direct: true,
+    edited_at: "2026-06-01T02:03:04Z",
+    id: eventId,
+    mode: "aside",
+    resource: "comment",
+    target: "session-1",
+  } as const;
+  const ended = {
+    dedupeKey: "key-2",
+    eventId,
+    person,
+    publicationDigest: "pub",
+    sender: "viewer",
+    sessionId: "child-1",
+    sessionMail: false,
+    silent: true,
+    source: "envoy",
+    sourceEventId: "source-event-2",
+    wordsDigest: "words",
+  } as const;
   const identity = { eventId: "event-1", sessionId: "session-1", source: "envoy" };
 
   const facts = storedFacts(
     card({
       envoyIdentity: {
         ...identity,
-        endedSubagentMessages: [{ ...ended, payload: { text: "data to discard" } }],
+        endedSubagentMessages: [
+          { ...ended, payload: { text: "discard" }, person: { ...person, text: "discard" } },
+        ],
+        payload: { text: "discard" },
       },
     })
   );
-  expect(facts.details?.envoyIdentity).toEqual({ ...identity, endedSubagentMessages: [ended] });
+  const stored = facts.details?.envoyIdentity;
+  if (typeof stored !== "object" || stored === null || !("endedSubagentMessages" in stored)) {
+    throw new Error("endedSubagentMessages was dropped");
+  }
+  const member = (stored.endedSubagentMessages as (typeof ended)[])[0];
+  expect(member?.eventId).toBeDefined();
+  expect(isRope(member?.eventId)).toBe(false);
+  expect(isRope(member?.person.id)).toBe(false);
+  expect(stored).toEqual({ ...identity, endedSubagentMessages: [ended] });
 });
 
 const skillPrompt = (details: Record<string, unknown>) =>

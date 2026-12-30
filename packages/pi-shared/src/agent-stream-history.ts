@@ -3,13 +3,13 @@ import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
-  AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamPart,
   compareAgentStreamHistoryPosition,
   type TranscriptSources,
 } from "@legion/contracts";
+import type { DescribedFrame, FrameResult } from "./agent-stream-render";
 
 type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
 
@@ -24,6 +24,7 @@ export interface AgentStreamHistoryRead<M, Body = M> {
 }
 
 export interface AgentStreamHistorySource<M, Body = M> {
+  readonly resolvesCommitted?: boolean;
   readonly read: () =>
     | AgentStreamHistoryRead<M, Body>
     | undefined
@@ -57,7 +58,7 @@ function tieOf(position: OrderedHistoryEntry | HistoryPosition): string {
 }
 
 export function compareHistory(
-  left: OrderedHistoryEntry,
+  left: OrderedHistoryEntry | HistoryPosition,
   right: OrderedHistoryEntry | HistoryPosition
 ): number {
   return compareAgentStreamHistoryPosition(left, right, tieOf);
@@ -163,7 +164,7 @@ export function selectRestoreTail<T extends OrderedHistoryEntry>(
   return { evicted, latest: latest.reverse() };
 }
 
-function keepNewestHistoryEntry<T extends OrderedHistoryEntry>(entries: T[], entry: T): boolean {
+function keepNewestHistoryEntry<T extends OrderedHistoryEntry | HistoryPosition>(entries: T[], entry: T): boolean {
   const last = entries.at(-1);
   if (
     entries.length === AGENT_STREAM_LIMITS.historyMessages &&
@@ -172,7 +173,7 @@ function keepNewestHistoryEntry<T extends OrderedHistoryEntry>(entries: T[], ent
   ) {
     return true;
   }
-  const duplicate = entries.findIndex((candidate) => candidate.key === entry.key);
+  const duplicate = entries.findIndex((candidate) => tieOf(candidate) === tieOf(entry));
   if (duplicate !== -1) entries.splice(duplicate, 1);
   let low = 0;
   let high = entries.length;
@@ -208,8 +209,8 @@ export function signedCursorBody(secret: Uint8Array, before: string): string | u
     : undefined;
 }
 
-export function historyCursor(secret: Uint8Array, entry: OrderedHistoryEntry | undefined): string {
-  return signedCursor(secret, entry === undefined ? "tail" : `${entry.at}:${historyTie(entry)}`);
+export function historyCursor(secret: Uint8Array, entry: OrderedHistoryEntry | HistoryPosition | undefined): string {
+  return signedCursor(secret, entry === undefined ? "tail" : `${entry.at}:${tieOf(entry)}`);
 }
 
 export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBoundary | undefined {
@@ -222,7 +223,7 @@ export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBo
 
 const encoder = new TextEncoder();
 export const JSON_ARRAY_BYTES = 2;
-const MAX_HISTORY_FRAME_BYTES = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
+
 
 export function jsonBytes(value: unknown): number {
   return encoder.encode(JSON.stringify(value)).length;
@@ -266,13 +267,9 @@ class JsonArrayBudget {
 export class HistoryFrames {
   readonly #budget = new JsonArrayBudget(AGENT_STREAM_LIMITS.historyBytes);
   readonly #frames: AgentStreamFrame[] = [];
-  readonly #described: {
-    readonly at: number;
-    readonly frame: AgentStreamFrame;
-    readonly bytes: number;
-  }[] = [];
+  readonly #described: { readonly at: number; readonly bytes: number; readonly overlay: DescribedFrame }[] = [];
   readonly #tail: readonly AgentStreamFrame[] | undefined;
-  first: OrderedHistoryEntry | undefined;
+  first: OrderedHistoryEntry | HistoryPosition | undefined;
   cut = false;
 
   constructor(tail?: readonly AgentStreamFrame[]) {
@@ -287,17 +284,17 @@ export class HistoryFrames {
   }
 
   tryAdd(
-    entry: OrderedHistoryEntry,
+    entry: OrderedHistoryEntry | HistoryPosition,
     frame: AgentStreamFrame,
     bytes = jsonBytes(frame),
-    described?: { readonly frame: AgentStreamFrame; readonly bytes: number }
+    described?: DescribedFrame
   ): boolean {
     if (!this.#budget.tryAdd(bytes)) {
       this.cut = true;
       return false;
     }
     if (described !== undefined) {
-      this.#described.push({ ...described, at: this.#frames.length });
+      this.#described.push({ overlay: described, bytes, at: this.#frames.length });
     }
     this.#frames.push(frame);
     this.first = entry;
@@ -305,10 +302,11 @@ export class HistoryFrames {
   }
 
   finish(): AgentStreamFrame[] {
-    for (const { at, bytes, frame } of this.#described) {
-      const plain = this.#frames[at];
-      if (plain !== undefined && this.#budget.tryGrow(bytes - jsonBytes(plain))) {
-        this.#frames[at] = frame;
+    for (const { at, bytes, overlay } of this.#described) {
+      if (overlay.maxGrowth > this.#budget.remaining) continue;
+      const result = overlay.serialize();
+      if (this.#budget.tryGrow(result.bytes - bytes)) {
+        this.#frames[at] = result.frame;
       }
     }
     this.#frames.reverse();
@@ -350,38 +348,13 @@ export function agentStreamFrameWithoutTools(frame: AgentStreamFrame): AgentStre
   return { ...frame, message: { ...frame.message, parts } };
 }
 
-function fitHistoryFrame(frame: AgentStreamFrame): { frame: AgentStreamFrame; bytes: number } {
-  const bytes = jsonBytes(frame);
-  if (bytes <= MAX_HISTORY_FRAME_BYTES) return { frame, bytes };
-  const plain = agentStreamFrameWithoutTools(frame);
-  if (frame.kind !== "message") {
-    return plain === frame ? { frame, bytes } : { bytes: jsonBytes(plain), frame: plain };
-  }
-  const bare = plain.kind === "message" ? plain.message.parts : frame.message.parts;
-  const plainBytes = jsonBytes(plain);
-  if (plainBytes <= MAX_HISTORY_FRAME_BYTES) {
-    return { bytes: plainBytes, frame: plain };
-  }
-  const marker = { type: "text", text: AGENT_STREAM_TRUNCATION_SUFFIX } as const;
-  const parts: AgentStreamPart[] = [];
-  const clipped = { ...frame, message: { ...frame.message, parts } };
-  const emptyBytes = jsonBytes(clipped);
-  const budget = new JsonArrayBudget(AGENT_STREAM_LIMITS.historyBytes - emptyBytes);
-  budget.charge(jsonBytes(marker));
-  for (const part of bare) {
-    if (!budget.tryAdd(jsonBytes(part))) break;
-    parts.push(part);
-  }
-  parts.push(marker);
-  return { frame: clipped, bytes: emptyBytes + budget.bytes - JSON_ARRAY_BYTES };
-}
 
 interface HistorySelection<T> {
   readonly candidates: readonly T[];
   readonly more: boolean;
 }
 
-export function selectHistoryPage<T extends OrderedHistoryEntry>(
+export function selectHistoryPage<T extends OrderedHistoryEntry | HistoryPosition>(
   entries: Iterable<T>,
   boundary: HistoryBoundary
 ): HistorySelection<T> | undefined {
@@ -399,13 +372,13 @@ export function selectHistoryPage<T extends OrderedHistoryEntry>(
   return found ? { candidates, more } : undefined;
 }
 
-export interface TranscriptRow extends OrderedHistoryEntry {
+export interface TranscriptRow extends HistoryPosition {
   at: number;
   position: number;
 }
 
 function firstAtOrAfter(
-  rows: readonly OrderedHistoryEntry[],
+  rows: readonly TranscriptRow[],
   position: OrderedHistoryEntry | HistoryPosition
 ): number {
   let low = 0;
@@ -421,28 +394,29 @@ function firstAtOrAfter(
 
 export class TranscriptRows {
   readonly #rows: TranscriptRow[] = [];
-  readonly #bySlot = new Map<string, TranscriptRow>();
   #unsorted = false;
-  readonly #added: TranscriptRow[] = [];
   readonly #byTie = new Map<string, TranscriptRow>();
-  #tied = 0;
 
-  add(key: string, at: number, position: number): void {
-    const held = this.#bySlot.get(key);
+  retained(): { rows: number; bytes: number } {
+    const bytes = this.#rows.reduce((sum, { tie }) => sum + 2 * tie.length + 2 * Float64Array.BYTES_PER_ELEMENT, 0);
+    return { rows: this.#rows.length, bytes };
+  }
+
+  add(tie: string, at: number, position: number): void {
+    const held = this.#byTie.get(tie);
     if (held !== undefined) {
       held.position = position;
       return;
     }
-    const row: TranscriptRow = { at, key, position };
+    const row: TranscriptRow = { at, tie, position };
     const last = this.#rows.at(-1);
     if (last !== undefined && compareHistory(last, row) > 0) this.#unsorted = true;
     this.#rows.push(row);
-    this.#bySlot.set(key, row);
-    this.#added.push(row);
+    this.#byTie.set(tie, row);
   }
 
-  move(key: string, at: number): void {
-    const row = this.#bySlot.get(key);
+  move(tie: string, at: number): void {
+    const row = this.#byTie.get(tie);
     if (row === undefined || row.at === at) return;
     if (this.#unsorted) {
       row.at = at;
@@ -453,19 +427,15 @@ export class TranscriptRows {
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 0, row);
   }
 
-  tieNext(): boolean {
-    const row = this.#added[this.#tied];
-    if (row === undefined) return false;
-    this.#byTie.set(historyTie(row), row);
-    this.#tied += 1;
-    return true;
+  atOfTie(tie: string): number | undefined {
+    return this.#byTie.get(tie)?.at;
   }
 
   positionOfTie(tie: string): number | undefined {
     return this.#byTie.get(tie)?.position;
   }
 
-  page(boundary: HistoryBoundary, held: { has(key: string): boolean }): TranscriptRow[] {
+  page(boundary: HistoryBoundary, held: ReadonlySet<string>): TranscriptRow[] {
     if (this.#unsorted) {
       this.#rows.sort(compareHistory);
       this.#unsorted = false;
@@ -474,55 +444,39 @@ export class TranscriptRows {
     const end = boundary === "tail" ? rows.length : firstAtOrAfter(rows, boundary);
     const page: TranscriptRow[] = [];
     const edge = rows[end];
-    if (edge !== undefined && !held.has(edge.key)) page.push(edge);
+    if (edge !== undefined && !held.has(edge.tie)) page.push(edge);
     const limit = page.length + AGENT_STREAM_LIMITS.historyMessages + 1;
     for (let index = end - 1; index >= 0 && page.length < limit; index -= 1) {
       const row = rows[index];
-      if (row !== undefined && !held.has(row.key)) page.push(row);
+      if (row !== undefined && !held.has(row.tie)) page.push(row);
     }
     return page;
   }
 }
 
-export async function buildHistoryPage<T extends OrderedHistoryEntry>(
+export async function buildHistoryPage<T extends OrderedHistoryEntry | HistoryPosition>(
   sessionID: string,
   secret: Uint8Array,
   selection: HistorySelection<T>,
   project: (
     entry: T,
     remainingFrameBytes: number | undefined
-  ) =>
-    | AgentStreamFrame
-    | false
-    | null
-    | undefined
-    | Promise<AgentStreamFrame | false | null | undefined>
+  ) => FrameResult | undefined | Promise<FrameResult | undefined>
 ): Promise<AgentStreamHistoryPage | undefined> {
   const kept = new HistoryFrames();
   for (const entry of selection.candidates) {
     const projected = project(entry, kept.remainingFrameBytes);
     const body = projected instanceof Promise ? await projected : projected;
     if (body === undefined) return undefined;
-    if (body === false) {
+    if (body.kind === "hidden") {
       kept.first = entry;
       continue;
     }
-    if (body === null) {
+    if (body.kind === "cut") {
       kept.cut = true;
       break;
     }
-    const fit = fitHistoryFrame(body);
-    if (fit.bytes > MAX_HISTORY_FRAME_BYTES) {
-      kept.first = entry;
-      continue;
-    }
-    const plain = agentStreamFrameWithoutTools(fit.frame);
-    if (plain === fit.frame) {
-      if (!kept.tryAdd(entry, fit.frame, fit.bytes)) break;
-      continue;
-    }
-    const described = { bytes: fit.bytes, frame: fit.frame };
-    if (!kept.tryAdd(entry, plain, jsonBytes(plain), described)) break;
+    if (!kept.tryAdd(entry, body.plain.frame, body.plain.bytes, body.described)) break;
   }
   return {
     kind: "history",

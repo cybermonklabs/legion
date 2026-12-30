@@ -1,5 +1,4 @@
-import { expect } from "bun:test";
-import { AGENT_STREAM_PROTOCOL, agentStreamFramesSubject } from "@legion/contracts";
+import { AGENT_STREAM_PROTOCOL, agentStreamControlSubject } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { rowProbe } from "./extension-harness";
@@ -11,38 +10,23 @@ const replaySchema = z.object({
   frames: z.array(z.record(z.string(), z.unknown())),
 });
 
-const read = (data: Uint8Array | undefined): unknown => JSON.parse(new TextDecoder().decode(data));
+export const sendStreamControl = (session: string, type: "watch" | "replay", reply?: string) => {
+  const control = natsState.controls.get(agentStreamControlSubject(session));
+  if (control?.active() !== true) throw new Error(`Expected a control subscription for ${session}`);
+  control.push(JSON.stringify({ type, v: AGENT_STREAM_PROTOCOL }), reply);
+};
 
-export const replayAnswer = async (session: string, inbox: string) => {
-  const control = natsState.controls.get(`agentstream.${session}.control`);
-  expect(control?.active()).toBe(true);
+export const replayAnswer = async (
+  session: string,
+  inbox: string,
+  { watch = true }: { readonly watch?: boolean } = {}
+) => {
   const before = natsState.published.length;
-  const answers = () => natsState.published.filter((each) => each.subject === inbox);
-  const ask = async () => {
-    const asked = answers().length;
-    control?.push(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }), inbox);
-    await until(
-      `the replay answer on ${inbox}`,
-      rowProbe(() => answers().length > asked)
-    );
-    return replaySchema.parse(read(answers().at(-1)?.data));
-  };
-  control?.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
-  const first = await ask();
-  if (first.conversation !== undefined || first.frames.length > 0) return first;
-  // The publisher orders a long history in slices of real time and answers with nothing between two
-  // of them. Its notice then tells a viewer to ask again.
-  await until(
-    `the notice to ask for ${session}'s replay again`,
-    rowProbe(() =>
-      natsState.published
-        .slice(before)
-        .some(
-          ({ data, subject }) =>
-            subject === agentStreamFramesSubject(session) &&
-            z.object({ kind: z.string() }).parse(read(data)).kind === "replay-needed"
-        )
-    )
+  if (watch) sendStreamControl(session, "watch");
+  sendStreamControl(session, "replay", inbox);
+  const answer = await until(
+    `the first replay answer on ${inbox}`,
+    rowProbe(() => natsState.published.slice(before).find(({ subject }) => subject === inbox))
   );
-  return ask();
+  return replaySchema.parse(JSON.parse(new TextDecoder().decode(answer.data)));
 };
