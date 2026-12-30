@@ -183,6 +183,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if owner.IssueKey == nil {
 		return fmt.Errorf("prepare document %s before issue close: the document has no issue owner", room)
 	}
+	schema := pmdoc.MarkSchema()
 	valid, err := s.readForkTree(fork)
 	if err != nil {
 		return err
@@ -215,7 +216,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	st.readHead = latest.docUpdateVersion
 	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: s.logger}
 	defer op.abandon()
-	write.forkMarkdown = nil
+	write.forkRendering = nil
 	var renamed []stampedAsk
 	_, err = op.change(func() error {
 		st.reconciled, _, renamed, err = stampBlockIDs(fork, nil, nil, mint)
@@ -262,16 +263,17 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if err != nil {
 		return err
 	}
+	rendered := &pmdoc.RenderedDocument{Tree: st.versioned, Markdown: st.markdown, Offsets: st.offsets, Layout: layout, Schema: schema}
 	if len(op.updates) > 0 {
 		var rendering publishedRendering
 		if op.read.warm() {
-			rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(st.markdown, st.offsets, layout), forkVector: fork.StateVector()}
+			rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(st.markdown, st.offsets, layout, schema), forkVector: fork.StateVector()}
 		}
-		if err := s.recordLiveOperation(ctx, &op, st.credit.versionActor(), renderedTree{tree: st.versioned, markdown: st.markdown, offsets: st.offsets}, before != st.markdown, rendering); err != nil {
+		if err := s.recordLiveOperation(ctx, &op, st.credit.versionActor(), rendered, before != st.markdown, rendering); err != nil {
 			return err
 		}
 	} else {
-		write.tree, write.markdown, write.offsets = st.versioned, st.markdown, st.offsets
+		write.rendered, write.renderingStored = rendered, true
 	}
 	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {
