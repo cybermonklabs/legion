@@ -1,6 +1,8 @@
 package legionacp
 
 import (
+	"time"
+
 	acp "github.com/coder/acp-go-sdk"
 )
 
@@ -25,9 +27,10 @@ const (
 const (
 	// KeyAccess is what a client that joins may do: AccessWrite, or AccessWatch when it is absent.
 	KeyAccess = Namespace + "/access"
-	// KeyLine is on every session/update: its number, one more than that of the line before it. KeyAt
-	// is when it came, in Unix milliseconds, and is absent when the program sent the line again from
-	// its saved conversation.
+	// KeyLine is on every session/update: its number. The numbers rise by one, and a number that never
+	// comes is a line that is lost. KeyAt is when the line came, in Unix milliseconds. The lines from
+	// before the program opened its session have none: they are those of its saved conversation, and
+	// what it said while it started.
 	KeyLine = Namespace + "/line"
 	KeyAt   = Namespace + "/at"
 	// KeyLog names the numbering of the lines, and is new after each start of the program.
@@ -38,8 +41,9 @@ const (
 	KeyFirst    = Namespace + "/first"
 	KeyLast     = Namespace + "/last"
 	// KeyState has what still holds of the earlier lines, such as the commands, the options and the
-	// use of the context. It is a list with one update for each kind, and one for each subagent that
-	// runs, with the fields that the lines of that kind set last. The number is that of the newest one.
+	// use of the context. It is a list with one update for each kind, and one for each subagent, with
+	// the fields that the lines of that kind set last. The number is that of the newest one. Of the
+	// subagents that ended, the oldest are left out where there are many.
 	KeyState = Namespace + "/state"
 )
 
@@ -62,6 +66,14 @@ const (
 	UpdateTurnStarted  = "_turn_started"
 	UpdateTurnComplete = "turn_complete"
 	UpdateSessionEnded = "_session_ended"
+	UpdateProgramState = "_program_state"
+)
+
+// The states of UpdateProgramState: the program does not answer the launcher's own question, and it
+// answers again.
+const (
+	ProgramSilent  = "silent"
+	ProgramAnswers = "answers"
 )
 
 // The stop reasons of UpdateTurnComplete that ACP does not have: an error of the model, and the end
@@ -130,6 +142,14 @@ type TurnComplete struct {
 	StopReason    acp.StopReason `json:"stopReason"`
 	Message       string         `json:"messageId,omitempty"`
 	Meta          acp.Meta       `json:"_meta"`
+}
+
+// ProgramState is the update UpdateProgramState. Since is when the launcher asked the question that
+// got no answer, or when the answer came.
+type ProgramState struct {
+	SessionUpdate string    `json:"sessionUpdate"`
+	State         string    `json:"state"`
+	Since         time.Time `json:"since"`
 }
 
 // SessionEnded is the update UpdateSessionEnded, the last line of a log.

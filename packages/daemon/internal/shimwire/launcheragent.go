@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
@@ -242,6 +243,8 @@ func (f LauncherStart) validateAgent() error {
 		return malformed(fmt.Sprintf("providerEnvDir %q is not an absolute path", order.ProviderEnvDir))
 	case order.NewTries < 0:
 		return malformed(fmt.Sprintf("newTries is %d", order.NewTries))
+	case slices.ContainsFunc(order.Beside, func(argv []string) bool { return len(argv) == 0 }):
+		return malformed("names a program in beside without a command")
 	}
 	return nil
 }

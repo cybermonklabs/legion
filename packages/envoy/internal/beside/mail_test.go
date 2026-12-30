@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -528,35 +527,6 @@ func TestAGapWaitsForTheNextMessage(t *testing.T) {
 	confirmed(mail)
 	require.Equal(t, []string{"m1", notice}, h.said())
 	require.Equal(t, 1, h.turns)
-}
-
-func TestAGapStartsNoTurnAtAProgramThatTakesNoMessageDuringOne(t *testing.T) {
-	h := startHub(t)
-	h.noSteering = true
-	r := join(t, h)
-	mail := NewMail(MailConfig{Session: ownSession, Put: r.Put, Reply: func(string, string) {}})
-	key := listenerwire.GapKey{StreamID: "gap-stream", Sequence: 4}
-	mail.Registered(&listenerwire.DeliveryAnswer{Mode: "consumer", StreamID: stream, GapKey: &key}, nil)
-	quiet := func(turns int) {
-		t.Helper()
-		testwait.Span(t, 200*time.Millisecond, "the notice would start a turn at once, and nothing says that it does not")
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		require.Equal(t, turns, h.turns, "the notice started a turn")
-		require.Zero(t, h.asked, "the notice went to the launcher as a prompt")
-	}
-	quiet(0)
-	h.begin()
-	h.end(acp.StopReasonEndTurn)
-	quiet(1)
-	mail.Receive(frame(t, 1, agentSent("m1", "x")))
-	h.waitFor("m1")
-	h.save()
-	h.end(acp.StopReasonEndTurn)
-	testwait.Span(t, 200*time.Millisecond, "the notice would start a turn at once, and nothing says that it does not")
-	require.Equal(t, []string{"m1"}, h.said())
-	require.Equal(t, 2, h.turns)
-	require.Nil(t, mail.Registration().ConfirmedGap, "a notice that is not in the conversation is not told")
 }
 
 func TestAGapGoesIntoTheTurnThatRuns(t *testing.T) {

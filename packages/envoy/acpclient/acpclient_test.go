@@ -596,49 +596,63 @@ func TestQueuedUpdatesKeepTheirOwnBytes(t *testing.T) {
 	}
 }
 
-// ErrBacklog ends the connection, and no update is dropped without it.
-func TestBacklogEndsTheConnection(t *testing.T) {
+func TestAnAgentThatIsFasterThanTheHandlerWaits(t *testing.T) {
 	t.Parallel()
 	h := newRecorder()
 	h.holdAt(1)
 	c, a := connect(t, resumeAndLoad, nil, h)
-
+	const all = backlogSize + 5000
+	wrote := make(chan struct{})
 	go func() {
-		// The client ends the connection part way, so the writes after that fail; that is the
-		// outcome this test looks for, not a fault of the agent.
-		for range backlogSize + 8 {
-			if err := a.tryUpdate(`{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}`); err != nil {
+		defer close(wrote)
+		var lines strings.Builder
+		for i := range all {
+			fmt.Fprintf(&lines, `{"jsonrpc":"2.0","method":"session/update","params":`+chunk+"}\n", fmt.Sprint(i))
+		}
+		_, _ = a.conn.Write([]byte(lines.String()))
+	}()
+	fill(t, c)
+	h.release()
+	h.awaitUpdates(t, all)
+	<-wrote
+	for i, u := range h.all() {
+		if want := fmt.Sprintf(`"text":"%d"`, i); !strings.Contains(string(u.Raw), want) {
+			t.Fatalf("update %d is %s, want %s", i, u.Raw, want)
+		}
+	}
+	if err := c.Err(); err != nil {
+		t.Fatalf("the connection ended with %v", err)
+	}
+}
+
+func TestCloseEndsAConnectionWhoseHandlerIsStuck(t *testing.T) {
+	t.Parallel()
+	h := newRecorder()
+	h.holdAt(1)
+	c, a := connect(t, resumeAndLoad, nil, h)
+	defer h.release()
+	go func() {
+		for i := range backlogSize + 8 {
+			if a.tryUpdate(fmt.Sprintf(chunk, fmt.Sprint(i))) != nil {
 				return
 			}
 		}
 	}()
-
+	fill(t, c)
+	_ = c.Close()
 	select {
 	case <-c.Done():
 	case <-time.After(wait):
-		h.release()
-		t.Fatalf("the connection did not end within %s of the queue filling", wait)
-	}
-	h.release()
-	if !errors.Is(c.Err(), ErrBacklog) {
-		t.Fatalf("Err = %v, want ErrBacklog", c.Err())
+		t.Fatalf("the connection did not end within %s of Close", wait)
 	}
 }
 
-// The control for the backlog: the same run with a handler that does not block keeps the
-// connection, so the test above fails for the backlog and not for the number of updates.
-func TestControlManyUpdatesWithoutABlockedHandler(t *testing.T) {
-	t.Parallel()
-	h := newRecorder()
-	c, a := connect(t, resumeAndLoad, nil, h)
-	for range backlogSize + 8 {
-		a.update(`{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}`)
-	}
-	h.awaitUpdates(t, backlogSize+8)
-	select {
-	case <-c.Done():
-		t.Fatalf("the connection ended with %v, and a handler that keeps up fills no queue", c.Err())
-	default:
+func fill(t *testing.T, c *Conn) {
+	t.Helper()
+	for end := time.Now().Add(wait); len(c.queue) < cap(c.queue); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the queue holds %d after %s, want it full", len(c.queue), wait)
+		}
 	}
 }
 
