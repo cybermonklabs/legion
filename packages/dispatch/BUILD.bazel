@@ -1542,6 +1542,33 @@ bun_script_test(
 )
 
 bun_script_test(
+    name = "e2e_going_agent_background",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-agent-background-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-agent-background.e2e.ts",
+        "e2e/going-agent-background-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
     name = "e2e_going_plan_split",
     size = "small",
     before = _SEALED_BROWSER_BEFORE,

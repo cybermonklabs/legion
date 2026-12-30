@@ -57,6 +57,8 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=ch
 
 `e2e/going-plan-split.e2e.ts` needs both switches: a split request's plan drawn on the parent's issue list, on the parent's Children tab, and in the plan card from the Inbox, where an untick takes along the row that needs it and Enter runs exactly the ticked rows. `//packages/dispatch:e2e_going_plan_split` runs it in CI.
 
+`e2e/going-agent-background.e2e.ts` needs both switches: Stop beside the panel's box and Esc in its empty box end a run at the server, so the stand-in chat model gets no call later than 1 s after either, and a run closed in the panel or the bar goes on, with the page's chip and the plan waiting in the Inbox. `//packages/dispatch:e2e_going_agent_background` runs it in CI, as a target of its own because `//packages/dispatch:e2e_going_agent` would pass its 60 s limit with these rows.
+
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 
 Run the local harness with its isolated database available:
