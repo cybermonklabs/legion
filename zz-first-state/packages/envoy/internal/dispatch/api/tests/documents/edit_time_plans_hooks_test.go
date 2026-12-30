@@ -64,7 +64,7 @@ func explainedEdits(t *testing.T, database *store.Store) *store.Store {
 			}
 			for _, statement := range []string{
 				"load 'auto_explain'",
-				"set auto_explain.log_min_duration = 20",
+				"set auto_explain.log_min_duration = 2",
 				"set auto_explain.log_analyze = on",
 				"set auto_explain.log_timing = off",
 				"set auto_explain.log_buffers = on",
