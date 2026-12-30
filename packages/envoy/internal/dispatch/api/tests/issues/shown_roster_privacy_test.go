@@ -54,8 +54,7 @@ func newShownRosterRig(t *testing.T) *shownRosterRig {
 		hiddenHolder: apitest.PrivateTestProject, silentHolder: apitest.PrivateTestProject, endedHolder: apitest.PrivateTestProject,
 		visibleHolder: apitest.BrokerTestProject,
 	} {
-		apitest.SeedExec(t, rig.Database, "the project of "+session,
-			`insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`, session, project, apitest.BrokerTestPerson)
+		apitest.PlaceSession(t, rig.Database, session, project, apitest.BrokerTestPerson)
 	}
 	return rig
 }
@@ -180,8 +179,7 @@ func TestARouteToAHiddenAgentReadsAsARouteToNobody(t *testing.T) {
 	t.Parallel()
 	rig := newShownRosterRig(t)
 	const beside = "holder-of-the-public-project-beside-the-hidden-one"
-	apitest.SeedExec(t, rig.Database, "the project of "+beside,
-		`insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, beside, apitest.BrokerTestProject)
+	apitest.PlaceSession(t, rig.Database, beside, apitest.BrokerTestProject, "")
 	namesHidden := "legion-" + strings.ToLower(apitest.PrivateTestProject) + "-tester"
 	visible := []map[string]any{listedAgent(beside, "live", 100, "shared-role"), listedAgent(visibleHolder, "live", 100, "visible-role", namesHidden)}
 	rig.list(t, append([]map[string]any{listedAgent(hiddenHolder, "live", 200, "hidden-role", "shared-role")}, visible...)...)

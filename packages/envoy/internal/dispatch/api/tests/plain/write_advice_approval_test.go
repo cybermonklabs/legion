@@ -67,9 +67,7 @@ func TestAnEditsAdviceNamesNoApproverItsWriterMayNotSee(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	const outsider, token, reviewer = "advice-reader@example.com", "a-token-of-the-private-reviewer", "session-private-reviewer"
 	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
-	apitest.SeedExec(t, rig.Database, "the reviewer, a session of the private project",
-		`insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`,
-		reviewer, apitest.PrivateTestProject, apitest.BrokerTestPerson)
+	apitest.PlaceSession(t, rig.Database, reviewer, apitest.PrivateTestProject, apitest.BrokerTestPerson)
 	answer := apitest.LiveNamedToken(rig.Caller.Jkt)
 	answer.Session, answer.Projects = reviewer, []string{apitest.PrivateTestProject}
 	rig.Broker.Says(token, answer)
