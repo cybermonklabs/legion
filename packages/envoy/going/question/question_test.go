@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type shownFrame struct {
@@ -20,6 +23,7 @@ type shownFrame struct {
 }
 
 type fakeRun struct {
+	judged   []int
 	reads    map[string]string
 	statuses map[string]int
 	yes      map[string]bool
@@ -30,11 +34,21 @@ type fakeRun struct {
 	step     int
 	drawn    []going.RunBlock
 	nouls    map[string]float64
+	picks    map[string]string
+	denied   string
+	sure     float64
+	asked    map[string]agentloop.Question
+	faults   []error
+	steps    map[int]string
 }
 
 func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 	r.step++
 	r.frames = append(r.frames, shownFrame{FrameStep, label})
+	if r.steps == nil {
+		r.steps = map[int]string{}
+	}
+	r.steps[r.step] = path
 	body, held := r.reads[path]
 	if !held {
 		return Read{Step: r.step, Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
@@ -42,12 +56,40 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 	return Read{Step: r.step, Status: cmp.Or(r.statuses[path], 200), Body: []byte(body)}, nil
 }
 
-func (r *fakeRun) Decide(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+func (r *fakeRun) denies(state json.RawMessage) bool {
+	var held claimState
+	_ = json.Unmarshal(state, &held)
+	return slices.ContainsFunc(held.Claims, func(c claim) bool {
+		return len(c.Held) == 0 || r.denied != "" && strings.Contains(c.Says, r.denied)
+	})
+}
+
+func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
 	answers := map[string]agentloop.Decision{}
+	if r.asked == nil {
+		r.asked = map[string]agentloop.Question{}
+	}
+	maps.Copy(r.asked, questions)
+	if _, claimed := questions[claimAsk]; claimed {
+		var held claimState
+		_ = json.Unmarshal(state, &held)
+		r.judged = append(r.judged, len(held.Claims))
+	}
 	for id, question := range questions {
 		answer := agentloop.Decision{Type: question.Type}
 		if question.Type == "noul" && r.yes[id] {
 			answer.Noul = 1
+		}
+		if id == claimAsk {
+			answer.Choice, answer.Confidence = "same", 1
+			if r.denies(state) {
+				answer.Choice = claimOther
+			}
+			if picked := r.picks[id]; picked != "" {
+				answer.Choice, answer.Confidence = picked, r.sure
+			}
+			answers[id] = answer
+			continue
 		}
 		if noul, held := r.nouls[id]; held && question.Type == "noul" {
 			answer.Noul = noul
@@ -55,6 +97,9 @@ func (r *fakeRun) Decide(_ context.Context, _ json.RawMessage, questions map[str
 		if question.Type == "choice" {
 			var options map[string]string
 			_ = json.Unmarshal(question.Criteria, &options)
+			if _, offered := options[r.picks[id]]; offered {
+				answer.Choice = r.picks[id]
+			}
 			for _, usual := range []string{"none", "all", "any"} {
 				if _, offered := options[usual]; offered && answer.Choice == "" {
 					answer.Choice = usual
@@ -79,6 +124,9 @@ func (r *fakeRun) Write(_ context.Context, _, input string, onText func(string) 
 		if err := onText(written[at:min(at+size, len(written))]); err != nil {
 			return "", err
 		}
+	}
+	if len(r.inputs) <= len(r.faults) && r.faults[len(r.inputs)-1] != nil {
+		return "", r.faults[len(r.inputs)-1]
 	}
 	return written, nil
 }
@@ -497,7 +545,7 @@ func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *
 			found[pickItems] = agentloop.Decision{Noul: 1}
 		}
 		l := a.shapeListing(found, false, "", "")
-		l.rows, l.steps = rows[:c.rows], []int{1}
+		l.rows, l.steps, l.source = rows[:c.rows], []int{1}, listed{whole: true}
 		if err := a.show(t.Context(), l); err != nil {
 			t.Fatal(err)
 		}
@@ -517,6 +565,279 @@ func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *
 		more := slices.ContainsFunc(a.facts, func(fact string) bool { return strings.Contains(fact, "and 3 more are not in it") })
 		if more != (c.rows > listedMax) {
 			t.Errorf("%s: a fact says how many more the table leaves out: %t, want %t (%q)", c.name, more, c.rows > listedMax, a.facts)
+		}
+	}
+}
+
+type drawingRun struct{ *fakeRun }
+
+func (r drawingRun) Draw(_ context.Context, block going.RunBlock) (going.BlockData, error) {
+	spec, err := json.Marshal(block)
+	if err != nil {
+		return going.BlockData{}, err
+	}
+	parsed, err := going.ParseRunBlock(spec)
+	if err != nil {
+		return going.BlockData{}, BlockRefusal{Reason: err.Error()}
+	}
+	saved := make([]going.Result, len(block.Steps))
+	for at, ref := range block.Steps {
+		saved[at] = going.Result{Step: ref.Step, Call: ref.Call, Tool: "dispatch_get", Status: 200, Body: []byte(r.reads[r.steps[ref.Step]])}
+	}
+	data, err := parsed.Draw(saved)
+	if err != nil {
+		return going.BlockData{}, BlockRefusal{Reason: err.Error()}
+	}
+	return data, nil
+}
+
+func TestEveryGroupThatAQuestionNamesIsDrawnFromTheRowsOfTheAPI(t *testing.T) {
+	at := func(month time.Month, day int) *time.Time {
+		return new(time.Date(2026, month, day, 9, 0, 0, 0, time.UTC))
+	}
+	held := []displaymodel.IssueSummary{
+		{Key: "OPS-1", Title: "Quote commas", Status: "todo", Priority: new(2), Labels: []string{"ui"}, Parent: new("OPS-9"), Assignee: new("gus@example.com"),
+			Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-2", Origin: &model.ActorOrigin{SessionTitle: "Second agent"}}}, CreatedAt: *at(time.November, 11), ClosedAt: at(time.November, 12)},
+		{Key: "FERRY-3", Title: "Harbour light", Status: "in_progress", Priority: new(1), Labels: []string{"bug"}, Parent: new("OPS-8"), Assignee: new("ana@example.com"),
+			Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-1", Origin: &model.ActorOrigin{SessionTitle: "First agent"}}}, CreatedAt: *at(time.October, 1), ClosedAt: at(time.October, 2)},
+		{Key: "OPS-2", Title: "Nightly backup", Status: "todo", Labels: []string{}, CreatedAt: *at(time.November, 11), ClosedAt: at(time.November, 12)},
+	}
+	bare := []displaymodel.IssueSummary{{Key: "OPS-1", Title: "Quote commas", Status: "todo", Labels: []string{}, CreatedAt: *at(time.November, 11)},
+		{Key: "FERRY-3", Title: "Harbour light", Status: "in_progress", Labels: []string{}, CreatedAt: *at(time.October, 1)}}
+	asked := []model.Ask{
+		{ID: "a-1", IssueKey: new("OPS-1"), Question: "Which berth?", State: "open", WaitingOnPerson: "gus@example.com"},
+		{ID: "a-2", IssueKey: new("FERRY-3"), Question: "Which pier?", State: "answered", WaitingOnPerson: "ana@example.com"},
+		{ID: "a-3", IssueKey: new("OPS-2"), Question: "Which day?", State: "open"},
+	}
+	bareAsks := []model.Ask{{ID: "a-1", IssueKey: new("OPS-1"), Question: "Which berth?", State: "open"}, {ID: "a-2", IssueKey: new("FERRY-3"), Question: "Which pier?", State: "answered"}}
+	type rowSet struct {
+		name  string
+		rows  any
+		count int
+	}
+	issueGroups := slices.DeleteFunc(slices.Collect(maps.Keys(groupings)), func(group string) bool { return strings.HasPrefix(group, "ask_") })
+	for _, kind := range []struct {
+		noun, path, aspect, key string
+		groups                  []string
+		sets                    []rowSet
+	}{
+		{"issues", "/api/v2/issues?limit=200&offset=0", aspectListing, "key", issueGroups,
+			[]rowSet{{"rows that hold it", held, 3}, {"rows that hold only what every issue has", bare, 2}, {"no rows", []displaymodel.IssueSummary{}, 0}}},
+		{"asks", "/api/v2/asks?limit=200&offset=0&state=all", aspectAskListing, "issue_key", []string{"project", "ask_state", "ask_waiting_on"},
+			[]rowSet{{"rows that hold it", asked, 3}, {"rows that hold only what every ask has", bareAsks, 2}, {"no rows", []model.Ask{}, 0}}},
+	} {
+		for _, group := range kind.groups {
+			grouping := groupings[group]
+			for _, wish := range []struct {
+				words string
+				items bool
+			}{{"list all " + kind.noun + " " + grouping.words, true}, {"how many " + kind.noun + " are there " + grouping.words, false}} {
+				for _, set := range kind.sets {
+					saved, err := json.Marshal(map[string]any{"items": set.rows, "total": set.count})
+					if err != nil {
+						t.Fatal(err)
+					}
+					run := opsRun(3, "The table lists the "+kind.noun+".")
+					run.reads[kind.path] = string(saved)
+					run.yes = map[string]bool{kind.aspect: true}
+					run.picks = map[string]string{pickShape: shapeTable, pickGroup: group, pickLabel: "any", pickAssignee: "any", pickStatus: "any", pickWaitingOn: "any"}
+					answered, err := Answer(t.Context(), drawingRun{run}, Request{Words: wish.words, Now: noon})
+					if err != nil {
+						t.Errorf("%q over %s ends with %v", wish.words, set.name, err)
+						continue
+					}
+					if facts := factsOf(run); strings.Contains(facts, "could not draw") {
+						t.Errorf("%q over %s asks for a table that is refused:\n%.900s", wish.words, set.name, facts)
+					}
+					if set.count < 3 {
+						if set.count == 0 && len(answered.Blocks) != 0 {
+							t.Errorf("%q over %s draws %+v, want no table", wish.words, set.name, answered.Blocks)
+						}
+						continue
+					}
+					if len(answered.Blocks) != 1 {
+						t.Errorf("%q over %s draws %d tables, want one", wish.words, set.name, len(answered.Blocks))
+						continue
+					}
+					first, column := answered.Blocks[0].Rows[0], groupColumn(group, grouping)
+					if wish.items && group != "claim" {
+						column = grouping.field
+					}
+					if (first[kind.key] != nil) != wish.items || first[column] == nil {
+						t.Errorf("%q over %s draws the first row %v, want the %s: %v, and the column %s", wish.words, set.name, first, kind.noun, wish.items, column)
+					}
+					for shown := range first {
+						if strings.Contains(shown, ".") {
+							t.Errorf("%q over %s heads a column %q", wish.words, set.name, shown)
+						}
+					}
+					if wish.items && group != "status" && first[kind.key] != "FERRY-3" || wish.items && group == "status" && first["status"] != "in_progress" {
+						t.Errorf("%q lists %v first, want the one of the first group", wish.words, first)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestAsksThatAreAskedForByAGroupAreListedInTheirGroups(t *testing.T) {
+	const berth = `{"id":"a-1","issue_key":"OPS-1","state":"open","question":"Which berth?","waiting_on_person":"gus@example.com"}`
+	const pier = `{"id":"a-2","issue_key":"FERRY-3","state":"answered","question":"Which pier?"}`
+	const day = `{"id":"a-3","issue_key":"FERRY-4","state":"open","question":"Which day?","waiting_on_person":"ana@example.com"}`
+	for _, c := range []struct{ words, group, items, title, columns, order string }{
+		{"list all asks by state", "ask_state", berth + "," + pier + "," + day, "Asks by state", "issue_key question state waiting_on_person", "FERRY-3 FERRY-4 OPS-1"},
+		{"list all asks by project", "project", berth + "," + pier + "," + day, "Asks by project", "issue_key question state waiting_on_person project", "FERRY-3 FERRY-4 OPS-1"},
+		{"list all asks by the person they wait on", "ask_waiting_on", berth + "," + pier + "," + day, "Asks by the person they wait on", "issue_key question state waiting_on_person", "FERRY-4 OPS-1 FERRY-3"},
+		{"list all asks by state", "ask_state", berth + "," + day, "Asks", "issue_key question state waiting_on_person", "FERRY-4 OPS-1"},
+		{"list all asks by the person they wait on", "ask_waiting_on", pier, "Asks", "issue_key question state", "FERRY-3"},
+	} {
+		run := opsRun(3, "The table lists the asks.")
+		run.reads["/api/v2/asks?limit=200&offset=0&state=all"] = `{"items":[` + c.items + `],"total":` + fmt.Sprint(strings.Count(c.items, `"id"`)) + `}`
+		run.yes = map[string]bool{aspectAskListing: true}
+		run.picks = map[string]string{pickShape: shapeTable, pickGroup: c.group, pickStatus: "any", pickWaitingOn: "any"}
+		answered, err := Answer(t.Context(), drawingRun{run}, Request{Words: c.words, Now: noon})
+		if err != nil || len(answered.Blocks) != 1 {
+			t.Errorf("%q draws %d tables, error %v, want one", c.words, len(answered.Blocks), err)
+			continue
+		}
+		table := answered.Blocks[0]
+		var spec struct {
+			Columns []string `json:"columns"`
+		}
+		if err := json.Unmarshal(table.Spec, &spec); err != nil {
+			t.Fatal(err)
+		}
+		keys := make([]string, len(table.Rows))
+		for at, row := range table.Rows {
+			keys[at] = fmt.Sprint(row["issue_key"])
+		}
+		if got, columns := strings.Join(keys, " "), strings.Join(spec.Columns, " "); got != c.order || columns != c.columns || table.Title != c.title {
+			t.Errorf("%q lists %s under %q with the columns %s, want %s under %q with %s", c.words, got, table.Title, columns, c.order, c.title, c.columns)
+		}
+	}
+}
+
+func TestACountThatLeavesOutTheIssuesOfNoGroupSaysWhichItCounts(t *testing.T) {
+	const issues = `{"items":[{"key":"OPS-1","title":"Quote commas","status":"todo","labels":[],"assignee":null,"priority":null,"parent":null,"created_at":"2026-11-11T09:00:00Z","closed_at":null},` +
+		`{"key":"OPS-2","title":"Nightly backup","status":"done","labels":[],"assignee":null,"priority":null,"parent":%s,"created_at":"2026-11-12T09:00:00Z","closed_at":%s}],"total":2}`
+	for _, c := range []struct{ group, parent, closed, want string }{
+		{"parent", `"OPS-9"`, "null", "Number of issues that have a parent: 1."},
+		{"parent", "null", "null", "Number of issues that have a parent: 0."},
+		{"closed_week", "null", `"2026-11-13T09:00:00Z"`, "Number of issues that are closed: 1."},
+		{"closed_month", "null", "null", "Number of issues that are closed: 0."},
+		{"created_week", "null", "null", "Number of issues: 2."},
+		{"status", "null", "null", "Number of issues: 2."},
+	} {
+		run := opsRun(2, "Dispatch holds issues.")
+		run.reads["/api/v2/issues?limit=200&offset=0"] = fmt.Sprintf(issues, c.parent, c.closed)
+		run.yes = map[string]bool{aspectListing: true}
+		run.picks = map[string]string{pickShape: shapeTable, pickGroup: c.group, pickLabel: "any", pickAssignee: "any", pickStatus: "any"}
+		if _, err := Answer(t.Context(), drawingRun{run}, Request{Words: "how many issues are there " + groupings[c.group].words, Now: noon}); err != nil {
+			t.Errorf("%s: %v", c.group, err)
+			continue
+		}
+		if facts := factsOf(run); !strings.Contains(facts, c.want) {
+			t.Errorf("%s: the facts do not say %q:\n%.700s", c.group, c.want, facts)
+		}
+	}
+}
+
+func TestIssuesThatAreAskedForByAGroupAreListedInTheirGroups(t *testing.T) {
+	rows := []map[string]any{
+		{"key": "OPS-1", "title": "Quote commas", "status": "todo", "priority": nil, "assignee": "gus@example.com", "labels": []any{"bug"}},
+		{"key": "OPS-2", "title": "Nightly backup", "status": "todo", "priority": nil, "assignee": nil, "labels": []any{"bug"}},
+		{"key": "FERRY-3", "title": "Harbour light", "status": "todo", "priority": nil, "assignee": "ana@example.com", "labels": []any{"alert", "bug"}},
+		{"key": "FERRY-4", "title": "Second ferry", "status": "todo", "priority": nil, "assignee": "gus@example.com", "labels": []any{"alert", "bug"}},
+	}
+	saved, err := json.Marshal(map[string]any{"items": rows, "total": len(rows)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ words, group, shape, title, column, order string }{
+		{"list all issues grouped by assignee", "assignee", shapeTable, "Issues by assignee", "assignee", "FERRY-3 FERRY-4 OPS-1 OPS-2"},
+		{"which issues are open, per project", "project", "none", "Issues by project", "project", "FERRY-3 FERRY-4 OPS-1 OPS-2"},
+		{"list the issues by label", "label", shapeTable, "Issues by label", "labels", "FERRY-3 FERRY-4 OPS-1 OPS-2"},
+		{"list the issues by status", "status", shapeTable, "Issues", "status", "FERRY-3 FERRY-4 OPS-1 OPS-2"},
+	} {
+		run := &fakeRun{}
+		a := newAnswer(run, Request{Words: c.words, Now: noon})
+		l := a.shapeListing(decisions{pickShape: {Choice: c.shape}, pickGroup: {Choice: c.group}, pickStatus: {Choice: "any"}, pickAssignee: {Choice: "any"}}, false, "", "")
+		l.rows, l.steps, l.source = rows, []int{1}, listed{whole: true}
+		if err := a.show(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		if len(run.drawn) != 1 {
+			t.Fatalf("%q drew %+v, want one table", c.words, run.drawn)
+		}
+		spec, err := json.Marshal(run.drawn[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := going.ParseRunBlock(spec)
+		if err != nil {
+			t.Fatalf("%q: the table is refused: %v", c.words, err)
+		}
+		table, err := block.Draw([]going.Result{{Step: 1, Call: 1, Tool: "dispatch_get", Status: 200, Body: saved}})
+		if err != nil {
+			t.Errorf("%q: the table is not drawn: %v", c.words, err)
+			continue
+		}
+		keys := make([]string, len(table.Rows))
+		for at, row := range table.Rows {
+			keys[at] = fmt.Sprint(row["key"])
+		}
+		if got := strings.Join(keys, " "); got != c.order || table.Title != c.title || table.Rows[0][c.column] == nil {
+			t.Errorf("%q lists %s under %q, and its first row is %v; want %s under %q with a %s", c.words, got, table.Title, table.Rows[0], c.order, c.title, c.column)
+		}
+	}
+}
+
+func TestAGroupingThatTheWordsNameGivesWayOnlyWhereTheyAskForTheIssues(t *testing.T) {
+	rows := []map[string]any{
+		{"key": "OPS-1", "title": "Backups", "status": "todo", "assignee": "femi@example.com"},
+		{"key": "OPS-2", "title": "Alerts", "status": "todo", "assignee": "ana@example.com"},
+	}
+	const table = "table of open issues by assignee"
+	for _, c := range []struct {
+		words string
+		noul  float64
+		group string
+		items bool
+	}{
+		{table, 0.5, "assignee", false},
+		{table, 0.55, "assignee", false},
+		{table, 0.86, "assignee", false},
+		{table, 0.55, "none", true},
+		{"open bugs per person", 0.8, "assignee", false},
+		{"open work by claim holder", 0.8, "assignee", false},
+		{"show me the open bugs by priority", 0.81, "assignee", false},
+		{"list the open issues by assignee", 0.95, "assignee", true},
+		{"list the open issues by assignee", 0.55, "assignee", true},
+		{"what is left, by assignee", 0.9, "assignee", true},
+		{"name the open issues of each person", 0.88, "assignee", true},
+		{"open issues sorted by priority", 0.9, "assignee", true},
+		{"which issues are open, per person", 0.7, "assignee", true},
+		{"which bugs are open, per priority", 0.24, "assignee", true},
+		{"list all open bugs grouped by assignee", 0.35, "assignee", true},
+		{"which P1 issues are open, by project", 0.3, "assignee", true},
+		{"what is the number of open bugs by priority", 0.8, "assignee", false},
+		{"how many open bugs does each person have by priority", 0.8, "assignee", false},
+		{"list the number of open bugs by priority", 0.8, "assignee", false},
+		{"list bug counts by assignee", 0.7, "assignee", false},
+		{"which person has the open bugs", 0.3, "assignee", false},
+		{"open bugs in OPS", 0.94, "assignee", true},
+		{"bugs filed by ana", 0.9, "assignee", true},
+		{"open issues held by this agent", 0.9, "assignee", true},
+	} {
+		run := &fakeRun{}
+		a := newAnswer(run, Request{Words: c.words, Now: noon})
+		l := a.shapeListing(decisions{pickShape: {Choice: shapeTable}, pickGroup: {Choice: c.group}, pickStatus: {Choice: "any"}, pickAssignee: {Choice: "any"}, pickItems: {Noul: c.noul}}, false, "", "")
+		l.rows, l.steps, l.source = rows, []int{1}, listed{whole: true}
+		if err := a.show(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		if len(run.drawn) != 1 || slices.Contains(run.drawn[0].Columns, "key") != c.items {
+			t.Errorf("%q, a wish for the issues of %.2f, grouped by %s, drew %+v; want the issues: %v", c.words, c.noul, c.group, run.drawn, c.items)
 		}
 	}
 }
@@ -541,8 +862,8 @@ func TestAListingKeepsToTheIssuesOfTheAgentSessionTheWordsName(t *testing.T) {
 			t.Errorf("the agent session option %s reads %q, want it to hold %q (%v)", option, offered[option], words, offered)
 		}
 	}
-	if len(offered) != 4 {
-		t.Errorf("offered %v, want any and the three sessions the rows route to or that hold a claim", offered)
+	if len(offered) != 5 {
+		t.Errorf("offered %v, want any, other and the three sessions the rows route to or that hold a claim", offered)
 	}
 	for agent, want := range map[string][]string{"route:session-oncall-01": {"OPS-2", "OPS-6"}, "claim:session-impl-02": {"OPS-4"}} {
 		run := &fakeRun{}

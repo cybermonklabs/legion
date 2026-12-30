@@ -41,7 +41,7 @@ func TestTheAnswerDispatchWritesForItselfSaysWhatItDrewAndWhatItCouldNotRead(t *
 		if c.cites {
 			a.cite(Item{Kind: "issue", ID: "FERRY-7", Href: "dispatch://FERRY-7"}, "the winter timetable")
 		}
-		written := a.fallback()
+		written := a.fallback(NoAnswer)
 		if said := strings.Contains(written, NoAnswer); said != c.noAnswer {
 			t.Errorf("%s: the answer %q says Dispatch holds no answer: %t, want %t", c.name, written, said, c.noAnswer)
 		}

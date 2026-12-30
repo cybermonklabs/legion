@@ -4,6 +4,7 @@ parent: dispatch-documents
 depends_on:
   clock: build
   contracts: build
+  dispatch-asks: build
   dispatch-duty: build
   dispatch-events: build
   dispatch-graph: build
@@ -16,6 +17,7 @@ depends_on:
   dispatch-store: build
   dispatch-text: build
   dispatch-versions: build
+  envoy: build
   envoy-listener: build
 paths: [packages/envoy/internal/dispatch/docs, packages/envoy/cmd/dispatch/settings_decisions_step_test.go, packages/envoy/internal/dispatch/api/testserver_docs_test.go]
 ---

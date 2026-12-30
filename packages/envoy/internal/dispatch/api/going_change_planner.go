@@ -203,22 +203,50 @@ func (w *changeWork) watchReader(ctx context.Context, stop context.CancelCauseFu
 }
 
 func (w *changeWork) readerLost(ctx context.Context) *agentwire.Error {
-	caller, refusal := w.a.authorizeCall(ctx, agentwire.CallRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken})
+	err := w.maySeeSources(ctx)
+	var refusal *agentwire.Error
 	switch {
-	case refusal != nil && refusal.Code == agentwire.CodeGrantEnded:
+	case errors.As(err, &refusal) && refusal.Code == agentwire.CodeGrantEnded:
 		return refusal
-	case refusal != nil:
-		return nil
-	}
-	hidden, err := w.a.s.hiddenSources(ctx, goingVisibilityActor(caller.actor), w.sources.all())
-	if err != nil && ctx.Err() == nil {
+	case err != nil && refusal == nil && ctx.Err() == nil:
 		w.a.s.log().Warn("dispatch: read what the person of a command-bar run may see", "run", w.run.ID, "error", err)
 	}
-	if len(hidden) == 0 {
-		return nil
+	return nil
+}
+
+// maySeeSources comes before each call of a model, whose input holds words of what the run read
+// and of the earlier answers it follows.
+func (w *changeWork) maySeeSources(ctx context.Context) error {
+	caller, refusal := w.a.authorizeCall(ctx, agentwire.CallRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken})
+	if refusal != nil {
+		return refusal
 	}
-	ended := goingGrantEnded{Reason: goingGrantSourceLost}
-	return &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: ended.Error(), Reason: ended.Reason}
+	hidden, err := w.a.s.hiddenSources(ctx, goingVisibilityActor(caller.actor), w.sources.all())
+	switch {
+	case err != nil:
+		return err
+	case len(hidden) != 0:
+		ended := goingGrantEnded{Reason: goingGrantSourceLost}
+		return &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: ended.Error(), Reason: ended.Reason}
+	}
+	return nil
+}
+
+// whileSeen calls a model for as long as the person sees the sources: a call can wait for its turn
+// and can be tried again, and a source can be lost meanwhile.
+func (w *changeWork) whileSeen(ctx context.Context, call func(context.Context) error) error {
+	if err := w.maySeeSources(ctx); err != nil {
+		return err
+	}
+	var lost error
+	err := call(agentloop.WithGate(ctx, func(ctx context.Context) error {
+		lost = w.maySeeSources(ctx)
+		return lost
+	}))
+	if lost != nil {
+		return lost
+	}
+	return err
 }
 
 func (w *changeWork) request(kind string) agentwire.CallRequest {

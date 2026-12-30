@@ -117,6 +117,10 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 	if err != nil {
 		return question.Read{}, err
 	}
+	before, err := w.a.s.viewerOf(ctx, caller.actor)
+	if err != nil {
+		return question.Read{}, err
+	}
 	answer := w.a.serveRead(reading, caller, path)
 	switch {
 	case ctx.Err() != nil:
@@ -126,7 +130,7 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 	case answer.Cut:
 		return question.Read{}, goingAgentRefusal(agentwire.CodeCallFailed, "a read of the question answered more than %d bytes", agentwire.CallBodyLimit)
 	}
-	if err := w.recordRead(ctx, caller.actor, path, answer); err != nil {
+	if err := w.recordRead(ctx, caller.actor, before, path, answer); err != nil {
 		return question.Read{}, err
 	}
 	if err := w.saveSources(ctx); err != nil {
@@ -208,16 +212,17 @@ func questionReadPath(arguments json.RawMessage) (string, *agentwire.Error) {
 }
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
-	if _, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute)); refusal != nil {
-		return "", refusal
+	proser, streams := w.a.s.deps.Answerer.(questionProser)
+	if !streams {
+		return w.changeWork.Write(ctx, system, input)
 	}
-	if proser, streams := w.a.s.deps.Answerer.(questionProser); streams {
-		written, tokens, err := proser.Prose(ctx, system, input, onText)
+	var written string
+	err := w.whileSeen(ctx, func(ctx context.Context) (err error) {
+		var tokens int
+		written, tokens, err = proser.Prose(ctx, system, input, onText)
 		w.tokens += tokens
-		return written, err
-	}
-	written, tokens, err := w.a.s.deps.ChangeWriter.Write(ctx, system, input)
-	w.tokens += tokens
+		return err
+	})
 	return written, err
 }
 

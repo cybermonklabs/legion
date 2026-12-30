@@ -18,6 +18,7 @@ import (
 const (
 	goingPlanSummaryWords  = "Changes to issues"
 	goingRowRefusedWords   = "Dispatch refused this change."
+	goingRowWordsLost      = "This change was not made: its words came from something you could no longer see."
 	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
 	goingKeptRefusedWords  = "kept; Dispatch refused to reverse it"
 	goingKeptLoopWords     = "kept; putting the blocker back would make issues wait on each other in a loop"
@@ -177,9 +178,9 @@ func (b *planBackend) readableUndo(ctx context.Context, lines []goingplan.UndoLi
 }
 
 func goingRowWords(rows []goingplan.Row) ([]string, error) {
-	words := make([]string, 0, 2*len(rows))
+	words := make([]string, 0, 3*len(rows))
 	for _, row := range rows {
-		for _, written := range []json.RawMessage{row.Arguments, row.After} {
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
 			if len(written) == 0 {
 				continue
 			}

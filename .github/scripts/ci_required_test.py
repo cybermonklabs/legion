@@ -778,7 +778,10 @@ sh_test rule //pkg/new:moved
     def test_larger_tests_run_separately_on_prs(self):
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
-        self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
+        self.assertEqual(['pull_request'], list(full[True]))
+        self.assertEqual({'types': ['opened', 'reopened', 'ready_for_review']}, full[True]['pull_request'])
+        self.assertNotIn('synchronize', full[True]['pull_request']['types'])
+        self.assertIn('synchronize', required[True]['pull_request']['types'])
         self.assertEqual(['larger'], list(full['jobs']))
         larger = full['jobs']['larger']
         self.assertEqual('Larger package tests', larger['name'])

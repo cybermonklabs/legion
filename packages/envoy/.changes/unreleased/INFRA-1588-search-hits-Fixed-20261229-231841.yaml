@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar answer about a named issue also uses what search finds on that issue: an old comment beyond the newest 100, and the part of a long document beyond its first 12,000 characters."
+time: 2026-12-29T23:18:41Z
+custom:
+  Issue: INFRA-1588

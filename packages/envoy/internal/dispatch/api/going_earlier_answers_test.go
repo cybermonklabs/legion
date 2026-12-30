@@ -192,13 +192,14 @@ func TestAFollowUpThroughATokenIsGivenOnlyWhatTheTokenReads(t *testing.T) {
 
 func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 	t.Parallel()
-	// Every read whose answer is the same for each caller of the deployment, so that an answer
-	// from it is made from nothing a reader can lose. A route that keeps its rows to its caller,
-	// whatever its sight, is made from those rows and belongs in none of this list.
+	// Every read whose answer is the same for each caller that it serves, so that an answer from
+	// it is made from no row. A route that keeps its rows to its caller, whatever its sight, is
+	// made from those rows and belongs in none of this list. The value says whether the route
+	// refuses a restricted member, so that a member who becomes one loses the whole list.
 	deploymentWide := map[string]bool{
-		"/api/v1/whoami":   true,
-		"/api/v2/me":       true,
-		"/api/v1/limits":   true,
+		"/api/v1/whoami":   false,
+		"/api/v2/me":       false,
+		"/api/v1/limits":   false,
 		"/api/v1/people":   true,
 		"/api/v2/projects": true,
 	}
@@ -210,14 +211,17 @@ func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 		bound++
 		rows, listed := goingReadSources[route.Pattern]
 		open := route.Sight == sightUntilPrivate
+		fullMembers, wide := deploymentWide[route.Pattern]
 		switch {
 		case !listed:
 			t.Errorf("the command bar reads %s, and goingReadSources does not say what an answer from it is made from", route.Pattern)
-		case rows.nothing && !deploymentWide[route.Pattern]:
+		case rows.nothing && !wide:
 			t.Errorf("%s answers rows of its own caller, so an answer from it is made from them and not from nothing", route.Pattern)
-		case !rows.nothing && deploymentWide[route.Pattern]:
+		case !rows.nothing && wide:
 			t.Errorf("%s answers the same rows to every caller, so goingReadSources should say an answer from it is made from nothing", route.Pattern)
-		case !rows.nothing && rows.unheld != open:
+		case wide && fullMembers != open:
+			t.Errorf("%s is %s and this test says that only full members read it = %t", route.Pattern, route.Sight, fullMembers)
+		case rows.unheld != open:
 			t.Errorf("%s is %s and goingReadSources says unheld = %t", route.Pattern, route.Sight, rows.unheld)
 		}
 	}
@@ -252,16 +256,17 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 		{name: "a thread", pattern: "/api/v2/issues/{key}/messages", path: "/api/v2/issues/FERRY-1/messages",
 			body: `{"items":[{"id":"` + one + `","replies":[{"id":"` + two + `"}]}],"total":1}`, want: `{"message":["` + one + `","` + two + `"],"project":["FERRY"]}`},
 		{name: "events, one of a comment deleted before the read", pattern: "/api/v2/issues/{key}/events", path: "/api/v2/issues/FERRY-1/events",
-			body: `{"items":[{"type":"comment.created","payload":{"id":"` + one + `"}},{"type":"comment.created","payload":{"id":"` + two + `"}},{"type":"comment.deleted","payload":{"id":"` + two + `"}}]}`,
+			body: `{"items":[{"type":"comment.created","payload":{"id":"` + one + `","body":"Tides"}},{"type":"comment.created","payload":{"id":"` + two + `","deleted_at":"2026-11-02T09:00:00Z"}},{"type":"comment.deleted","payload":{"id":"` + two + `","deleted_at":"2026-11-02T09:00:00Z"}}]}`,
 			want: `{"comment":["` + one + `"],"project":["FERRY"]}`},
+		{name: "the list of people", pattern: "/api/v1/people", path: "/api/v1/people", body: `[{"name":"Ana","email":"ana@example.com"}]`, want: `{"open_list":["/api/v1/people"]}`},
 		{name: "counts by project", pattern: "/api/v2/priorities", path: "/api/v2/priorities",
-			body: `{"items":[],"total":0,"work_under_no_priority":{"by_project":{"VAULT":3}}}`, want: `{"project":["VAULT"]}`},
+			body: `{"items":[],"total":0,"work_under_no_priority":{"by_project":{"VAULT":3}}}`, want: `{"open_list":["/api/v2/priorities"],"project":["VAULT"]}`},
 		{name: "the text of a file", pattern: "/api/v2/artifacts/{id}/versions/{number}", path: "/api/v2/artifacts/" + one + "/versions/1",
 			body: `The harbour code is 4242`, want: `{"artifact":["` + one + `"]}`},
 		{name: "a route that the list does not name", pattern: "/api/v2/nowhere", path: "/api/v2/nowhere", body: `{}`, want: `{"unknown":["/api/v2/nowhere"]}`},
 	} {
 		sources := make(goingSources)
-		everyProject, _ := sources.readFrom(tc.pattern, tc.path, []byte(tc.body))
+		everyProject := sources.readFrom(tc.pattern, tc.path, []byte(tc.body))
 		if got, err := json.Marshal(sources); err != nil || string(got) != tc.want || everyProject != tc.everyProject {
 			t.Errorf("%s: made from %s, every project %t (%v), want %s, %t", tc.name, got, everyProject, err, tc.want, tc.everyProject)
 		}

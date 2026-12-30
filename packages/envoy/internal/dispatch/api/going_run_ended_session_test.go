@@ -38,7 +38,11 @@ func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *te
 			startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { listener = a })
 			reader := model.Actor{Kind: "user", ID: commandWitnessBob, Credential: personCredential, Proven: true}
 			work := &changeWork{a: listener}
-			if err := work.recordRead(t.Context(), reader, "/api/v1/agents",
+			before, err := w.server.viewerOf(t.Context(), reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := work.recordRead(t.Context(), reader, before, "/api/v1/agents",
 				agentwire.CallAnswer{Status: http.StatusOK, Body: []byte(`[{"session_id":"` + session + `","title":"Rekey the harbour"}]`)}); err != nil {
 				t.Fatal(err)
 			}

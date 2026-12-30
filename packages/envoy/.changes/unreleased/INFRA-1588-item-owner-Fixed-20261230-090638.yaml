@@ -1,0 +1,5 @@
+kind: Fixed
+body: "An item that an answer of the command bar links to now names the issue or the project document that holds it, as a search result does. The `item` event of `GET /api/v2/going-requests/{id}/stream` gives it as `owner`. The saved answer is withheld from a person who may not read that issue or document. Answers saved before this change name no owner, and read as before."
+time: 2026-12-30T09:06:38Z
+custom:
+  Issue: INFRA-1588

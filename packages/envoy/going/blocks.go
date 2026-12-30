@@ -73,6 +73,7 @@ const (
 	FieldResolvedPriority = "resolved_priority"
 	FieldPriorityFrom     = "priority_from"
 	FieldProject          = "project"
+	FieldClaim            = "claim"
 )
 
 var priorityNow = []string{FieldResolvedPriority, FieldPriorityFrom}
@@ -440,19 +441,32 @@ func (b RunBlock) Draw(results []Result) (BlockData, error) {
 }
 
 func flattened(rows []map[string]any, columns ...string) []map[string]any {
-	nested := slices.DeleteFunc(slices.Clone(columns), func(column string) bool { return !strings.Contains(column, ".") })
-	if len(nested) == 0 {
+	read := slices.DeleteFunc(slices.Clone(columns), func(column string) bool {
+		return !strings.Contains(column, ".") && column != FieldProject && column != FieldClaim
+	})
+	if len(read) == 0 {
 		return rows
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		copied := maps.Clone(row)
-		for _, column := range nested {
-			if value, held := fieldValue(row, column); held {
+		for _, column := range read {
+			value, held := chainValue(row, column)
+			if column == FieldClaim {
+				value, held = claimHolder(row)
+			}
+			if held {
 				copied[column] = value
 			}
 		}
 		out = append(out, copied)
 	}
 	return out
+}
+
+func claimHolder(row map[string]any) (any, bool) {
+	if title, _ := fieldValue(row, "claim.actor.origin.session_title"); title != nil && title != "" {
+		return title, true
+	}
+	return fieldValue(row, "claim.actor.id")
 }

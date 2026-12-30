@@ -6,7 +6,9 @@ depends_on:
   contracts: build
   daemon-api: runtime
   dispatch-architecture: build
+  dispatch-auth: build
   dispatch-checks: build
+  dispatch-docs: build
   dispatch-duty: build
   dispatch-events: build
   dispatch-github: build

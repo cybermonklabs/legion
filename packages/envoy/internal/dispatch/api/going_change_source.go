@@ -44,6 +44,10 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	if len(query) != 0 {
 		asked += "?" + query.Encode()
 	}
+	before, err := w.a.s.viewerOf(ctx, caller.actor)
+	if err != nil {
+		return false, err
+	}
 	answer := w.a.serveRead(ctx, caller, asked)
 	switch {
 	case ctx.Err() != nil:
@@ -53,7 +57,7 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	case answer.Status != http.StatusOK || answer.Cut:
 		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
 	}
-	if err := w.recordRead(ctx, caller.actor, asked, answer); err != nil {
+	if err := w.recordRead(ctx, caller.actor, before, asked, answer); err != nil {
 		return false, err
 	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
@@ -263,9 +267,15 @@ func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, question
 	request.Decision = &agentwire.DecisionRequest{State: state, Questions: questions}
 	var fault agentloop.Fault
 	for range changeTries {
-		answer, refusal := w.retried(ctx, request)
-		if refusal != nil {
-			return nil, refusal
+		var answer agentwire.CallAnswer
+		if err := w.whileSeen(ctx, func(ctx context.Context) error {
+			var refusal *agentwire.Error
+			if answer, refusal = w.retried(ctx, request); refusal != nil {
+				return refusal
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 		if fault = answer.Decision.Fault; fault == "" {
 			return answer.Decision.Answers, nil
@@ -278,11 +288,13 @@ func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, question
 }
 
 func (w *changeWork) Write(ctx context.Context, system, input string) (string, error) {
-	if _, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute)); refusal != nil {
-		return "", refusal
-	}
-	written, tokens, err := w.a.s.deps.ChangeWriter.Write(ctx, system, input)
-	w.tokens += tokens
+	var written string
+	err := w.whileSeen(ctx, func(ctx context.Context) (err error) {
+		var tokens int
+		written, tokens, err = w.a.s.deps.ChangeWriter.Write(ctx, system, input)
+		w.tokens += tokens
+		return err
+	})
 	return written, err
 }
 

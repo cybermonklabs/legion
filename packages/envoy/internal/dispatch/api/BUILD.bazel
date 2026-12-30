@@ -369,6 +369,7 @@ go_test(
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -997,7 +998,6 @@ go_test_part(
             _TEST_MEMBERSHIP["issue_list_scale"],
         ),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     env = dict(

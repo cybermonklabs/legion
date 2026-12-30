@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"When a run does not say what Dispatch read for it, the frames that name an issue or a project the caller cannot see now are left out. " +
 			"Each event's name is one that Dispatch writes: reply, text, call, block, plan, row or end. " +
 			"A plan, row or end frame whose reason names one keeps its state and loses the reason. " +
-			"An end event's reason is Dispatch's own words for a code. " +
+			"An end event's reason is Dispatch's own words for a code, or a sentence that says Dispatch does not know the reason. " +
 			"The stream closes after the run ends, when the caller's credential ends, or after five minutes with no frame.",
 		Handler: s.streamGoingRunEvents, Resource: "events", Kind: kindStream,
 		Read: readNoHistory, Shape: routeShape{Status: http.StatusOK, Opaque: "server-sent events with an id, name and JSON data per frame", OpaqueContentTypes: []string{"text/event-stream"}},
