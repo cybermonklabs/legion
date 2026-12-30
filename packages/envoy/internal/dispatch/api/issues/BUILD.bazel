@@ -1,5 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# keep
+exports_files(
+    ["status_change.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
 go_library(
     name = "issues",
     srcs = [

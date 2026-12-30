@@ -2,7 +2,7 @@
 
 [The rule above](a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon.md#a-test-that-reads-get-apiv1referencessince-waits-for-the-horizon) bounds a *re-read*: the route answers at the horizon it has, so the test asks again.
 A test waiting for the event feed's `events_start` has nothing to ask again.
-That frame does not come at once, and the replay follows it: `feedEvents` writes it only once `events.Horizon.Await` has returned (`packages/envoy/internal/dispatch/api/live_events.go`, `event_stream_relay.go`).
+That frame does not come at once, and the replay follows it: `feedEvents` writes it only once `events.Horizon.Await` has returned (`packages/envoy/internal/dispatch/api/access/live_events.go`, `event_stream_relay.go`).
 `Await` returns once an observation it took is proven, and `Horizon.record` (`packages/envoy/internal/dispatch/events/horizon.go`) proves an observation once every event writer older than its observer has ended, or at once when the newest id the observation saw is at or below the horizon already proven.
 So an event write of Dispatch's database holds the frame back only when it took its transaction id before that observation took its own, and the observation saw an id above the horizon already proven.
 A write that took its transaction id after the observation's, or one open while every id the observation saw is already proven, delays nothing.

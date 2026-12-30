@@ -1,4 +1,5 @@
 kind: Changed
 body: |
   The Dispatch API server's routes and handlers compile in one package for each subject under
-  internal/dispatch/api, beside the shared core. The routes, requests and answers do not change.
+  internal/dispatch/api, beside the shared core. The routes, requests and answers do not change,
+  except the Go type names in the text of an INVALID_JSON refusal.

@@ -4036,7 +4036,7 @@ again 1 s after the socket ends. With it, each socket reconnects as the dashboar
   delay is the socket's absence.
 
 A subscription's `events_start` says `replay_complete` true only when Dispatch replayed every
-event after the resume it was sent. `internal/dispatch/api/live_events.go` (`maxLiveReplay`,
+event after the resume it was sent. `internal/dispatch/api/access/live_events.go` (`maxLiveReplay`,
 `maxLiveReplayBytes`) replays at most 3000 events whose encodings, display trees included, total
 at most 16 MiB; past either bound it replays nothing and says false, as it does for a
 subscription that named no resume and for a resume whose event the log no longer holds.
@@ -4104,10 +4104,10 @@ as such.
   and without mentions. The K sessions are distinct and other than the writing session.
 - The comment's body carries `mentions: [{"target": "session:ses-lg-NNNN"}, ...]` and no
   `delivery`, so Dispatch uses its default delivery, `steer`
-  (`internal/dispatch/api/comment_create.go` `validateCommentMentions`).
+  (`internal/dispatch/api/core/comment_create.go` `ValidateCommentMentions`).
 - Dispatch resolves each mention with the listener (`GET /v1/registry/<session>`), and refuses a
   session that does not advertise the delivery as a capability
-  (`internal/dispatch/api/envoy_resolve.go` `resolveDeliveryTarget`). So with `--mention-frac`
+  (`internal/dispatch/api/conversations/envoy_resolve.go` `ResolveDeliveryTarget`). So with `--mention-frac`
   every session registers with `capabilities: ["steer"]`; the sessions are live (registered, with
   their heartbeats). Dispatch then sends each mention through the listener
   (`POST /v1/messages/send`), which publishes it to the session's own NATS subscription. A comment

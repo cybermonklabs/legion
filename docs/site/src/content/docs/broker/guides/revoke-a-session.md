@@ -384,8 +384,8 @@ seconds: it asks the broker whether a token is live and reuses that answer for a
 answer's `valid_for` says, at most eight seconds, rather than asking once per request. The eight
 seconds start when Dispatch sent the question, on its own clock, so an answer that took long to
 arrive is kept that much less. A live socket (`/ws/live`) or a document socket
-(`/ws/doc/{room}`) the token already opened is checked every second (`defaultCredentialCheck`,
-`packages/envoy/internal/dispatch/api/server.go`) against the answer Dispatch reuses for requests.
+(`/ws/doc/{room}`) the token already opened is checked every second (`DefaultCredentialCheck`,
+`packages/envoy/internal/dispatch/api/access/server.go`) against the answer Dispatch reuses for requests.
 When that answer runs out, the check asks the
 broker again and waits at most one second more for it: if the broker says the token is no longer
 live, the socket closes as revoked, and if the broker has not answered by then, the socket closes

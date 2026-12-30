@@ -617,8 +617,8 @@ pass words "the matcher flags each of the ${#planted[@]} planted sentences"
 readonly api_dir="$root/packages/envoy/internal/dispatch/api"
 readonly page_path=docs/site/src/content/docs/dispatch/issues-and-projects.md
 for named in \
-  '"/api/v1/issues/{key}/decisions" route_api_v1_issues_{key}_decisions+get.go' \
-  '"/api/v1/artifacts/{id}/blocks/{block_id}/keep" route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go'; do
+  '"/api/v1/issues/{key}/decisions" issues/route_api_v1_issues_{key}_decisions+get.go' \
+  '"/api/v1/artifacts/{id}/blocks/{block_id}/keep" documents/route_api_v1_artifacts_{id}_blocks_{block_id}_keep+post.go'; do
   route="${named% *}"
   route_file="$api_dir/${named##* }"
   [[ -r "$route_file" ]] || fail words "read the route description of $route" "$route_file cannot be read"

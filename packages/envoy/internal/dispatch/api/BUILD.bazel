@@ -183,16 +183,10 @@ exports_files(
 )
 
 # keep
-exports_files(
-    ["status_change.go"],
-    visibility = ["//tools/models/internal/runner:__pkg__"],
-)
-
-# keep
 go_control_test(
     name = "control_composed_workflows_accept_dependency_cycle",
     driver = "//scripts:e2e/composed-workflows.sh",
-    library = ":api",
+    library = "//packages/envoy/internal/dispatch/api/core",
     patch = "//scripts:e2e/controls/composed-workflows/accept-dependency-cycle.patch",
 )
 
@@ -200,7 +194,7 @@ go_control_test(
 go_control_test(
     name = "control_composed_workflows_access_bypass",
     driver = "//scripts:e2e/composed-workflows.sh",
-    library = ":api",
+    library = "//packages/envoy/internal/dispatch/api/legion",
     patch = "//scripts:e2e/controls/composed-workflows/access-bypass.patch",
 )
 
@@ -208,7 +202,7 @@ go_control_test(
 go_control_test(
     name = "control_composed_workflows_drop_removal_notice",
     driver = "//scripts:e2e/composed-workflows.sh",
-    library = ":api",
+    library = "//packages/envoy/internal/dispatch/api/issues",
     patch = "//scripts:e2e/controls/composed-workflows/drop-removal-notice.patch",
 )
 
@@ -224,6 +218,6 @@ go_control_test(
 go_control_test(
     name = "control_composed_workflows_parent_approval",
     driver = "//scripts:e2e/composed-workflows.sh",
-    library = ":api",
+    library = "//packages/envoy/internal/dispatch/api/core",
     patch = "//scripts:e2e/controls/composed-workflows/parent-approval.patch",
 )

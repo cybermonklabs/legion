@@ -86,7 +86,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				go run()
 			}
 			id := testwait.Receive(t, "the queued publish to start", publishing)
-			apitest.AwaitParked(t, "the queued publish", id, "select", "(*server).publishQueuedMessage", func() string {
+			apitest.AwaitParked(t, "the queued publish", id, "select", "api/conversations.(*Server).publishQueuedMessage", func() string {
 				select {
 				case got := <-published:
 					return fmt.Sprintf("the queued publish finished before shutdown: %+v, cutoff %v", got.outcome, got.cutoff)
