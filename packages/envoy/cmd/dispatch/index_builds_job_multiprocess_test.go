@@ -171,9 +171,9 @@ insert into ib_dupes_y select generate_series(1, 10);
 // ib_col_k once with SQLSTATE 42703, and of ib_drop_k and ib_move_k once each with 42P01. Each later
 // round takes them alone and builds nothing: the test counts five rounds by the round's line for
 // ib_hold_k, a later owed build that a build of its table by a session of the test's own
-// (holdABuildOf) defers at each round, and the process still holds one failed line of each. The
-// control is an owed set that filters on whether a table stands, which writes no line of ib_drop_k
-// or ib_move_k.
+// (holdABuildOf) defers at each round, and the process still holds one failed line and one building
+// line of each. The control is an owed set that filters on whether a table stands, which writes no
+// line of ib_drop_k or ib_move_k.
 func TestIndexBuildABuildWhoseTableOrColumnALaterMigrationTookWritesTheFailedLine(t *testing.T) {
 	t.Parallel()
 	rig := newIndexBuildRig(t)
@@ -234,6 +234,9 @@ insert into ib_hold_t select generate_series(1, 10);
 	for _, failure := range failures {
 		if lines := process.logLines(failedLine(failure.index, failure.table, failure.sqlstate)...); len(lines) != 1 {
 			t.Errorf("after five more rounds the process holds %d failed lines of %s; want one: %q", len(lines), failure.index, lines)
+		}
+		if lines := process.logLines(`msg="`+owedIndexBuildingLine+`"`, " index="+failure.index+" "); len(lines) != 1 {
+			t.Errorf("after five more rounds the process logged %q; want one build of %s", lines, failure.index)
 		}
 	}
 }

@@ -59,7 +59,7 @@ func buildHoldingT(t *testing.T, ctx context.Context, url, application string, k
 	t.Helper()
 	admin := connect(t, ctx, url)
 	if _, err := admin.Exec(ctx, `create table t (c int); insert into t select generate_series(1, 10);
-		create table u (c int); insert into u values (1)`); err != nil {
+		create index t_other on t (c); create table u (c int); insert into u values (1)`); err != nil {
 		t.Fatal(err)
 	}
 	holderConn := connect(t, ctx, url)
@@ -123,9 +123,9 @@ func giveWayLines(records *logtest.Recorder) []map[string]string {
 	return lines
 }
 
-func requireOneGiveWayLine(t *testing.T, records *logtest.Recorder, index, table string, pid uint32) {
+func requireOneGiveWayLine(t *testing.T, records *logtest.Recorder, migration, index, table string, pid uint32) {
 	t.Helper()
-	want := map[string]string{"migration": "0002_alter.up.sql", "index": index, "table": table, "pid": fmt.Sprint(pid), "mode": "ShareUpdateExclusiveLock"}
+	want := map[string]string{"migration": migration, "index": index, "table": table, "pid": fmt.Sprint(pid), "mode": "ShareUpdateExclusiveLock"}
 	lines := giveWayLines(records)
 	if len(lines) != 1 || fmt.Sprint(lines[0]) != fmt.Sprint(want) {
 		t.Fatalf("the cancel's WARN lines are %v, want one: %v", lines, want)
@@ -152,7 +152,27 @@ func TestTheWatchCancelsABuildThatHoldsTheTableAMigrationWaitsFor(t *testing.T) 
 		t.Fatal(err)
 	}
 	requireCancelled(t, ended)
-	requireOneGiveWayLine(t, records, "s_c", "t", pid)
+	requireOneGiveWayLine(t, records, alterT().Name, "s_c", "t", pid)
+}
+
+//nolint:paralleltest // logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
+func TestTheWatchCancelsABuildThatHoldsTheTableAMarkedDropWaitsFor(t *testing.T) {
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	url := testpg.URL(t)
+	pid, ended := buildHoldingT(t, ctx, url, giveWayApplication, giveWayKey)
+	runner := connect(t, ctx, url)
+	drop := Migration{Version: 2, Name: "0002_drop.up.sql", SQL: "drop index concurrently if exists t_other", NonTransactional: true}
+	locking := Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey, IndexBuildTimeout: 2 * time.Second}
+	if err := locking.ExecNonTransactional(ctx, runner, drop, nil); err != nil {
+		t.Fatalf("ExecNonTransactional = %v, want nil: the lock watch cancels the build that holds t", err)
+	}
+	requireCancelled(t, ended)
+	requireOneGiveWayLine(t, records, drop.Name, "s_c", "t", pid)
+	if got := indexState(t, ctx, runner, "t_other"); got != (relation{}) {
+		t.Fatalf("t_other = %+v, want it dropped", got)
+	}
 }
 
 func awaitTheRunnerBehind(t *testing.T, ctx context.Context, admin *pgx.Conn, runner, holder uint32) {
@@ -242,7 +262,7 @@ func TestTheWatchLogsACancelWhoseRowComesAfterItsStop(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requireOneGiveWayLine(t, records, "s_c", "t", pid)
+	requireOneGiveWayLine(t, records, alterT().Name, "s_c", "t", pid)
 }
 
 //nolint:paralleltest // logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
@@ -280,7 +300,7 @@ func TestTheWatchLogsACancelWhoseRowComesAfterTheCut(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requireOneGiveWayLine(t, records, "s_c", "t", pid)
+	requireOneGiveWayLine(t, records, alterT().Name, "s_c", "t", pid)
 }
 
 //nolint:paralleltest // logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
@@ -315,7 +335,7 @@ func TestTheWatchLogsAGiveWayCancelFromACuttingReadingAfterItsStop(t *testing.T)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requireOneGiveWayLine(t, records, "s_c", "t", pid)
+	requireOneGiveWayLine(t, records, alterT().Name, "s_c", "t", pid)
 }
 
 //nolint:paralleltest // each row's logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
@@ -383,7 +403,7 @@ func TestTheWatchCancelsAJobsDropThatHoldsTheTable(t *testing.T) {
 				t.Fatalf("H's transaction = %v, want it still open", err)
 			}
 			requireCancelled(t, ended)
-			requireOneGiveWayLine(t, records, "t_x", "t", pid)
+			requireOneGiveWayLine(t, records, alterT().Name, "t_x", "t", pid)
 		})
 	}
 }
