@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -414,7 +416,7 @@ func TestAWriterWaitsForTheOtherSidesReader(t *testing.T) {
 			case <-time.After(500 * time.Millisecond):
 			}
 			require.Positive(t, b.unread())
-			require.LessOrEqual(t, b.unread(), roomLeast)
+			require.LessOrEqual(t, b.unread(), roomEach)
 			got := make([]byte, len(text))
 			_, err := io.ReadFull(b, got)
 			require.NoError(t, err)
@@ -491,7 +493,7 @@ func TestAViewerThatComesWhileNATSTakesNothingEndsWithTheProgram(t *testing.T) {
 func TestASideThatTakesLittleIsNotLeft(t *testing.T) {
 	t.Parallel()
 	a, b := pair(t, 500*time.Millisecond)
-	go func() { _, _ = a.Write(make([]byte, 2*roomMost)) }()
+	go func() { _, _ = a.Write(make([]byte, 2*roomEach)) }()
 	for range 40 {
 		_, err := io.ReadFull(b, make([]byte, 1<<10))
 		require.NoError(t, err)
@@ -511,7 +513,7 @@ func (gone) Close() error              { return nil }
 func TestWhatTheAgentSaidLastComesBeforeTheEnd(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	last := strings.Repeat("0123456789abcdef", 3*roomMost/16)
+	last := strings.Repeat("0123456789abcdef", 3*roomEach/16)
 	serveWith(t, url, func(context.Context) (io.ReadWriteCloser, error) { return gone{strings.NewReader(last)}, nil })
 	viewer, _ := dialed(t, testnats.Connect(t, url))
 	_, err := io.WriteString(viewer, "{}\n")
@@ -522,33 +524,74 @@ func TestWhatTheAgentSaidLastComesBeforeTheEnd(t *testing.T) {
 	require.True(t, string(got) == last, "%d of %d bytes came", len(got), len(last))
 }
 
-// It counts the connections of the whole process, so it runs beside no other test.
-func TestManyViewersShareTheRoom(t *testing.T) {
+func TestAnAgentWhoseConnectionBreaksDoesNotEndAsAWholeOne(t *testing.T) {
+	t.Parallel()
 	_, url := testnats.Start(t)
-	nc := testnats.Connect(t, url)
-	total := func(n int) (all int) {
-		var readers []*conn
-		for i := range n {
-			atA, err := nc.SubscribeSync(Subject(session, fmt.Sprint("up.", n, "-", i)))
-			require.NoError(t, err)
-			atB, err := nc.SubscribeSync(Subject(session, fmt.Sprint("down.", n, "-", i)))
-			require.NoError(t, err)
-			a, b := start(nc, atA, atB.Subject, time.Minute), start(nc, atB, atA.Subject, time.Minute)
-			defer func() { _, _ = a.Close(), b.Close() }()
-			_, err = a.Write([]byte("x"))
-			require.NoError(t, err)
-			readers = append(readers, b)
-		}
-		for _, b := range readers {
-			_, err := b.Read(make([]byte, 1))
-			require.NoError(t, err)
-			require.NoError(t, b.publish(data, nil))
-			b.mu.Lock()
-			all += b.allowed - b.took
-			b.mu.Unlock()
-		}
-		return all
+	serveWith(t, url, func(context.Context) (io.ReadWriteCloser, error) {
+		return gone{io.MultiReader(strings.NewReader(`{"half":`), iotest.ErrReader(syscall.ECONNRESET))}, nil
+	})
+	viewer, _ := dialed(t, testnats.Connect(t, url))
+	got, err := io.ReadAll(viewer)
+	require.Equal(t, `{"half":`, string(got))
+	require.ErrorContains(t, err, "lost")
+	require.NotErrorIs(t, err, io.EOF)
+}
+
+// Dispatch's connection stands still while each agent answers its viewer. NATS keeps it, because what
+// waits there is no more than the room of the viewers.
+func TestTwoHundredViewersFitOnOneConnection(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	proxy := testnats.StartProxy(t, url)
+	answer := strings.Repeat("0123456789abcdef", 2*roomEach/16)
+	answering := make(chan struct{})
+	for i := range 4 {
+		nc := testnats.Connect(t, url)
+		before := nc.NumSubscriptions()
+		go func() {
+			_ = Serve(t.Context(), nc, fmt.Sprint(session, "-", i), func(context.Context) (io.ReadWriteCloser, error) {
+				return gone{waiting{answering, strings.NewReader(answer)}}, nil
+			}, slog.New(slog.DiscardHandler))
+		}()
+		require.Eventually(t, func() bool { return nc.NumSubscriptions() > before }, 5*time.Second, time.Millisecond)
+		require.NoError(t, nc.Flush())
 	}
-	require.Equal(t, 1<<20, total(1), "a viewer alone")
-	require.LessOrEqual(t, total(100), 16<<20)
+	dispatch := testnats.Connect(t, proxy.URL())
+	var viewers []io.ReadWriteCloser
+	for i := range 200 {
+		viewer, err := Dial(t.Context(), dispatch, fmt.Sprint(session, "-", i%4))
+		require.NoError(t, err)
+		viewers = append(viewers, viewer)
+	}
+	proxy.FreezeServerReplies()
+	close(answering)
+	time.Sleep(2 * time.Second)
+	proxy.Restore()
+	read := make(chan error, len(viewers))
+	for _, viewer := range viewers {
+		go func() {
+			got, err := io.ReadAll(viewer)
+			if string(got) == answer && errors.Is(err, io.EOF) {
+				err = nil
+			} else {
+				err = fmt.Errorf("%d of %d bytes came: %w", len(got), len(answer), err)
+			}
+			read <- err
+		}()
+	}
+	for range viewers {
+		require.NoError(t, <-read)
+	}
+	require.Zero(t, dispatch.Stats().Reconnects, "NATS cut the connection")
+}
+
+// waiting is what an agent says once it may.
+type waiting struct {
+	may chan struct{}
+	io.Reader
+}
+
+func (w waiting) Read(p []byte) (int, error) {
+	<-w.may
+	return w.Reader.Read(p)
 }

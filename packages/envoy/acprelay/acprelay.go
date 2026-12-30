@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -37,13 +36,10 @@ const (
 	pieceMost   = 32 << 10
 	// pieceCost is what NATS and the reader need for a piece beside its bytes.
 	pieceCost = 512
-	// A side sends only what the other one has room for. All viewers of all agents share Dispatch's one
-	// connection, and NATS cuts a client for which 64 MiB wait. So the viewers of a process share
-	// roomTotal. Each has roomLeast from the start, and between Dispatch and an agent a round trip can
-	// take 50 ms, so few viewers get more.
-	roomTotal = 16 << 20
-	roomMost  = 1 << 20
-	roomLeast = 2 * (pieceMost + pieceCost)
+	// roomEach is what a side may send before the other one took it. All viewers of all agents share
+	// Dispatch's one connection, and NATS cuts a client for which 64 MiB wait: 200 viewers fit. A round
+	// trip between Dispatch and an agent can take 50 ms, so with less room a long answer would be slow.
+	roomEach = 256 << 10
 
 	answerWait = 10 * time.Second
 	aliveEvery = 10 * time.Second
@@ -57,11 +53,6 @@ var (
 	// ErrRefused: the program is there, but has no connection to the agent.
 	ErrRefused = errors.New("acprelay: the program beside the agent refused")
 )
-
-// viewers is how many ends of connections this process has open.
-var viewers atomic.Int64
-
-func share() int { return max(roomLeast, min(roomMost, roomTotal/int(max(1, viewers.Load())))) }
 
 // Subject is a subject of the relay for one session, or for each with "*". Dispatch sends "open" and
 // "down.*", and the session's own login sends "up.*".
@@ -155,7 +146,9 @@ func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(cont
 	opening()
 	defer context.AfterFunc(ctx, func() { _ = viewer.Close() })()
 	go func() {
-		_, _ = io.Copy(viewer, agent)
+		if _, err := io.Copy(viewer, agent); err != nil {
+			viewer.end("lost", err)
+		}
 		_ = viewer.Close()
 	}()
 	emptied := make(chan struct{})
@@ -208,10 +201,9 @@ type conn struct {
 func start(nc *nats.Conn, in *nats.Subscription, to string, beat time.Duration) *conn {
 	c := &conn{
 		nc: nc, in: in, to: to, done: make(chan struct{}), patience: 3 * beat, quiet: true,
-		room: roomLeast, allowed: roomLeast, due: make(chan struct{}, 1),
+		room: roomEach, allowed: roomEach, due: make(chan struct{}, 1),
 	}
 	c.moved = sync.NewCond(&c.mu)
-	viewers.Add(1)
 	go c.receive()
 	go c.alive(beat / 2)
 	return c
@@ -233,7 +225,7 @@ func (c *conn) Read(p []byte) (int, error) {
 		c.got = slices.Delete(c.got, 0, 1)
 		c.took += pieceCost
 	}
-	if most := share(); c.took+most-c.allowed >= most/4 {
+	if c.took+roomEach-c.allowed >= roomEach/4 {
 		select {
 		case c.due <- struct{}{}:
 		default:
@@ -330,7 +322,7 @@ func (c *conn) publish(what string, body []byte) error {
 	c.sent++
 	c.quiet = false
 	c.mu.Lock()
-	c.allowed = max(c.allowed, c.took+share())
+	c.allowed = c.took + roomEach
 	header := nats.Header{
 		kind: {what}, number: {strconv.FormatUint(c.sent, 10)},
 		taken: {strconv.Itoa(c.took)}, room: {strconv.Itoa(c.allowed)},
@@ -387,7 +379,6 @@ func (c *conn) endLocked(tell string, cause error) {
 		return
 	}
 	c.cause = cause
-	viewers.Add(-1)
 	close(c.done)
 	c.moved.Broadcast()
 	go func() {
