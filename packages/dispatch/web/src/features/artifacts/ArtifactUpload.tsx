@@ -110,20 +110,35 @@ export class UploadBaseUnreadableError extends NothingSentError {
   }
 }
 
-const basesTried = new WeakMap<UploadBase, UploadBase>();
+type ReadUploadBase = () => Promise<UploadBase>;
+
+function uploadBaseReader(
+  owner: ArtifactOwner,
+  file: File,
+  captured: UploadBase,
+  name?: string
+): ReadUploadBase {
+  let base = captured;
+  let tried = false;
+  return async () => {
+    if (tried && "unreadable" in base) base = await captureUploadBase(owner, file, name);
+    tried = true;
+    return base;
+  };
+}
 
 export async function uploadFile(
   owner: ArtifactOwner,
   file: File,
-  options: { base: UploadBase; name?: string; summary?: string; uploadSource?: UploadSource },
+  options: {
+    readBase: ReadUploadBase;
+    name?: string;
+    summary?: string;
+    uploadSource?: UploadSource;
+  },
   bounds: WriteBounds
 ): Promise<UploadResult> {
-  const tried = basesTried.get(options.base) ?? options.base;
-  const base =
-    "unreadable" in tried && basesTried.has(options.base)
-      ? await captureUploadBase(owner, file, options.name)
-      : tried;
-  basesTried.set(options.base, base);
+  const base = await options.readBase();
   if ("unreadable" in base) throw new UploadBaseUnreadableError(base.unreadable);
   const { deleteCount, token } = base;
   return api.uploadArtifact(
@@ -303,7 +318,7 @@ export function useDraftUploadWithCounter<Draft = void>({
   const upload = useKeyedWrite<
     UploadResult,
     {
-      base: UploadBase;
+      readBase: ReadUploadBase;
       draft: Draft;
       file: File;
       owner: ArtifactOwner;
@@ -311,8 +326,8 @@ export function useDraftUploadWithCounter<Draft = void>({
     }
   >({
     method: UPLOAD_METHOD,
-    write: ({ base, file, owner, uploadSource }, bounds) =>
-      uploadFile(owner, file, { base, uploadSource }, bounds),
+    write: ({ file, owner, readBase, uploadSource }, bounds) =>
+      uploadFile(owner, file, { readBase, uploadSource }, bounds),
     file: ({ file }) => file,
     inline: () => drawn.current,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
@@ -337,8 +352,8 @@ export function useDraftUploadWithCounter<Draft = void>({
     add(files.length, draft);
     const out = pressWriteOut(pressOfWrite());
     for (const file of files) {
-      const base = await captureUploadBase(owner, file);
-      upload.anew({ base, draft, file, owner, uploadSource }, ending);
+      const readBase = uploadBaseReader(owner, file, await captureUploadBase(owner, file));
+      upload.anew({ draft, file, owner, readBase, uploadSource }, ending);
     }
     out();
   };
@@ -464,7 +479,7 @@ export interface ArtifactUpload {
 }
 
 interface UploadPress {
-  base: UploadBase;
+  readBase: ReadUploadBase;
   file: File;
   name: string | undefined;
   summary: string | undefined;
@@ -509,8 +524,8 @@ export function useArtifactUpload(
   const drawn = useDrawn();
   const upload = useKeyedWrite<UploadResult, UploadPress, WritePress>({
     method: UPLOAD_METHOD,
-    write: ({ base, file, name, summary }, bounds) =>
-      uploadFile(owner, file, { base, name, summary }, bounds),
+    write: ({ file, name, readBase, summary }, bounds) =>
+      uploadFile(owner, file, { name, readBase, summary }, bounds),
     file: ({ file }) => file,
     inline: () => drawn.current,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
@@ -543,7 +558,8 @@ export function useArtifactUpload(
   const send = async (file: File, base: UploadBase | Promise<UploadBase>): Promise<void> => {
     const said = summary.trim();
     const ending = upload.variables?.file === file ? upload.error : undefined;
-    upload.anew({ base: await base, file, name, summary: said === "" ? undefined : said }, ending);
+    const readBase = uploadBaseReader(owner, file, await base, name);
+    upload.anew({ file, name, readBase, summary: said === "" ? undefined : said }, ending);
   };
   const receive = (file: File | undefined) => {
     if (file === undefined || refusal !== null) {

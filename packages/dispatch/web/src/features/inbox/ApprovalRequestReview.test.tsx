@@ -1,8 +1,10 @@
 import { expect, jest, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { FINAL_REFUSALS } from "../../__tests__/final-refusals";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import {
   keptBeforeReload,
@@ -13,13 +15,15 @@ import {
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import type { Artifact, Ask, InboxRow } from "../../api/types";
 import { requestRefusalKey, takeFormRefusalFocus, useRefusalSurface } from "../doc/form-refusals";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
-import { ApprovalRequestReview } from "./ApprovalRequestReview";
+import { ApprovalRequestReview, approvalSubject } from "./ApprovalRequestReview";
+import { answerAskInput } from "./answer-ask";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 
 const S2_APPROVAL =
@@ -539,15 +543,15 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
     });
     await tick(0);
     await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toBe("only a reviewer approves")
+      expect(screen.getByRole("alert").textContent).toBe("only a reviewer approvesRetry")
     );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
-    expect(afterWrites.rows()).toEqual([]);
+    expect(screen.getByTestId("pending-writes").textContent).toContain("only a reviewer approves");
+    expect(afterWrites.rows()).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Approve" })).not.toHaveAttribute("aria-disabled");
   } finally {
-    afterWrites.clear();
     page.unmount();
+    afterWrites.clear();
     realClock();
   }
 });
@@ -615,10 +619,10 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain(words);
     expect(column).toContainElement(alert);
-    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(screen.getByTestId("pending-writes").textContent).toContain(words);
   } finally {
-    afterWrites.clear();
     page.unmount();
+    afterWrites.clear();
     realClock();
   }
 });
@@ -716,3 +720,74 @@ for (const moved of [true, false]) {
     }
   });
 }
+
+async function withKeptApproval(
+  body: (page: {
+    readonly client: QueryClient;
+    readonly place: () => HTMLElement;
+    readonly sent: ReturnType<typeof answerAskAnswers>;
+  }) => Promise<void>
+): Promise<void> {
+  const ask = approvalRow();
+  const sent = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    label: "Approval of spec.md",
+    request: answerAskRequest(ask.id, answerAskInput(ask, ["Approve"], "")),
+    subject: approvalSubject(ask.id),
+  });
+  const { client, writes } = reloadWith(key, kept);
+  const page = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+      <div data-testid="column">
+        <ApprovalRequestReview
+          artifact={leadDocument()}
+          ask={ask}
+          documents={waitingDocuments}
+          onAnswered={() => undefined}
+        />
+      </div>
+    </QueryClientProvider>
+  );
+  try {
+    const place = () => screen.getByTestId("column");
+    await within(place()).findByRole("button", { name: "Retry" });
+    await body({ client, place, sent });
+  } finally {
+    page.unmount();
+    writes.clear();
+  }
+}
+
+test.each([...KEPT_ORDERS])(
+  "an approval kept over a reload says outside the Inbox what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    await withKeptApproval(async ({ client, place, sent }) => {
+      await onFakeClock(() =>
+        walkKeptRefusals({
+          client,
+          doubt: "Dispatch has not confirmed your approval: it may have been recorded.",
+          place,
+          sent,
+          steps,
+        })
+      );
+    });
+  }
+);
+
+test.each([...FINAL_REFUSALS])(
+  "a kept Approve that Dispatch refuses with $code has no Retry beside it and none in Pending changes",
+  async ({ refusal }) => {
+    await withKeptApproval(async ({ place, sent }) => {
+      sent.mockImplementation(() => Promise.reject(refusal()));
+      const user = userEvent.setup();
+      await user.click(within(place()).getByRole("button", { name: "Retry" }));
+      await within(place()).findByRole("alert");
+      expect(within(place()).queryByRole("button", { name: "Retry" })).toBeNull();
+      const row = within(screen.getByTestId("pending-writes")).getByRole("listitem");
+      expect(within(row).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(within(row).getByRole("button", { name: "Discard" })).toBeInTheDocument();
+    });
+  }
+);

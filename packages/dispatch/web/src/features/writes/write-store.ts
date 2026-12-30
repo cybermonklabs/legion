@@ -96,6 +96,19 @@ export function isLive(write: Write): boolean {
   return write.status === "queued" || write.status === "sending" || write.status === "late";
 }
 
+export type RefusedWrite = Extract<Write, { readonly status: "refused" }>;
+
+export function newestOf<W extends Write>(rows: readonly W[]): W | undefined {
+  return rows.reduce<W | undefined>(
+    (newest, row) => (newest === undefined || row.joined > newest.joined ? row : newest),
+    undefined
+  );
+}
+
+export function newestRefused(rows: readonly Write[]): RefusedWrite | undefined {
+  return newestOf(rows.filter((row): row is RefusedWrite => row.status === "refused"));
+}
+
 function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
   const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;

@@ -11,7 +11,7 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError, type WriteBounds } from "../../api/client";
+import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
 import type { AnswerAskInput, Ask, AskRead, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -163,6 +163,53 @@ test("a clarification the reader stopped says Retry asks again under its key, no
     createComment.mockRestore();
   }
 });
+
+test.each([
+  { code: "FORBIDDEN", offered: 1, said: "Could not send your clarification.", status: 403 },
+  { code: "ISSUE_CLOSED", offered: 0, said: "Dispatch answers ISSUE_CLOSED", status: 409 },
+])(
+  "a question back that Dispatch refuses with $code offers $offered Retry on the card",
+  async ({ code, offered, said, status }) => {
+    const createComment = answerIssueComments().mockImplementation(() =>
+      Promise.reject(new ApiError(status, { code, error: `Dispatch answers ${code}` }))
+    );
+    const open = answeredAsk({ answer: null, state: "open" });
+    const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+    const card = within(view.container);
+    try {
+      const user = userEvent.setup();
+      await user.click(card.getByLabelText("Ask a question back"));
+      await user.paste("Ship what, exactly?");
+      await askBack(user, view.container);
+      expect(await card.findByRole("alert")).toHaveTextContent(said);
+      expect(card.queryAllByRole("button", { name: "Retry" })).toHaveLength(offered);
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { code: "FORBIDDEN", offered: 1, said: "Could not save your answer.", status: 403 },
+  { code: "INVALID_ANSWER", offered: 0, said: "Dispatch answers INVALID_ANSWER", status: 422 },
+])(
+  "an answer that Dispatch refuses with $code offers $offered Retry on the card",
+  async ({ code, offered, said, status }) => {
+    const { answerAsk, card, view } = await answerOpenQuestion(() =>
+      Promise.reject(new ApiError(status, { code, error: `Dispatch answers ${code}` }))
+    );
+    try {
+      await tick(0);
+      expect(card.getByRole("alert")).toHaveTextContent(said);
+      expect(card.queryAllByRole("button", { name: "Retry" })).toHaveLength(offered);
+    } finally {
+      realClock();
+      view.unmount();
+      answerAsk.mockRestore();
+    }
+  }
+);
 
 test("a reply the reader stopped says Retry asks again under its key", async () => {
   const createComment = answerIssueComments().mockRejectedValue(

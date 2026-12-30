@@ -67,10 +67,6 @@ function checkFailure(refusal: Error): string {
 const REPLACED_SINCE =
   "the version it replaces is no longer the current one. Read what is there now, then make this change again.";
 
-function sameRequestCanHelp(refusal: Error): boolean {
-  return retryCanHelp(refusal) && !isPreconditionFailed(refusal);
-}
-
 function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
   const repeatActsAgain = request?.repeatActsAgain;
   if (refusal instanceof SendInterruptedError) {
@@ -301,7 +297,7 @@ export function PendingWritesIndicator(): ReactNode {
                             : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld && sameRequestCanHelp(row.refusal) ? (
+                      {conflict === undefined && !notHeld && retryCanHelp(row.refusal) ? (
                         <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>

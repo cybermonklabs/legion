@@ -1,7 +1,14 @@
-import { ApiError, apiErrorCodeIn, apiErrorMessage, type WriteMethod } from "../../api/client";
+import {
+  ApiError,
+  apiErrorMessage,
+  isCapExceeded,
+  isSpecFormRefusal,
+  type WriteMethod,
+} from "../../api/client";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import {
   endedWithoutVerdict,
+  failedWords,
   stoppedNote,
   type WriteFailure,
   writeFailure,
@@ -15,7 +22,7 @@ export function withRefusalReason(reason: string, note: string): string {
   return note.trim() === "" ? reason : `${reason}\n\n${note}`;
 }
 
-function decidedReason(error: Error): string | undefined {
+function cardReason(error: Error): string | undefined {
   if (!(error instanceof ApiError)) return undefined;
   const doubted = endedWithoutVerdict(error);
   const tried = doubted ? "the last try" : "your answer";
@@ -33,16 +40,19 @@ function decidedReason(error: Error): string | undefined {
       return `This ask was closed, so ${tried} was not saved.`;
     case "ASK_EDITED":
       return `${Tried} was not saved, because the question changed.`;
-    case "CAP_EXCEEDED":
-      return apiErrorMessage(
-        error,
-        `${Tried} was not saved, because its document would be too large to load.`
-      );
-    case "SPEC_FORM":
-      return `${error.refusal}\n${CARD_FORM_NEXT_STEP}`;
     default:
       return undefined;
   }
+}
+
+function dispatchReason(error: Error): string | undefined {
+  if (isSpecFormRefusal(error)) return `${error.refusal}\n${CARD_FORM_NEXT_STEP}`;
+  if (!isCapExceeded(error)) return undefined;
+  const tried = endedWithoutVerdict(error) ? "The last try" : "Your answer";
+  return apiErrorMessage(
+    error,
+    `${tried} was not saved, because its document would be too large to load.`
+  );
 }
 
 export function answerFailure(answer: {
@@ -55,19 +65,16 @@ export function answerFailure(answer: {
     answer,
     "your answer",
     "saved",
-    "Could not save your answer.",
-    decidedReason(answer.error) ?? (closed ? ASK_FORM_WORDS.stopped.closed : undefined)
+    failedWords(answer.error, "Could not save your answer."),
+    cardReason(answer.error) ??
+      dispatchReason(answer.error) ??
+      (closed ? ASK_FORM_WORDS.stopped.closed : undefined)
   );
 }
 
-const DISPATCH_WORDS = new Set(["CAP_EXCEEDED", "SPEC_FORM"]);
-
 export function keptAnswerNote(kept: KeptEnding, closed = false): string {
   const { method, refusal } = kept;
-  const ownWords =
-    (closed && endedWithoutVerdict(refusal)) ||
-    (decidedReason(refusal) !== undefined && !apiErrorCodeIn(refusal, DISPATCH_WORDS));
-  return ownWords
+  return (closed && endedWithoutVerdict(refusal)) || cardReason(refusal) !== undefined
     ? answerFailure({ closed, error: refusal, method }).message
     : keptNote(kept, ASK_FORM_WORDS.stopped.answer, ASK_FORM_WORDS.stopped.answer_done);
 }
@@ -81,6 +88,6 @@ export function clarificationFailure(clarification: {
       clarification,
       ASK_FORM_WORDS.stopped.clarification,
       ASK_FORM_WORDS.stopped.clarification_done
-    ) ?? ASK_FORM_WORDS.clarification_failed
+    ) ?? failedWords(clarification.error, ASK_FORM_WORDS.clarification_failed)
   );
 }

@@ -69,7 +69,11 @@ import {
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import {
+  KEPT_ORDERS,
+  ORDERS_WITHOUT_KEY,
+  walkKeptRefusals,
+} from "../../__tests__/walk-kept-refusals";
 import { wholeText } from "../../__tests__/whole-text";
 import {
   ApiError,
@@ -4445,15 +4449,12 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
 
     await act(async () => {
       firstHandOn.reject(
-        new ApiError(409, {
-          code: "ASK_NOT_OPEN",
-          error: "only open asks may be handed to another person",
-        })
+        new ApiError(403, { code: "FORBIDDEN", error: "you may not hand this question on" })
       );
       await firstHandOn.promise.catch(() => undefined);
     });
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("only open asks may be handed to another person");
+    expect(alert).toHaveTextContent("you may not hand this question on");
     expect(rowIds()).toEqual(["ask-mine"]);
 
     getInbox.mockResolvedValue([handedBack]);
@@ -4570,15 +4571,12 @@ test("a hand-on Retry that lands takes its row out of the reader's list, though 
 
     await act(async () => {
       firstHandOn.reject(
-        new ApiError(409, {
-          code: "ASK_NOT_OPEN",
-          error: "only open asks may be handed to another person",
-        })
+        new ApiError(403, { code: "FORBIDDEN", error: "you may not hand this question on" })
       );
       await firstHandOn.promise.catch(() => undefined);
     });
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("only open asks may be handed to another person");
+    expect(alert).toHaveTextContent("you may not hand this question on");
     expect(rowIds()).toEqual(["ask-mine", "ask-other"]);
 
     getInbox.mockResolvedValue([handedBack, other]);
@@ -11354,8 +11352,8 @@ test("a snooze the column's head writes keeps that column on its row, in flight 
     const head = await waitFor(() => within(screen.getByTestId("inbox-pane")).getByRole("alert"));
     expect(head).toHaveTextContent("snoozed_until must be in the future");
     expect(
-      within(screen.getByTestId("inbox-pane")).getByRole("button", { name: "Retry" })
-    ).toBeTruthy();
+      within(screen.getByTestId("inbox-pane")).queryByRole("button", { name: "Retry" })
+    ).toBeNull();
     expect(selectedIds()).toEqual(["ask-a"]);
   } finally {
     unmount();
@@ -11653,16 +11651,13 @@ test("a hand-on from the column's card keeps its row while it is out after the s
 
     await act(async () => {
       refusal.reject(
-        new ApiError(409, {
-          code: "ASK_NOT_OPEN",
-          error: "only open asks may be handed to another person",
-        })
+        new ApiError(403, { code: "FORBIDDEN", error: "you may not hand this question on" })
       );
       await refusal.promise.catch(() => undefined);
     });
     await waitFor(() =>
       expect(within(shortRow("ask-a")).getByRole("alert")).toHaveTextContent(
-        "only open asks may be handed to another person"
+        "you may not hand this question on"
       )
     );
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -11671,7 +11666,7 @@ test("a hand-on from the column's card keeps its row while it is out after the s
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const refused = within(screen.getByTestId("inbox-pane")).getByRole("alert");
-    expect(refused).toHaveTextContent("only open asks may be handed to another person");
+    expect(refused).toHaveTextContent("you may not hand this question on");
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(2));
 
@@ -12696,7 +12691,7 @@ for (const surface of INBOX_RETRY_SURFACES) {
         await user.click(within(note).getByRole("button", { name: "Retry" }));
         await waitFor(() => expect(sent.mock.calls).toHaveLength(2));
         const { code, withoutKey, words } = surface;
-        const { retry, said } = withoutKey ?? { retry: true, said: words };
+        const { retry, said } = withoutKey ?? { retry: code !== "CAP_EXCEEDED", said: words };
         const refuse = async () => {
           await act(async () => {
             refused.reject(
@@ -12839,13 +12834,41 @@ for (const surface of INBOX_RETRY_SURFACES) {
 const doubtOf = ({ doubt: { made, what } }: InboxRetrySurface) =>
   `Dispatch has not confirmed ${what}: it may have been ${made}.`;
 
-test.each([...INBOX_RETRY_SURFACES])(
-  "$name kept over a reload says in the column that it may have been made, whoever sends it again and however that ends",
-  async (surface) => {
+test.each(
+  INBOX_RETRY_SURFACES.flatMap((surface) =>
+    (surface.withoutKey === undefined ? KEPT_ORDERS : ORDERS_WITHOUT_KEY).map((order) => ({
+      ...order,
+      ...surface,
+    }))
+  )
+)(
+  "$name kept over a reload says in the column what its row in Pending changes says, sent again by $order",
+  async ({ order: _order, steps, ...surface }) => {
     await withKeptRetry(surface, async ({ client, retryOf, sent }) => {
       const place = () => screen.getByTestId("inbox-pane");
       await retryOf(place());
-      await onFakeClock(() => walkKeptRefusals({ client, doubt: doubtOf(surface), place, sent }));
+      await onFakeClock(() =>
+        walkKeptRefusals({ client, doubt: doubtOf(surface), place, sent, steps })
+      );
+    });
+  }
+);
+
+test.each([...INBOX_RETRY_SURFACES])(
+  "$name whose first Retry goes from Pending changes while another row is selected says the refusal in its row and in the column drawn again",
+  async (surface) => {
+    await withKeptRetry(surface, async ({ refuseWith, retryOf, sent, user }) => {
+      const said = `${doubtOf(surface)} Dispatch's last answer: "This attempt was forbidden".`;
+      await retryOf(screen.getByTestId("inbox-pane"));
+      await selectRow(user, RETRY_OTHER.id);
+      refuseWith(refusedBeforeKey);
+      await user.click((await retryOf(screen.getByTestId("pending-writes"))) as HTMLElement);
+      await waitFor(() => expect(sent.mock.calls).toHaveLength(2));
+      await waitFor(() => expect(shortRow(surface.a).textContent).toContain(said));
+      await selectRow(user, surface.a);
+      await retryOf(screen.getByTestId("inbox-pane"));
+      expect(screen.getByTestId("inbox-pane").textContent).toContain(said);
+      expect(alertsSaying(said)).toHaveLength(0);
     });
   }
 );
@@ -12871,7 +12894,7 @@ test.each([...INBOX_RETRY_SURFACES])(
   }
 );
 
-test("the Inbox's Approve, refused before its key was read and then for the form of The Spec from Pending changes, gives the findings after the doubt, with no Retry and no row left", async () => {
+test("the Inbox's Approve, refused before its key was read and then for the form of The Spec from Pending changes, gives the findings after the doubt, with no Retry there nor in Pending changes", async () => {
   const surface = INBOX_RETRY_SURFACES.find(({ a }) => a === RETRY_APPROVAL.id);
   if (surface === undefined) throw new Error("no surface draws the approval request");
   await withKeptRetry(surface, async ({ refuseWith, retryOf, user }) => {
@@ -12882,7 +12905,8 @@ test("the Inbox's Approve, refused before its key was read and then for the form
 
     refuseWith(specFormRefusal);
     await user.click((await retryOf(screen.getByTestId("pending-writes"))) as HTMLElement);
-    await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+    await waitFor(() => expect(alertsSaying(specFormRefusalBody.refusal)).toHaveLength(1));
+    expect(await retryOf(screen.getByTestId("pending-writes"))).toBeNull();
     expect(alertsSaying("").map((alert) => alert.textContent)).toEqual([
       `Dispatch has not confirmed your approval: it may have been recorded. ${specFormRefusalBody.refusal}\nTo send these findings to the author, choose Request changes.`,
     ]);

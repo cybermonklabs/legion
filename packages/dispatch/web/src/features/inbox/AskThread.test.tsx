@@ -20,7 +20,7 @@ import {
   KEPT_ROLE_ROW,
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
-import { walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
@@ -450,6 +450,28 @@ test("a reply goes as written and its landing empties the box, and whitespace al
   }
 });
 
+test.each([
+  { code: "FORBIDDEN", offered: 1, said: "Could not post your reply.", status: 403 },
+  { code: "ISSUE_CLOSED", offered: 0, said: "Dispatch answers ISSUE_CLOSED", status: 409 },
+])(
+  "a reply that Dispatch refuses with $code offers $offered Retry, beside the box and in Pending changes",
+  async ({ code, offered, said, status }) => {
+    answerIssueComments().mockImplementation(() =>
+      Promise.reject(new ApiError(status, { code, error: `Dispatch answers ${code}` }))
+    );
+    const client = signedInClient();
+    const view = render(replyPage(client));
+    try {
+      await pressReply(view, "Shipped on Friday.");
+      expect(await screen.findByRole("alert")).toHaveTextContent(said);
+      expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(offered);
+    } finally {
+      view.unmount();
+      writesOf(client).clear();
+    }
+  }
+);
+
 test("nothing went out: a reply a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
   const posted = answerIssueComments().mockResolvedValue(reply);
   const before = signedInClient();
@@ -705,28 +727,32 @@ test("a thread row read again with its issue unchanged draws none of the thread'
   }
 });
 
-test("a reply kept over a reload says in its thread that it may have been posted, whoever sends it again and however that ends", async () => {
-  const sent = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const { key, kept } = await keptBeforeReload({
-    label: "Reply on “Which way round?”",
-    request: askCommentRequest(answeredAsk, "Shipped on Friday."),
-    subject: `reply:${answeredAsk.id}`,
-  });
-  const { client, writes } = reloadWith(key, kept);
-  const view = render(replyPage(client));
-  try {
-    const note = await screen.findByText(S3_REPLY);
-    const line = note.closest("section, article, form") ?? view.container;
-    await onFakeClock(() =>
-      walkKeptRefusals({
-        client,
-        doubt: "Dispatch has not confirmed your reply: it may have been posted.",
-        place: () => line as HTMLElement,
-        sent,
-      })
-    );
-  } finally {
-    view.unmount();
-    writes.clear();
+test.each([...KEPT_ORDERS])(
+  "a reply kept over a reload says in its thread what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Reply on “Which way round?”",
+      request: askCommentRequest(answeredAsk, "Shipped on Friday."),
+      subject: `reply:${answeredAsk.id}`,
+    });
+    const { client, writes } = reloadWith(key, kept);
+    const view = render(replyPage(client));
+    try {
+      const note = await screen.findByText(S3_REPLY);
+      const line = note.closest("section, article, form") ?? view.container;
+      await onFakeClock(() =>
+        walkKeptRefusals({
+          client,
+          doubt: "Dispatch has not confirmed your reply: it may have been posted.",
+          place: () => line as HTMLElement,
+          sent,
+          steps,
+        })
+      );
+    } finally {
+      view.unmount();
+      writes.clear();
+    }
   }
-});
+);

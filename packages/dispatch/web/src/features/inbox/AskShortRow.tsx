@@ -22,6 +22,7 @@ import { InboxOwnerLink } from "./AskOwnerLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { answerFailure, clarificationFailure, keptAnswerNote } from "./answer-failure";
 import { useHeldRefusalOf, useInboxWrites } from "./ask-writes";
+import { clarificationSubject } from "./clarification-write";
 import { MarkCheckbox } from "./MarkCheckbox";
 import {
   AskAnswerWritesContext,
@@ -38,8 +39,9 @@ import {
   shortRowMarks,
 } from "./ThreadShortRow";
 import { UnreadDot } from "./ThreadTitle";
-import { AskHandOnWritesContext } from "./useAskHandOn";
-import { AskSnoozeContext, useAskSnooze } from "./useAskSnooze";
+import { answerSubject } from "./useAskAnswerForm";
+import { AskHandOnWritesContext, handOnSubject } from "./useAskHandOn";
+import { AskSnoozeContext, snoozeSubject, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
 
 const { stopped } = ASK_FORM_WORDS;
@@ -83,10 +85,10 @@ export function AskShortRow({
   const declineOut = useDeclineOut(ask.id);
   const clarifications = useInboxWrites(AskClarificationWritesContext);
   const clarification = clarifications.of(ask.id);
-  const snoozeRefused = useHeldRefusalOf(snoozes.retries, ask.id);
-  const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
-  const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
-  const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
+  const snoozeRefused = useHeldRefusalOf(snoozes, snoozeSubject(ask.id));
+  const handOnRefused = useHeldRefusalOf(handOns, handOnSubject(ask.id));
+  const answerRefused = useHeldRefusalOf(answers, answerSubject(ask.id), approvalSubject(ask.id));
+  const clarificationRefused = useHeldRefusalOf(clarifications, clarificationSubject(ask.id));
   const keptNoteOf =
     answerRefused?.subject === approvalSubject(ask.id) ? keptApprovalNote : keptAnswerNote;
   const failureOf = answer.scope === APPROVAL_SCOPE ? approvalFailure : answerFailure;

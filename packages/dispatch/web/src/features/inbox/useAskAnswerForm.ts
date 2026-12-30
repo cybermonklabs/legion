@@ -61,7 +61,6 @@ import { isViewer } from "../refs/actor";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import type { WriteFailure } from "../writes/keyed-write";
-import type { Write } from "../writes/write-store";
 import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
 import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
@@ -193,7 +192,7 @@ export interface AskAnswerForm {
   readonly words: AnswerWords;
 }
 
-function answerSubject(askId: string): string {
+export function answerSubject(askId: string): string {
   return `answer:${askId}`;
 }
 
@@ -341,12 +340,14 @@ export function useAskAnswerForm({
     at,
     isCurrent,
     press,
+    row,
   }: {
     readonly error: Error;
     readonly targetAsk: Ask;
     readonly at: FormRefusalPress;
     readonly isCurrent: boolean;
     readonly press: WritePress;
+    readonly row?: number;
   }): boolean => {
     if (error instanceof ApiError && error.code === "ASK_EDITED") {
       if (isCurrent) {
@@ -377,30 +378,24 @@ export function useAskAnswerForm({
     if (isSpecFormRefusal(error)) {
       const reason = error.changesReason ?? "";
       setAnswerTextOf(targetAsk.id, (note) => withRefusalReason(reason, note));
-      setFormRefusal(requestRefusalKey(targetAsk.id), { error, press: at });
+      setFormRefusal(requestRefusalKey(targetAsk.id), { error, press: at, row });
       return true;
     }
     return false;
   };
   const keptPressOf = (id: number) =>
     pressOfKeptRetry(queryClient, id, refusalSurface, formRefusalVersionsOf(displayedAsk));
-  const refusedAgain = (error: Error, write: Write): boolean => {
-    const at = keptPressOf(write.id);
-    const taken = handleAnswerRefusal({
-      error,
-      targetAsk: ask,
-      at,
-      isCurrent: true,
-      press: readerHandOff(at),
-    });
+  const keptRefused = (error: Error, row: number) => {
+    const at = keptPressOf(row);
+    const press = readerHandOff(at);
+    const taken = handleAnswerRefusal({ at, error, isCurrent: true, press, row, targetAsk: ask });
     if (!taken) settlePress(at);
-    return taken;
   };
   const mutation = useOutstandingAnswerWrite(AskAnswerWritesContext, ask.id, {
     drawnFor: answerSubject(ask.id),
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     made: ASK_FORM_WORDS.stopped.answer_done,
-    onKeptError: refusedAgain,
+    onKeptRefusal: keptRefused,
     onKeptSuccess: (updatedAsk, write, body) => {
       const at = keptPressOf(write.id);
       justAnsweredByReader.current = at.byReader;
@@ -420,6 +415,7 @@ export function useAskAnswerForm({
       void queryClient.invalidateQueries({ queryKey: inboxThreadsKey });
       void invalidateOwnerReads(queryClient, ask);
     },
+    replacesRefused: true,
     request: (press: AnswerPress) => answerAskRequest(press.ask.id, press.input),
     write: (press: AnswerPress, bounds) => {
       if (press.timing !== undefined) {

@@ -40,22 +40,27 @@ Each concern goes through one module (paths under `web/src/`):
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes, but one that names a conflict, and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
   The alert of "Stop turn", the alert of a file's upload, and each alert and each row of the Inbox's list that takes its words from `stoppedNote` or `keptNote` read it through `endedWithoutVerdict` too, and give the last answer of Dispatch after the doubt.
-  Where the handler gave that answer (`refusedByItsHandler`), or its code is one that Dispatch gives to every such change (`refusedForGood`: a hand-on of a question that is closed or whose issue is closed, a snooze to a time that has passed), each further try is refused too, so the alert and the row of Pending changes say the doubt and that answer, and offer no Retry (`writeFailure`, `retryCanHelp`).
+  Where the handler gave that answer after a doubt (`refusedByItsHandler`), each further try is refused too, so the alert and the row of Pending changes say the doubt and that answer, and offer no Retry.
+  A refusal that each repeat of the same request gets takes the Retry away without a doubt too: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is closed or was edited, and a version that is no longer the current one (`isPreconditionFailed`).
+  `retryCanHelp` answers for both, and the alerts and the rows ask it alone.
+  An alert with a short line of its own, such as the one of a reply, gives Dispatch's reason in its place where it offers no Retry (`failedWords`).
   A PUT or a DELETE without a key is known by those codes alone, since Dispatch names no key on its answers, so after a doubt every other refusal of one keeps its Retry.
   The sentence on what a Retry does is left out for a hand-on and for a release of a claim (`repeatActsAgain`), since a second one can undo what somebody did in between.
-  Some alerts of a press made on the open page still offer a Retry after a refusal by the handler: that of an upload, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`), and those of a reply to a question and of a question back.
+  The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
   The row in Pending changes of any write that names a version which is no longer the current one (`isPreconditionFailed`), such as an upload or an edit of a comment, says so and offers no Retry, since the row can only send the same version again.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
   The other alerts have words of their own, and go by the last answer and by whether the reader stopped the write.
 
-- A write that two places draw: the row of the store, which Pending changes and the page's own alert both read, so neither says less than the other.
-  A place that draws a write kept over a reload takes its words from the write's row in the store, so the doubt stays there whichever place made the Retry that was refused.
-  `useSubjectWrites` gives such a place the write, asks `retryCanHelp` once, and gives it a Retry or none; a kept decline is read by `useHeldDecline` instead, and `declineFailure` decides its Retry.
-  Outside the Inbox, a card that takes a refusal of its own Retry (`onKeptError`) also takes the row out of Pending changes; the row of a write in doubt stays, unless the card draws that doubt itself with the findings on the form of The Spec.
+- A write that two places draw: the row of the store, which Pending changes and the page both read by the write's subject, so neither says less than the other.
+  A refused row stays until the reader discards it or presses anew, or until a Retry lands, and each place that draws its subject says it, whichever place made the Retry.
+  `useSubjectWrites` gives such a place the row, with a Retry where `retryCanHelp` allows one; `useHeldDecline` reads the row of a decline, and `useHeldRefusalOf` the one that a row of the Inbox's list says.
+  A place keeps for itself only which refusal it has read aloud, as `AskRetryRefusals` does for the Inbox, so a refusal is one alert and is not read again after a reload.
+  A new press that stands for the refused one takes its row away (`replacesRefused`), but never a row in doubt; a text keeps the row, since the row holds the words.
+  The findings on the form of The Spec stay on a card as long as the row still has that refusal (`form-refusals.ts`), and are an alert each time a card draws them, since they change what the card has picked.
   `useKeyedWrite` keeps one link from a failed press to its row in Pending changes: the id of the row.
   A Retry of the alert reads that row first: it waits for a send of the row that is out, sends the row again where its refusal retries under its key, and otherwise takes the row's place under a new key.
   A Retry of the row that lands ends the alert, and so does a Discard; one that is refused or stopped gives the alert that ending.
-  So neither place offers a write again that the other has made, and after a doubt both ask `retryCanHelp` whether a Retry is offered.
+  So neither place offers a write again that the other has made.
   A list that unsubscribes or unfollows its agents draws the press from the stored write (`useListedWrite`), not from the press of its own page, so its alert and its held buttons go by the same outcome as the row in Pending changes, also after a reload and after a Retry in either place.
   The list draws its newest refusal alone, and none that is older than a press it has seen taken since; the row stays until the reader retries it, discards it or presses the same agent again.
 

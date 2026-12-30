@@ -19,7 +19,7 @@ import {
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
 import { userOnFakeClock } from "../../__tests__/user";
-import { FROM_PENDING, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type {
   Artifact,
@@ -1744,36 +1744,40 @@ test("nothing went out: a kept Change's refused own Retry is the controls' one a
   }
 });
 
-test("a Change kept over a reload says on the issue page that it may have been posted, however often Pending changes sends it again", async () => {
-  const sent = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
-  const documentText = spyDocumentText(DOCUMENT_TEXT);
-  try {
-    const { key, kept } = await keptChangeOf();
-    const { client, writes } = reloadWith(key, kept);
-    client.setQueryData(["decisions", KEY], read);
-    const view = render(<main>{changePage(client)}</main>);
+test.each([...PENDING_ORDERS])(
+  "a Change kept over a reload says on the issue page what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+    const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+    const documentText = spyDocumentText(DOCUMENT_TEXT);
     try {
-      await screen.findByText(ANSWER_LINES.change_not_confirmed);
-      await onFakeClock(() =>
-        walkKeptRefusals({
-          client,
-          doubt: "Dispatch has not confirmed your change: it may have been posted.",
-          place: () =>
-            screen.getByRole("button", { name: CONTROL_LABELS.send_change })
-              .parentElement as HTMLElement,
-          sent,
-          steps: FROM_PENDING,
-          stopped: ANSWER_LINES.change_not_confirmed,
-          toldAloud: false,
-        })
-      );
+      const { key, kept } = await keptChangeOf();
+      const { client, writes } = reloadWith(key, kept);
+      client.setQueryData(["decisions", KEY], read);
+      const view = render(<main>{changePage(client)}</main>);
+      try {
+        await screen.findByText(ANSWER_LINES.change_not_confirmed);
+        await onFakeClock(() =>
+          walkKeptRefusals({
+            client,
+            doubt: "Dispatch has not confirmed your change: it may have been posted.",
+            place: () =>
+              screen.queryByRole("button", { name: CONTROL_LABELS.send_change })?.parentElement ??
+              null,
+            retriesOnPage: false,
+            sent,
+            steps,
+            stopped: ANSWER_LINES.change_not_confirmed,
+            toldAloud: false,
+          })
+        );
+      } finally {
+        view.unmount();
+        writes.clear();
+      }
     } finally {
-      view.unmount();
-      writes.clear();
+      decisions.mockRestore();
+      documentText.mockRestore();
     }
-  } finally {
-    decisions.mockRestore();
-    documentText.mockRestore();
   }
-});
+);
