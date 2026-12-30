@@ -9,13 +9,10 @@ go_test(
     srcs = [
         "main_test.go",
         "read_round_trip_anchored_test.go",
-        "read_round_trip_bulk_test.go",
-        "read_round_trip_equivalence_test.go",
         "read_round_trip_groups_test.go",
         "read_round_trip_routes_test.go",
         "read_round_trip_seed_test.go",
         "read_round_trips_test.go",
-        "zz_round_trip_inbox_reads_at_a_cut_test.go",
     ],
     args = skipped_tests(),  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep

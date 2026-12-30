@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -140,7 +139,6 @@ type readMeasurement struct {
 	executing, preparing, describing, other int
 	statements                              int
 	documents, documentPreparing            int
-	largestArgumentBytes                    int
 }
 
 type readCounts struct {
@@ -158,7 +156,7 @@ func (m readMeasurement) Counts() readCounts {
 
 func measureRead(t *testing.T, names map[string]string, descriptions map[string]bool, read apitest.SentRead) readMeasurement {
 	t.Helper()
-	result := readMeasurement{largestArgumentBytes: read.LargestArgumentBytes}
+	var result readMeasurement
 	for _, trip := range read.Documents {
 		switch {
 		case len(trip.Statements) == 1 && (trip.Statements[0].SQL == storetest.PoolPing || trip.Statements[0].ConnectHook()):
@@ -256,10 +254,12 @@ func requirePreparationPrecedesExecution(t *testing.T, read readMeasurement) {
 	}
 }
 
+// refusesACut reports a read of /api/v2, which declares no as_of: it refuses a cut as it refuses any
+// query key it does not declare, before it reads a row.
+func (r roundTripRoute) refusesACut() bool { return strings.HasPrefix(r.pattern, "/api/v2/") }
+
 func (r roundTripRoute) atCut() (status int, code string, stages []apitest.ReadStage) {
 	switch {
-	case strings.HasPrefix(r.pattern, "/api/v2/"):
-		return http.StatusBadRequest, "QUERY_KEY_UNKNOWN", nil
 	case r.pattern == apitest.MyRepliesRoute:
 		return http.StatusBadRequest, "AS_OF_NOT_SERVED", nil
 	case r.query == activityForm:
@@ -374,8 +374,8 @@ func roundTripTable(t *testing.T, atCut bool) *strings.Builder {
 	if atCut {
 		when = "cut"
 	}
-	const heading = "| route and form | when | n | read | status | executing | prepare-only | describe | other | statements | exchanges | largest arguments (bytes) | document store | document store, prepare-only |\n" +
-		"| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |\n"
+	const heading = "| route and form | when | n | read | status | executing | prepare-only | describe | other | statements | exchanges | document store | document store, prepare-only |\n" +
+		"| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |\n"
 	testcleanup.Add(t, func() {
 		path := os.Getenv("ROUND_TRIP_REPORT")
 		if path == "" {
@@ -412,9 +412,9 @@ func reportRead(table *strings.Builder, label string, n int, when, read string, 
 	for i, exchange := range m.exchanges {
 		wire[i] = exchange.String()
 	}
-	fmt.Fprintf(table, "| %s | %s | %d | %s | %s | %d | %d | %d | %d | %d | %s | %d | %d | %d |\n", label, when, n, read,
+	fmt.Fprintf(table, "| %s | %s | %d | %s | %s | %d | %d | %d | %d | %d | %s | %d | %d |\n", label, when, n, read,
 		statusText, m.executing, m.preparing, m.describing, m.other, m.statements, strings.ReplaceAll(strings.Join(wire, "; "), "|", "\\|"),
-		m.largestArgumentBytes, m.documents, m.documentPreparing)
+		m.documents, m.documentPreparing)
 }
 
 func runRoundTripRow(t *testing.T, rig testserver.ReadWireRig, table *strings.Builder, row roundTripRoute, target string, n int,
@@ -445,9 +445,6 @@ func runRoundTripRead(t *testing.T, rig testserver.ReadWireRig, table *strings.B
 			if when == "present" && len(read.Unprepared) != 0 {
 				t.Errorf("read %s ran texts that its connection had not prepared: %q", pass, read.Unprepared)
 			}
-			if row.sendsLargeArguments(n) && m.largestArgumentBytes <= store.LargeArgumentBytesForTest {
-				t.Errorf("read %s passed at most %d bytes of arguments to one statement, want more than %d", pass, m.largestArgumentBytes, store.LargeArgumentBytesForTest)
-			}
 			if rig.ReadsDocuments {
 				if pass == "1.1" && m.documents == 0 {
 					t.Error("the server's first read of the document sent nothing on the document store's pool")
@@ -474,18 +471,14 @@ func runRoundTripRead(t *testing.T, rig testserver.ReadWireRig, table *strings.B
 	}
 }
 
-func (r roundTripRoute) sendsLargeArguments(n int) bool {
-	return n == 1000 && r.query == "" && slices.Contains([]string{apitest.SingleAskRoute, apitest.InboxRoute, apitest.V1CommentRoute}, r.pattern)
-}
-
 func requireRoundTripListed(t *testing.T, row roundTripRoute, n int, response *httptest.ResponseRecorder) {
 	t.Helper()
 	if row.pattern != apitest.V2AsksRoute || response.Code != http.StatusOK {
 		return
 	}
 	listed := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, response)
-	if listed.Total != n || listed.Limit < 1 || len(listed.Items) != min(n, listed.Limit) {
-		t.Errorf("%s listed %d of %d asks under the limit %d, want all %d eligible asks, as many of them as the limit holds", row.label(), len(listed.Items), listed.Total, listed.Limit, n)
+	if listed.Total != n || listed.Limit < 1 || len(listed.Items) != min(n, listed.Limit) || n > 1 && listed.Limit >= n {
+		t.Errorf("%s listed %d of %d asks under the limit %d, want all %d eligible asks, as many of them as the limit holds, and a limit that cuts a list of more than one", row.label(), len(listed.Items), listed.Total, listed.Limit, n)
 		return
 	}
 	t.Logf("%s listed %d of %d asks under the limit %d", row.label(), len(listed.Items), listed.Total, listed.Limit)

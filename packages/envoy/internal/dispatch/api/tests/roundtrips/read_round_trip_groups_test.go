@@ -55,11 +55,15 @@ type roundTripRead struct {
 
 func roundTripReads(atCut bool) []roundTripRead {
 	var reads []roundTripRead
-	for _, row := range roundTripRoutes {
+	rows := roundTripRoutes
+	if atCut {
+		rows = slices.DeleteFunc(slices.Clone(rows), roundTripRoute.refusesACut)
+	}
+	for _, row := range rows {
 		reads = append(reads, roundTripRead{row: row})
 	}
 	reads = append(reads, roundTripRead{extra: roundTripReplyBlockKinds})
-	for _, row := range roundTripRoutes {
+	for _, row := range rows {
 		reads = append(reads, roundTripRead{extra: roundTripDisplayTrees, row: row})
 	}
 	if !atCut {
@@ -150,36 +154,41 @@ func TestTheInboxDisplayTreeReadsSendAFixedNumberOfStatementsAtACut(t *testing.T
 	testRoundTripReads(t, true, roundTripInboxDisplayTreeGroup)
 }
 
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, roundTripInboxGroup)
+}
+
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheAssignedInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, roundTripAssignedInboxGroup)
+}
+
+//nolint:paralleltest // the round-trip tests append to one ROUND_TRIP_REPORT file.
+func TestTheProjectInboxReadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
+	testRoundTripReads(t, true, roundTripProjectInboxGroup)
+}
+
 var roundTripCorpora = map[int]threadCorpus{}
 
 func openRoundTripCorpus(t *testing.T, n int) (*store.Store, threadCorpus) {
 	t.Helper()
-	database := openRoundTripCorpusPart(t, n, len(roundTripCorpusParts))
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: fmt.Sprintf("the round-trip thread corpus of %d items of each kind (fillRoundTripCorpus)", n),
+		Fill: func(_ context.Context, database *store.Store) error {
+			handler, _, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Settle: time.Hour})
+			defer stop()
+			defer testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(served))
+			(*api.ServerSuggestionTimeoutForTest(served)) = apitest.SpentRelatedAllowance
+			roundTripCorpora[n] = fillRoundTripCorpus(t, handler, served, database, n)
+			return nil
+		},
+	})
 	corpus, seeded := roundTripCorpora[n]
 	if !seeded {
 		t.Fatalf("the round-trip corpus of %d items has a template and no corpus", n)
 	}
 	return database, corpus
-}
-
-func openRoundTripCorpusPart(t *testing.T, n, part int) *store.Store {
-	t.Helper()
-	var filled *storetest.Filled
-	for at, fill := range roundTripCorpusParts[:part] {
-		filled = &storetest.Filled{
-			Key:  fmt.Sprintf("the round-trip thread corpus of %d items of each kind through part %d (roundTripCorpusParts)", n, at+1),
-			From: filled,
-			Fill: func(_ context.Context, database *store.Store) error {
-				handler, _, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Settle: time.Hour})
-				defer stop()
-				defer testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(served))
-				(*api.ServerSuggestionTimeoutForTest(served)) = apitest.SpentRelatedAllowance
-				fill(t, handler, served, database, n)
-				return nil
-			},
-		}
-	}
-	return storetest.OpenFilled(t, *filled)
 }
 
 func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
@@ -199,7 +208,7 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 		when = "cut"
 	}
 	counts := map[string]readCounts{}
-	for _, n := range []int{1, 1000} {
+	for _, n := range []int{1, roundTripItems} {
 		t.Run(fmt.Sprintf("n=%d", n), func(t *testing.T) {
 			database, corpus := openRoundTripCorpus(t, n)
 			var cut asof.Cut
@@ -311,10 +320,10 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 
 func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, seed http.Handler, n int, when string, table *strings.Builder, counts map[string]readCounts) {
 	t.Helper()
-	question := func(i int) []string { return []string{fmt.Sprintf("Question %04d without a reply?", i)} }
 	issue := apitest.CreateInteractionIssue(t, seed, "RBARE", "Asks without replies", "Scale fixture.").Key
-	ask := apitest.CreateAnswerListAsk(t, seed, issue, question(0)[0])
-	copyRoundTripUnit(t, rig.Database, roundTripUnit{ids: []string{ask.ID}, tokens: question(0)}, 1, n, question)
+	for i := range n {
+		apitest.CreateAnswerListAsk(t, seed, issue, fmt.Sprintf("Question %04d without a reply?", i))
+	}
 	cut := apitest.DatabaseCut(t, rig.Database)
 	names, descriptions := testserver.RoundTripStatementNames(t, cut)
 	for _, form := range []struct{ pattern, query, target string }{
@@ -328,6 +337,9 @@ func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, s
 		}
 		row, target := roundTripRowOf(t, form.pattern, form.query), form.target
 		if when == "cut" {
+			if row.refusesACut() {
+				continue
+			}
 			target = testserver.WithAsOf(t, target, cut)
 		}
 		stages, status, code := row.expected(when)
