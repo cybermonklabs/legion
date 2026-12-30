@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -38,4 +39,10 @@ func dumpDataAsCopy(t *testing.T, ctx context.Context, database *store.Store) st
 		out.WriteString("\\.\n")
 	}
 	return out.String()
+}
+
+// rowBesideKeys is the SQL of a row t of table as JSON without its stored keys (copyEmptyColumns), which
+// the copy empties and a server fills.
+func rowBesideKeys(table string) string {
+	return "(to_jsonb(t) - '{" + strings.Join(copyEmptyOf(table), ",") + "}'::text[])"
 }

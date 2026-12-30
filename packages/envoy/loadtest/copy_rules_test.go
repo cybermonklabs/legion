@@ -204,7 +204,7 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 
 func searchItemRows(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
-	rows, err := pool.Query(ctx, `select s.kind || ' ' || s.id, row(s.*)::text || coalesce((select string_agg(to_jsonb(b)::text, ' ' order by to_jsonb(b)::text) from search_items_bm25_terms b where b.kind = s.kind and b.id = s.id), '') from search_items s`)
+	rows, err := pool.Query(ctx, `select t.kind || ' ' || t.id, `+rowBesideKeys("search_items")+`::text || coalesce((select string_agg(to_jsonb(b)::text, ' ' order by to_jsonb(b)::text) from search_items_bm25_terms b where b.kind = t.kind and b.id = t.id), '') from search_items t`)
 	if err != nil {
 		t.Fatal(err)
 	}
