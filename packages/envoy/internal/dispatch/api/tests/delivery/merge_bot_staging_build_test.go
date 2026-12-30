@@ -128,7 +128,7 @@ func TestMergeBotStagingProjectsOnlyTheAdmittedWorkerJobAndItsPods(t *testing.T)
 		{Kind: mergebot.BuildPodSeen, Job: "plan", Worker: "other", Pod: &mergebot.BuildPod{UID: "other-pod", OwnerUID: ended.OwnerUID}},
 		{Kind: mergebot.BuildJobWorker, Job: "plan", Worker: "other", Name: "plan-created", UID: "other-job-uid"},
 	}
-	projected := mergeBotBuildRunOf(events, nil).Jobs[0]
+	projected := api.MergeBotBuildRunOfForTest(events, nil).Jobs[0]
 	if projected.Worker != "admitted" || projected.WorkerUID != ended.OwnerUID || len(projected.Pods) != 1 {
 		t.Fatalf("projected Job %+v, want the admitted worker Job and its sole owned pod", projected)
 	}

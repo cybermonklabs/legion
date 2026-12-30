@@ -158,11 +158,11 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 
 func TestMergeBotLegacyTargetReportsAreReadableAndCannotProveACheck(t *testing.T) {
 	t.Parallel()
-	handler, db := newTestHandlerWithStore(t)
+	handler, db := testserver.NewTestHandlerWithStore(t)
 	s := stageForTargetReports(t, db)
 	digest, items := targetReportMessages(t, s, 1, false, false)
 	var seq atomic.Uint64
-	applyCIEnvelopes(t, db.Pool, 1, &seq, items...)
+	apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
 	if err := mergebotstore.New(db.Pool).AppendBuildEvent(t.Context(), mergebot.BuildEvent{
 		Repo: s.Repo, Staging: s.ID, Push: 1, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest,
 	}); err != nil {
