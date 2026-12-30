@@ -68,6 +68,9 @@ func (s *stoppingStagingStore) MarkPushSent(ctx context.Context, repo string, id
 	return ok, err
 }
 func (s *stoppingStagingStore) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (map[string]int, bool, error) {
+	if err := s.stop.check("before_observe_cancels"); err != nil {
+		return nil, false, err
+	}
 	counts, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works)
 	if err == nil && ok {
 		err = s.stop.check("after_observe_cancels")

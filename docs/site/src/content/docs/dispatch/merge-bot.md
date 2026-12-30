@@ -590,9 +590,12 @@ Ordinary queue reads keep their existing classification.
 A run that GitHub ends `cancelled`, `stale` or `startup_failure` is no result, even when a job of it
 failed or GitHub cannot list its jobs or their failure evidence: no member is blamed, and where no
 job explains the end the work is `workflow (<conclusion>)`, such as `workflow (startup_failure)`.
-A job that GitHub stopped at its time limit is the one exception: GitHub then ends the run
-`cancelled`, and the timeout stays failed work, as above. The bot acts on such an end in the step
-that first sees it, because the push stores when its run ended and not how.
+The one exception is a `cancelled` run with a job that GitHub stopped at its time limit: GitHub ends
+such a run `cancelled`, and the timeout stays failed work, as above. A `stale` or `startup_failure`
+run stays no result even beside a timed-out job. The push stores when its run ended and not how, so
+the bot stores no completion for a no-result end: it acts on the end in the step that sees it, and
+the recovery is the first record of it. A stop before that write leaves the push as it was, and the
+next step that sees the end recovers it.
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
 once for that push; counts survive new runs, attempts and process restarts. The **third**
 observation for any work, or the third of the staging's pushes to end with no result whatever

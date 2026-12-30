@@ -407,10 +407,13 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			}
 		}
 	}
-	// The bot acts on a run that GitHub ended with no result in the step that first sees its end,
-	// since the push stores when the run ended and not how: a later listing that fails or lacks
-	// the run must not lose that conclusion.
-	actOnEnd := pushRun.Completed && noResultRun(pushRun.Conclusion)
+	// GitHub ended the run with no result (spec R5): no job of it blames a member, and an
+	// unreadable job list or failure evidence does not hold its next push. The push stores when
+	// its run ended and not how, so the bot stores no completion for such an end: it acts on the
+	// end in the step that sees it, and the recovery is the first record of it. A stop before
+	// that write leaves the push as it was, with no completion to start the verdict budget.
+	noResult := completionErr == nil && pushRun.ID != 0 && pushRun.Completed && noResultRun(pushRun.Conclusion)
+	actOnEnd := noResult
 	if push.Run == 0 {
 		if completionErr != nil {
 			return false, completionErr
@@ -424,22 +427,19 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		if bound, err := b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, pushRun.ID); err != nil || !bound || !pushRun.Completed {
 			return stagingCAS(bound, err)
 		}
-		if recorded, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, pushRun.ID); err != nil || !recorded || !actOnEnd {
-			return stagingCAS(recorded, err)
+		if !actOnEnd {
+			return stagingCAS(b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, pushRun.ID))
 		}
-		push.Run, push.CompletedAt = pushRun.ID, dbNow
-	} else if push.CompletedAt.IsZero() && completionErr == nil && pushRun.ID != 0 && pushRun.Completed {
-		if recorded, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil || !recorded || !actOnEnd {
-			return err == nil, err
+		push.Run = pushRun.ID
+	} else if push.CompletedAt.IsZero() && completionErr == nil && pushRun.ID != 0 && pushRun.Completed && !actOnEnd {
+		if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
+			return false, err
 		}
-		push.CompletedAt = dbNow
+		return true, nil
 	}
 	if completionErr == nil && pushRun.ID == 0 && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
 		return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
 	}
-	// GitHub ended the run with no result (spec R5): no job of it blames a member, and an
-	// unreadable job list does not hold its next push.
-	noResult := completionErr == nil && pushRun.ID != 0 && pushRun.Completed && noResultRun(pushRun.Conclusion)
 	lost := func() (bool, error) {
 		return b.cancelStaging(ctx, s, push, []string{"workflow (" + pushRun.Conclusion + ")"}, PushOutsideCancel)
 	}
@@ -450,10 +450,17 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 		return false, errors.Join(completionErr, err)
 	}
-	if noResult && slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }) {
-		// A confirmed job timeout is failed test work: GitHub cancels a job at its time limit, so
-		// a run it ended cancelled for that reason is a result.
+	if noResult && cievidence.Conclusion(pushRun.Conclusion) == cievidence.ConclusionCancelled && slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }) {
+		// GitHub cancels a job at its time limit and then ends the run cancelled: a confirmed
+		// timeout there is failed test work, so the run is a result, and its end is stored as any
+		// result's is before the bot judges it.
 		noResult = false
+		if push.CompletedAt.IsZero() {
+			if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 	}
 	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
 	var failedJobs []FailedJob
