@@ -706,7 +706,7 @@ function closeWaitsOnChild(
 }
 
 function noGitHubReader(capture: Capture): string {
-  const { adopted, enclosing } = capture.run;
+  const { adopted, enclosing, repo } = capture.run;
   openBeforeVerification(capture);
   requireEvidence(
     daemonIssues(capture, "end")[adopted]?.phase === "verifying",
@@ -717,11 +717,14 @@ function noGitHubReader(capture: Capture): string {
       ? ["third-reader-named"]
       : ["rule-13-numbered", "third-reader-named"];
   const branch = `legion/${adopted}`;
+  const sameRepository = (left: string | undefined, right: string | undefined) =>
+    isText(left) && isText(right) && left.toLowerCase() === right.toLowerCase();
   const github = capture
     .read<Pull[]>("end/pulls.json", "array")
     .filter(
       (pull) =>
         pull.merged &&
+        sameRepository(pull.repository, repo) &&
         pull.base === "main" &&
         (pull.head === branch || pull.head?.startsWith(`${branch}.`))
     );
@@ -734,19 +737,34 @@ function noGitHubReader(capture: Capture): string {
   );
   for (const merge of github) {
     requireEvidence(
-      recorded.some((entry) => entry.number === merge.number),
-      `GitHub merged #${merge.number} from ${merge.head} into main, and Dispatch's workflow read of ${adopted} does not record it as merged`
+      recorded.some(
+        (entry) =>
+          sameRepository(entry.repository, merge.repository) && entry.number === merge.number
+      ),
+      `GitHub merged ${repo}#${merge.number} from ${merge.head} into main, and Dispatch's workflow read of ${adopted} does not record it as merged`
     );
   }
   const merges = recorded.map((entry) => {
-    const pull = github.find((candidate) => candidate.number === entry.number);
+    const pull = github.find(
+      (candidate) =>
+        sameRepository(candidate.repository, entry.repository) && candidate.number === entry.number
+    );
     requireEvidence(
-      pull && pull.head_sha === entry.head && pull.merge_commit_sha === entry.merge,
-      `Dispatch records #${entry.number} of ${adopted} merged at ${entry.merge} from head ${entry.head}, and GitHub merged no such pull request from ${branch} into main`
+      pull &&
+        pull.base === entry.base &&
+        pull.head_sha === entry.head &&
+        pull.merge_commit_sha === entry.merge,
+      `Dispatch records ${entry.repository}#${entry.number} of ${adopted} merged into ${entry.base} at ${entry.merge} from head ${entry.head}, and GitHub merged no such pull request of ${repo} from ${branch} into main`
     );
     return { pull, at: timestamp(pull.merged_at, `merge of #${pull.number}`) };
   });
-  const { pull } = merges.reduce((newest, merge) => (merge.at > newest.at ? merge : newest));
+  const newestAt = merges.reduce((at, merge) => (merge.at > at ? merge.at : at), merges[0].at);
+  const newest = merges.filter((merge) => merge.at === newestAt);
+  requireEvidence(
+    new Set(newest.map((merge) => merge.pull.head_sha)).size === 1,
+    `${newest.map((merge) => `#${merge.pull.number}`).join(", ")} of ${adopted} merged at the same time from different heads, so which merge is newest is unknown`
+  );
+  const { pull } = newest[0];
   const checks = adoptedChecks(capture);
   const unpassed = checkIds.filter(
     (id) =>

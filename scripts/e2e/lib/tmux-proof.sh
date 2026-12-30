@@ -75,7 +75,7 @@ collect_transcripts() {
 
 
 run_branches() {
-  timeout 120 gh api --paginate "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref | ltrimstr("refs/heads/")'
+  timeout "$gh_seconds" gh api --paginate "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref | ltrimstr("refs/heads/")'
 }
 
 
@@ -86,7 +86,7 @@ remove_run_branches() {
   [ -n "$proof_human" ] && [ -s "$evidence/issues.txt" ] || return 0
   close_run_pull_requests >&2 || printf "some of this run's pull requests may still be open on %s (above)\n" "$repo" >&2
   for branch in $(run_branches 2>/dev/null); do
-    if timeout 120 gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
+    if timeout "$gh_seconds" gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
       printf 'deleted %s branch %s\n' "$repo" "$branch" >&2
     else
       printf 'could not delete %s branch %s\n' "$repo" "$branch" >&2
@@ -261,9 +261,9 @@ github_relay() {
   mkdir -p "$dir"
   : >"$dir/seen.tsv"
   : >"$dir/pending.tsv"
-  until timeout 120 gh api "repos/$repo" >"$dir/repository.json" 2>>"$evidence/github-relay-errors.log"; do sleep 30; done
+  until timeout "$gh_seconds" gh api "repos/$repo" >"$dir/repository.json" 2>>"$evidence/github-relay-errors.log"; do sleep 30; done
   while :; do
-    answer=$(timeout 120 gh api -i ${etag:+-H "If-None-Match: $etag"} "repos/$repo/pulls?state=all&sort=updated&direction=desc&per_page=50" 2>>"$evidence/github-relay-errors.log") || answer=
+    answer=$(timeout "$gh_seconds" gh api -i ${etag:+-H "If-None-Match: $etag"} "repos/$repo/pulls?state=all&sort=updated&direction=desc&per_page=50" 2>>"$evidence/github-relay-errors.log") || answer=
     if [[ $answer == HTTP/*" 200 "* ]]; then
       listed=$(sed -n 's/^[Ee][Tt]ag: *//p' <<<"$answer" | tr -d '\r' | head -n 1)
       delivered=1
@@ -283,7 +283,7 @@ github_relay() {
         posted=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/pending.tsv")
         [ -n "$posted" ] || [ "$seen" != "$key" ] || continue
         listed_key=$key
-        timeout 120 gh api "repos/$repo/pulls/$number" >"$dir/pull.json" 2>>"$evidence/github-relay-errors.log" || {
+        timeout "$gh_seconds" gh api "repos/$repo/pulls/$number" >"$dir/pull.json" 2>>"$evidence/github-relay-errors.log" || {
           delivered=
           continue
         }
@@ -442,13 +442,13 @@ plan_refusal() {
 
 compare_holds() {
   local status
-  status=$(timeout 120 gh api "repos/$repo/compare/$1...$2" --jq .status) || return 1
+  status=$(timeout "$gh_seconds" gh api "repos/$repo/compare/$1...$2" --jq .status) || return 1
   [ "$status" = identical ] || [ "$status" = ahead ]
 }
 
 
 pull() {
-  timeout 120 gh api "repos/$repo/pulls/$1" --jq '{number, state, merged, merged_at, base: .base.ref, head: .head.ref, head_sha: .head.sha, merge_commit_sha}'
+  timeout "$gh_seconds" gh api "repos/$repo/pulls/$1" --jq '{number, state, merged, merged_at, base: .base.ref, head: .head.ref, head_sha: .head.sha, merge_commit_sha}'
 }
 
 
@@ -610,7 +610,7 @@ proof_prerequisites() {
   route_proof_human_gh
   require_proof_human
   note_github_route
-  gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
+  gh_bounded repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo: $(gh_said $?)"
 
 
   tmux_socket="$work/tmux/tmux-$(id -u)/legion-$ptoken"

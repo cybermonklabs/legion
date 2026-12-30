@@ -73,38 +73,35 @@ cases_dir=
 seed_ref=
 seed_commit=
 seed_pull=
-gh_seconds=120
-gh_bounded() { timeout "$gh_seconds" gh "$@" 2>"$work/gh-bounded.err"; }
-gh_said() {
-  if [ "$1" = 124 ]; then
-    printf 'gh gave no answer within %ss' "$gh_seconds"
-  else
-    printf 'gh exited %s: %s' "$1" "$(tr '\n' ' ' <"$work/gh-bounded.err")"
-  fi
-}
 
 cleanup_scenario() {
   [ -n "$seed_ref" ] && [ -n "$proof_human" ] || return 0
-  local branch=${seed_ref#refs/heads/} head pull
-  head=$(gh_bounded api --paginate "repos/$repo/git/matching-refs/${seed_ref#refs/}" |
-    jq -ers --arg ref "$seed_ref" 'add | map(select(.ref == $ref)) | first
-      | if . == null then "" else .object.sha // error("missing ref SHA") end') || {
+  local branch=${seed_ref#refs/heads/} head pull answer
+  answer=$(gh_bounded api --paginate "repos/$repo/git/matching-refs/${seed_ref#refs/}") || {
     note "could not read $repo $seed_ref ($(gh_said $?)); left the seed resources alone"
+    return 1
+  }
+  head=$(jq -ers --arg ref "$seed_ref" 'add | map(select(.ref == $ref)) | first
+      | if . == null then "" else .object.sha // error("missing ref SHA") end' <<<"$answer" 2>&1) || {
+    note "GitHub's refs of $repo under $seed_ref are no ref list ($head); left the seed resources alone"
     return 1
   }
   if [ -n "$head" ] && [ "$head" != "$seed_commit" ]; then
     note "$repo $seed_ref points to $head, not this run's $seed_commit; left the seed resources alone"
     return 1
   fi
-  pull=$(gh_bounded api --paginate -X GET "repos/$repo/pulls" -f state=open -f head="${repo%%/*}:$branch" |
-    jq -ers --arg repo "$repo" --arg branch "$branch" --arg sha "$seed_commit" --arg author "$proof_human" --arg pull "$seed_pull" '
+  answer=$(gh_bounded api --paginate -X GET "repos/$repo/pulls" -f state=open -f head="${repo%%/*}:$branch") || {
+    note "could not read the open pull requests of $repo $seed_ref ($(gh_said $?)); left the seed resources alone"
+    return 1
+  }
+  pull=$(jq -ers --arg repo "$repo" --arg branch "$branch" --arg sha "$seed_commit" --arg author "$proof_human" --arg pull "$seed_pull" '
       add | map(select(.head.repo.full_name == $repo and .head.ref == $branch))
       | if length == 0 then ""
         elif length == 1 and (.[0] | .state == "open" and .merged_at == null
           and .head.sha == $sha and .base.ref == "main" and .user.login == $author
           and (.number | type) == "number" and ($pull == "" or (.number | tostring) == $pull))
-        then .[0].number else error("open pull request does not match this seed") end') || {
-    note "could not verify the open pull request for $repo $seed_ref; left the seed resources alone"
+        then .[0].number else error("open pull request does not match this seed") end' <<<"$answer" 2>&1) || {
+    note "could not verify the open pull request for $repo $seed_ref ($pull); left the seed resources alone"
     return 1
   }
   if [ -n "$pull" ]; then
@@ -126,7 +123,7 @@ cleanup_scenario() {
 }
 
 seed_case() {
-  local entry commit path source mode blob base base_tree tree branch=wp-seed/$project tree_entries='[]' deadline state
+  local entry commit path source mode blob base base_tree tree branch=wp-seed/$project tree_entries='[]' deadline state said
   for entry in "${case_files[@]}"; do
     commit=${entry%%:*} path=${entry#*:} source=$path
     if [[ $path == docs/* ]]; then
@@ -139,17 +136,20 @@ seed_case() {
     git -C "$root" cat-file -e "$commit:$source" 2>/dev/null ||
       fail "this checkout's git holds no $source at $commit, the case file the run seeds: fetch $commit into it"
     mode=$(git -C "$root" ls-tree "$commit" -- "$source" | awk '{print $1}')
-    blob=$(git -C "$root" show "$commit:$source" | base64 -w0 | jq -Rs '{content: ., encoding: "base64"}' |
-      gh_bounded api -X POST "repos/$repo/git/blobs" --input - --jq .sha) || fail "GitHub took no blob of $source: $(gh_said $?)"
+    git -C "$root" show "$commit:$source" | base64 -w0 | jq -Rs '{content: ., encoding: "base64"}' >"$work/seed-blob.json" ||
+      fail "could not read $source at $commit for its blob"
+    blob=$(gh_bounded api -X POST "repos/$repo/git/blobs" --input "$work/seed-blob.json" --jq .sha) || fail "GitHub took no blob of $source: $(gh_said $?)"
     tree_entries=$(jq -c --arg path "$cases_dir/$path" --arg mode "$mode" --arg sha "$blob" '. + [{path: $path, mode: $mode, type: "blob", sha: $sha}]' <<<"$tree_entries")
   done
   base=$(gh_bounded api "repos/$repo/git/ref/heads/main" --jq .object.sha) || fail "could not read the head of $repo's main: $(gh_said $?)"
   base_tree=$(gh_bounded api "repos/$repo/git/commits/$base" --jq .tree.sha) || fail "could not read the tree of $base: $(gh_said $?)"
-  tree=$(jq -cn --arg base "$base_tree" --argjson entries "$tree_entries" '{base_tree: $base, tree: $entries}' |
-    gh_bounded api -X POST "repos/$repo/git/trees" --input - --jq .sha) || fail "GitHub took no tree of the case files: $(gh_said $?)"
-  seed_commit=$(jq -cn --arg tree "$tree" --arg base "$base" \
+  jq -cn --arg base "$base_tree" --argjson entries "$tree_entries" '{base_tree: $base, tree: $entries}' >"$work/seed-tree.json" ||
+    fail "could not write the tree of the case files"
+  tree=$(gh_bounded api -X POST "repos/$repo/git/trees" --input "$work/seed-tree.json" --jq .sha) || fail "GitHub took no tree of the case files: $(gh_said $?)"
+  jq -cn --arg tree "$tree" --arg base "$base" \
     --arg message "Seed the existing cases of workflow production run $project (${work##*.})" \
-    '{message: $message, tree: $tree, parents: [$base]}' | gh_bounded api -X POST "repos/$repo/git/commits" --input - --jq .sha) ||
+    '{message: $message, tree: $tree, parents: [$base]}' >"$work/seed-commit.json" || fail "could not write the commit of the case files"
+  seed_commit=$(gh_bounded api -X POST "repos/$repo/git/commits" --input "$work/seed-commit.json" --jq .sha) ||
     fail "GitHub took no commit of the case files: $(gh_said $?)"
   [[ $seed_commit =~ ^[0-9a-f]{40}$ ]] || fail "GitHub did not name the case files' commit"
   seed_ref="refs/heads/$branch"
@@ -163,10 +163,15 @@ seed_case() {
   note "the case files are pull request #$seed_pull of $repo at $seed_commit, under $cases_dir/"
   deadline=$((SECONDS + 900))
   while :; do
-    state=$(gh_bounded api "repos/$repo/commits/$seed_commit/check-runs" --jq '[.check_runs[] | select(.name == "gate")] | first | (.conclusion // .status // "none")') || state=unread
+    if state=$(gh_bounded api "repos/$repo/commits/$seed_commit/check-runs" --jq '[.check_runs[] | select(.name == "gate")] | first | (.conclusion // .status // "none")'); then
+      said=
+    else
+      said=$(gh_said $?)
+      state=unread
+    fi
     [ "$state" != success ] || break
     if [ "$state" = failure ] || ((SECONDS > deadline)); then
-      fail "main's required check gate is $state on the case files' pull request #$seed_pull"
+      fail "main's required check gate is $state on the case files' pull request #$seed_pull${said:+ ($said)}"
     fi
     sleep 10
   done
@@ -349,15 +354,27 @@ operations() {
   } | jq -s -c .
 }
 run_pulls() {
-  local numbers number commits answer
+  local numbers number commits answer row
   numbers=$(gh_bounded api --paginate "repos/$repo/pulls?state=all&per_page=100" --jq ".[] | select(.head.ref | startswith(\"legion/$project-\")) | .number") ||
     { echo "could not list $repo's pull requests: $(gh_said $?)" >&2; return 1; }
+  : >"$work/run-pulls.jsonl"
   for number in $numbers; do
+    [[ $number =~ ^[1-9][0-9]*$ ]] || { echo "GitHub listed $number as a pull request number of $repo" >&2; return 1; }
     commits=$(gh_bounded api --paginate "repos/$repo/pulls/$number/commits?per_page=100" --jq '.[].sha') ||
       { echo "could not list the commits of $repo#$number: $(gh_said $?)" >&2; return 1; }
-    answer=$(pull "$number") || { echo "could not read $repo#$number" >&2; return 1; }
-    jq -c --argjson commits "$(jq -Rn '[inputs | select(length > 0)]' <<<"$commits")" '. + {commits: $commits}' <<<"$answer"
-  done | jq -s -c .
+    commits=$(jq -Rnc '[inputs | select(length > 0)]
+      | if length > 0 and all(.[]; test("^[0-9a-f]{40}$")) then . else error("no commit list: \(.)") end' <<<"$commits" 2>&1) ||
+      { echo "GitHub listed no commits of $repo#$number: $commits" >&2; return 1; }
+    answer=$(gh_bounded api "repos/$repo/pulls/$number" --jq '{repository: .base.repo.full_name, number, state, merged, merged_at, base: .base.ref, head: .head.ref, head_sha: .head.sha, merge_commit_sha}') ||
+      { echo "could not read $repo#$number: $(gh_said $?)" >&2; return 1; }
+    row=$(jq -sce --argjson number "$number" --argjson commits "$commits" '
+      if length == 1 and (.[0] | type == "object" and .number == $number and (.repository | type) == "string"
+        and (.merged | type) == "boolean" and (.head | type) == "string" and (.head_sha | type) == "string")
+      then .[0] + {commits: $commits} else error("no pull request \($number)") end' <<<"$answer" 2>&1) ||
+      { echo "GitHub's answer for $repo#$number is no pull request ($row): ${answer:0:300}" >&2; return 1; }
+    printf '%s\n' "$row" >>"$work/run-pulls.jsonl"
+  done
+  jq -sc . "$work/run-pulls.jsonl"
 }
 project_issues() {
   dispatch_get "issues?project=$project&limit=200" |
@@ -549,8 +566,19 @@ close_stop_checks() {
   fi
 }
 close_stop_closed=
+close_stop_merged() {
+  local file=$work/close-stop-merges/$1.json answer
+  if [ -s "$file" ]; then
+    printf '%s\n' "$(<"$file")"
+    return
+  fi
+  answer=$(gh_bounded api "repos/$repo/pulls/$1" --jq '{repository: .base.repo.full_name, number, base: .base.ref, head_sha: .head.sha, merge_commit_sha, merged_at}') || return 1
+  jq -e '(.merged_at | type) == "string" and (.merge_commit_sha | type) == "string"' <<<"$answer" >/dev/null || return 1
+  mkdir -p "$work/close-stop-merges"
+  printf '%s\n' "$answer" | tee "$file"
+}
 close_read_unavailable() {
-  local close checks workflow
+  local close checks workflow recorded number merged github='[]'
   close=$(issue_close_read "$issue_adopted") || { rest; return; }
   if jq -e '.state == "closed"' <<<"$close" >/dev/null; then
     close_stop_closed=$close
@@ -558,25 +586,41 @@ close_read_unavailable() {
   fi
   record "$issue_adopted" | jq -e '.phase == "verifying"' >/dev/null || { rest; return; }
   checks=$(issue_checks_read "$issue_adopted") || { rest; return; }
-  workflow=$(dispatch_get_v2 "issues/$issue_adopted/workflow") || { rest; return; }
-  jq -e --arg issue "$issue_adopted" --argjson ids "$(close_stop_checks)" --argjson checks "$checks" --argjson workflow "$workflow" '
-    [$workflow.pull_requests[]? | select(.state == "merged" and (.merge // "") != "") | .head] as $heads
-    | ((first(.blockers[] | select(.rule == "CLOSE_CHECK_PENDING")) // {keys: []}) | .keys) as $pending
-    | .state == "open" and ($heads | length) > 0
+  jq -e --arg issue "$issue_adopted" --argjson ids "$(close_stop_checks)" --argjson checks "$checks" '
+    ((first(.blockers[] | select(.rule == "CLOSE_CHECK_PENDING")) // {keys: []}) | .keys) as $pending
+    | .state == "open"
       and all($ids[]; . as $id
         | IN($pending[]; $id)
           and any($checks.items[]; .block_id == $id and .issue_key == $issue
-            and .compared_nothing == "no_github_reader" and .pass_stands.answer == "unknown"
-            and any(.results[]?; .issue_key == $issue and .role == "tester" and .verdict == "pass" and IN($heads[]; .commit_sha))))' <<<"$close" >/dev/null || rest
+            and .compared_nothing == "no_github_reader" and .pass_stands.answer == "unknown"))' <<<"$close" >/dev/null || { rest; return; }
+  workflow=$(dispatch_get_v2 "issues/$issue_adopted/workflow") || { rest; return; }
+  recorded=$(jq -c --arg repo "$repo" '[.pull_requests[]?
+    | select(.state == "merged" and (.merge // "") != "" and ((.repository // "") | ascii_downcase) == ($repo | ascii_downcase))]' <<<"$workflow") || { rest; return; }
+  for number in $(jq -r '.[].number' <<<"$recorded"); do
+    [[ $number =~ ^[1-9][0-9]*$ ]] || { rest; return; }
+    merged=$(close_stop_merged "$number") || { rest; return; }
+    github=$(jq -c --argjson merged "$merged" '. + [$merged]' <<<"$github")
+  done
+  jq -e --arg issue "$issue_adopted" --argjson ids "$(close_stop_checks)" --argjson recorded "$recorded" --argjson github "$github" '
+    . as $checks
+    | [$recorded[] | . as $entry | $github[]
+      | select((.repository | ascii_downcase) == ($entry.repository | ascii_downcase) and .number == $entry.number
+        and .base == $entry.base and .head_sha == $entry.head and .merge_commit_sha == $entry.merge)] as $merges
+    | ([$merges[].merged_at] | max) as $at
+    | ([$merges[] | select(.merged_at == $at) | .head_sha] | unique) as $newest
+    | ($newest | length) == 1
+      and all($ids[]; . as $id
+        | any($checks.items[]; .block_id == $id and .issue_key == $issue
+          and any(.results[]?; .issue_key == $issue and .role == "tester" and .verdict == "pass" and .commit_sha == $newest[0])))' <<<"$checks" >/dev/null || rest
 }
 close_stop_timed_out() { capture timeout || true; }
 await_close_stop() {
   timeout_hook=close_stop_timed_out
-  until_true 7200 "$issue_adopted to reach merge verification, a tester pass of each of $(close_stop_checks | jq -r 'join(", ")') at a head Dispatch records as merged, and Dispatch's close read to hold each pending, compared with nothing for no_github_reader" close_read_unavailable
+  until_true 7200 "$issue_adopted to reach merge verification, a tester pass of each of $(close_stop_checks | jq -r 'join(", ")') at the head of the newest merge Dispatch records, and Dispatch's close read to hold each pending, compared with nothing for no_github_reader" close_read_unavailable
   timeout_hook=
   [ -z "$close_stop_closed" ] ||
     fail "Dispatch's close read of $issue_adopted answers closed, and with no GitHub reader the run expects it open: $(jq -c . <<<"$close_stop_closed")"
-  note "stop: Dispatch's close read of $issue_adopted holds $(close_stop_checks | jq -r 'join(", ")') pending, each with a tester pass at a head Dispatch records as merged and compared with nothing (no_github_reader); staging verifies the recorded merge and the issue close"
+  note "stop: Dispatch's close read of $issue_adopted holds $(close_stop_checks | jq -r 'join(", ")') pending, each with a tester pass at the head of the newest merge Dispatch records and compared with nothing (no_github_reader); staging verifies the recorded merge and the issue close"
 }
 judged() {
   local control want out status

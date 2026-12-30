@@ -10,6 +10,7 @@ export type Operation = keyof typeof receiptKinds;
 export type Snapshot = "before" | "transition" | "end";
 type Run = {
   project?: string;
+  repo: string;
   operation: Operation;
   enclosing: string;
   adopted: string;
@@ -89,6 +90,7 @@ export type CheckBlock = {
   pass_stands?: { answer: string; results?: string[]; subjects?: { results?: string[] }[] };
 };
 export type Pull = {
+  repository?: string;
   number: number;
   head_sha?: string;
   merged: boolean;
@@ -104,6 +106,7 @@ export type WorkflowPull = {
   head: string;
   merge?: string;
   state: string;
+  base?: string;
 };
 
 type CaptureReader = {
@@ -154,7 +157,12 @@ export function openCapture(dir: string): Capture {
 }
 
 function readRun(read: CaptureReader["read"]): Run {
-  const { project, operation, adopted, enclosing, filed, claimed } = read<Partial<Run>>("run.json");
+  const { project, repo, operation, adopted, enclosing, filed, claimed } =
+    read<Partial<Run>>("run.json");
+  requireEvidence(
+    isText(repo) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo),
+    `run.json needs the run's repository as owner/name: ${JSON.stringify(repo)}`
+  );
   requireEvidence(
     operation === "take-in" || operation === "takeover" || operation === "subset",
     `unknown operation in run.json: ${JSON.stringify(operation)}`
@@ -180,9 +188,9 @@ function readRun(read: CaptureReader["read"]): Run {
       textList(claimed) && claimed.length > 0 && new Set(claimed).size === claimed.length,
       "run.json needs distinct claimed task IDs for a subset"
     );
-    return { project, operation, adopted, enclosing, filed, claimed };
+    return { project, repo, operation, adopted, enclosing, filed, claimed };
   }
-  return { operation, adopted, enclosing, filed, claimed: [] };
+  return { repo, operation, adopted, enclosing, filed, claimed: [] };
 }
 
 export function issue(capture: Capture, snapshot: Snapshot, key: string): Issue {

@@ -36,9 +36,10 @@ Before it files any issue, the person commits each file the work changes, at the
 - INFRA-3149's cache-superseded defect (`maintenance-off`): `cache-superseded.sh` turns off git's automatic maintenance in the repository it fetches into, and its test checks the fetch's trace.
   It is #10972's, at its base `602387a`.
 
-Each of the driver's own GitHub calls, which seed the cases, clean up the seed and capture the run's pull requests, may take 120 s.
+Each of the driver's own GitHub calls, which seed the cases, clean up the seed, read the merges the stop waits on and capture the run's pull requests, may take 120 s, the bound of [`lib/workflow.sh`](./lib/workflow.md#libworkflowsh)'s `gh_bounded`.
 A `gh` that mints a token on each call can take more than a minute on a busy machine.
 A call that fails names what `gh` wrote to stderr, or that `gh` gave no answer within 120 s, and does not say that GitHub answered.
+The driver writes each request body to a file before it calls `gh`, and reads each answer after `gh` returns, so a failure of `git`, of `jq` or of `gh` is named as itself.
 
 Each issue's Verification document holds the check of its work: the commands that fail at the case's base and pass at its fix, which the tester runs at the head it tests and records with `dispatch result`.
 The deployment's instructions give each agent the fixture, and each spec gives its plan as `plan_task` blocks its managing architect registers as written.
@@ -61,7 +62,8 @@ The deployment's instructions give each agent the fixture, and each spec gives i
 
 Each run records the operation's receipt on the adopted issue in Dispatch (`taken-in`, `taken-over` or `claimed`) and captures `transition`.
 For a subset, Dispatch records a reservation rather than updating the issue, so the driver waits for that reservation before releasing the shared implementer's handoff.
-It captures `end` when the daemon holds the adopted issue in `verifying` and Dispatch shows the state the judge needs: its workflow read (`GET /api/v2/issues/{key}/workflow`) records a merged pull request of the adopted issue, the tester has recorded a pass of each fixture check at that pull request's head, its checks (`GET /api/v2/issues/{key}/checks`) compare each of those checks with nothing for `no_github_reader` with an `unknown` pass, and its close read (`GET /api/v2/issues/{key}/close`) holds each of them under `CLOSE_CHECK_PENDING`.
+It captures `end` when the daemon holds the adopted issue in `verifying` and Dispatch shows the state the judge needs: its workflow read (`GET /api/v2/issues/{key}/workflow`) records merged pull requests of the adopted issue in the run's repository, the newest of them by GitHub's merge time (one read of each, kept for the rest of the wait) has a tester pass of each fixture check at its head, its checks (`GET /api/v2/issues/{key}/checks`) compare each of those checks with nothing for `no_github_reader` with an `unknown` pass, and its close read (`GET /api/v2/issues/{key}/close`) holds each of them under `CLOSE_CHECK_PENDING`.
+The stop counts only a recorded merge that GitHub shows with the same repository, number, base, head and merge commit, and waits while two of them share the newest merge time from different heads.
 If Dispatch's close read of the adopted issue answers `closed` first, the run fails at once and prints that answer.
 If the 7200 s wait runs out, the run captures `timeout` before it fails, so the evidence holds Dispatch's last answers.
 Scratch Dispatch holds no GitHub reader, neither an App key nor a broker-backed reader, to compare those results against the merge, so a passing rehearsal does not say the issue reached `done`.
@@ -82,7 +84,7 @@ An operational verdict from this driver does not prove that rule on the pinned r
 
 ## The captures and the judge
 
-Each capture (`capture/<label>/`) holds the project's issues, the daemon's state, the operator's claims list, the sessions of each issue's architect, the operations' tool calls from the run's transcripts, and, for each issue the person filed, its Dispatch issue, events, step records, check results, attestations and role holders, Dispatch's checks (`checks.json`), its close read (`close.json`) and its workflow read (`workflow.json`); `end` adds the run's pull requests with their commits.
+Each capture (`capture/<label>/`) holds the project's issues, the daemon's state, the operator's claims list, the sessions of each issue's architect, the operations' tool calls from the run's transcripts, and, for each issue the person filed, its Dispatch issue, events, step records, check results, attestations and role holders, Dispatch's checks (`checks.json`), its close read (`close.json`) and its workflow read (`workflow.json`); `end` adds the run's pull requests with their repository and commits, and fails without a file when GitHub lists a pull request with no commits or answers for one with something other than that pull request.
 For a subset, `subset-receipts.json` holds the reservations from Dispatch's store.
 `end/subset-agent-bindings.json` holds the daemon's claimed plan step assignments.
 The judge derives each assignment's claim token using the daemon's published token format and compares it to Dispatch's independent step record.
@@ -103,8 +105,9 @@ Each applicable control must fail at its named check before the unmodified captu
 The rehearsal's last check, `no-github-reader`, needs all of these:
 
 - Dispatch's workflow read records the adopted issue's merges.
-  GitHub shows each recorded merge with the same number, head and merge commit, from the adopted issue's branch into `main`, and Dispatch records every merge GitHub shows from that branch.
-- The newest of those merges has a tester pass of each fixture check at its head.
+  GitHub shows each recorded merge with the same repository, number, base, head and merge commit, from the adopted issue's branch into `main`, and Dispatch records every merge GitHub shows from that branch.
+- The newest of those merges by GitHub's merge time has a tester pass of each fixture check at its head.
+  Two merges at the same time from different heads fail the check, since which is newest is unknown.
 - Dispatch's checks compare each of those checks with nothing for `no_github_reader`, with an `unknown` pass.
 - The adopted issue's close read holds them under `CLOSE_CHECK_PENDING`.
 - The enclosing issue's close read names the adopted issue under `CLOSE_CHILD_OPEN`.
