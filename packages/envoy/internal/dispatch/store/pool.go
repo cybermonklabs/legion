@@ -2447,6 +2447,8 @@ func storedNothing(err error) bool {
 	return errors.As(err, &refused) || pgconn.SafeToRetry(err) || errors.Is(err, pgx.ErrTxCommitRollback)
 }
 
+func (t *trackedTx) Unwrapped() pgx.Tx { return t.Tx }
+
 func (t *trackedTx) Rollback(ctx context.Context) error {
 	defer t.end()
 	return Rollback(ctx, t.Tx)

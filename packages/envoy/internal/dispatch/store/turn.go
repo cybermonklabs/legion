@@ -321,7 +321,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 			return
 		}
 		if tx != nil {
-			_ = tx.Tx.Rollback(ctx)
+			_ = tx.Rollback(ctx)
 		}
 		w.queue.giveBack(w.turn)
 	}()
@@ -343,6 +343,9 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 	}
 	if err != nil {
 		return nil, turnLock{}, err
+	}
+	if tx.rolledBack {
+		return nil, turnLock{}, errors.New("store: the opening of a write rolled its transaction back and returned no error")
 	}
 	tx.opening = false
 	w.queue.grant(w.turn)
@@ -433,10 +436,11 @@ const ownersTryLockShared = `select listed.lock_key from pg_catalog.unnest($2::t
 
 type turnTx struct {
 	pgx.Tx
-	writer    *turnWriter
-	opening   bool
-	busy      bool
-	elsewhere turnLock
+	writer     *turnWriter
+	opening    bool
+	busy       bool
+	rolledBack bool
+	elsewhere  turnLock
 }
 
 type turnSavepoint struct {
@@ -470,6 +474,7 @@ func (t *turnTx) Commit(ctx context.Context) error {
 }
 
 func (t *turnTx) Rollback(ctx context.Context) error {
+	t.rolledBack = true
 	if !t.opening {
 		defer t.writer.queue.end(t.writer.turn)
 	}

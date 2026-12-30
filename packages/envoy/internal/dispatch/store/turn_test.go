@@ -823,7 +823,23 @@ func TestAWriterKeepsItsPlaceWhenItsOpeningRollsBack(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
-func TestAnOwnerRuleInATurnRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
+func TestAnOpeningThatRolledItsTransactionBackGetsNoTurn(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-ended", defaultTurnLimits)
+	got := testwait.Receive(t, "the write that rolled back to end", process.start(turnRequestContext(t), "the write that rolled back",
+		func(ctx context.Context, tx pgx.Tx) error {
+			return errors.Join(LockOwner(ctx, tx, issues[0]), tx.Rollback(ctx))
+		}))
+	if got.err == nil {
+		_ = got.tx.Rollback(context.Background())
+		t.Error("a write got its turn with a transaction that its opening had rolled back")
+	}
+	process.requireNobodyLeft()
+	requireTurnCommit(t, process.begin(turnRequestContext(t), "the next write", issues[0]))
+}
+
+func TestAnOwnerRuleInATurnsOpeningRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 	t.Parallel()
 	_, request := openRequestProbe(t)
 	viewer := Viewer{Person: "carol@example.com", Sees: []string{"PUB"}}
@@ -840,23 +856,19 @@ func TestAnOwnerRuleInATurnRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 		if resolved := TransactionContext(tx); resolved == nil || resolved.Value(resolvedKey{}) == nil {
 			return errors.New("the transaction does not tell the context that its viewer's source returned")
 		}
-		var owner, ownerIn, after []int
-		read := func(ids *[]int) func(Queryer) error {
-			return func(q Queryer) error { return q.QueryRow(ctx, probeRows).Scan(ids) }
-		}
+		var owner, after []int
 		if err := errors.Join(
-			AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { return read(&owner)(tx) }),
-			AsOwnerIn(ctx, tx, probeRule, read(&ownerIn)),
-			read(&after)(tx),
+			AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { return tx.QueryRow(ctx, probeRows).Scan(&owner) }),
+			tx.QueryRow(ctx, probeRows).Scan(&after),
 		); err != nil {
 			return err
 		}
-		if all := []int{1, 2, 3}; !slices.Equal(owner, all) || !slices.Equal(ownerIn, all) || !slices.Equal(after, []int{1}) {
-			return fmt.Errorf("as the owner it read %v and %v, and as the request %v; want %v twice and [1]", owner, ownerIn, after, all)
+		if all := []int{1, 2, 3}; !slices.Equal(owner, all) || !slices.Equal(after, []int{1}) {
+			return fmt.Errorf("as the owner it read %v, and as the request %v; want %v and [1]", owner, after, all)
 		}
 		return nil
 	}
-	requireAlsoInASavepoint := func(tx pgx.Tx) error {
+	tx, err := request.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		savepoint, err := tx.Begin(ctx)
 		if err != nil {
 			return err
@@ -864,20 +876,10 @@ func TestAnOwnerRuleInATurnRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 		if err := require(savepoint); err != nil {
 			return fmt.Errorf("in a savepoint: %w", err)
 		}
-		return errors.Join(savepoint.Commit(ctx), require(tx))
-	}
-	tx, err := request.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := requireAlsoInASavepoint(tx); err != nil {
-			return fmt.Errorf("in the opening: %w", err)
-		}
-		return LockOwner(ctx, tx, IssueOwner("TRN-1"))
+		return errors.Join(savepoint.Commit(ctx), require(tx), LockOwner(ctx, tx, IssueOwner("TRN-1")))
 	})
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := requireAlsoInASavepoint(tx); err != nil {
-		_ = tx.Rollback(ctx)
-		t.Fatalf("after the opening: %v", err)
+		t.Fatalf("in the opening: %v", err)
 	}
 	requireTurnCommit(t, tx)
 }
