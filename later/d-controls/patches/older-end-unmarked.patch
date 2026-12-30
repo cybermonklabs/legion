@@ -1,0 +1,13 @@
+diff --git a/packages/claude-envoy/hooks/codex-hook.ts b/packages/claude-envoy/hooks/codex-hook.ts
+index a177d8cb30c0b34a98e1831aac71436befca8c47..eb51d6ed8d1419ee8a25008423defd8aee773c97 100644
+--- a/packages/claude-envoy/hooks/codex-hook.ts
++++ b/packages/claude-envoy/hooks/codex-hook.ts
+@@ -86,7 +86,7 @@ async function sessionEnd(raw: unknown): Promise<void> {
+   for (const { file, shared } of files) {
+     const record = await readCodexSessionRecord(file)
+     if (record === undefined) continue
+-    if (!shared || record.session_id === input.session_id) records.push({ file, shared, record })
++    if (record.session_id === input.session_id) records.push({ file, shared, record })
+   }
+   if (records.length === 0) return
+   let failure = ""

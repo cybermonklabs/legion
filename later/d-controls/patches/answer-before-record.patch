@@ -1,0 +1,26 @@
+diff --git a/packages/claude-envoy/src/claude-record-delivery.ts b/packages/claude-envoy/src/claude-record-delivery.ts
+index 50e6757dc740593a7755d88ba4ef86eeee665dbe..625c186a5738a96114a2e94239d4c2c759a16e54 100644
+--- a/packages/claude-envoy/src/claude-record-delivery.ts
++++ b/packages/claude-envoy/src/claude-record-delivery.ts
+@@ -441,7 +441,7 @@ export function createClaudeRecordRuntime(
+     },
+     find,
+     async complete(identity, outcome) {
+-      await tracked(
++      void tracked(
+         append([record("completion", { identity, confirmation: "confirmed", outcome })]),
+       )
+     },
+diff --git a/packages/envoy-client/src/host/record-delivery.ts b/packages/envoy-client/src/host/record-delivery.ts
+index 2a406f909f7b09facd4c5664dae8b9aabe096ad0..a25dfc0fd90d149d0db37367fdbed0f301ab6308 100644
+--- a/packages/envoy-client/src/host/record-delivery.ts
++++ b/packages/envoy-client/src/host/record-delivery.ts
+@@ -316,7 +316,7 @@ export function createDeliveryCoordinator(
+             throw new Error("Delivery effect belongs to another binding");
+         }
+         await beginning?.catch(() => undefined);
+-        await append(
++        void append(
+           hostRecord(
+             binding,
+             "completion",

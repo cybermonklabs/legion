@@ -1,0 +1,15 @@
+{
+  "missing": [
+    [
+      "sql-burst",
+      "handled/burst-admission"
+    ]
+  ],
+  "classification": {
+    "row": "sql-burst / handled/burst-admission",
+    "kind": "runner setup failure; no product run",
+    "job": 162827099130,
+    "evidence": "c-b409-held-sql-burst-job.log:54003-54007",
+    "observed": "The runner had no local pinned CI image. Docker pull failed unauthorized, exit 125. No host or schedule started."
+  }
+}

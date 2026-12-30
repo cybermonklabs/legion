@@ -1,0 +1,19 @@
+{
+  "product": "9564e8757c78b993e64c3e8beeeca6236896ba44",
+  "driver": "6c07505b278063ea0354636ec15b061c318fba18",
+  "tested": "5a34e7b4a59721e0f0395815cb494d17b4955e29",
+  "workflow": "ed813f77c23486a30b4750de9e01242645c84304",
+  "run": 52595892909,
+  "matrix": "d9564-early-rows.txt",
+  "scope": "seven narrow fixture-diagnostic rows only; no full list, no check carry, no final-head verdict",
+  "states": "completed/failure",
+  "rowResults": {
+    "roleHeld": "independently qualified product fault: direct2/role2 before any harness replay; exact row starts and event/session witnesses in ReadRoleNewRaw; causal negative control unrun",
+    "roleAbsent": "pass raw review pending",
+    "claudeEarly": "pass: independent raw read supports narrow actual bridge observation; no causal control or E credit",
+    "claudeLate": "pass: independent raw read supports narrow actual bridge observation; no causal control or E credit",
+    "mainClaudeEarly": "pass: independent raw read supports narrow actual bridge observation; no causal control or E credit",
+    "mainClaudeLate": "pass: independent raw read supports narrow actual bridge observation; no causal control or E credit",
+    "lostControllerLane": "fixture receipt-selection false red after heartbeat phase; restart assertions unrun"
+  }
+}

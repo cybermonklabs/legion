@@ -1,0 +1,159 @@
+{
+  "run": 52583753645,
+  "product": "4c52249713cc42f7b4675ac6a397fbeb20d3c684",
+  "driver": "72db99c95b0987e366adbec7e2344e99dfa65d43",
+  "tested": "542e055de1b7d1401564df01389208b159df117c",
+  "rows": [
+    {
+      "job": "tester-own-picture-never-submitted-companion-steer-file",
+      "verdict": "pass",
+      "history": "never-submitted",
+      "rows": 1,
+      "counterRows": 1,
+      "counterRan": 1,
+      "picture": {
+        "at": 1798569218357,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-5036a360-607d-4796-9233-e1f54c57c2c0-png"
+      },
+      "saysItMayBeARepeat": false,
+      "sameModeCompanionAsserted": true
+    },
+    {
+      "job": "tester-own-picture-never-submitted-stop-steer-file",
+      "verdict": "pass",
+      "history": "never-submitted",
+      "expected": "withdrawn",
+      "outcomes": {
+        "while the picture is held": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the picture loads": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the restart and the replay": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        }
+      },
+      "faults": [],
+      "counter": {
+        "id": "de5ee086-3b90-478e-b220-3ade81e84c16",
+        "mode": "steer",
+        "rows": 1,
+        "ran": 1
+      },
+      "retry": {
+        "attempt": 2,
+        "mode": "steer",
+        "rows": 1,
+        "ran": 1,
+        "saysItMayBeARepeat": false
+      },
+      "picture": {
+        "at": 1798569205045,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-971cb707-0961-45d9-920b-904ac6f46b34-png"
+      },
+      "firstPid": 16151,
+      "resumedPid": 16250
+    },
+    {
+      "job": "tester-own-picture-submitted-companion-steer-file",
+      "verdict": "pass",
+      "history": "submitted",
+      "rows": 1,
+      "counterRows": 1,
+      "counterRan": 1,
+      "picture": {
+        "at": 1798569127019,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-6499b658-4c49-4ee5-9458-060dba888111-png"
+      },
+      "saysItMayBeARepeat": true,
+      "sameModeCompanionAsserted": true
+    },
+    {
+      "job": "tester-own-picture-submitted-stop-steer-file",
+      "verdict": "fail",
+      "history": "submitted",
+      "expected": "stop-not-known",
+      "outcomes": {
+        "while the picture is held": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the picture loads": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the restart and the replay": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        }
+      },
+      "faults": [
+        "the Stop's withdrawn list falsely names the previously submitted message: expected stop-not-known, not withdrawn",
+        "while the picture is held: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn",
+        "after the picture loads: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn",
+        "after the restart and the replay: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn"
+      ],
+      "counter": {
+        "id": "b2950125-c878-46a0-b386-29a166caf49a",
+        "mode": "steer",
+        "rows": 1,
+        "ran": 1
+      },
+      "retry": {
+        "attempt": 2,
+        "mode": "steer",
+        "rows": 1,
+        "ran": 1,
+        "saysItMayBeARepeat": false
+      },
+      "picture": {
+        "at": 1798569121924,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-11acf619-ecd2-4e18-b40a-941e4936abb8-png"
+      },
+      "firstPid": 15945,
+      "resumedPid": 16004
+    }
+  ],
+  "scope": "file/steer only, fixed wrong-outcome control; no finalC pass",
+  "classification": "qualifying expected wrong-outcome negative control for file/steer only; 3 valid companions/withdrawal rows; not final C"
+}

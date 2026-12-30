@@ -1,0 +1,2664 @@
+{
+  "run": 52588602355,
+  "product": "4c52249713cc42f7b4675ac6a397fbeb20d3c684",
+  "driver": "72db99c95b0987e366adbec7e2344e99dfa65d43",
+  "tested": "416464e717586f0849c7e5e1f441e7867b876d3e",
+  "productPackagesAndDriverEntriesVerified": true,
+  "rows": [
+    {
+      "job": "tester-own-picture-never-submitted-companion-aside-file",
+      "verdict": "pass",
+      "history": "never-submitted",
+      "mode": "aside",
+      "firstPid": 16150,
+      "resumedPid": 16254,
+      "picture": {
+        "at": 1798570695088,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-06e59bad-aa4f-46f0-834e-a61be554b246-png"
+      },
+      "accept": {
+        "status": 409,
+        "at": 1798570695067
+      },
+      "sameIdentity": true,
+      "submissions": 0,
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      },
+      "rows": 1,
+      "saysItMayBeARepeat": false
+    },
+    {
+      "job": "tester-own-picture-never-submitted-companion-aside-sql",
+      "verdict": "pass",
+      "history": "never-submitted",
+      "mode": "aside",
+      "firstPid": 16275,
+      "resumedPid": 16411,
+      "picture": {
+        "at": 1798570732892,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-8ea1b6bf-35b8-46c9-9902-f3887a9005d6-png"
+      },
+      "accept": {
+        "status": 409,
+        "at": 1798570732872
+      },
+      "sameIdentity": true,
+      "submissions": 0,
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      },
+      "rows": 1,
+      "saysItMayBeARepeat": false
+    },
+    {
+      "job": "tester-own-picture-never-submitted-companion-steer-sql",
+      "verdict": "pass",
+      "history": "never-submitted",
+      "mode": "steer",
+      "firstPid": 16105,
+      "resumedPid": 16241,
+      "picture": {
+        "at": 1798570739241,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-ba7b5da6-59ae-4137-ac96-1752bb935acf-png"
+      },
+      "accept": {
+        "status": 409,
+        "at": 1798570739221
+      },
+      "sameIdentity": true,
+      "submissions": 0,
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      },
+      "rows": 1,
+      "saysItMayBeARepeat": false
+    },
+    {
+      "job": "tester-own-picture-never-submitted-stop-aside-file",
+      "verdict": "pass",
+      "history": "never-submitted",
+      "mode": "aside",
+      "firstPid": 15899,
+      "resumedPid": 16002,
+      "picture": {
+        "at": 1798570692866,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-42768c27-f7b1-4916-abc6-080cd310a6f2-png"
+      },
+      "accept": {
+        "status": 409,
+        "at": 1798570692847
+      },
+      "sameIdentity": true,
+      "submissions": 0,
+      "counter": {
+        "id": "0d9dc295-c5ff-4cf7-b93f-7ee67420c913",
+        "mode": "aside",
+        "rows": 1,
+        "ran": 1
+      },
+      "expected": "withdrawn",
+      "stages": {
+        "while the picture is held": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the picture loads": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the restart and the replay": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        }
+      },
+      "faults": [],
+      "retry": {
+        "attempt": 2,
+        "mode": "aside",
+        "rows": 1,
+        "ran": 1,
+        "saysItMayBeARepeat": false
+      },
+      "companionsBeforeStop": [
+        {
+          "kind": "session",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        },
+        {
+          "kind": "comment",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        }
+      ],
+      "companionsAfterStop": [
+        {
+          "stage": "after-image-open.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-63a654bf-184f-4135-8bc8-a610f8ebc2e5",
+              "delivery": {
+                "at": 1798570692919,
+                "session": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                "data": "{\"event_id\":\"98279b67b38304946c88f582e888a116\",\"source\":\"agent\",\"source_event_id\":\"c678a3d0460843115a53312503e77456\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.3d86a57b-7780-4ad0-8927-65b49de4d0df\",\"dedupe_key\":\"agent.3d86a57b-7780-4ad0-8927-65b49de4d0df.2ec8f4c8f18ef92037567056beb1d64c\",\"issued_at\":1798570692916,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-63a654bf-184f-4135-8bc8-a610f8ebc2e5\",\"trace_id\":\"fbb363f8623900b6dbfffd12f59ec69f\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3P5FO5MRZNYG5B2BKVI2IQLQ47",
+                "headers": {
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:58:12.918326062Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.agent.3d86a57b-7780-4ad0-8927-65b49de4d0df"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "14"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "0a78b0ab3f738b4653fde298507c4c09"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570692924,
+                  "subject": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3P5FO5MRZNYG5B2BKVI2IQLQ47",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570693142,
+                  "subject": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3P5FO5MRZNYG5B2BKVI2IQLQ47",
+                  "data": "done",
+                  "recordBytes": 36853
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                  "uuid": "c1fad2ec",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (3d86a57b-7780-4ad0-8927-65b49de4d0df)\n  from: host-records-driver\n  at: \"2026-12-29T18:58:12Z\"\n  id: 98279b67b38304946c88f582e888a116\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 98279b67b38304946c88f582e888a116\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-63a654bf-184f-4135-8bc8-a610f8ebc2e5"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (3d86a57b-7780-4ad0-8927-65b49de4d0df)\n  from: host-records-driver\n  at: \"2026-12-29T18:58:12Z\"\n  id: 98279b67b38304946c88f582e888a116\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 98279b67b38304946c88f582e888a116\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-63a654bf-184f-4135-8bc8-a610f8ebc2e5",
+                    "display": true,
+                    "details": {
+                      "event_id": "98279b67b38304946c88f582e888a116",
+                      "dedupe_key": "agent.3d86a57b-7780-4ad0-8927-65b49de4d0df.2ec8f4c8f18ef92037567056beb1d64c",
+                      "envoyIdentity": {
+                        "sessionId": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "d2846aa14f421cf944a2d1e496381bcbc9785096fc5d3ef11301b42ce29bf745",
+                        "eventId": "98279b67b38304946c88f582e888a116",
+                        "sourceEventId": "c678a3d0460843115a53312503e77456",
+                        "dedupeKey": "agent.3d86a57b-7780-4ad0-8927-65b49de4d0df.2ec8f4c8f18ef92037567056beb1d64c"
+                      },
+                      "envoyCard": "c334558f-59c4-4891-b6a8-8bb544c3eeb1",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "c1fad2ec",
+                    "parentId": "ebe438fc",
+                    "timestamp": "2026-12-29T18:58:13.125Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-c5409537-c0c6-47a8-a4e5-2641834d1285",
+              "delivery": {
+                "at": 1798570692957,
+                "session": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                "data": "{\"event_id\":\"dispatch-1798570617240\",\"source\":\"dispatch\",\"source_event_id\":\"1798570617240\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570617240\",\"issued_at\":1798570692920,\"payload_summary\":\"OWNPIC-1 comment created: @3d86a57b-7780-4ad0-8927-65b49de4d0df HOST-RECORDS-PI-own-picture-kept-comment-c5409537-c0c6-47a8-a4e5-2641834d1285\",\"payload\":\"{\\\"id\\\":1798570617240,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T18:58:12.920842Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@3d86a57b-7780-4ad0-8927-65b49de4d0df HOST-RECORDS-PI-own-picture-kept-comment-c5409537-c0c6-47a8-a4e5-2641834d1285\\\",\\\"created_at\\\":\\\"2026-12-29T18:58:12.922087Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"f57ae545-c0e5-42a3-bb56-ad956933d64a\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570617240\"}",
+                "reply": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3PP7LDBTD7QQ5WHPAWWHEYFAJN",
+                "headers": {
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:58:12.955537008Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "15"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "0a78b0ab3f738b4653fde298507c4c09"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570692970,
+                  "subject": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3PP7LDBTD7QQ5WHPAWWHEYFAJN",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570693157,
+                  "subject": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3PP7LDBTD7QQ5WHPAWWHEYFAJN",
+                  "data": "done",
+                  "recordBytes": 40537
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                  "uuid": "2e67ccef",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:58:12Z\"\n  id: dispatch-1798570617240\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to f57ae545-c0e5-42a3-bb56-ad956933d64a\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: f57ae545-c0e5-42a3-bb56-ad956933d64a\n      body: @3d86a57b-7780-4ad0-8927-65b49de4d0df HOST-RECORDS-PI-own-picture-kept-comment-c5409537-c0c6-47a8-a4e5-2641834d1285"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:58:12Z\"\n  id: dispatch-1798570617240\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to f57ae545-c0e5-42a3-bb56-ad956933d64a\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: f57ae545-c0e5-42a3-bb56-ad956933d64a\n      body: @3d86a57b-7780-4ad0-8927-65b49de4d0df HOST-RECORDS-PI-own-picture-kept-comment-c5409537-c0c6-47a8-a4e5-2641834d1285",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570617240",
+                      "dedupe_key": "dispatch-1798570617240",
+                      "envoyIdentity": {
+                        "sessionId": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570617240",
+                        "sourceEventId": "1798570617240",
+                        "dedupeKey": "dispatch-1798570617240"
+                      },
+                      "envoyCard": "c2447535-8a13-4c3b-96b1-6e1329173daa",
+                      "handOver": "run-active",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "2e67ccef",
+                    "parentId": "04492464",
+                    "timestamp": "2026-12-29T18:58:13.131Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "stage": "after-restart-and-replay.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-63a654bf-184f-4135-8bc8-a610f8ebc2e5",
+              "delivery": {
+                "at": 1798570692919,
+                "session": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                "data": "{\"event_id\":\"98279b67b38304946c88f582e888a116\",\"source\":\"agent\",\"source_event_id\":\"c678a3d0460843115a53312503e77456\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.3d86a57b-7780-4ad0-8927-65b49de4d0df\",\"dedupe_key\":\"agent.3d86a57b-7780-4ad0-8927-65b49de4d0df.2ec8f4c8f18ef92037567056beb1d64c\",\"issued_at\":1798570692916,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-63a654bf-184f-4135-8bc8-a610f8ebc2e5\",\"trace_id\":\"fbb363f8623900b6dbfffd12f59ec69f\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3P5FO5MRZNYG5B2BKVI2IQLQ47",
+                "headers": {
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:58:12.918326062Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.agent.3d86a57b-7780-4ad0-8927-65b49de4d0df"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "14"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "0a78b0ab3f738b4653fde298507c4c09"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570692924,
+                  "subject": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3P5FO5MRZNYG5B2BKVI2IQLQ47",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570693142,
+                  "subject": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3P5FO5MRZNYG5B2BKVI2IQLQ47",
+                  "data": "done",
+                  "recordBytes": 36853
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                  "uuid": "c1fad2ec",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (3d86a57b-7780-4ad0-8927-65b49de4d0df)\n  from: host-records-driver\n  at: \"2026-12-29T18:58:12Z\"\n  id: 98279b67b38304946c88f582e888a116\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 98279b67b38304946c88f582e888a116\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-63a654bf-184f-4135-8bc8-a610f8ebc2e5"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (3d86a57b-7780-4ad0-8927-65b49de4d0df)\n  from: host-records-driver\n  at: \"2026-12-29T18:58:12Z\"\n  id: 98279b67b38304946c88f582e888a116\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 98279b67b38304946c88f582e888a116\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-63a654bf-184f-4135-8bc8-a610f8ebc2e5",
+                    "display": true,
+                    "details": {
+                      "event_id": "98279b67b38304946c88f582e888a116",
+                      "dedupe_key": "agent.3d86a57b-7780-4ad0-8927-65b49de4d0df.2ec8f4c8f18ef92037567056beb1d64c",
+                      "envoyIdentity": {
+                        "sessionId": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "d2846aa14f421cf944a2d1e496381bcbc9785096fc5d3ef11301b42ce29bf745",
+                        "eventId": "98279b67b38304946c88f582e888a116",
+                        "sourceEventId": "c678a3d0460843115a53312503e77456",
+                        "dedupeKey": "agent.3d86a57b-7780-4ad0-8927-65b49de4d0df.2ec8f4c8f18ef92037567056beb1d64c"
+                      },
+                      "envoyCard": "c334558f-59c4-4891-b6a8-8bb544c3eeb1",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "c1fad2ec",
+                    "parentId": "ebe438fc",
+                    "timestamp": "2026-12-29T18:58:13.125Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-c5409537-c0c6-47a8-a4e5-2641834d1285",
+              "delivery": {
+                "at": 1798570692957,
+                "session": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                "data": "{\"event_id\":\"dispatch-1798570617240\",\"source\":\"dispatch\",\"source_event_id\":\"1798570617240\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570617240\",\"issued_at\":1798570692920,\"payload_summary\":\"OWNPIC-1 comment created: @3d86a57b-7780-4ad0-8927-65b49de4d0df HOST-RECORDS-PI-own-picture-kept-comment-c5409537-c0c6-47a8-a4e5-2641834d1285\",\"payload\":\"{\\\"id\\\":1798570617240,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T18:58:12.920842Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@3d86a57b-7780-4ad0-8927-65b49de4d0df HOST-RECORDS-PI-own-picture-kept-comment-c5409537-c0c6-47a8-a4e5-2641834d1285\\\",\\\"created_at\\\":\\\"2026-12-29T18:58:12.922087Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"f57ae545-c0e5-42a3-bb56-ad956933d64a\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570617240\"}",
+                "reply": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3PP7LDBTD7QQ5WHPAWWHEYFAJN",
+                "headers": {
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:58:12.955537008Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "15"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "0a78b0ab3f738b4653fde298507c4c09"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570692970,
+                  "subject": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3PP7LDBTD7QQ5WHPAWWHEYFAJN",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570693157,
+                  "subject": "_INBOX.xWsBGULUOfezlkMhlRgbFo.3d86a57b-7780-4ad0-8927-65b49de4d0df.3PP7LDBTD7QQ5WHPAWWHEYFAJN",
+                  "data": "done",
+                  "recordBytes": 40537
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                  "uuid": "2e67ccef",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:58:12Z\"\n  id: dispatch-1798570617240\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to f57ae545-c0e5-42a3-bb56-ad956933d64a\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: f57ae545-c0e5-42a3-bb56-ad956933d64a\n      body: @3d86a57b-7780-4ad0-8927-65b49de4d0df HOST-RECORDS-PI-own-picture-kept-comment-c5409537-c0c6-47a8-a4e5-2641834d1285"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:58:12Z\"\n  id: dispatch-1798570617240\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to f57ae545-c0e5-42a3-bb56-ad956933d64a\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: f57ae545-c0e5-42a3-bb56-ad956933d64a\n      body: @3d86a57b-7780-4ad0-8927-65b49de4d0df HOST-RECORDS-PI-own-picture-kept-comment-c5409537-c0c6-47a8-a4e5-2641834d1285",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570617240",
+                      "dedupe_key": "dispatch-1798570617240",
+                      "envoyIdentity": {
+                        "sessionId": "3d86a57b-7780-4ad0-8927-65b49de4d0df",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570617240",
+                        "sourceEventId": "1798570617240",
+                        "dedupeKey": "dispatch-1798570617240"
+                      },
+                      "envoyCard": "c2447535-8a13-4c3b-96b1-6e1329173daa",
+                      "handOver": "run-active",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "2e67ccef",
+                    "parentId": "04492464",
+                    "timestamp": "2026-12-29T18:58:13.131Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "job": "tester-own-picture-never-submitted-stop-aside-sql",
+      "verdict": "pass",
+      "history": "never-submitted",
+      "mode": "aside",
+      "firstPid": 16270,
+      "resumedPid": 16416,
+      "picture": {
+        "at": 1798570837479,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-090a6a45-faf1-41f9-9165-5a1ce99d9449-png"
+      },
+      "accept": {
+        "status": 409,
+        "at": 1798570837460
+      },
+      "sameIdentity": true,
+      "submissions": 0,
+      "counter": {
+        "id": "ba8bdeec-c6b8-42fb-9c6b-c5165bcdc251",
+        "mode": "aside",
+        "rows": 1,
+        "ran": 1
+      },
+      "expected": "withdrawn",
+      "stages": {
+        "while the picture is held": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the picture loads": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the restart and the replay": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        }
+      },
+      "faults": [],
+      "retry": {
+        "attempt": 2,
+        "mode": "aside",
+        "rows": 1,
+        "ran": 1,
+        "saysItMayBeARepeat": false
+      },
+      "companionsBeforeStop": [
+        {
+          "kind": "session",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        },
+        {
+          "kind": "comment",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        }
+      ],
+      "companionsAfterStop": [
+        {
+          "stage": "after-image-open.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-0872ea37-8266-43e5-9cea-ad1fd51d486d",
+              "delivery": {
+                "at": 1798570837638,
+                "session": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                "data": "{\"event_id\":\"679c45f76c6712c2e46a84cf280d5fb6\",\"source\":\"agent\",\"source_event_id\":\"a659105dfc41db29d3de9aa4d065a4fc\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.155eba9b-7b84-4621-a6c6-00d7be7feadc\",\"dedupe_key\":\"agent.155eba9b-7b84-4621-a6c6-00d7be7feadc.0c7f86ec01b2478b3ed6f6e9da3c883f\",\"issued_at\":1798570837635,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-0872ea37-8266-43e5-9cea-ad1fd51d486d\",\"trace_id\":\"2e4c79300de9d43fa0e5358527d0375e\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.JTL7W5YYBPZB5XCGIK7YE4ULMF",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.agent.155eba9b-7b84-4621-a6c6-00d7be7feadc"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "14"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "163f727dc3df05b6ae9a82180a1b8062"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T19:00:37.63758378Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570837644,
+                  "subject": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.JTL7W5YYBPZB5XCGIK7YE4ULMF",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570838193,
+                  "subject": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.JTL7W5YYBPZB5XCGIK7YE4ULMF",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                  "uuid": "71fab119",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (155eba9b-7b84-4621-a6c6-00d7be7feadc)\n  from: host-records-driver\n  at: \"2026-12-29T19:00:37Z\"\n  id: 679c45f76c6712c2e46a84cf280d5fb6\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 679c45f76c6712c2e46a84cf280d5fb6\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-0872ea37-8266-43e5-9cea-ad1fd51d486d"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (155eba9b-7b84-4621-a6c6-00d7be7feadc)\n  from: host-records-driver\n  at: \"2026-12-29T19:00:37Z\"\n  id: 679c45f76c6712c2e46a84cf280d5fb6\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 679c45f76c6712c2e46a84cf280d5fb6\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-0872ea37-8266-43e5-9cea-ad1fd51d486d",
+                    "display": true,
+                    "details": {
+                      "event_id": "679c45f76c6712c2e46a84cf280d5fb6",
+                      "dedupe_key": "agent.155eba9b-7b84-4621-a6c6-00d7be7feadc.0c7f86ec01b2478b3ed6f6e9da3c883f",
+                      "envoyIdentity": {
+                        "sessionId": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "eca0d5211d181d5bef86fc9c3602806beecdef03573934aa5cdf3994bffdf5ee",
+                        "eventId": "679c45f76c6712c2e46a84cf280d5fb6",
+                        "sourceEventId": "a659105dfc41db29d3de9aa4d065a4fc",
+                        "dedupeKey": "agent.155eba9b-7b84-4621-a6c6-00d7be7feadc.0c7f86ec01b2478b3ed6f6e9da3c883f"
+                      },
+                      "envoyCard": "4b81bb09-f82c-423f-9380-e3c4bbbd4e3e",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "71fab119",
+                    "parentId": "b493b820",
+                    "timestamp": "2026-12-29T19:00:38.130Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-2d65413a-32a4-40ad-95fe-54c3768c5ceb",
+              "delivery": {
+                "at": 1798570837672,
+                "session": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                "data": "{\"event_id\":\"dispatch-1798570736169\",\"source\":\"dispatch\",\"source_event_id\":\"1798570736169\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570736169\",\"issued_at\":1798570837637,\"payload_summary\":\"OWNPIC-1 comment created: @155eba9b-7b84-4621-a6c6-00d7be7feadc HOST-RECORDS-PI-own-picture-kept-comment-2d65413a-32a4-40ad-95fe-54c3768c5ceb\",\"payload\":\"{\\\"id\\\":1798570736169,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T19:00:37.63748Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@155eba9b-7b84-4621-a6c6-00d7be7feadc HOST-RECORDS-PI-own-picture-kept-comment-2d65413a-32a4-40ad-95fe-54c3768c5ceb\\\",\\\"created_at\\\":\\\"2026-12-29T19:00:37.639179Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"320fbf54-9484-4eea-a6e3-d96b94d44376\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570736169\"}",
+                "reply": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.3UO22UUFDN5V4JC2OKTLWV5TM5",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "15"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "163f727dc3df05b6ae9a82180a1b8062"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T19:00:37.670367475Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570837687,
+                  "subject": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.3UO22UUFDN5V4JC2OKTLWV5TM5",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570838242,
+                  "subject": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.3UO22UUFDN5V4JC2OKTLWV5TM5",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                  "uuid": "24da4fce",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T19:00:37Z\"\n  id: dispatch-1798570736169\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 320fbf54-9484-4eea-a6e3-d96b94d44376\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 320fbf54-9484-4eea-a6e3-d96b94d44376\n      body: @155eba9b-7b84-4621-a6c6-00d7be7feadc HOST-RECORDS-PI-own-picture-kept-comment-2d65413a-32a4-40ad-95fe-54c3768c5ceb"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T19:00:37Z\"\n  id: dispatch-1798570736169\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 320fbf54-9484-4eea-a6e3-d96b94d44376\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 320fbf54-9484-4eea-a6e3-d96b94d44376\n      body: @155eba9b-7b84-4621-a6c6-00d7be7feadc HOST-RECORDS-PI-own-picture-kept-comment-2d65413a-32a4-40ad-95fe-54c3768c5ceb",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570736169",
+                      "dedupe_key": "dispatch-1798570736169",
+                      "envoyIdentity": {
+                        "sessionId": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570736169",
+                        "sourceEventId": "1798570736169",
+                        "dedupeKey": "dispatch-1798570736169"
+                      },
+                      "envoyCard": "2b1af07a-b2c0-48a0-a033-f5f1f84c08c9",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "24da4fce",
+                    "parentId": "f0b7e13e",
+                    "timestamp": "2026-12-29T19:00:38.187Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "stage": "after-restart-and-replay.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-0872ea37-8266-43e5-9cea-ad1fd51d486d",
+              "delivery": {
+                "at": 1798570837638,
+                "session": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                "data": "{\"event_id\":\"679c45f76c6712c2e46a84cf280d5fb6\",\"source\":\"agent\",\"source_event_id\":\"a659105dfc41db29d3de9aa4d065a4fc\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.155eba9b-7b84-4621-a6c6-00d7be7feadc\",\"dedupe_key\":\"agent.155eba9b-7b84-4621-a6c6-00d7be7feadc.0c7f86ec01b2478b3ed6f6e9da3c883f\",\"issued_at\":1798570837635,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-0872ea37-8266-43e5-9cea-ad1fd51d486d\",\"trace_id\":\"2e4c79300de9d43fa0e5358527d0375e\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.JTL7W5YYBPZB5XCGIK7YE4ULMF",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.agent.155eba9b-7b84-4621-a6c6-00d7be7feadc"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "14"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "163f727dc3df05b6ae9a82180a1b8062"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T19:00:37.63758378Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570837644,
+                  "subject": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.JTL7W5YYBPZB5XCGIK7YE4ULMF",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570838193,
+                  "subject": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.JTL7W5YYBPZB5XCGIK7YE4ULMF",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                  "uuid": "71fab119",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (155eba9b-7b84-4621-a6c6-00d7be7feadc)\n  from: host-records-driver\n  at: \"2026-12-29T19:00:37Z\"\n  id: 679c45f76c6712c2e46a84cf280d5fb6\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 679c45f76c6712c2e46a84cf280d5fb6\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-0872ea37-8266-43e5-9cea-ad1fd51d486d"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (155eba9b-7b84-4621-a6c6-00d7be7feadc)\n  from: host-records-driver\n  at: \"2026-12-29T19:00:37Z\"\n  id: 679c45f76c6712c2e46a84cf280d5fb6\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 679c45f76c6712c2e46a84cf280d5fb6\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-0872ea37-8266-43e5-9cea-ad1fd51d486d",
+                    "display": true,
+                    "details": {
+                      "event_id": "679c45f76c6712c2e46a84cf280d5fb6",
+                      "dedupe_key": "agent.155eba9b-7b84-4621-a6c6-00d7be7feadc.0c7f86ec01b2478b3ed6f6e9da3c883f",
+                      "envoyIdentity": {
+                        "sessionId": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "eca0d5211d181d5bef86fc9c3602806beecdef03573934aa5cdf3994bffdf5ee",
+                        "eventId": "679c45f76c6712c2e46a84cf280d5fb6",
+                        "sourceEventId": "a659105dfc41db29d3de9aa4d065a4fc",
+                        "dedupeKey": "agent.155eba9b-7b84-4621-a6c6-00d7be7feadc.0c7f86ec01b2478b3ed6f6e9da3c883f"
+                      },
+                      "envoyCard": "4b81bb09-f82c-423f-9380-e3c4bbbd4e3e",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "71fab119",
+                    "parentId": "b493b820",
+                    "timestamp": "2026-12-29T19:00:38.130Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-2d65413a-32a4-40ad-95fe-54c3768c5ceb",
+              "delivery": {
+                "at": 1798570837672,
+                "session": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                "data": "{\"event_id\":\"dispatch-1798570736169\",\"source\":\"dispatch\",\"source_event_id\":\"1798570736169\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570736169\",\"issued_at\":1798570837637,\"payload_summary\":\"OWNPIC-1 comment created: @155eba9b-7b84-4621-a6c6-00d7be7feadc HOST-RECORDS-PI-own-picture-kept-comment-2d65413a-32a4-40ad-95fe-54c3768c5ceb\",\"payload\":\"{\\\"id\\\":1798570736169,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T19:00:37.63748Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@155eba9b-7b84-4621-a6c6-00d7be7feadc HOST-RECORDS-PI-own-picture-kept-comment-2d65413a-32a4-40ad-95fe-54c3768c5ceb\\\",\\\"created_at\\\":\\\"2026-12-29T19:00:37.639179Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"320fbf54-9484-4eea-a6e3-d96b94d44376\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570736169\"}",
+                "reply": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.3UO22UUFDN5V4JC2OKTLWV5TM5",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "15"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "163f727dc3df05b6ae9a82180a1b8062"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T19:00:37.670367475Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570837687,
+                  "subject": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.3UO22UUFDN5V4JC2OKTLWV5TM5",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570838242,
+                  "subject": "_INBOX.jvkVb7sqWC0q6d5PqDE5Lf.155eba9b-7b84-4621-a6c6-00d7be7feadc.3UO22UUFDN5V4JC2OKTLWV5TM5",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                  "uuid": "24da4fce",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T19:00:37Z\"\n  id: dispatch-1798570736169\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 320fbf54-9484-4eea-a6e3-d96b94d44376\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 320fbf54-9484-4eea-a6e3-d96b94d44376\n      body: @155eba9b-7b84-4621-a6c6-00d7be7feadc HOST-RECORDS-PI-own-picture-kept-comment-2d65413a-32a4-40ad-95fe-54c3768c5ceb"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T19:00:37Z\"\n  id: dispatch-1798570736169\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 320fbf54-9484-4eea-a6e3-d96b94d44376\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 320fbf54-9484-4eea-a6e3-d96b94d44376\n      body: @155eba9b-7b84-4621-a6c6-00d7be7feadc HOST-RECORDS-PI-own-picture-kept-comment-2d65413a-32a4-40ad-95fe-54c3768c5ceb",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570736169",
+                      "dedupe_key": "dispatch-1798570736169",
+                      "envoyIdentity": {
+                        "sessionId": "155eba9b-7b84-4621-a6c6-00d7be7feadc",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570736169",
+                        "sourceEventId": "1798570736169",
+                        "dedupeKey": "dispatch-1798570736169"
+                      },
+                      "envoyCard": "2b1af07a-b2c0-48a0-a033-f5f1f84c08c9",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "24da4fce",
+                    "parentId": "f0b7e13e",
+                    "timestamp": "2026-12-29T19:00:38.187Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "job": "tester-own-picture-never-submitted-stop-steer-sql",
+      "verdict": "pass",
+      "history": "never-submitted",
+      "mode": "steer",
+      "firstPid": 15867,
+      "resumedPid": 15999,
+      "picture": {
+        "at": 1798570664562,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-47b85efb-e8d2-43e7-bbc4-214a9d3f6fe3-png"
+      },
+      "accept": {
+        "status": 409,
+        "at": 1798570664549
+      },
+      "sameIdentity": true,
+      "submissions": 0,
+      "counter": {
+        "id": "ffd2d19f-a2e6-4ac5-a7ba-f44be431ef7d",
+        "mode": "steer",
+        "rows": 1,
+        "ran": 1
+      },
+      "expected": "withdrawn",
+      "stages": {
+        "while the picture is held": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the picture loads": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the restart and the replay": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        }
+      },
+      "faults": [],
+      "retry": {
+        "attempt": 2,
+        "mode": "steer",
+        "rows": 1,
+        "ran": 1,
+        "saysItMayBeARepeat": false
+      },
+      "companionsBeforeStop": [
+        {
+          "kind": "session",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        },
+        {
+          "kind": "comment",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        }
+      ],
+      "companionsAfterStop": [
+        {
+          "stage": "after-image-open.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-76981b62-2a2f-4f74-b1a7-290cf19b4b86",
+              "delivery": {
+                "at": 1798570664675,
+                "session": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                "data": "{\"event_id\":\"85e6ebbc82238394ee0f788aea7e181f\",\"source\":\"agent\",\"source_event_id\":\"bbb368bf39415920a7ab6ede891a4197\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.4653d913-af3e-4b7a-abf7-5c49d41fef2e\",\"dedupe_key\":\"agent.4653d913-af3e-4b7a-abf7-5c49d41fef2e.b72cd1bfa554b0e12fcae1b792320c55\",\"issued_at\":1798570664673,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-76981b62-2a2f-4f74-b1a7-290cf19b4b86\",\"trace_id\":\"1175487d307738e38e754aad14d3a734\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.LUSGYVLUNYLBLJR3FNVUIZZFSA",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.agent.4653d913-af3e-4b7a-abf7-5c49d41fef2e"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "13"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "74a64a651d04ecab894087de5870126c"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:57:44.674761606Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570664679,
+                  "subject": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.LUSGYVLUNYLBLJR3FNVUIZZFSA",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570665057,
+                  "subject": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.LUSGYVLUNYLBLJR3FNVUIZZFSA",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                  "uuid": "38b0ceb1",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (4653d913-af3e-4b7a-abf7-5c49d41fef2e)\n  from: host-records-driver\n  at: \"2026-12-29T18:57:44Z\"\n  id: 85e6ebbc82238394ee0f788aea7e181f\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 85e6ebbc82238394ee0f788aea7e181f\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-76981b62-2a2f-4f74-b1a7-290cf19b4b86"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (4653d913-af3e-4b7a-abf7-5c49d41fef2e)\n  from: host-records-driver\n  at: \"2026-12-29T18:57:44Z\"\n  id: 85e6ebbc82238394ee0f788aea7e181f\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 85e6ebbc82238394ee0f788aea7e181f\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-76981b62-2a2f-4f74-b1a7-290cf19b4b86",
+                    "display": true,
+                    "details": {
+                      "event_id": "85e6ebbc82238394ee0f788aea7e181f",
+                      "dedupe_key": "agent.4653d913-af3e-4b7a-abf7-5c49d41fef2e.b72cd1bfa554b0e12fcae1b792320c55",
+                      "envoyIdentity": {
+                        "sessionId": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "34ad654af565f3acca6f64bdb40eb8ef66e1ab3f5c7935fd0525ef24ffde8f7a",
+                        "eventId": "85e6ebbc82238394ee0f788aea7e181f",
+                        "sourceEventId": "bbb368bf39415920a7ab6ede891a4197",
+                        "dedupeKey": "agent.4653d913-af3e-4b7a-abf7-5c49d41fef2e.b72cd1bfa554b0e12fcae1b792320c55"
+                      },
+                      "envoyCard": "a5946028-8292-4a57-bfd3-77b0152ee37c",
+                      "handOver": "startup",
+                      "wake": "startup"
+                    },
+                    "attribution": "agent",
+                    "id": "38b0ceb1",
+                    "parentId": "4a877fad",
+                    "timestamp": "2026-12-29T18:57:45.018Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-5ac995b1-a11c-4709-8d24-58c1cd95843b",
+              "delivery": {
+                "at": 1798570664698,
+                "session": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                "data": "{\"event_id\":\"dispatch-1798570565363\",\"source\":\"dispatch\",\"source_event_id\":\"1798570565363\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570565363\",\"issued_at\":1798570664675,\"payload_summary\":\"OWNPIC-1 comment created: @4653d913-af3e-4b7a-abf7-5c49d41fef2e HOST-RECORDS-PI-own-picture-kept-comment-5ac995b1-a11c-4709-8d24-58c1cd95843b\",\"payload\":\"{\\\"id\\\":1798570565363,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T18:57:44.675332Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@4653d913-af3e-4b7a-abf7-5c49d41fef2e HOST-RECORDS-PI-own-picture-kept-comment-5ac995b1-a11c-4709-8d24-58c1cd95843b\\\",\\\"created_at\\\":\\\"2026-12-29T18:57:44.676387Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"d1e84135-11eb-41e5-bb05-0e22e06764e5\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570565363\"}",
+                "reply": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.F27IVK4SQWNPQZQEVI7AHQMRNE",
+                "headers": {
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:57:44.696618273Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "14"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "74a64a651d04ecab894087de5870126c"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570664711,
+                  "subject": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.F27IVK4SQWNPQZQEVI7AHQMRNE",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570665094,
+                  "subject": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.F27IVK4SQWNPQZQEVI7AHQMRNE",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                  "uuid": "8a87e3d7",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:57:44Z\"\n  id: dispatch-1798570565363\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to d1e84135-11eb-41e5-bb05-0e22e06764e5\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: d1e84135-11eb-41e5-bb05-0e22e06764e5\n      body: @4653d913-af3e-4b7a-abf7-5c49d41fef2e HOST-RECORDS-PI-own-picture-kept-comment-5ac995b1-a11c-4709-8d24-58c1cd95843b"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:57:44Z\"\n  id: dispatch-1798570565363\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to d1e84135-11eb-41e5-bb05-0e22e06764e5\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: d1e84135-11eb-41e5-bb05-0e22e06764e5\n      body: @4653d913-af3e-4b7a-abf7-5c49d41fef2e HOST-RECORDS-PI-own-picture-kept-comment-5ac995b1-a11c-4709-8d24-58c1cd95843b",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570565363",
+                      "dedupe_key": "dispatch-1798570565363",
+                      "envoyIdentity": {
+                        "sessionId": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570565363",
+                        "sourceEventId": "1798570565363",
+                        "dedupeKey": "dispatch-1798570565363"
+                      },
+                      "envoyCard": "be9a700d-3e48-484e-9fa5-5552edec3994",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "8a87e3d7",
+                    "parentId": "fe04cf52",
+                    "timestamp": "2026-12-29T18:57:45.054Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "stage": "after-restart-and-replay.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-76981b62-2a2f-4f74-b1a7-290cf19b4b86",
+              "delivery": {
+                "at": 1798570664675,
+                "session": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                "data": "{\"event_id\":\"85e6ebbc82238394ee0f788aea7e181f\",\"source\":\"agent\",\"source_event_id\":\"bbb368bf39415920a7ab6ede891a4197\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.4653d913-af3e-4b7a-abf7-5c49d41fef2e\",\"dedupe_key\":\"agent.4653d913-af3e-4b7a-abf7-5c49d41fef2e.b72cd1bfa554b0e12fcae1b792320c55\",\"issued_at\":1798570664673,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-76981b62-2a2f-4f74-b1a7-290cf19b4b86\",\"trace_id\":\"1175487d307738e38e754aad14d3a734\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.LUSGYVLUNYLBLJR3FNVUIZZFSA",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.agent.4653d913-af3e-4b7a-abf7-5c49d41fef2e"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "13"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "74a64a651d04ecab894087de5870126c"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:57:44.674761606Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570664679,
+                  "subject": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.LUSGYVLUNYLBLJR3FNVUIZZFSA",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570665057,
+                  "subject": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.LUSGYVLUNYLBLJR3FNVUIZZFSA",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                  "uuid": "38b0ceb1",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (4653d913-af3e-4b7a-abf7-5c49d41fef2e)\n  from: host-records-driver\n  at: \"2026-12-29T18:57:44Z\"\n  id: 85e6ebbc82238394ee0f788aea7e181f\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 85e6ebbc82238394ee0f788aea7e181f\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-76981b62-2a2f-4f74-b1a7-290cf19b4b86"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (4653d913-af3e-4b7a-abf7-5c49d41fef2e)\n  from: host-records-driver\n  at: \"2026-12-29T18:57:44Z\"\n  id: 85e6ebbc82238394ee0f788aea7e181f\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 85e6ebbc82238394ee0f788aea7e181f\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-76981b62-2a2f-4f74-b1a7-290cf19b4b86",
+                    "display": true,
+                    "details": {
+                      "event_id": "85e6ebbc82238394ee0f788aea7e181f",
+                      "dedupe_key": "agent.4653d913-af3e-4b7a-abf7-5c49d41fef2e.b72cd1bfa554b0e12fcae1b792320c55",
+                      "envoyIdentity": {
+                        "sessionId": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "34ad654af565f3acca6f64bdb40eb8ef66e1ab3f5c7935fd0525ef24ffde8f7a",
+                        "eventId": "85e6ebbc82238394ee0f788aea7e181f",
+                        "sourceEventId": "bbb368bf39415920a7ab6ede891a4197",
+                        "dedupeKey": "agent.4653d913-af3e-4b7a-abf7-5c49d41fef2e.b72cd1bfa554b0e12fcae1b792320c55"
+                      },
+                      "envoyCard": "a5946028-8292-4a57-bfd3-77b0152ee37c",
+                      "handOver": "startup",
+                      "wake": "startup"
+                    },
+                    "attribution": "agent",
+                    "id": "38b0ceb1",
+                    "parentId": "4a877fad",
+                    "timestamp": "2026-12-29T18:57:45.018Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-5ac995b1-a11c-4709-8d24-58c1cd95843b",
+              "delivery": {
+                "at": 1798570664698,
+                "session": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                "data": "{\"event_id\":\"dispatch-1798570565363\",\"source\":\"dispatch\",\"source_event_id\":\"1798570565363\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570565363\",\"issued_at\":1798570664675,\"payload_summary\":\"OWNPIC-1 comment created: @4653d913-af3e-4b7a-abf7-5c49d41fef2e HOST-RECORDS-PI-own-picture-kept-comment-5ac995b1-a11c-4709-8d24-58c1cd95843b\",\"payload\":\"{\\\"id\\\":1798570565363,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T18:57:44.675332Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@4653d913-af3e-4b7a-abf7-5c49d41fef2e HOST-RECORDS-PI-own-picture-kept-comment-5ac995b1-a11c-4709-8d24-58c1cd95843b\\\",\\\"created_at\\\":\\\"2026-12-29T18:57:44.676387Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"d1e84135-11eb-41e5-bb05-0e22e06764e5\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570565363\"}",
+                "reply": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.F27IVK4SQWNPQZQEVI7AHQMRNE",
+                "headers": {
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:57:44.696618273Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "14"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "74a64a651d04ecab894087de5870126c"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570664711,
+                  "subject": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.F27IVK4SQWNPQZQEVI7AHQMRNE",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570665094,
+                  "subject": "_INBOX.XriLwhHzTJTK6iKQoIEPAA.4653d913-af3e-4b7a-abf7-5c49d41fef2e.F27IVK4SQWNPQZQEVI7AHQMRNE",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                  "uuid": "8a87e3d7",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:57:44Z\"\n  id: dispatch-1798570565363\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to d1e84135-11eb-41e5-bb05-0e22e06764e5\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: d1e84135-11eb-41e5-bb05-0e22e06764e5\n      body: @4653d913-af3e-4b7a-abf7-5c49d41fef2e HOST-RECORDS-PI-own-picture-kept-comment-5ac995b1-a11c-4709-8d24-58c1cd95843b"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:57:44Z\"\n  id: dispatch-1798570565363\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to d1e84135-11eb-41e5-bb05-0e22e06764e5\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: d1e84135-11eb-41e5-bb05-0e22e06764e5\n      body: @4653d913-af3e-4b7a-abf7-5c49d41fef2e HOST-RECORDS-PI-own-picture-kept-comment-5ac995b1-a11c-4709-8d24-58c1cd95843b",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570565363",
+                      "dedupe_key": "dispatch-1798570565363",
+                      "envoyIdentity": {
+                        "sessionId": "4653d913-af3e-4b7a-abf7-5c49d41fef2e",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570565363",
+                        "sourceEventId": "1798570565363",
+                        "dedupeKey": "dispatch-1798570565363"
+                      },
+                      "envoyCard": "be9a700d-3e48-484e-9fa5-5552edec3994",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "8a87e3d7",
+                    "parentId": "fe04cf52",
+                    "timestamp": "2026-12-29T18:57:45.054Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "job": "tester-own-picture-submitted-companion-aside-file",
+      "verdict": "pass",
+      "history": "submitted",
+      "mode": "aside",
+      "firstPid": 16155,
+      "resumedPid": 16210,
+      "picture": {
+        "at": 1798570707541,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-cae77d67-94f2-4a47-b8e4-7bbb62acaa38-png"
+      },
+      "accept": {
+        "status": 200,
+        "at": 1798570704706
+      },
+      "sameIdentity": true,
+      "submissions": 1,
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      },
+      "rows": 1,
+      "saysItMayBeARepeat": true
+    },
+    {
+      "job": "tester-own-picture-submitted-companion-aside-sql",
+      "verdict": "pass",
+      "history": "submitted",
+      "mode": "aside",
+      "firstPid": 16201,
+      "resumedPid": 16290,
+      "picture": {
+        "at": 1798570682226,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-435377e4-23c6-4a59-b307-c212c0196bb7-png"
+      },
+      "accept": {
+        "status": 200,
+        "at": 1798570655712
+      },
+      "sameIdentity": true,
+      "submissions": 1,
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      },
+      "rows": 1,
+      "saysItMayBeARepeat": true
+    },
+    {
+      "job": "tester-own-picture-submitted-companion-steer-sql",
+      "verdict": "pass",
+      "history": "submitted",
+      "mode": "steer",
+      "firstPid": 16654,
+      "resumedPid": 16745,
+      "picture": {
+        "at": 1798570696825,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-c7c8231a-13d2-42e7-809f-e684eb52e80c-png"
+      },
+      "accept": {
+        "status": 200,
+        "at": 1798570670318
+      },
+      "sameIdentity": true,
+      "submissions": 1,
+      "counter": {
+        "rows": 1,
+        "effects": 1
+      },
+      "rows": 1,
+      "saysItMayBeARepeat": true
+    },
+    {
+      "job": "tester-own-picture-submitted-stop-aside-file",
+      "verdict": "fail",
+      "history": "submitted",
+      "mode": "aside",
+      "firstPid": 15901,
+      "resumedPid": 15957,
+      "picture": {
+        "at": 1798570550819,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-d0cbd371-a34d-40d6-8532-3a326230b028-png"
+      },
+      "accept": {
+        "status": 200,
+        "at": 1798570548315
+      },
+      "sameIdentity": true,
+      "submissions": 1,
+      "counter": {
+        "id": "412e6ee2-050d-4777-8a73-19c5e3f6d5e4",
+        "mode": "aside",
+        "rows": 1,
+        "ran": 1
+      },
+      "expected": "stop-not-known",
+      "stages": {
+        "while the picture is held": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the picture loads": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the restart and the replay": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        }
+      },
+      "faults": [
+        "the Stop's withdrawn list falsely names the previously submitted message: expected stop-not-known, not withdrawn",
+        "while the picture is held: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn",
+        "after the picture loads: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn",
+        "after the restart and the replay: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn"
+      ],
+      "retry": {
+        "attempt": 2,
+        "mode": "aside",
+        "rows": 1,
+        "ran": 1,
+        "saysItMayBeARepeat": false
+      },
+      "companionsBeforeStop": [
+        {
+          "kind": "session",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        },
+        {
+          "kind": "comment",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        }
+      ],
+      "companionsAfterStop": [
+        {
+          "stage": "after-image-open.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-7ab33cdb-4a6c-4df9-a146-3e2b4599fcfd",
+              "delivery": {
+                "at": 1798570553246,
+                "session": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                "data": "{\"event_id\":\"d3cc50ff1b3911c6fbaed1330a4327b4\",\"source\":\"agent\",\"source_event_id\":\"19551f463d2e557feb3c9f75c6524763\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e\",\"dedupe_key\":\"agent.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.0a1fbf98479c6d6b5cceb491ffffa3cc\",\"issued_at\":1798570553243,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-7ab33cdb-4a6c-4df9-a146-3e2b4599fcfd\",\"trace_id\":\"68e4fe6c8593790fe40b61757c9de6e3\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.HUBV3OEEEJL5ZLAZU2ZSW2L33Z",
+                "headers": {
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:55:53.245592282Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.agent.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "12"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "5e170be66d7611e8cbefbd9c10b0a8ab"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570553252,
+                  "subject": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.HUBV3OEEEJL5ZLAZU2ZSW2L33Z",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570558470,
+                  "subject": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.HUBV3OEEEJL5ZLAZU2ZSW2L33Z",
+                  "data": "done",
+                  "recordBytes": 38335
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                  "uuid": "5cbb813e",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (dcc0cfd2-36e4-4316-b1b8-76d854c9b71e)\n  from: host-records-driver\n  at: \"2026-12-29T18:55:53Z\"\n  id: d3cc50ff1b3911c6fbaed1330a4327b4\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: d3cc50ff1b3911c6fbaed1330a4327b4\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-7ab33cdb-4a6c-4df9-a146-3e2b4599fcfd"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (dcc0cfd2-36e4-4316-b1b8-76d854c9b71e)\n  from: host-records-driver\n  at: \"2026-12-29T18:55:53Z\"\n  id: d3cc50ff1b3911c6fbaed1330a4327b4\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: d3cc50ff1b3911c6fbaed1330a4327b4\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-7ab33cdb-4a6c-4df9-a146-3e2b4599fcfd",
+                    "display": true,
+                    "details": {
+                      "event_id": "d3cc50ff1b3911c6fbaed1330a4327b4",
+                      "dedupe_key": "agent.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.0a1fbf98479c6d6b5cceb491ffffa3cc",
+                      "envoyIdentity": {
+                        "sessionId": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "00d2840cd1e9dbf69b54097871d271377d867a4177f8d4a66d46189b38c70d5d",
+                        "eventId": "d3cc50ff1b3911c6fbaed1330a4327b4",
+                        "sourceEventId": "19551f463d2e557feb3c9f75c6524763",
+                        "dedupeKey": "agent.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.0a1fbf98479c6d6b5cceb491ffffa3cc"
+                      },
+                      "envoyCard": "9457463e-dde0-45e5-a4bb-b7b3277ae6df",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "5cbb813e",
+                    "parentId": "88d7a903",
+                    "timestamp": "2026-12-29T18:55:58.452Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-2bd799e4-3d9d-49f3-985a-1022bedc016c",
+              "delivery": {
+                "at": 1798570553268,
+                "session": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                "data": "{\"event_id\":\"dispatch-1798570538700\",\"source\":\"dispatch\",\"source_event_id\":\"1798570538700\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570538700\",\"issued_at\":1798570553246,\"payload_summary\":\"OWNPIC-1 comment created: @dcc0cfd2-36e4-4316-b1b8-76d854c9b71e HOST-RECORDS-PI-own-picture-kept-comment-2bd799e4-3d9d-49f3-985a-1022bedc016c\",\"payload\":\"{\\\"id\\\":1798570538700,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T18:55:53.246649Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@dcc0cfd2-36e4-4316-b1b8-76d854c9b71e HOST-RECORDS-PI-own-picture-kept-comment-2bd799e4-3d9d-49f3-985a-1022bedc016c\\\",\\\"created_at\\\":\\\"2026-12-29T18:55:53.247764Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"7d0e288c-4a6e-4cc9-bc19-52ab8cf9056a\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570538700\"}",
+                "reply": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.BEP7IEMWMYAWPBNS7YNB53RKMP",
+                "headers": {
+                  "Envoy-Stream-Id": [
+                    "5e170be66d7611e8cbefbd9c10b0a8ab"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:55:53.266738649Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "13"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570553281,
+                  "subject": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.BEP7IEMWMYAWPBNS7YNB53RKMP",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570558486,
+                  "subject": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.BEP7IEMWMYAWPBNS7YNB53RKMP",
+                  "data": "done",
+                  "recordBytes": 42498
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                  "uuid": "87b538c8",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:55:53Z\"\n  id: dispatch-1798570538700\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 7d0e288c-4a6e-4cc9-bc19-52ab8cf9056a\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 7d0e288c-4a6e-4cc9-bc19-52ab8cf9056a\n      body: @dcc0cfd2-36e4-4316-b1b8-76d854c9b71e HOST-RECORDS-PI-own-picture-kept-comment-2bd799e4-3d9d-49f3-985a-1022bedc016c"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:55:53Z\"\n  id: dispatch-1798570538700\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 7d0e288c-4a6e-4cc9-bc19-52ab8cf9056a\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 7d0e288c-4a6e-4cc9-bc19-52ab8cf9056a\n      body: @dcc0cfd2-36e4-4316-b1b8-76d854c9b71e HOST-RECORDS-PI-own-picture-kept-comment-2bd799e4-3d9d-49f3-985a-1022bedc016c",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570538700",
+                      "dedupe_key": "dispatch-1798570538700",
+                      "envoyIdentity": {
+                        "sessionId": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570538700",
+                        "sourceEventId": "1798570538700",
+                        "dedupeKey": "dispatch-1798570538700"
+                      },
+                      "envoyCard": "b51a2ac6-9ca3-4b20-9c4e-ba73e2c276af",
+                      "handOver": "run-active",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "87b538c8",
+                    "parentId": "cb7153a6",
+                    "timestamp": "2026-12-29T18:55:58.459Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "stage": "after-restart-and-replay.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-7ab33cdb-4a6c-4df9-a146-3e2b4599fcfd",
+              "delivery": {
+                "at": 1798570553246,
+                "session": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                "data": "{\"event_id\":\"d3cc50ff1b3911c6fbaed1330a4327b4\",\"source\":\"agent\",\"source_event_id\":\"19551f463d2e557feb3c9f75c6524763\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e\",\"dedupe_key\":\"agent.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.0a1fbf98479c6d6b5cceb491ffffa3cc\",\"issued_at\":1798570553243,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-7ab33cdb-4a6c-4df9-a146-3e2b4599fcfd\",\"trace_id\":\"68e4fe6c8593790fe40b61757c9de6e3\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.HUBV3OEEEJL5ZLAZU2ZSW2L33Z",
+                "headers": {
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:55:53.245592282Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.agent.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "12"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "5e170be66d7611e8cbefbd9c10b0a8ab"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570553252,
+                  "subject": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.HUBV3OEEEJL5ZLAZU2ZSW2L33Z",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570558470,
+                  "subject": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.HUBV3OEEEJL5ZLAZU2ZSW2L33Z",
+                  "data": "done",
+                  "recordBytes": 38335
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                  "uuid": "5cbb813e",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (dcc0cfd2-36e4-4316-b1b8-76d854c9b71e)\n  from: host-records-driver\n  at: \"2026-12-29T18:55:53Z\"\n  id: d3cc50ff1b3911c6fbaed1330a4327b4\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: d3cc50ff1b3911c6fbaed1330a4327b4\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-7ab33cdb-4a6c-4df9-a146-3e2b4599fcfd"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (dcc0cfd2-36e4-4316-b1b8-76d854c9b71e)\n  from: host-records-driver\n  at: \"2026-12-29T18:55:53Z\"\n  id: d3cc50ff1b3911c6fbaed1330a4327b4\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: d3cc50ff1b3911c6fbaed1330a4327b4\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-7ab33cdb-4a6c-4df9-a146-3e2b4599fcfd",
+                    "display": true,
+                    "details": {
+                      "event_id": "d3cc50ff1b3911c6fbaed1330a4327b4",
+                      "dedupe_key": "agent.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.0a1fbf98479c6d6b5cceb491ffffa3cc",
+                      "envoyIdentity": {
+                        "sessionId": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "00d2840cd1e9dbf69b54097871d271377d867a4177f8d4a66d46189b38c70d5d",
+                        "eventId": "d3cc50ff1b3911c6fbaed1330a4327b4",
+                        "sourceEventId": "19551f463d2e557feb3c9f75c6524763",
+                        "dedupeKey": "agent.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.0a1fbf98479c6d6b5cceb491ffffa3cc"
+                      },
+                      "envoyCard": "9457463e-dde0-45e5-a4bb-b7b3277ae6df",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "5cbb813e",
+                    "parentId": "88d7a903",
+                    "timestamp": "2026-12-29T18:55:58.452Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-2bd799e4-3d9d-49f3-985a-1022bedc016c",
+              "delivery": {
+                "at": 1798570553268,
+                "session": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                "data": "{\"event_id\":\"dispatch-1798570538700\",\"source\":\"dispatch\",\"source_event_id\":\"1798570538700\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570538700\",\"issued_at\":1798570553246,\"payload_summary\":\"OWNPIC-1 comment created: @dcc0cfd2-36e4-4316-b1b8-76d854c9b71e HOST-RECORDS-PI-own-picture-kept-comment-2bd799e4-3d9d-49f3-985a-1022bedc016c\",\"payload\":\"{\\\"id\\\":1798570538700,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T18:55:53.246649Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@dcc0cfd2-36e4-4316-b1b8-76d854c9b71e HOST-RECORDS-PI-own-picture-kept-comment-2bd799e4-3d9d-49f3-985a-1022bedc016c\\\",\\\"created_at\\\":\\\"2026-12-29T18:55:53.247764Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"7d0e288c-4a6e-4cc9-bc19-52ab8cf9056a\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570538700\"}",
+                "reply": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.BEP7IEMWMYAWPBNS7YNB53RKMP",
+                "headers": {
+                  "Envoy-Stream-Id": [
+                    "5e170be66d7611e8cbefbd9c10b0a8ab"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:55:53.266738649Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "13"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570553281,
+                  "subject": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.BEP7IEMWMYAWPBNS7YNB53RKMP",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570558486,
+                  "subject": "_INBOX.8envA5u87hXTmyMRVSdbMy.dcc0cfd2-36e4-4316-b1b8-76d854c9b71e.BEP7IEMWMYAWPBNS7YNB53RKMP",
+                  "data": "done",
+                  "recordBytes": 42498
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                  "uuid": "87b538c8",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:55:53Z\"\n  id: dispatch-1798570538700\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 7d0e288c-4a6e-4cc9-bc19-52ab8cf9056a\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 7d0e288c-4a6e-4cc9-bc19-52ab8cf9056a\n      body: @dcc0cfd2-36e4-4316-b1b8-76d854c9b71e HOST-RECORDS-PI-own-picture-kept-comment-2bd799e4-3d9d-49f3-985a-1022bedc016c"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:55:53Z\"\n  id: dispatch-1798570538700\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 7d0e288c-4a6e-4cc9-bc19-52ab8cf9056a\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 7d0e288c-4a6e-4cc9-bc19-52ab8cf9056a\n      body: @dcc0cfd2-36e4-4316-b1b8-76d854c9b71e HOST-RECORDS-PI-own-picture-kept-comment-2bd799e4-3d9d-49f3-985a-1022bedc016c",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570538700",
+                      "dedupe_key": "dispatch-1798570538700",
+                      "envoyIdentity": {
+                        "sessionId": "dcc0cfd2-36e4-4316-b1b8-76d854c9b71e",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570538700",
+                        "sourceEventId": "1798570538700",
+                        "dedupeKey": "dispatch-1798570538700"
+                      },
+                      "envoyCard": "b51a2ac6-9ca3-4b20-9c4e-ba73e2c276af",
+                      "handOver": "run-active",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "87b538c8",
+                    "parentId": "cb7153a6",
+                    "timestamp": "2026-12-29T18:55:58.459Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "job": "tester-own-picture-submitted-stop-aside-sql",
+      "verdict": "fail",
+      "history": "submitted",
+      "mode": "aside",
+      "firstPid": 16193,
+      "resumedPid": 16282,
+      "picture": {
+        "at": 1798570766644,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-3c1b6053-bca2-4adb-b38b-79e6bbdc1c7c-png"
+      },
+      "accept": {
+        "status": 200,
+        "at": 1798570740121
+      },
+      "sameIdentity": true,
+      "submissions": 1,
+      "counter": {
+        "id": "12665f51-b46f-4b51-b2ef-f7c1c2b140fa",
+        "mode": "aside",
+        "rows": 1,
+        "ran": 1
+      },
+      "expected": "stop-not-known",
+      "stages": {
+        "while the picture is held": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the picture loads": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the restart and the replay": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        }
+      },
+      "faults": [
+        "the Stop's withdrawn list falsely names the previously submitted message: expected stop-not-known, not withdrawn",
+        "while the picture is held: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn",
+        "after the picture loads: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn",
+        "after the restart and the replay: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn"
+      ],
+      "retry": {
+        "attempt": 2,
+        "mode": "aside",
+        "rows": 1,
+        "ran": 1,
+        "saysItMayBeARepeat": false
+      },
+      "companionsBeforeStop": [
+        {
+          "kind": "session",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        },
+        {
+          "kind": "comment",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        }
+      ],
+      "companionsAfterStop": [
+        {
+          "stage": "after-image-open.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-f6b36f27-fac8-45db-abcb-af158ac64625",
+              "delivery": {
+                "at": 1798570770050,
+                "session": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                "data": "{\"event_id\":\"b5d184a86b9e083f8cbbefcfbfa4f76f\",\"source\":\"agent\",\"source_event_id\":\"71cffa28668d2ded6fd5552cff89a7ad\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.685a99d4-88a3-4a4f-92f4-f58411ef6b47\",\"dedupe_key\":\"agent.685a99d4-88a3-4a4f-92f4-f58411ef6b47.b25183e8a87a4d86cb28aa87be3e3d18\",\"issued_at\":1798570770047,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-f6b36f27-fac8-45db-abcb-af158ac64625\",\"trace_id\":\"688590d1418b54d4c82c8d2f6a2be2a1\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.VUS4JZWTIY4KAYNURCFGQEBGD5",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.agent.685a99d4-88a3-4a4f-92f4-f58411ef6b47"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "14"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "2e44f80f7027a3984caa1e7fbf804e69"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:59:30.049181276Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570770059,
+                  "subject": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.VUS4JZWTIY4KAYNURCFGQEBGD5",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570775527,
+                  "subject": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.VUS4JZWTIY4KAYNURCFGQEBGD5",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                  "uuid": "bf116ad0",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (685a99d4-88a3-4a4f-92f4-f58411ef6b47)\n  from: host-records-driver\n  at: \"2026-12-29T18:59:30Z\"\n  id: b5d184a86b9e083f8cbbefcfbfa4f76f\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: b5d184a86b9e083f8cbbefcfbfa4f76f\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-f6b36f27-fac8-45db-abcb-af158ac64625"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (685a99d4-88a3-4a4f-92f4-f58411ef6b47)\n  from: host-records-driver\n  at: \"2026-12-29T18:59:30Z\"\n  id: b5d184a86b9e083f8cbbefcfbfa4f76f\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: b5d184a86b9e083f8cbbefcfbfa4f76f\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-f6b36f27-fac8-45db-abcb-af158ac64625",
+                    "display": true,
+                    "details": {
+                      "event_id": "b5d184a86b9e083f8cbbefcfbfa4f76f",
+                      "dedupe_key": "agent.685a99d4-88a3-4a4f-92f4-f58411ef6b47.b25183e8a87a4d86cb28aa87be3e3d18",
+                      "envoyIdentity": {
+                        "sessionId": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "66dfde02fab20744c66c7088ab93d5c1603b13cffdc00b036b5807ef17463e2c",
+                        "eventId": "b5d184a86b9e083f8cbbefcfbfa4f76f",
+                        "sourceEventId": "71cffa28668d2ded6fd5552cff89a7ad",
+                        "dedupeKey": "agent.685a99d4-88a3-4a4f-92f4-f58411ef6b47.b25183e8a87a4d86cb28aa87be3e3d18"
+                      },
+                      "envoyCard": "999c8377-44ab-4f87-8719-662b8714bae5",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "bf116ad0",
+                    "parentId": "a8161e95",
+                    "timestamp": "2026-12-29T18:59:35.463Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-5fd1381c-687a-4ebd-9b02-964f6a1dc681",
+              "delivery": {
+                "at": 1798570770102,
+                "session": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                "data": "{\"event_id\":\"dispatch-1798570729640\",\"source\":\"dispatch\",\"source_event_id\":\"1798570729640\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570729640\",\"issued_at\":1798570770051,\"payload_summary\":\"OWNPIC-1 comment created: @685a99d4-88a3-4a4f-92f4-f58411ef6b47 HOST-RECORDS-PI-own-picture-kept-comment-5fd1381c-687a-4ebd-9b02-964f6a1dc681\",\"payload\":\"{\\\"id\\\":1798570729640,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T18:59:30.051176Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@685a99d4-88a3-4a4f-92f4-f58411ef6b47 HOST-RECORDS-PI-own-picture-kept-comment-5fd1381c-687a-4ebd-9b02-964f6a1dc681\\\",\\\"created_at\\\":\\\"2026-12-29T18:59:30.052937Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"8429f0db-f69b-40d0-9de2-4f6487ba8274\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570729640\"}",
+                "reply": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.NI6M6ZG3HZQDF27CGFDYIVUSL2",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "15"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "2e44f80f7027a3984caa1e7fbf804e69"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:59:30.101465313Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570770113,
+                  "subject": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.NI6M6ZG3HZQDF27CGFDYIVUSL2",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570775581,
+                  "subject": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.NI6M6ZG3HZQDF27CGFDYIVUSL2",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                  "uuid": "8ec9df2f",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:59:30Z\"\n  id: dispatch-1798570729640\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 8429f0db-f69b-40d0-9de2-4f6487ba8274\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 8429f0db-f69b-40d0-9de2-4f6487ba8274\n      body: @685a99d4-88a3-4a4f-92f4-f58411ef6b47 HOST-RECORDS-PI-own-picture-kept-comment-5fd1381c-687a-4ebd-9b02-964f6a1dc681"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:59:30Z\"\n  id: dispatch-1798570729640\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 8429f0db-f69b-40d0-9de2-4f6487ba8274\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 8429f0db-f69b-40d0-9de2-4f6487ba8274\n      body: @685a99d4-88a3-4a4f-92f4-f58411ef6b47 HOST-RECORDS-PI-own-picture-kept-comment-5fd1381c-687a-4ebd-9b02-964f6a1dc681",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570729640",
+                      "dedupe_key": "dispatch-1798570729640",
+                      "envoyIdentity": {
+                        "sessionId": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570729640",
+                        "sourceEventId": "1798570729640",
+                        "dedupeKey": "dispatch-1798570729640"
+                      },
+                      "envoyCard": "d407ad96-4b74-4a7d-aaf3-ff3cf49ce123",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "8ec9df2f",
+                    "parentId": "e1239272",
+                    "timestamp": "2026-12-29T18:59:35.522Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "stage": "after-restart-and-replay.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-f6b36f27-fac8-45db-abcb-af158ac64625",
+              "delivery": {
+                "at": 1798570770050,
+                "session": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                "data": "{\"event_id\":\"b5d184a86b9e083f8cbbefcfbfa4f76f\",\"source\":\"agent\",\"source_event_id\":\"71cffa28668d2ded6fd5552cff89a7ad\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.685a99d4-88a3-4a4f-92f4-f58411ef6b47\",\"dedupe_key\":\"agent.685a99d4-88a3-4a4f-92f4-f58411ef6b47.b25183e8a87a4d86cb28aa87be3e3d18\",\"issued_at\":1798570770047,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-f6b36f27-fac8-45db-abcb-af158ac64625\",\"trace_id\":\"688590d1418b54d4c82c8d2f6a2be2a1\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.VUS4JZWTIY4KAYNURCFGQEBGD5",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.agent.685a99d4-88a3-4a4f-92f4-f58411ef6b47"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "14"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "2e44f80f7027a3984caa1e7fbf804e69"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:59:30.049181276Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570770059,
+                  "subject": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.VUS4JZWTIY4KAYNURCFGQEBGD5",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570775527,
+                  "subject": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.VUS4JZWTIY4KAYNURCFGQEBGD5",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                  "uuid": "bf116ad0",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (685a99d4-88a3-4a4f-92f4-f58411ef6b47)\n  from: host-records-driver\n  at: \"2026-12-29T18:59:30Z\"\n  id: b5d184a86b9e083f8cbbefcfbfa4f76f\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: b5d184a86b9e083f8cbbefcfbfa4f76f\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-f6b36f27-fac8-45db-abcb-af158ac64625"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (685a99d4-88a3-4a4f-92f4-f58411ef6b47)\n  from: host-records-driver\n  at: \"2026-12-29T18:59:30Z\"\n  id: b5d184a86b9e083f8cbbefcfbfa4f76f\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: b5d184a86b9e083f8cbbefcfbfa4f76f\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-f6b36f27-fac8-45db-abcb-af158ac64625",
+                    "display": true,
+                    "details": {
+                      "event_id": "b5d184a86b9e083f8cbbefcfbfa4f76f",
+                      "dedupe_key": "agent.685a99d4-88a3-4a4f-92f4-f58411ef6b47.b25183e8a87a4d86cb28aa87be3e3d18",
+                      "envoyIdentity": {
+                        "sessionId": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "66dfde02fab20744c66c7088ab93d5c1603b13cffdc00b036b5807ef17463e2c",
+                        "eventId": "b5d184a86b9e083f8cbbefcfbfa4f76f",
+                        "sourceEventId": "71cffa28668d2ded6fd5552cff89a7ad",
+                        "dedupeKey": "agent.685a99d4-88a3-4a4f-92f4-f58411ef6b47.b25183e8a87a4d86cb28aa87be3e3d18"
+                      },
+                      "envoyCard": "999c8377-44ab-4f87-8719-662b8714bae5",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "bf116ad0",
+                    "parentId": "a8161e95",
+                    "timestamp": "2026-12-29T18:59:35.463Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-5fd1381c-687a-4ebd-9b02-964f6a1dc681",
+              "delivery": {
+                "at": 1798570770102,
+                "session": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                "data": "{\"event_id\":\"dispatch-1798570729640\",\"source\":\"dispatch\",\"source_event_id\":\"1798570729640\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570729640\",\"issued_at\":1798570770051,\"payload_summary\":\"OWNPIC-1 comment created: @685a99d4-88a3-4a4f-92f4-f58411ef6b47 HOST-RECORDS-PI-own-picture-kept-comment-5fd1381c-687a-4ebd-9b02-964f6a1dc681\",\"payload\":\"{\\\"id\\\":1798570729640,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T18:59:30.051176Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@685a99d4-88a3-4a4f-92f4-f58411ef6b47 HOST-RECORDS-PI-own-picture-kept-comment-5fd1381c-687a-4ebd-9b02-964f6a1dc681\\\",\\\"created_at\\\":\\\"2026-12-29T18:59:30.052937Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"8429f0db-f69b-40d0-9de2-4f6487ba8274\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570729640\"}",
+                "reply": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.NI6M6ZG3HZQDF27CGFDYIVUSL2",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "15"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "2e44f80f7027a3984caa1e7fbf804e69"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:59:30.101465313Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570770113,
+                  "subject": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.NI6M6ZG3HZQDF27CGFDYIVUSL2",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570775581,
+                  "subject": "_INBOX.JyuJ6k7oXmAABtLO3pvJ3y.685a99d4-88a3-4a4f-92f4-f58411ef6b47.NI6M6ZG3HZQDF27CGFDYIVUSL2",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                  "uuid": "8ec9df2f",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:59:30Z\"\n  id: dispatch-1798570729640\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 8429f0db-f69b-40d0-9de2-4f6487ba8274\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 8429f0db-f69b-40d0-9de2-4f6487ba8274\n      body: @685a99d4-88a3-4a4f-92f4-f58411ef6b47 HOST-RECORDS-PI-own-picture-kept-comment-5fd1381c-687a-4ebd-9b02-964f6a1dc681"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:59:30Z\"\n  id: dispatch-1798570729640\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to 8429f0db-f69b-40d0-9de2-4f6487ba8274\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: 8429f0db-f69b-40d0-9de2-4f6487ba8274\n      body: @685a99d4-88a3-4a4f-92f4-f58411ef6b47 HOST-RECORDS-PI-own-picture-kept-comment-5fd1381c-687a-4ebd-9b02-964f6a1dc681",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570729640",
+                      "dedupe_key": "dispatch-1798570729640",
+                      "envoyIdentity": {
+                        "sessionId": "685a99d4-88a3-4a4f-92f4-f58411ef6b47",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570729640",
+                        "sourceEventId": "1798570729640",
+                        "dedupeKey": "dispatch-1798570729640"
+                      },
+                      "envoyCard": "d407ad96-4b74-4a7d-aaf3-ff3cf49ce123",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "8ec9df2f",
+                    "parentId": "e1239272",
+                    "timestamp": "2026-12-29T18:59:35.522Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "job": "tester-own-picture-submitted-stop-steer-sql",
+      "verdict": "fail",
+      "history": "submitted",
+      "mode": "steer",
+      "firstPid": 15881,
+      "resumedPid": 15974,
+      "picture": {
+        "at": 1798570541651,
+        "path": "/api/v1/issues/OWNPIC-1/artifacts/own-picture-8698911b-34fc-4962-a5d3-8f9d538bbfb5-png"
+      },
+      "accept": {
+        "status": 200,
+        "at": 1798570515643
+      },
+      "sameIdentity": true,
+      "submissions": 1,
+      "counter": {
+        "id": "364e70d1-81ec-41a5-8543-8e78c1664826",
+        "mode": "steer",
+        "rows": 1,
+        "ran": 1
+      },
+      "expected": "stop-not-known",
+      "stages": {
+        "while the picture is held": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the picture loads": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        },
+        "after the restart and the replay": {
+          "outcome": {
+            "saved": "withdrawn",
+            "confirmation": "confirmed",
+            "told": "withdrawn"
+          },
+          "rows": 0,
+          "requests": 0,
+          "ran": 0
+        }
+      },
+      "faults": [
+        "the Stop's withdrawn list falsely names the previously submitted message: expected stop-not-known, not withdrawn",
+        "while the picture is held: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn",
+        "after the picture loads: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn",
+        "after the restart and the replay: wrong durable Stop outcome: expected stop-not-known, the record and Dispatch say withdrawn"
+      ],
+      "retry": {
+        "attempt": 2,
+        "mode": "steer",
+        "rows": 1,
+        "ran": 1,
+        "saysItMayBeARepeat": false
+      },
+      "companionsBeforeStop": [
+        {
+          "kind": "session",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        },
+        {
+          "kind": "comment",
+          "rows": 0,
+          "answers": [
+            "received"
+          ]
+        }
+      ],
+      "companionsAfterStop": [
+        {
+          "stage": "after-image-open.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-ccd2d4ff-29d1-4bad-8e5f-3c388342195e",
+              "delivery": {
+                "at": 1798570544865,
+                "session": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                "data": "{\"event_id\":\"35dfcaf9f0c54df3b8cef98625092ee0\",\"source\":\"agent\",\"source_event_id\":\"4ad899d41c13d6dd24e7b470b339117e\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.6bf361e9-af88-4281-8711-7c9a5dcace3b\",\"dedupe_key\":\"agent.6bf361e9-af88-4281-8711-7c9a5dcace3b.4f8506b46ea9a8b01e492ed34e8364f0\",\"issued_at\":1798570544863,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-ccd2d4ff-29d1-4bad-8e5f-3c388342195e\",\"trace_id\":\"971a6a71d4fdfbfdae6704d12e3c38f6\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.JJOFJR7KHECLVFBDXLJ32BBGGM",
+                "headers": {
+                  "Envoy-Stream-Id": [
+                    "0f9f9cbc79eb31feb1fbeb291b5a17f6"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:55:44.864930431Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.agent.6bf361e9-af88-4281-8711-7c9a5dcace3b"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "13"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570544870,
+                  "subject": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.JJOFJR7KHECLVFBDXLJ32BBGGM",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570550225,
+                  "subject": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.JJOFJR7KHECLVFBDXLJ32BBGGM",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                  "uuid": "c65f4b3a",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (6bf361e9-af88-4281-8711-7c9a5dcace3b)\n  from: host-records-driver\n  at: \"2026-12-29T18:55:44Z\"\n  id: 35dfcaf9f0c54df3b8cef98625092ee0\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 35dfcaf9f0c54df3b8cef98625092ee0\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-ccd2d4ff-29d1-4bad-8e5f-3c388342195e"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (6bf361e9-af88-4281-8711-7c9a5dcace3b)\n  from: host-records-driver\n  at: \"2026-12-29T18:55:44Z\"\n  id: 35dfcaf9f0c54df3b8cef98625092ee0\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 35dfcaf9f0c54df3b8cef98625092ee0\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-ccd2d4ff-29d1-4bad-8e5f-3c388342195e",
+                    "display": true,
+                    "details": {
+                      "event_id": "35dfcaf9f0c54df3b8cef98625092ee0",
+                      "dedupe_key": "agent.6bf361e9-af88-4281-8711-7c9a5dcace3b.4f8506b46ea9a8b01e492ed34e8364f0",
+                      "envoyIdentity": {
+                        "sessionId": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "fcae63612ea7a2d5f6fb06ea39c9c12a323adb1cebf5285a5c92dadfd3b95a6d",
+                        "eventId": "35dfcaf9f0c54df3b8cef98625092ee0",
+                        "sourceEventId": "4ad899d41c13d6dd24e7b470b339117e",
+                        "dedupeKey": "agent.6bf361e9-af88-4281-8711-7c9a5dcace3b.4f8506b46ea9a8b01e492ed34e8364f0"
+                      },
+                      "envoyCard": "5c0d69e2-0c81-4105-afef-dce4d55dfcce",
+                      "handOver": "startup",
+                      "wake": "startup"
+                    },
+                    "attribution": "agent",
+                    "id": "c65f4b3a",
+                    "parentId": "345f9634",
+                    "timestamp": "2026-12-29T18:55:50.169Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-cb520c9c-33d3-4a1a-8846-8efec9f1f6c2",
+              "delivery": {
+                "at": 1798570544885,
+                "session": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                "data": "{\"event_id\":\"dispatch-1798570505200\",\"source\":\"dispatch\",\"source_event_id\":\"1798570505200\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570505200\",\"issued_at\":1798570544865,\"payload_summary\":\"OWNPIC-1 comment created: @6bf361e9-af88-4281-8711-7c9a5dcace3b HOST-RECORDS-PI-own-picture-kept-comment-cb520c9c-33d3-4a1a-8846-8efec9f1f6c2\",\"payload\":\"{\\\"id\\\":1798570505200,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T18:55:44.865833Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@6bf361e9-af88-4281-8711-7c9a5dcace3b HOST-RECORDS-PI-own-picture-kept-comment-cb520c9c-33d3-4a1a-8846-8efec9f1f6c2\\\",\\\"created_at\\\":\\\"2026-12-29T18:55:44.86656Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"b7e15bcb-4516-449d-b373-b7a703ee70c9\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570505200\"}",
+                "reply": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.ZV36EH2MTJCH5RQV3D6XKQ53SA",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "14"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "0f9f9cbc79eb31feb1fbeb291b5a17f6"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:55:44.883260757Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570544897,
+                  "subject": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.ZV36EH2MTJCH5RQV3D6XKQ53SA",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570550265,
+                  "subject": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.ZV36EH2MTJCH5RQV3D6XKQ53SA",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                  "uuid": "7948a708",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:55:44Z\"\n  id: dispatch-1798570505200\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to b7e15bcb-4516-449d-b373-b7a703ee70c9\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: b7e15bcb-4516-449d-b373-b7a703ee70c9\n      body: @6bf361e9-af88-4281-8711-7c9a5dcace3b HOST-RECORDS-PI-own-picture-kept-comment-cb520c9c-33d3-4a1a-8846-8efec9f1f6c2"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:55:44Z\"\n  id: dispatch-1798570505200\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to b7e15bcb-4516-449d-b373-b7a703ee70c9\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: b7e15bcb-4516-449d-b373-b7a703ee70c9\n      body: @6bf361e9-af88-4281-8711-7c9a5dcace3b HOST-RECORDS-PI-own-picture-kept-comment-cb520c9c-33d3-4a1a-8846-8efec9f1f6c2",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570505200",
+                      "dedupe_key": "dispatch-1798570505200",
+                      "envoyIdentity": {
+                        "sessionId": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570505200",
+                        "sourceEventId": "1798570505200",
+                        "dedupeKey": "dispatch-1798570505200"
+                      },
+                      "envoyCard": "58fbd362-4f25-49c3-b8b7-ba606cdfdf7a",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "7948a708",
+                    "parentId": "ce2ea377",
+                    "timestamp": "2026-12-29T18:55:50.221Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "stage": "after-restart-and-replay.json",
+          "companions": [
+            {
+              "kind": "session",
+              "words": "HOST-RECORDS-PI-own-picture-kept-session-ccd2d4ff-29d1-4bad-8e5f-3c388342195e",
+              "delivery": {
+                "at": 1798570544865,
+                "session": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                "data": "{\"event_id\":\"35dfcaf9f0c54df3b8cef98625092ee0\",\"source\":\"agent\",\"source_event_id\":\"4ad899d41c13d6dd24e7b470b339117e\",\"source_session\":\"host-records-driver\",\"topic\":\"notifications.agent.6bf361e9-af88-4281-8711-7c9a5dcace3b\",\"dedupe_key\":\"agent.6bf361e9-af88-4281-8711-7c9a5dcace3b.4f8506b46ea9a8b01e492ed34e8364f0\",\"issued_at\":1798570544863,\"payload_summary\":\"HOST-RECORDS-PI-own-picture-kept-session-ccd2d4ff-29d1-4bad-8e5f-3c388342195e\",\"trace_id\":\"971a6a71d4fdfbfdae6704d12e3c38f6\",\"sender\":{\"session_id\":\"host-records-driver\"}}",
+                "reply": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.JJOFJR7KHECLVFBDXLJ32BBGGM",
+                "headers": {
+                  "Envoy-Stream-Id": [
+                    "0f9f9cbc79eb31feb1fbeb291b5a17f6"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:55:44.864930431Z"
+                  ],
+                  "Envoy-Subject": [
+                    "notifications.agent.6bf361e9-af88-4281-8711-7c9a5dcace3b"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "13"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570544870,
+                  "subject": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.JJOFJR7KHECLVFBDXLJ32BBGGM",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570550225,
+                  "subject": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.JJOFJR7KHECLVFBDXLJ32BBGGM",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                  "uuid": "c65f4b3a",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  to: you (6bf361e9-af88-4281-8711-7c9a5dcace3b)\n  from: host-records-driver\n  at: \"2026-12-29T18:55:44Z\"\n  id: 35dfcaf9f0c54df3b8cef98625092ee0\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 35dfcaf9f0c54df3b8cef98625092ee0\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-ccd2d4ff-29d1-4bad-8e5f-3c388342195e"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  to: you (6bf361e9-af88-4281-8711-7c9a5dcace3b)\n  from: host-records-driver\n  at: \"2026-12-29T18:55:44Z\"\n  id: 35dfcaf9f0c54df3b8cef98625092ee0\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: host-records-driver\n      in_reply_to: 35dfcaf9f0c54df3b8cef98625092ee0\n      message: ...\n  summary: HOST-RECORDS-PI-own-picture-kept-session-ccd2d4ff-29d1-4bad-8e5f-3c388342195e",
+                    "display": true,
+                    "details": {
+                      "event_id": "35dfcaf9f0c54df3b8cef98625092ee0",
+                      "dedupe_key": "agent.6bf361e9-af88-4281-8711-7c9a5dcace3b.4f8506b46ea9a8b01e492ed34e8364f0",
+                      "envoyIdentity": {
+                        "sessionId": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                        "source": "agent",
+                        "sessionMail": true,
+                        "sender": "host-records-driver",
+                        "wordsDigest": "fcae63612ea7a2d5f6fb06ea39c9c12a323adb1cebf5285a5c92dadfd3b95a6d",
+                        "eventId": "35dfcaf9f0c54df3b8cef98625092ee0",
+                        "sourceEventId": "4ad899d41c13d6dd24e7b470b339117e",
+                        "dedupeKey": "agent.6bf361e9-af88-4281-8711-7c9a5dcace3b.4f8506b46ea9a8b01e492ed34e8364f0"
+                      },
+                      "envoyCard": "5c0d69e2-0c81-4105-afef-dce4d55dfcce",
+                      "handOver": "startup",
+                      "wake": "startup"
+                    },
+                    "attribution": "agent",
+                    "id": "c65f4b3a",
+                    "parentId": "345f9634",
+                    "timestamp": "2026-12-29T18:55:50.169Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "comment",
+              "words": "HOST-RECORDS-PI-own-picture-kept-comment-cb520c9c-33d3-4a1a-8846-8efec9f1f6c2",
+              "delivery": {
+                "at": 1798570544885,
+                "session": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                "data": "{\"event_id\":\"dispatch-1798570505200\",\"source\":\"dispatch\",\"source_event_id\":\"1798570505200\",\"topic\":\"notifications.dispatch.issue.OWNPIC-1.comment.created\",\"dedupe_key\":\"dispatch-1798570505200\",\"issued_at\":1798570544865,\"payload_summary\":\"OWNPIC-1 comment created: @6bf361e9-af88-4281-8711-7c9a5dcace3b HOST-RECORDS-PI-own-picture-kept-comment-cb520c9c-33d3-4a1a-8846-8efec9f1f6c2\",\"payload\":\"{\\\"id\\\":1798570505200,\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"artifact_id\\\":null,\\\"project\\\":\\\"OWNPIC\\\",\\\"seq\\\":3,\\\"type\\\":\\\"comment.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"host-records-proof\\\",\\\"proven\\\":true},\\\"notify\\\":true,\\\"created_at\\\":\\\"2026-12-29T18:55:44.865833Z\\\",\\\"payload\\\":{\\\"anchor\\\":null,\\\"answers\\\":null,\\\"artifact_id\\\":null,\\\"artifact_name\\\":\\\"\\\",\\\"ask_id\\\":null,\\\"author\\\":{\\\"id\\\":\\\"host-records-proof\\\",\\\"kind\\\":\\\"user\\\",\\\"proven\\\":true},\\\"body\\\":\\\"@6bf361e9-af88-4281-8711-7c9a5dcace3b HOST-RECORDS-PI-own-picture-kept-comment-cb520c9c-33d3-4a1a-8846-8efec9f1f6c2\\\",\\\"created_at\\\":\\\"2026-12-29T18:55:44.86656Z\\\",\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"edited_at\\\":null,\\\"id\\\":\\\"b7e15bcb-4516-449d-b373-b7a703ee70c9\\\",\\\"issue_key\\\":\\\"OWNPIC-1\\\",\\\"mentions\\\":[],\\\"reply_block\\\":null,\\\"reply_to\\\":null,\\\"resolved\\\":false,\\\"resolved_at\\\":null,\\\"resolved_by\\\":null,\\\"suggestion\\\":null,\\\"suppress_route\\\":false,\\\"turn\\\":null},\\\"quiet\\\":false}\",\"trace_id\":\"dispatch-1798570505200\"}",
+                "reply": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.ZV36EH2MTJCH5RQV3D6XKQ53SA",
+                "headers": {
+                  "Envoy-Subject": [
+                    "notifications.dispatch.issue.OWNPIC-1.comment.created"
+                  ],
+                  "Envoy-Stream-Seq": [
+                    "14"
+                  ],
+                  "Envoy-Stream-Id": [
+                    "0f9f9cbc79eb31feb1fbeb291b5a17f6"
+                  ],
+                  "Envoy-Delivered": [
+                    "1"
+                  ],
+                  "Envoy-Stored-At": [
+                    "2026-12-29T18:55:44.883260757Z"
+                  ]
+                }
+              },
+              "answers": [
+                {
+                  "at": 1798570544897,
+                  "subject": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.ZV36EH2MTJCH5RQV3D6XKQ53SA",
+                  "data": "received"
+                },
+                {
+                  "at": 1798570550265,
+                  "subject": "_INBOX.Py5NrD3hB9GhqkODYUKcXn.6bf361e9-af88-4281-8711-7c9a5dcace3b.ZV36EH2MTJCH5RQV3D6XKQ53SA",
+                  "data": "done"
+                }
+              ],
+              "rows": [
+                {
+                  "type": "user",
+                  "sessionId": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                  "uuid": "7948a708",
+                  "message": {
+                    "role": "user",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:55:44Z\"\n  id: dispatch-1798570505200\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to b7e15bcb-4516-449d-b373-b7a703ee70c9\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: b7e15bcb-4516-449d-b373-b7a703ee70c9\n      body: @6bf361e9-af88-4281-8711-7c9a5dcace3b HOST-RECORDS-PI-own-picture-kept-comment-cb520c9c-33d3-4a1a-8846-8efec9f1f6c2"
+                  },
+                  "card": true,
+                  "entry": {
+                    "type": "custom_message",
+                    "customType": "envoy-message",
+                    "content": "envoy:\n  from: dispatch\n  at: \"2026-12-29T18:55:44Z\"\n  id: dispatch-1798570505200\n  reply_with:\n    command: dispatch comment --issue OWNPIC-1 --body ... --reply-to b7e15bcb-4516-449d-b373-b7a703ee70c9\n  dispatch:\n    owner: OWNPIC-1\n    type: comment.created\n    actor:\n      kind: user\n      id: host-records-proof\n      proven: true\n    payload:\n      id: b7e15bcb-4516-449d-b373-b7a703ee70c9\n      body: @6bf361e9-af88-4281-8711-7c9a5dcace3b HOST-RECORDS-PI-own-picture-kept-comment-cb520c9c-33d3-4a1a-8846-8efec9f1f6c2",
+                    "display": true,
+                    "details": {
+                      "event_id": "dispatch-1798570505200",
+                      "dedupe_key": "dispatch-1798570505200",
+                      "envoyIdentity": {
+                        "sessionId": "6bf361e9-af88-4281-8711-7c9a5dcace3b",
+                        "source": "dispatch",
+                        "eventId": "dispatch-1798570505200",
+                        "sourceEventId": "1798570505200",
+                        "dedupeKey": "dispatch-1798570505200"
+                      },
+                      "envoyCard": "58fbd362-4f25-49c3-b8b7-ba606cdfdf7a",
+                      "handOver": "idle",
+                      "wake": "fold"
+                    },
+                    "attribution": "agent",
+                    "startedTurn": true,
+                    "id": "7948a708",
+                    "parentId": "ce2ea377",
+                    "timestamp": "2026-12-29T18:55:50.221Z",
+                    "runtime": {
+                      "version": "18.18.6"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "scope": "remaining12 oldC negativecontrol rows only; finalC unrun",
+  "commitBinding": "c4c52-remaining-control-commit-binding.json"
+}

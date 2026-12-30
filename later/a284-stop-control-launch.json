@@ -1,0 +1,12 @@
+{
+  "product": "a284c746e1291d489bf8e5fdcd6be17253790366",
+  "driver": "2881663c9a932a57d2b44d083d9f204b86297f0e",
+  "composedBase": "2881663c9a932a57d2b44d083d9f204b86297f0e",
+  "tested": "74dc66aa597f46fb7fd0c11424db1cca5f0b3e63",
+  "workflow": "56499e9c2442d50f682f878033a4a95b6162bda2",
+  "run": 52598708944,
+  "matrix": "a284-fixed-stop-submitted.txt",
+  "packagesIdenticalToGenuineOldProduct": true,
+  "fixtureSHA256": "d07b827f420c207ff5ec69580cf33a9369a9b14736b091a81862cc5f22032faa",
+  "scope": "four submitted-history Stop/no-Stop pairs across file/sql and steer/aside; queued, no result yet; no product mutation"
+}

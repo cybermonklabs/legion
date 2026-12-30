@@ -1,0 +1,19 @@
+{
+  "run": 52567952525,
+  "testedCommit": "dddef0db0a9fb33b69149e612f9329c5c5c202a5",
+  "parents": [
+    "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed"
+  ],
+  "rig": "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+  "packedBase": "e513b78e3ce5e4e8634d380a7c1c4c6afdd88197",
+  "driver": "a97a1d9a21e47f818397dd29cd4cae82d9651ff8",
+  "productPackageDelta": [],
+  "criticalDriverDelta": [],
+  "verifiedPaths": [
+    "scripts/e2e/lib/host-records-stack.sh",
+    "scripts/e2e/lib/host-records-upgrade-boundary.ts",
+    "scripts/e2e/host-records-relay.ts",
+    "scripts/e2e/lib/host-records-scenarios.ts"
+  ],
+  "limitation": "The packed plugin was not kept, so no independent package-hash rebuild is claimed."
+}

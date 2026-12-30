@@ -1,0 +1,2 @@
+corrected|codex||||handled/corrected-words
+own-key|codex||||handled/retry-with-its-own-key

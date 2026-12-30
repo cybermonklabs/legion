@@ -1,0 +1,4 @@
+claude-fork-topics-311|claude||2.1.311||follows/fork-keeps-topics follows/fork-killed-before-registration follows/clear-after-fork follows/fork-in-a-new-process|
+claude-fork-topics-358|claude||2.1.358||follows/fork-keeps-topics follows/fork-killed-before-registration follows/clear-after-fork follows/fork-in-a-new-process|
+claude-fork-main-controls|claude|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197|2.1.311|HOST_RECORDS_STAYS_ON_BASE=1|follows/clear-after-fork follows/fork-killed-before-registration|
+claude-fork-dec5-control|claude|dec5ec719e74cee2dbc16d58b82b62f3326f426a|2.1.311|HOST_RECORDS_STAYS_ON_BASE=1|follows/fork-keeps-topics|

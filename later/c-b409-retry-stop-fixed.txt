@@ -1,0 +1,4 @@
+file-retry|pi|||HOST_RECORDS_PI_STORAGE=file|handled/retry-with-its-own-key|
+file-stop-envoy|pi|||HOST_RECORDS_PI_STORAGE=file|stop/still-in-envoy|
+sql-retry|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/retry-with-its-own-key|
+sql-stop-envoy|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/still-in-envoy|

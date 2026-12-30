@@ -1,0 +1,12 @@
+{
+  "run": 52569188215,
+  "workflow": "0fb633083bce3623e208c95022892857d09f3c71",
+  "testedCommit": "2ec7ad19020947f0575f6a9a3e7b2288d3d69d93",
+  "singleParent": "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+  "driver": "04dadb89e2b35dde7205fe82fabca86dee9cc94f",
+  "productPackageDelta": [],
+  "fixtureSha256": "94c1820a432211229b71b62c4a3301cdde54849298d064fbe96d1f3987cf17a2",
+  "criticalDriverDelta": [],
+  "evidence": "ev-d-claude-fork-efafa944",
+  "verdict": "runtime outcomes under independent review"
+}

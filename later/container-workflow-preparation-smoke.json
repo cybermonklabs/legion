@@ -1,0 +1,9 @@
+{
+  "scriptSHA256": "92395d33f06f8e0e36196b7e6cd3591fd3e1612aae969599351220a4aa885044",
+  "receipt": "/legion/scratch/tmp/tester/later/codex-container-run-qualification-efafa-c087-final/receipt.json",
+  "exit": 0,
+  "jobDisabled": true,
+  "pushCommand": null,
+  "productionDelta": [],
+  "actualHosts": false
+}

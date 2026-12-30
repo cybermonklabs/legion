@@ -1,0 +1,52 @@
+{
+  "scriptSHA256": "92395d33f06f8e0e36196b7e6cd3591fd3e1612aae969599351220a4aa885044",
+  "results": [
+    {
+      "scenario": "complete",
+      "exit": 0,
+      "encrypted": true,
+      "completeWitnesses": true,
+      "issues": [],
+      "exactPublicOutputs": 3,
+      "syntheticSecretAbsentPublic": true,
+      "decryptPreservesRaw": true
+    },
+    {
+      "scenario": "missing-witness",
+      "exit": 1,
+      "encrypted": true,
+      "completeWitnesses": false,
+      "issues": [
+        "run/cut-1/issue/container-proof/evidence/cut-1/result.json"
+      ],
+      "exactPublicOutputs": 3,
+      "syntheticSecretAbsentPublic": true,
+      "decryptPreservesRaw": true
+    },
+    {
+      "scenario": "symlink-witness",
+      "exit": 1,
+      "encrypted": true,
+      "completeWitnesses": false,
+      "issues": [
+        "run/cut-1/issue/container-proof/evidence/cut-1/result.json"
+      ],
+      "exactPublicOutputs": 3,
+      "syntheticSecretAbsentPublic": true,
+      "decryptPreservesRaw": true
+    },
+    {
+      "scenario": "wrong-source-hash",
+      "exit": 1,
+      "encrypted": true,
+      "completeWitnesses": false,
+      "issues": [
+        "cutsSHA256"
+      ],
+      "exactPublicOutputs": 3,
+      "syntheticSecretAbsentPublic": true,
+      "decryptPreservesRaw": true
+    }
+  ],
+  "note": "Synthetic transport integration only; no actual product/container/host behavior proven, private identity remains outside saved trees."
+}

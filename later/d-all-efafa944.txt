@@ -1,0 +1,49 @@
+handled-1|codex||||handled/after-answer handled/side-question handled/later-attempts handled/over-20000-records|
+handled-2|codex||||handled/source-collisions handled/answer-waits handled/codex-queue-refused handled/pod-new-thread|
+handled-3|codex||||handled/pod-thread-unloaded handled/pod-thread-unloaded-own-process handled/pod-thread-deleted handled/new-thread-unloaded|
+handled-4|codex||||handled/new-thread-interrupted handled/pod-new-thread-queued handled/pod-new-thread-interrupted handled/new-thread-unloaded-queued|
+handled-5|codex||||handled/pod-thread-unloaded-queued handled/turn-interrupted handled/pod-turn-interrupted handled/new-thread-unloaded-shared|
+handled-6|codex||||handled/kill-at-the-row handled/retry-in-the-other-mode handled/pod-thread-unloaded-queued-shared|
+handled-1-code|codex|||HOST_RECORDS_CODE_MODE=1|handled/burst-admission|
+upgrade-1-base|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/legacy-takeover upgrade/return-and-back|
+lost-record-1-code|codex|||HOST_RECORDS_CODE_MODE=1|lost-record/record-deleted|
+lost-record-1|codex||||lost-record/quoted-native-line|
+lost-record-1-base|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||lost-record/unseen-post|
+follows-1|codex||||follows/restart-backlog follows/new-session follows/role-message|
+origin-1|codex||||origin/session-dispatch-collision|
+outage-1-code|codex|||HOST_RECORDS_CODE_MODE=1|outage/records-damaged|
+cut-off-turn|codex||||handled/cut-off-turn|
+fork-new-process|codex||||follows/fork-topics-new-process|
+lost-controller-lane|codex||||follows/lost-controller-lane|
+torn-sent|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/torn-sent-upgrade upgrade/torn-sent-return-and-back|
+claude-cut-off-shared|claude||2.1.311||handled/cut-off-turn|
+words|codex||||handled/corrected-words handled/retry-with-its-own-key|
+late|codex||||handled/late-while-dispatch-is-away|
+upgrade-copies|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take|
+expiry|codex||||expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|2241f3a06c071653350891e15129c422a19b8de5
+legacy-retry|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_CODE_MODE=1|upgrade/attempt-two-after-72h|
+legacy-inode|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/replay-inode-follows|
+hook-kill|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_CODE_MODE=1|upgrade/killed-after-the-hook|
+handled-1|codex||||handled/effect-before-record handled/record-before-answer handled/before-effect handled/nats-restore|
+handled-2|codex||||handled/answer-not-taken handled/spilled-message handled/codex-delayed-person handled/codex-first-row-only|
+handled-3|codex||||handled/codex-go-back handled/topic-message handled/pod-restart-and-kills handled/pod-thread-archived|
+handled-1-code|codex|||HOST_RECORDS_CODE_MODE=1|handled/hook-context handled/shared-server handled/custom-endpoint handled/pod-thread-unreadable|
+outage-1|codex||||outage/before-admission outage/after-exposure|
+lost-record-1|codex||||lost-record/marked-card-fork|
+outage-1-code|codex|||HOST_RECORDS_CODE_MODE=1|outage/records-silent outage/line-stops-nothing|
+read-failure|codex||||conformance/read-failure|
+review-orders|codex||||handled/queued-before-next handled/nats-restore-person-and-topic|
+dropped-hook-0-escape|codex|||HOST_RECORDS_CODE_MODE=0|handled/dropped-hook|
+dropped-hook-0-kill|codex|||HOST_RECORDS_CODE_MODE=0 HOST_RECORDS_DROPPED_HOOK_END=kill|handled/dropped-hook|
+dropped-hook-0-control|codex|||HOST_RECORDS_CODE_MODE=0 HOST_RECORDS_DROPPED_HOOK_CONTROL=1|handled/dropped-hook|
+dropped-hook-1-escape|codex|||HOST_RECORDS_CODE_MODE=1|handled/dropped-hook|
+dropped-hook-1-kill|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_DROPPED_HOOK_END=kill|handled/dropped-hook|
+dropped-hook-1-control|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_DROPPED_HOOK_CONTROL=1|handled/dropped-hook|
+code-mode-first-output|codex|||HOST_RECORDS_CODE_MODE=1|handled/code-mode-first-output|
+code-mode-turn-end|codex|||HOST_RECORDS_CODE_MODE=1|handled/code-mode-turn-end|
+code-mode-escape|codex|||HOST_RECORDS_CODE_MODE=1 HOST_RECORDS_CODE_MODE_INTERRUPT=0|handled/code-mode-escape|
+fork-topics|codex||||follows/fork-topics follows/fork-topics-save-before-register|
+claude-fork-topics-311|claude||2.1.311||follows/fork-keeps-topics follows/fork-killed-before-registration follows/clear-after-fork follows/fork-in-a-new-process|
+claude-fork-topics-358|claude||2.1.358||follows/fork-keeps-topics follows/fork-killed-before-registration follows/clear-after-fork follows/fork-in-a-new-process|
+claude-fork-main-controls|claude|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197|2.1.311|HOST_RECORDS_STAYS_ON_BASE=1|follows/clear-after-fork follows/fork-killed-before-registration|
+claude-fork-dec5-control|claude|dec5ec719e74cee2dbc16d58b82b62f3326f426a|2.1.311|HOST_RECORDS_STAYS_ON_BASE=1|follows/fork-keeps-topics|

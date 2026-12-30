@@ -1,0 +1,12 @@
+# C next-head coverage notes
+
+This is a run plan, not a verdict. Old C `a284c746` remains under its three already launched first-head lists: file plain 52517042835, SQL plain 52517701110 and file held 52518113771. SQL held was not launched because the generic completion hold is being repaired. The architect recorded four repairs in dispatch://INFRA-8612/comment/2d69c414-1703-437a-91c8-ffa772fadd0b; no additional old-C fork, pod, receipt or control runs are planned.
+
+| Repair | Required new real behavior | Current evidence or preparation | Run/carry status until actual diff |
+| --- | --- | --- | --- |
+| Retry line after a refused take | An unsaved person's card must return with the R10 line when a prior attempt or a saved hand-over exists. | Person record-before-answer/session-takeover/dual-program cases are named in the old lists; the known pre-completion hold is corrected in `pi-completion-wire.py`. | Unknown until the immutable new source delta. The changed person path needs a real person case; no old case carries. |
+| Fork topic inheritance | Upgrade; unfollow an old topic and follow a new one; fork. Compare the copy's newest follows to main, without changing its separate mail position or handled records. Also cover a fork from a candidate-started session. | `host-records-pi-fork.ts` is being extended; the first scoped fork reader found no final result yet. | Must run in both stores at the new head. No old fork run exists. |
+| Child save durability | A message to an actual task subagent may answer `done` only after the subagent's own journal save confirms. A refusal/timeout means not yet; no second display. | `PrepareChildSaveProof` is creating a genuine child-journal hold and a wait-removed negative control. | New required behavior; no prior run is a carry. |
+| Late command clock | Time from the question leaving, not from the first refusal. | `delayedCommand(..., "store")` separates a 60-second-old command from a new accepted command; needs checking against the exact source delta and exact start boundary before launch. | Unknown until the immutable new source delta; no old case carries by default. |
+
+For every other C check, write an explicit `run` or `carry` line after comparing `a284c746` with the immutable new head. A fresh reader must assess every proposed carry against the relevant diff and check wording. Run exactly the affected real-host rows. A completed `a284c746` row can carry only if its own surface and shared source remained unchanged; a completed fixture-invalid row cannot.

@@ -1,0 +1,307 @@
+{
+  "run": 52585722079,
+  "product": "8f5c304362c44c4b17773c30b19cf9a40c3676d9",
+  "rows": [
+    {
+      "selector": "upgrade/torn-sent-return-and-back",
+      "order": "base-D-base-D",
+      "headVisits": 2,
+      "visits": [
+        {
+          "visit": 1,
+          "generation": 2,
+          "pendingTopicRows": 1,
+          "pendingRoleRows": 1,
+          "targetRows": 1,
+          "siblingRows": 1,
+          "warningCount": 1,
+          "validImport": [
+            {
+              "format": 1,
+              "required": true,
+              "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "journalId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "id": "9146c0aa-f3b1-4a00-a38b-35d8554b929b",
+              "recordedAt": 1798570061922,
+              "kind": "person-row",
+              "payload": {
+                "identity": {
+                  "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+                  "source": "dispatch",
+                  "dedupeKey": "agent.01a2c320-646f-79b1-826d-24759ae85885.51810950-05e9-4f23-ac47-64b0aa1648c6:aside",
+                  "person": {
+                    "resource": "message",
+                    "id": "51810950-05e9-4f23-ac47-64b0aa1648c6",
+                    "attempt": 1,
+                    "mode": "aside",
+                    "target": "session:01a2c320-646f-79b1-826d-24759ae85885"
+                  }
+                },
+                "attribution": {
+                  "resource": "message",
+                  "id": "51810950-05e9-4f23-ac47-64b0aa1648c6",
+                  "attempt": 1,
+                  "mode": "aside",
+                  "target": "session:01a2c320-646f-79b1-826d-24759ae85885",
+                  "recipient": "01a2c320-646f-79b1-826d-24759ae85885",
+                  "uuid": "legacy:93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e:0",
+                  "runId": "legacy:93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e:0",
+                  "contentDigest": "93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e",
+                  "queueAt": 1798570049913,
+                  "queueOutcome": "not-known"
+                }
+              }
+            },
+            {
+              "format": 1,
+              "required": true,
+              "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "journalId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "id": "8588538a-2a2f-4292-bd97-89145ae57bdb",
+              "recordedAt": 1798570061922,
+              "kind": "person-row",
+              "payload": {
+                "identity": {
+                  "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+                  "source": "dispatch",
+                  "dedupeKey": "agent.01a2c320-646f-79b1-826d-24759ae85885.51810950-05e9-4f23-ac47-64b0aa1648c6:steer",
+                  "person": {
+                    "resource": "message",
+                    "id": "51810950-05e9-4f23-ac47-64b0aa1648c6",
+                    "attempt": 1,
+                    "mode": "steer",
+                    "target": "session:01a2c320-646f-79b1-826d-24759ae85885"
+                  }
+                },
+                "attribution": {
+                  "resource": "message",
+                  "id": "51810950-05e9-4f23-ac47-64b0aa1648c6",
+                  "attempt": 1,
+                  "mode": "steer",
+                  "target": "session:01a2c320-646f-79b1-826d-24759ae85885",
+                  "recipient": "01a2c320-646f-79b1-826d-24759ae85885",
+                  "uuid": "legacy:93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e:0",
+                  "runId": "legacy:93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e:0",
+                  "contentDigest": "93eb06ed2f585cd2b339ebadddb8c7d1e86935acd2ea8338ddad872bdf8f169e",
+                  "queueAt": 1798570049913,
+                  "queueOutcome": "not-known"
+                }
+              }
+            }
+          ],
+          "follows": [
+            "notifications.agent.01a2c320-646f-79b1-826d-24759ae85885",
+            "notifications.role.host-records-51629541-e1e7-44ba-8fa4-ef20cc52e3e4",
+            "notifications.team.host-records-left-c8500787-cb66-431f-8dff-1bf08a71eec6",
+            "notifications.team.torn-sent-4a17a559-b123-4514-ad66-f8f20f0c3342"
+          ],
+          "role": "host-records-51629541-e1e7-44ba-8fa4-ef20cc52e3e4"
+        },
+        {
+          "visit": 2,
+          "generation": 4,
+          "pendingTopicRows": 1,
+          "pendingRoleRows": 1,
+          "targetRows": 1,
+          "siblingRows": 1,
+          "warningCount": 2,
+          "validImport": [
+            {
+              "format": 1,
+              "required": true,
+              "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "journalId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "id": "7e49e298-feb3-4656-9d46-a38fea26c181",
+              "recordedAt": 1798570184346,
+              "kind": "person-row",
+              "payload": {
+                "identity": {
+                  "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+                  "source": "dispatch",
+                  "dedupeKey": "agent.01a2c320-646f-79b1-826d-24759ae85885.2d2ba17d-afe1-4361-8eca-8ec24e3e81ef:aside",
+                  "person": {
+                    "resource": "message",
+                    "id": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef",
+                    "attempt": 1,
+                    "mode": "aside",
+                    "target": "session:01a2c320-646f-79b1-826d-24759ae85885"
+                  }
+                },
+                "attribution": {
+                  "resource": "message",
+                  "id": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef",
+                  "attempt": 1,
+                  "mode": "aside",
+                  "target": "session:01a2c320-646f-79b1-826d-24759ae85885",
+                  "recipient": "01a2c320-646f-79b1-826d-24759ae85885",
+                  "uuid": "legacy:0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535:0",
+                  "runId": "legacy:0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535:0",
+                  "contentDigest": "0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535",
+                  "queueAt": 1798570172408,
+                  "queueOutcome": "not-known"
+                }
+              }
+            },
+            {
+              "format": 1,
+              "required": true,
+              "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "journalId": "01a2c320-646f-79b1-826d-24759ae85885",
+              "id": "35a2ab1e-7c0e-4420-aa20-df504eee5909",
+              "recordedAt": 1798570184346,
+              "kind": "person-row",
+              "payload": {
+                "identity": {
+                  "sessionId": "01a2c320-646f-79b1-826d-24759ae85885",
+                  "source": "dispatch",
+                  "dedupeKey": "agent.01a2c320-646f-79b1-826d-24759ae85885.2d2ba17d-afe1-4361-8eca-8ec24e3e81ef:steer",
+                  "person": {
+                    "resource": "message",
+                    "id": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef",
+                    "attempt": 1,
+                    "mode": "steer",
+                    "target": "session:01a2c320-646f-79b1-826d-24759ae85885"
+                  }
+                },
+                "attribution": {
+                  "resource": "message",
+                  "id": "2d2ba17d-afe1-4361-8eca-8ec24e3e81ef",
+                  "attempt": 1,
+                  "mode": "steer",
+                  "target": "session:01a2c320-646f-79b1-826d-24759ae85885",
+                  "recipient": "01a2c320-646f-79b1-826d-24759ae85885",
+                  "uuid": "legacy:0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535:0",
+                  "runId": "legacy:0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535:0",
+                  "contentDigest": "0edcac16cc7cb70f96f103d4082ccfa5c9e57fc73bcaaa3a7060c93eaf52f535",
+                  "queueAt": 1798570172408,
+                  "queueOutcome": "not-known"
+                }
+              }
+            }
+          ],
+          "follows": [
+            "notifications.agent.01a2c320-646f-79b1-826d-24759ae85885",
+            "notifications.role.host-records-51629541-e1e7-44ba-8fa4-ef20cc52e3e4",
+            "notifications.team.host-records-added-f3d6399d-b23a-47a6-8758-f9f23bc0470e",
+            "notifications.team.torn-sent-4a17a559-b123-4514-ad66-f8f20f0c3342"
+          ],
+          "role": "host-records-51629541-e1e7-44ba-8fa4-ef20cc52e3e4"
+        }
+      ],
+      "sourceEvidence": "/legion/scratch/tmp/tester/ev-d-8f5c-new-fixtures/tester-torn-sent/evidence/upgrade-torn-sent-return-and-back/codex/upgrade/torn-sent-return-and-back/torn-sent/torn-sent-upgrade.jsonl",
+      "lastVisitWarningCount": 2,
+      "wholeRunWarningCount": 3,
+      "warningCountMeaning": "last visit warning count includes one warning for every torn path; whole-run count includes repeated old-path warning at later D visit"
+    },
+    {
+      "selector": "upgrade/torn-sent-upgrade",
+      "order": "base-D",
+      "headVisits": 1,
+      "visits": [
+        {
+          "visit": 1,
+          "generation": 2,
+          "pendingTopicRows": 1,
+          "pendingRoleRows": 1,
+          "targetRows": 1,
+          "siblingRows": 1,
+          "warningCount": 1,
+          "validImport": [
+            {
+              "format": 1,
+              "required": true,
+              "sessionId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+              "journalId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+              "id": "c9eff4a3-8465-49ab-9676-acb0a624f7e5",
+              "recordedAt": 1798569852476,
+              "kind": "person-row",
+              "payload": {
+                "identity": {
+                  "sessionId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                  "source": "dispatch",
+                  "dedupeKey": "agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4.9e101467-dab5-492b-9eaf-1ea3bb60030e:aside",
+                  "person": {
+                    "resource": "message",
+                    "id": "9e101467-dab5-492b-9eaf-1ea3bb60030e",
+                    "attempt": 1,
+                    "mode": "aside",
+                    "target": "session:01a2c31d-3266-7271-a70e-b4cf76d9a3b4"
+                  }
+                },
+                "attribution": {
+                  "resource": "message",
+                  "id": "9e101467-dab5-492b-9eaf-1ea3bb60030e",
+                  "attempt": 1,
+                  "mode": "aside",
+                  "target": "session:01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                  "recipient": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                  "uuid": "legacy:71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa:0",
+                  "runId": "legacy:71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa:0",
+                  "contentDigest": "71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa",
+                  "queueAt": 1798569840523,
+                  "queueOutcome": "not-known"
+                }
+              }
+            },
+            {
+              "format": 1,
+              "required": true,
+              "sessionId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+              "journalId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+              "id": "41be4811-a2a5-4ed4-9bdf-67da92a13fcd",
+              "recordedAt": 1798569852476,
+              "kind": "person-row",
+              "payload": {
+                "identity": {
+                  "sessionId": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                  "source": "dispatch",
+                  "dedupeKey": "agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4.9e101467-dab5-492b-9eaf-1ea3bb60030e:steer",
+                  "person": {
+                    "resource": "message",
+                    "id": "9e101467-dab5-492b-9eaf-1ea3bb60030e",
+                    "attempt": 1,
+                    "mode": "steer",
+                    "target": "session:01a2c31d-3266-7271-a70e-b4cf76d9a3b4"
+                  }
+                },
+                "attribution": {
+                  "resource": "message",
+                  "id": "9e101467-dab5-492b-9eaf-1ea3bb60030e",
+                  "attempt": 1,
+                  "mode": "steer",
+                  "target": "session:01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                  "recipient": "01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+                  "uuid": "legacy:71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa:0",
+                  "runId": "legacy:71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa:0",
+                  "contentDigest": "71f1273693dcda2a091b6678fd3bbba98a44ce3435a4e962398836be149f61aa",
+                  "queueAt": 1798569840523,
+                  "queueOutcome": "not-known"
+                }
+              }
+            }
+          ],
+          "follows": [
+            "notifications.agent.01a2c31d-3266-7271-a70e-b4cf76d9a3b4",
+            "notifications.role.host-records-754ea6ca-d13e-4b72-a828-73e477f75e09",
+            "notifications.team.host-records-left-38a45096-e8c5-4ccc-b6ef-8daade4b82af",
+            "notifications.team.torn-sent-d711fd30-a917-42a4-938e-196daffa0583"
+          ],
+          "role": "host-records-754ea6ca-d13e-4b72-a828-73e477f75e09"
+        }
+      ],
+      "sourceEvidence": "/legion/scratch/tmp/tester/ev-d-8f5c-new-fixtures/tester-torn-sent/evidence/upgrade-torn-sent-upgrade/codex/upgrade/torn-sent-upgrade/torn-sent/torn-sent-upgrade.jsonl",
+      "lastVisitWarningCount": 1,
+      "wholeRunWarningCount": 1,
+      "warningCountMeaning": "last visit warning count includes one warning for every torn path; whole-run count includes repeated old-path warning at later D visit"
+    }
+  ],
+  "scope": "independently read positive candidate rows only; genuine controls on same final product remain unrun",
+  "productBinding": "d8f5c-torn-sent-product-binding.json",
+  "limits": [
+    "target/sibling row counts are not causal proof of import: original ledger/turns/taken metadata survives",
+    "direct-host-delivery replay changes stream identity and creates rig-induced stream-recreated notices; no R3 proof",
+    "base-D-base-D tears one file byte at each of2 old-host stops; not one torn file total",
+    "old rollback may repeat D-handled mail under approved limit; target/sibling counts do not cover every message",
+    "warning rows are SQLite extracts; full database was not retained"
+  ]
+}

@@ -1,0 +1,2 @@
+b-launcher|claude||||startup/new-workspace|4c1c6a48d8687537dc7c8ebf1cf8bb2854f1b0c6
+main-launcher|claude||||startup/new-workspace|a42a01bc43a6fd2a63a8c226335e6c8e3605a841

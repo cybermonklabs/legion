@@ -1,0 +1,2301 @@
+{
+  "reports": [
+    {
+      "file": "tester-file-accepted-upgrade-file/evidence/upgrade-accepted-before-note/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "accepted-before-note",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-accepted-upgrade-file/evidence/upgrade-accepted-command-before-note/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "accepted-command-before-note",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-answer-proxy/evidence/handled-answer-behind-a-proxy/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "answer-behind-a-proxy",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-answers/evidence/handled-answer-waits/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "answer-waits",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-child-saves-file/evidence/lost-record-pi-child-save/report.json",
+      "verdict": "refused",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "lost-record",
+          "name": "pi-child-save",
+          "verdict": "refused",
+          "reason": "Error: Pi child save setup not reached: Error: Pi child save setup not reached: the task child never became ready: DeadlineError: Timed out waiting for the real task child to end its scripted work (120000 ms); last observed: 2394 reads found nothing; [\"envoy_whoami\",\"envoy_subscribe\"]\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-child-save.ts:657:15)"
+        }
+      ]
+    },
+    {
+      "file": "tester-file-child-saves-file/evidence/lost-record-pi-ended-child/report.json",
+      "verdict": "refused",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "lost-record",
+          "name": "pi-ended-child",
+          "verdict": "refused",
+          "reason": "Error: Pi ended child setup not reached: compose the source-bound pi-child-save-wire.py proof observer on the held product before bundling\n    at piEndedChild (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-child-save.ts:755:15)\n    at run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-file-command-restart/evidence/handled-command-delay-restart/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "command-delay-restart",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-deadline-edge-file/evidence/handled-command-deadline-hung/report.json",
+      "verdict": "refused",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "command-deadline-hung",
+          "verdict": "refused",
+          "reason": "Error: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first\n    at requireProofHook (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:869:17)\n    at one (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:283:8)\n    at async piDeadlineEdge (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:389:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-file-deadline-edge-file/evidence/handled-command-deadline-slow-refusal/report.json",
+      "verdict": "refused",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "command-deadline-slow-refusal",
+          "verdict": "refused",
+          "reason": "Error: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first\n    at requireProofHook (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:869:17)\n    at one (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:283:8)\n    at async piDeadlineEdge (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:389:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-file-event-restore/evidence/event-restore-database-restore/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "event-restore",
+          "name": "database-restore",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-expiry/evidence/expiry-reconnect-losses/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "expiry",
+          "name": "reconnect-losses",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-expiry/evidence/expiry-two-losses-quiet-control/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "expiry",
+          "name": "two-losses-quiet-control",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-expiry/evidence/expiry-unread-losses/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "expiry",
+          "name": "unread-losses",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-follow-access/evidence/follows-access-changed/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "access-changed",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-follow-access/evidence/follows-listener-only-topic/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "listener-only-topic",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-gap/evidence/gap-told-on-return/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "gap",
+          "name": "told-on-return",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-handled/evidence/handled-after-answer/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "after-answer",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-handled/evidence/handled-source-collisions/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "source-collisions",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-legacy/evidence/upgrade-cut-command/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "cut-command",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-legacy/evidence/upgrade-legacy-takeover/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "legacy-takeover",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-legacy/evidence/upgrade-return-and-back/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "return-and-back",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-origin/evidence/origin-session-dispatch-collision/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "origin",
+          "name": "session-dispatch-collision",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-outage-notice/evidence/handled-outage-line/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "outage-line",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-picture-kill/evidence/repeat-killed-while-a-picture-loads/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "repeat",
+          "name": "killed-while-a-picture-loads",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-retention/evidence/handled-over-20000-records/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "over-20000-records",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-retry/evidence/handled-corrected-words/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "corrected-words",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-retry/evidence/handled-retry-in-the-other-mode/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "retry-in-the-other-mode",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-retry/evidence/handled-retry-with-its-own-key/report.json",
+      "verdict": "fail",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "retry-with-its-own-key",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: A comment that was seen, its Retry with a key of its own, and one with the first key\n+ actual - expected\n\n  [\n    1,\n    2,\n+   3\n-   2\n  ]\n\n    at retryWithItsOwnKey (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:851:12)\n    at async piRetryWithItsOwnKey (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-later-copies.ts:285:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)"
+        }
+      ]
+    },
+    {
+      "file": "tester-file-role-refusals/evidence/follows-role-claim-refused/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-claim-refused",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-role-refusals/evidence/follows-role-without-holder/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-without-holder",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-roles/evidence/follows-access-changed-role-moved/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "access-changed-role-moved",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-roles/evidence/follows-role-kept/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-kept",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-roles/evidence/follows-role-message/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-message",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-roles/evidence/follows-role-moved/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-moved",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-roles/evidence/follows-role-released/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-released",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-routes/evidence/handled-later-attempts/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "later-attempts",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-routes/evidence/handled-nats-restore/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "nats-restore",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-routes/evidence/handled-two-routes/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "two-routes",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-row-cuts/evidence/handled-kill-at-the-row/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "kill-at-the-row",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-row-cuts/evidence/handled-retry-killed-at-the-row/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "retry-killed-at-the-row",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-save-capability/evidence/handled-cannot-tell-saves/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "cannot-tell-saves",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-sessions/evidence/follows-new-session/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "new-session",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-sessions/evidence/follows-restart-backlog/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "restart-backlog",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-sessions/evidence/follows-session-switch/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "session-switch",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-side-away/evidence/handled-side-question-while-away/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "side-question-while-away",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-startup/evidence/startup-waiting-mail/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "startup",
+          "name": "waiting-mail",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-stop-copies/evidence/stop-retried-then-stopped/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "retried-then-stopped",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-stop-copies/evidence/stop-stopped-while-asking/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "stopped-while-asking",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-stop-envoy/evidence/stop-still-in-envoy/report.json",
+      "verdict": "fail",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "still-in-envoy",
+          "verdict": "fail",
+          "reason": "DeadlineError: Timed out waiting for Envoy to store HOST-RECORDS-PI-envoy-only-comment-12f4a561-5b21-4a5b-975d-aac13122e52d (60000 ms); last observed: 1185 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:290:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:304:17)\n    at async storedMail (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-relay-wire.ts:423:11)\n    at async piEnvoyOnlyStop (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-envoy-only-stop.ts:117:19)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)"
+        }
+      ]
+    },
+    {
+      "file": "tester-file-stop-picture/evidence/stop-behind-a-picture/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "behind-a-picture",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-takeover-github-file/evidence/upgrade-github-source-takeover-file/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "github-source-takeover-file",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-takeover-person-file/evidence/upgrade-agent-person-key-second-takeover-file/report.json",
+      "verdict": "refused",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "agent-person-key-second-takeover-file",
+          "verdict": "refused",
+          "reason": "Error: A natural relay frame bypassed the consumer pause; the takeover adversary setup is not isolated\n    at noUncontrolledCopies (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-takeover-regressions.ts:305:15)\n    at piAgentKeyAtSecondTakeover (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-takeover-regressions.ts:338:5)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-file-takeover-slack-file/evidence/upgrade-slack-source-takeover-file/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "slack-source-takeover-file",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-upgrade-copies/evidence/upgrade-killed-at-the-take/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "killed-at-the-take",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-upgrade-copies/evidence/upgrade-other-mode-after-the-upgrade/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "other-mode-after-the-upgrade",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-file-upgrade-nonconfirming/evidence/upgrade-over-an-older-build/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "over-an-older-build",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-accepted-upgrade-sql/evidence/upgrade-accepted-before-note-on-the-database/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "accepted-before-note-on-the-database",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-accepted-upgrade-sql/evidence/upgrade-accepted-command-before-note-on-the-database/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "accepted-command-before-note-on-the-database",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-answer-proxy/evidence/handled-answer-behind-a-proxy/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "answer-behind-a-proxy",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-answers/evidence/handled-answer-waits/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "answer-waits",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-child-saves-sql/evidence/lost-record-pi-child-save/report.json",
+      "verdict": "refused",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "lost-record",
+          "name": "pi-child-save",
+          "verdict": "refused",
+          "reason": "Error: Pi child save setup not reached: Error: Pi child save setup not reached: the task child never became ready: DeadlineError: Timed out waiting for the real task child to end its scripted work (120000 ms); last observed: 2393 reads found nothing; [\"envoy_whoami\",\"envoy_subscribe\"]\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-child-save.ts:657:15)"
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-child-saves-sql/evidence/lost-record-pi-ended-child/report.json",
+      "verdict": "refused",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "lost-record",
+          "name": "pi-ended-child",
+          "verdict": "refused",
+          "reason": "Error: Pi ended child setup not reached: compose the source-bound pi-child-save-wire.py proof observer on the held product before bundling\n    at piEndedChild (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-child-save.ts:755:15)\n    at run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-command-restart/evidence/handled-command-delay-restart/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "command-delay-restart",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-corrected-stop/evidence/stop-corrected-then-stopped/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "corrected-then-stopped",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-database-commit-kill/evidence/outage-killed-in-the-save/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "killed-in-the-save",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-database-recovery/evidence/outage-database-answers-again/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "database-answers-again",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-deadline-edge-sql/evidence/handled-command-deadline-hung/report.json",
+      "verdict": "refused",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "command-deadline-hung",
+          "verdict": "refused",
+          "reason": "Error: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first\n    at requireProofHook (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:869:17)\n    at one (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:283:8)\n    at async piDeadlineEdge (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:389:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-deadline-edge-sql/evidence/handled-command-deadline-slow-refusal/report.json",
+      "verdict": "refused",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "command-deadline-slow-refusal",
+          "verdict": "refused",
+          "reason": "Error: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first\n    at requireProofHook (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:869:17)\n    at one (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:283:8)\n    at async piDeadlineEdge (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:389:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-event-restore/evidence/event-restore-database-restore/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "event-restore",
+          "name": "database-restore",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-expiry/evidence/expiry-reconnect-losses/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "expiry",
+          "name": "reconnect-losses",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-expiry/evidence/expiry-two-losses-quiet-control/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "expiry",
+          "name": "two-losses-quiet-control",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-expiry/evidence/expiry-unread-losses/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "expiry",
+          "name": "unread-losses",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-follow-access/evidence/follows-access-changed/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "access-changed",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-follow-access/evidence/follows-listener-only-topic/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "listener-only-topic",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-gap/evidence/gap-told-on-return/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "gap",
+          "name": "told-on-return",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-handled/evidence/handled-after-answer/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "after-answer",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-handled/evidence/handled-source-collisions/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "source-collisions",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-legacy/evidence/upgrade-cut-command/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "cut-command",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-legacy/evidence/upgrade-legacy-takeover/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "legacy-takeover",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-legacy/evidence/upgrade-return-and-back/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "return-and-back",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-old-host/evidence/outage-old-host-fence/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "old-host-fence",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-origin/evidence/origin-session-dispatch-collision/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "origin",
+          "name": "session-dispatch-collision",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-outage-notice/evidence/handled-outage-line/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "outage-line",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-picture-kill/evidence/repeat-killed-while-a-picture-loads/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "repeat",
+          "name": "killed-while-a-picture-loads",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-repeat-notes/evidence/repeat-killed-after-the-note/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "repeat",
+          "name": "killed-after-the-note",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-repeat-notes/evidence/repeat-killed-before-the-note/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "repeat",
+          "name": "killed-before-the-note",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-retention/evidence/handled-over-20000-records/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "over-20000-records",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-retry/evidence/handled-corrected-words/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "corrected-words",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-retry/evidence/handled-retry-in-the-other-mode/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "retry-in-the-other-mode",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-retry/evidence/handled-retry-with-its-own-key/report.json",
+      "verdict": "fail",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "retry-with-its-own-key",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: A comment that was seen, its Retry with a key of its own, and one with the first key\n+ actual - expected\n\n  [\n    1,\n    2,\n+   3\n-   2\n  ]\n\n    at retryWithItsOwnKey (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-later-copies.ts:851:12)\n    at async piRetryWithItsOwnKey (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-later-copies.ts:285:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-role-refusals/evidence/follows-role-claim-refused/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-claim-refused",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-role-refusals/evidence/follows-role-without-holder/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-without-holder",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-roles/evidence/follows-access-changed-role-moved/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "access-changed-role-moved",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-roles/evidence/follows-role-kept/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-kept",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-roles/evidence/follows-role-message/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-message",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-roles/evidence/follows-role-moved/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-moved",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-roles/evidence/follows-role-released/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "role-released",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-routes/evidence/handled-later-attempts/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "later-attempts",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-routes/evidence/handled-nats-restore/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "nats-restore",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-routes/evidence/handled-two-routes/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "two-routes",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-row-cuts/evidence/handled-kill-at-the-row/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "kill-at-the-row",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-row-cuts/evidence/handled-retry-killed-at-the-row/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "retry-killed-at-the-row",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-save-capability/evidence/handled-cannot-tell-saves/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "cannot-tell-saves",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-sessions/evidence/follows-new-session/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "new-session",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-sessions/evidence/follows-restart-backlog/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "restart-backlog",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-sessions/evidence/follows-session-switch/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "follows",
+          "name": "session-switch",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-side-away/evidence/handled-side-question-while-away/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "side-question-while-away",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-silent-commands/evidence/handled-command-delay-store/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "handled",
+          "name": "command-delay-store",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-startup/evidence/startup-waiting-mail/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "startup",
+          "name": "waiting-mail",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-stop-copies/evidence/stop-retried-then-stopped/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "retried-then-stopped",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-stop-copies/evidence/stop-stopped-while-asking/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "stopped-while-asking",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-stop-envoy/evidence/stop-still-in-envoy/report.json",
+      "verdict": "fail",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "still-in-envoy",
+          "verdict": "fail",
+          "reason": "DeadlineError: Timed out waiting for Envoy to store HOST-RECORDS-PI-envoy-only-comment-18b6ff3a-5f27-4ca5-8c2a-d86267fbed9f (60000 ms); last observed: 1186 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:290:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:304:17)\n    at async storedMail (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-relay-wire.ts:423:11)\n    at async piEnvoyOnlyStop (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-envoy-only-stop.ts:117:19)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)"
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-stop-picture/evidence/stop-behind-a-picture/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "stop",
+          "name": "behind-a-picture",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-takeover-github-sql/evidence/upgrade-github-source-takeover-sql/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "github-source-takeover-sql",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-takeover-person-sql/evidence/upgrade-agent-person-key-second-takeover-sql/report.json",
+      "verdict": "refused",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "agent-person-key-second-takeover-sql",
+          "verdict": "refused",
+          "reason": "Error: A natural relay frame bypassed the consumer pause; the takeover adversary setup is not isolated\n    at noUncontrolledCopies (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-takeover-regressions.ts:305:15)\n    at piAgentKeyAtSecondTakeover (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-takeover-regressions.ts:338:5)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-takeover-slack-sql/evidence/upgrade-slack-source-takeover-sql/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "slack-source-takeover-sql",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-upgrade-copies/evidence/upgrade-killed-at-the-take/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "killed-at-the-take",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-upgrade-copies/evidence/upgrade-other-mode-after-the-upgrade/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "other-mode-after-the-upgrade",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "file": "tester-sql-upgrade-nonconfirming-sql/evidence/upgrade-over-an-older-build-on-the-database/report.json",
+      "verdict": "pass",
+      "complete": true,
+      "tested": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "upgrade",
+          "name": "over-an-older-build-on-the-database",
+          "verdict": "pass",
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "qualifications": [
+    {
+      "file": "qualification-file-accepted-upgrade-file/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-answer-proxy/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-answers/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-child-saves-file/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-command-restart/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-deadline-edge-file/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-event-restore/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-expiry/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 3,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-follow-access/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-gap/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-handled/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-legacy/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 3,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-origin/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-outage-notice/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-picture-kill/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-retention/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-retry/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 3,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-role-refusals/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-roles/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 5,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-routes/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 3,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-row-cuts/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-save-capability/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-sessions/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 3,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-side-away/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-startup/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-stop-copies/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-stop-envoy/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-stop-picture/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-takeover-github-file/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-takeover-person-file/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-takeover-slack-file/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-upgrade-copies/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-file-upgrade-nonconfirming/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-accepted-upgrade-sql/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-answer-proxy/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-answers/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-child-saves-sql/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-command-restart/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-corrected-stop/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-database-commit-kill/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-database-recovery/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-deadline-edge-sql/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-event-restore/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-expiry/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 3,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-follow-access/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-gap/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-handled/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-legacy/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 3,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-old-host/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-origin/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-outage-notice/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-picture-kill/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-repeat-notes/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-retention/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-retry/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 3,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-role-refusals/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-roles/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 5,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-routes/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 3,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-row-cuts/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-save-capability/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-sessions/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 3,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-side-away/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-silent-commands/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-startup/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-stop-copies/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-stop-envoy/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-stop-picture/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-takeover-github-sql/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-takeover-person-sql/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-takeover-slack-sql/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-upgrade-copies/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 2,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    },
+    {
+      "file": "qualification-sql-upgrade-nonconfirming-sql/qualification.json",
+      "commit": "19bf293cda290616bb3cc8ad4cb3a66fb3d280d4",
+      "selectors": 1,
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    }
+  ],
+  "missing": [],
+  "counts": {
+    "pass": 105,
+    "refused": 10,
+    "fail": 4
+  }
+}

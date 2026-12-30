@@ -1,0 +1,43 @@
+stop-file-submitted-steer|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-file-submitted-aside|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-file-never-submitted-steer|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-file-never-submitted-aside|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-sql-submitted-steer|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-sql-submitted-aside|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-sql-never-submitted-steer|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-sql-never-submitted-aside|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card stop/own-picture-stop|
+file-child-saves-file|pi|||HOST_RECORDS_PI_STORAGE=file|lost-record/pi-child-save|
+sql-child-saves-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|lost-record/pi-child-save|
+file-handled|pi|||HOST_RECORDS_PI_STORAGE=file|handled/after-answer|
+sql-handled|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/after-answer|
+file-routes|pi|||HOST_RECORDS_PI_STORAGE=file|handled/later-attempts|
+sql-routes|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/later-attempts|
+file-retry|pi|||HOST_RECORDS_PI_STORAGE=file|handled/retry-in-the-other-mode handled/corrected-words handled/retry-with-its-own-key|
+sql-retry|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/retry-in-the-other-mode handled/corrected-words handled/retry-with-its-own-key|
+file-row-cuts|pi|||HOST_RECORDS_PI_STORAGE=file|handled/retry-killed-at-the-row|
+sql-row-cuts|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/retry-killed-at-the-row|
+file-legacy|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=file|upgrade/legacy-takeover|
+sql-legacy|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=sql|upgrade/legacy-takeover|
+file-upgrade-nonconfirming|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=file|upgrade/over-an-older-build|
+sql-upgrade-nonconfirming-sql|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=sql|upgrade/over-an-older-build-on-the-database|
+file-upgrade-copies|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=file|upgrade/killed-at-the-take upgrade/other-mode-after-the-upgrade|
+sql-upgrade-copies|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=sql|upgrade/killed-at-the-take upgrade/other-mode-after-the-upgrade|
+file-new-corrected-then-stopped|pi|||HOST_RECORDS_PI_STORAGE=file|stop/corrected-then-stopped|
+sql-corrected-stop|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/corrected-then-stopped|
+file-stop-copies|pi|||HOST_RECORDS_PI_STORAGE=file|stop/retried-then-stopped stop/stopped-while-asking|
+sql-stop-copies|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/retried-then-stopped stop/stopped-while-asking|
+file-stop-picture|pi|||HOST_RECORDS_PI_STORAGE=file|stop/behind-a-picture|
+sql-stop-picture|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/behind-a-picture|
+file-stop-envoy|pi|||HOST_RECORDS_PI_STORAGE=file|stop/still-in-envoy|
+sql-stop-envoy|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/still-in-envoy|
+file-after-note|pi|||HOST_RECORDS_PI_STORAGE=file|repeat/killed-after-the-note|
+file-before-note|pi|||HOST_RECORDS_PI_STORAGE=file|repeat/killed-before-the-note|
+file-expiry|pi|||HOST_RECORDS_PI_STORAGE=file|expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|
+sql-expiry|pi|||HOST_RECORDS_PI_STORAGE=sql|expiry/reconnect-losses expiry/unread-losses|
+file-new-pi-child-repeat|pi|||HOST_RECORDS_PI_STORAGE=file|lost-record/pi-child-repeat|
+sql-new-pi-child-repeat|pi|||HOST_RECORDS_PI_STORAGE=sql|lost-record/pi-child-repeat|
+file-first-two-sessions|pi|||HOST_RECORDS_PI_STORAGE=file|follows/two-sessions|
+file-first-told-on-return|pi|a42a01bc43a6fd2a63a8c226335e6c8e3605a841||HOST_RECORDS_PI_STORAGE=file|gap/told-on-return|
+file-first-session-dispatch-collision|pi|||HOST_RECORDS_PI_STORAGE=file|origin/session-dispatch-collision|
+file-first-database-restore|pi|||HOST_RECORDS_PI_STORAGE=file|event-restore/database-restore|
+sql-first-waiting-mail|pi|||HOST_RECORDS_PI_STORAGE=sql|startup/waiting-mail|

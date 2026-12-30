@@ -1,0 +1,24 @@
+diff --git a/packages/claude-envoy/src/codex/codex-takes.ts b/packages/claude-envoy/src/codex/codex-takes.ts
+index 900568c2a5c7bb32811941d142aba0340cb572cc..54c23844abcd8b7c8c1a14c04fc535d20094fea9 100644
+--- a/packages/claude-envoy/src/codex/codex-takes.ts
++++ b/packages/claude-envoy/src/codex/codex-takes.ts
+@@ -43,7 +43,6 @@ import {
+   recordQueued,
+ } from "./codex-inbox"
+ import { hasProcessEnded, processStartTime } from "./codex-process-reads"
+-import { codexThreadGone } from "./codex-session-record"
+ import {
+   decideTake,
+   type HookFact,
+@@ -159,10 +158,7 @@ export function codexTakes(
+     const read = async () =>
+       (await ask(sessionId, () => records.of(sessionId).whereShown(identity, held.thread))).value
+     const isOther = held.thread !== thread
+-    const takesOut =
+-      isOther &&
+-      ((await codexThreadGone(stateDirectory, held.thread, held.process)) ||
+-        (await read()).turn?.state === "interrupted")
++    const takesOut = isOther && (await read()).turn?.state === "interrupted"
+     const isFound = await findInput(command, held, takesOut)
+     if (isFound) stored.add(held.id)
+     const { turn, isShown } = await read()

@@ -1,0 +1,1323 @@
+{
+  "run_id": "52490447544",
+  "analysis": "exploratory exact-property classification; finite set, no inferential pass-rate estimate",
+  "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+  "evidence_root": "/legion/scratch/tmp/tester/ev-d-final-controls",
+  "execution_provenance": "Parent identified this as the dec5ec71 product run; each report separately names its frozen driver-plus-mutant tested commit, retained per row.",
+  "counts": {
+    "qualified rejection": 22,
+    "setup-unqualified": 5,
+    "wrongly green": 2
+  },
+  "reported_verdict_counts": {
+    "fail": 25,
+    "refused": 2,
+    "pass": 2
+  },
+  "data_check": {
+    "executed_rows": 29,
+    "reports": 29,
+    "matching_report_result_verdict": 29,
+    "complete": 29,
+    "not_run": 0,
+    "excluded_before_execution": [
+      30,
+      31
+    ]
+  },
+  "new_candidate_only_corrections": {
+    "7,13,14": "Project sender and wordsDigest into proof-event identity, so unchanged driver names() can verify agent-mail boundaries. Their captured operation/eventId events already exist. Do not weaken the matcher or count assertion.",
+    "19,20": "Compose Codex-only codex-host-records-proof.patch before each archive/unreadable mutant. Current matrix omitted it and packed plugin correctly refused.",
+    "22": "Do not count this pass as coverage. Keep the older thread provably loaded and its queue owned while exercising interrupted-turn transfer, or remove both authorization routes in a separately reviewed control. Keep exactly-once/thread assertions unchanged.",
+    "27": "Do not count this pass as coverage. Exercise a repeated/returned delivery while the same session has an unresolved held input; distinct-session isolation alone cannot distinguish first-pass ownership lookup bypass. Keep exactly-once/thread assertions unchanged."
+  },
+  "rows": [
+    {
+      "row": 1,
+      "label": "codex-first-refusal",
+      "scenario": "handled/answer-waits",
+      "combination": "notice-at-the-first-refusal",
+      "mutation_property": "Removes the ten-minute sign-in-refusal grace period by setting SIGN_IN_NOTICE_MS to zero.",
+      "classification": "qualified rejection",
+      "reason": "The sign-in grace-period assertion rejected a notice after 68149 ms, rather than waiting ten minutes.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "9a2273d0dd5ac06ed97596c5650131dfddfa438f",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-first-refusal/handled-answer-waits.log",
+        "quote": "FAIL codex/local/handled/answer-waits: The agent was told of the waiting answer after 68149 ms: envoy:\n  mark: 06be454e3152c92edc8f0537\n  notice: answer not confirmed\nThe sign-in of this session is not accepted, so Dispatch has not confirmed your answer to this side question yet (message 6a2a8d33-c596-4085-8f8a-6ba5e93360c7): HOST-RECORDS-SIDE:fe1c8eb3-e50b-41ed-ad6e-a77f444af0bd\nThe error is: UNAUTHORIZED: invalid bearer token\nYour answer was:\n```\nHOST-RECORDS-SIDE-ANSWER-fe1c8eb3-e50b-41ed-ad6e-a77f444af0bd-run-5\n```\nThis session sends the same text again until Dispatch stores it. Do not send it yourself.\nEvidence: /home/runner/work/_temp/evidence/handled-answer-waits"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-first-refusal/evidence/handled-answer-waits/report.json",
+        "sha256": "e939e6c3bf422035be995061823d97f6b520602c3b263f764a91498272e614e8"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-first-refusal/evidence/handled-answer-waits/codex/handled/answer-waits/verdict.json",
+        "sha256": "138b05f3cb9c36be14913fcd246a98ae1b58452d0833d6cff3a595734798c903"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The agent was told of the waiting answer after 68149 ms: envoy:\n  mark: 06be454e3152c92edc8f0537\n  notice: answer not confirmed\nThe sign-in of this session is not accepted, so Dispatch has not confirmed your answer to this side question yet (message 6a2a8d33-c596-4085-8f8a-6ba5e93360c7): HOST-RECORDS-SIDE:fe1c8eb3-e50b-41ed-ad6e-a77f444af0bd\nThe error is: UNAUTHORIZED: invalid bearer token\nYour answer was:\n```\nHOST-RECORDS-SIDE-ANSWER-fe1c8eb3-e50b-41ed-ad6e-a77f444af0bd-run-5\n```\nThis session sends the same text again until Dispatch stores it. Do not send it yourself.\n    at whileAway (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-answers.ts:398:5)\n    at unknown",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-answer-waits/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-answer-waits/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "26c35f068e2c8051de6ba55848498aa1c0c8eec7b7a266396f72c40fb87e0e5b",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "told of the waiting answer after"
+      ]
+    },
+    {
+      "row": 2,
+      "label": "codex-later-attempts-by-id",
+      "scenario": "handled/later-attempts",
+      "combination": "retry-by-message-id",
+      "mutation_property": "Adds the person message ID as a later-attempt name even when the attempt has its own dedupe key.",
+      "classification": "qualified rejection",
+      "reason": "Distinct keyed retry was suppressed: the schedule could not obtain the required two rows for retry-under-its-own-key.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "a9f467b1321e401bf295646a8d586e165f8255ac",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-later-attempts-by-id/handled-later-attempts.log",
+        "quote": "host-records wait expired: Timed out waiting for 2 rows for HOST-RECORDS-retry-under-its-own-key-ff5a0bb4-f6cc-4706-a81f-fba0a580902f (120000 ms); last observed: 2362 reads found nothing\nFAIL codex/local/handled/later-attempts: Timed out waiting for 2 rows for HOST-RECORDS-retry-under-its-own-key-ff5a0bb4-f6cc-4706-a81f-fba0a580902f (120000 ms); last observed: 2362 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/handled-later-attempts"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-later-attempts-by-id/evidence/handled-later-attempts/report.json",
+        "sha256": "097946a4c23de3608ed1466aa553adb14e9199af96841019cb13b397dd1e5c09"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-later-attempts-by-id/evidence/handled-later-attempts/codex/handled/later-attempts/verdict.json",
+        "sha256": "4597067e994f6ce880b20dc599cabdce3fe13c4c08e176b2cf5c7aa51f1b2cbd"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for 2 rows for HOST-RECORDS-retry-under-its-own-key-ff5a0bb4-f6cc-4706-a81f-fba0a580902f (120000 ms); last observed: 2362 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-later-attempts/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-later-attempts/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "30f92c4b89abe8fe707e1431d02c105e77f60166f8818e9349f4735343e0e7a0",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "2 rows for HOST-RECORDS-retry-under-its-own-key"
+      ]
+    },
+    {
+      "row": 3,
+      "label": "codex-new-session-one-list",
+      "scenario": "follows/new-session",
+      "combination": "one-list-for-all-sessions",
+      "mutation_property": "Adds a HOME/handled-events file that suppresses an unseen event when another session ID has already named it.",
+      "classification": "qualified rejection",
+      "reason": "The second session never received its own row for the identical event; this is the removed per-session scope.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "c644a6091dc766c70d5b99892cf139f303bdf830",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-new-session-one-list/follows-new-session.log",
+        "quote": "host-records wait expired: Timed out waiting for 1 rows for HOST-RECORDS-one-event-to-two-sessions-684b95e1-727f-455a-b8b2-78b29f289290 (120000 ms); last observed: 2375 reads found nothing\nFAIL codex/local/follows/new-session: Timed out waiting for 1 rows for HOST-RECORDS-one-event-to-two-sessions-684b95e1-727f-455a-b8b2-78b29f289290 (120000 ms); last observed: 2375 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/follows-new-session"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-new-session-one-list/evidence/follows-new-session/report.json",
+        "sha256": "7f6ee73a7bd8651a22a5178be1f69822e43cd0c0b6883a183c14f72ca261bde3"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-new-session-one-list/evidence/follows-new-session/codex/follows/new-session/verdict.json",
+        "sha256": "e370596a01bab8fff23d44446a5e189bb1f0c08f7ce65de8f1b40bd3eae3597a"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for 1 rows for HOST-RECORDS-one-event-to-two-sessions-684b95e1-727f-455a-b8b2-78b29f289290 (120000 ms); last observed: 2375 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/follows-new-session/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/follows-new-session/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "a4b88e23f283f28dc67cb46a12207b935384db875d33556be6561258b2f144ff",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "rows for HOST-RECORDS-one-event-to-two-sessions"
+      ]
+    },
+    {
+      "row": 4,
+      "label": "codex-record-before-notice",
+      "scenario": "handled/answer-not-taken",
+      "combination": "codex-host-records-proof+record-before-notice",
+      "mutation_property": "Changes the final unstored-answer notice from awaited delivery to a two-second timer, allowing answer completion to advance first.",
+      "classification": "qualified rejection",
+      "reason": "The aggregate includes the exact missing unstored-answer notice while its message is recorded. The may-have-stored branch final records contain the affected third completion, so this is not qualified merely from the unrelated Dispatch-answer assertion.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "41bd962bd470693bb53050638da80224403e18c0",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-record-before-notice/handled-answer-not-taken.log",
+        "quote": "host-records wait expired: Timed out waiting for the notice of an answer that Dispatch did not take, whose message is recorded (45000 ms); last observed: 809 reads found nothing\nFAIL codex/local/handled/answer-not-taken: AssertionError [ERR_ASSERTION]: Dispatch holds another answer: HOST-RECORDS-SIDE-ANSWER-5ffc0c2f-ffd7-40e3-9db0-106d1368d47c-run-11\n\n1 !== 0\n ## DeadlineError: Timed out waiting for the notice of an answer that Dispatch did not take, whose message is recorded (45000 ms); last observed: 809 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/handled-answer-not-taken"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-record-before-notice/evidence/handled-answer-not-taken/report.json",
+        "sha256": "bed058bef89f9fac08cf2fd9acb54fe05e0a3fd9ccc0c6281103f008fc6fe834"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-record-before-notice/evidence/handled-answer-not-taken/codex/handled/answer-not-taken/verdict.json",
+        "sha256": "bf9fc1b30211f2f9cfcfceceab6b25333e97af80c65b540e4385ede2631c9d85"
+      },
+      "exact_reason": "AggregateError: AssertionError [ERR_ASSERTION]: Dispatch holds another answer: HOST-RECORDS-SIDE-ANSWER-5ffc0c2f-ffd7-40e3-9db0-106d1368d47c-run-11\n\n1 !== 0\n ## DeadlineError: Timed out waiting for the notice of an answer that Dispatch did not take, whose message is recorded (45000 ms); last observed: 809 reads found nothing\n    at sideBySide (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:171:15)\n    at unknown",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-answer-not-taken/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-answer-not-taken/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "b1403ad31113c2683c997754ab5ca45b1025f1930f77016bee45c7e1cd8858c0",
+          "namesProofVariable": true
+        }
+      },
+      "original_expected_failure": [
+        "whose message is recorded"
+      ]
+    },
+    {
+      "row": 5,
+      "label": "codex-records-told-again",
+      "scenario": "outage/records-damaged",
+      "combination": "records-told-again",
+      "mutation_property": "Removes the outage episode isTold assignment, so every later eligible refusal can show another notice.",
+      "classification": "qualified rejection",
+      "reason": "Outage episode emitted 82 start notices instead of one, directly exposing the removed episode latch.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "1343a9669b68cb2322e9d02b550b9f70676a603e",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-records-told-again/outage-records-damaged.log",
+        "quote": "FAIL codex/local/outage/records-damaged: The agent was not told exactly once that its records give no answer\n+ actual - expected\n\n  {\n+   began: 82,\n-   began: 1,\n    ended: 0\n  }\n\nEvidence: /home/runner/work/_temp/evidence/outage-records-damaged"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-records-told-again/evidence/outage-records-damaged/report.json",
+        "sha256": "cf0073738e897559bd46cf6a04d6b8ffcabccb10157dbb5e7f1eb594c8cfe827"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-records-told-again/evidence/outage-records-damaged/codex/outage/records-damaged/verdict.json",
+        "sha256": "57ee6ccd6871ab6e063130241805c55e47b3af2325deb68455903d06ba531abe"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The agent was not told exactly once that its records give no answer\n+ actual - expected\n\n  {\n+   began: 82,\n-   began: 1,\n    ended: 0\n  }\n\n    at toldOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-unanswered-records.ts:144:10)\n    at async withSomeWaiting (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-unanswered-records.ts:224:29)\n    at async damagedRecords (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-unanswered-records.ts:258:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:808:17)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/outage-records-damaged/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/outage-records-damaged/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "a73319d26b553042b1a4eed9ed1b64f9484d1122d7deb1f27496376535578f9e",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "not told exactly once"
+      ]
+    },
+    {
+      "row": 6,
+      "label": "codex-records-told-at-once",
+      "scenario": "outage/records-damaged",
+      "combination": "records-told-at-once",
+      "mutation_property": "Sets the record-outage notice delay to zero instead of 60 seconds.",
+      "classification": "qualified rejection",
+      "reason": "Record-unavailable notice appeared after 305 ms, directly exposing the removed 60-second delay.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "56287e29b36504dfdaf8a19154d96854144b5c98",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-records-told-at-once/outage-records-damaged.log",
+        "quote": "FAIL codex/local/outage/records-damaged: The agent was told after 305 ms that its records give no answer\nEvidence: /home/runner/work/_temp/evidence/outage-records-damaged"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-records-told-at-once/evidence/outage-records-damaged/report.json",
+        "sha256": "43c611c08754d7db732e6ae89afe8f109be8efdcc03a83da3d7e6765f41c91b7"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-records-told-at-once/evidence/outage-records-damaged/codex/outage/records-damaged/verdict.json",
+        "sha256": "dffe9637e25b89c3e47301a49db8b28bf8490be43f1a394e4c059c4dab3c05d6"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The agent was told after 305 ms that its records give no answer\n    at toldOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-unanswered-records.ts:132:3)\n    at async withSomeWaiting (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-unanswered-records.ts:224:29)\n    at async damagedRecords (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-unanswered-records.ts:258:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:808:17)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/outage-records-damaged/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/outage-records-damaged/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "f754173b77e3e5e2407e695c6bb32f268b68d3a74075ff347aff40150fcaaf72",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "The agent was told after"
+      ]
+    },
+    {
+      "row": 7,
+      "label": "codex-topic-own-rows-not-read",
+      "scenario": "handled/topic-message",
+      "combination": "codex-host-records-proof+own-rows-before-the-start-not-read",
+      "mutation_property": "Filters out current-thread transcript rows whose timestamp precedes this store opening; older named threads remain searchable.",
+      "classification": "setup-unqualified",
+      "reason": "The schedule timed out recognizing its first findRow proof boundary, before crash/recovery. The event exists, but proof identity omits wordsDigest required by the driver matcher for agent mail.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "58a6172e2e324cc1b1b09b37aaf59870cc6eacd3",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-topic-own-rows-not-read/handled-topic-message.log",
+        "quote": "host-records wait expired: Timed out waiting for the host's findRow boundary (120000 ms); last observed: 2380 reads found nothing\nFAIL codex/local/handled/topic-message: Timed out waiting for the host's findRow boundary (120000 ms); last observed: 2380 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/handled-topic-message"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-topic-own-rows-not-read/evidence/handled-topic-message/report.json",
+        "sha256": "67e3194ca94f8fa4a9e1b3f7bcb2859042d49e2c051f0b43f1a4ccb29bfdc435"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-topic-own-rows-not-read/evidence/handled-topic-message/codex/handled/topic-message/verdict.json",
+        "sha256": "9901a59fdfc59f6aed8f9dcaaebe3d487eb01d7a275896371499735f0e46501d"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for the host's findRow boundary (120000 ms); last observed: 2380 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-topic-message/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-topic-message/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "116b0bbea38c89707cf664535d1869802d1d2ed829a478601e34fb376407dcac",
+          "namesProofVariable": true
+        }
+      },
+      "original_expected_failure": [
+        "A message showed 2 times",
+        "changed the rows of HOST-RECORDS-after-confirmRow"
+      ]
+    },
+    {
+      "row": 8,
+      "label": "codex-unseen-post-no-adopt",
+      "scenario": "lost-record/unseen-post",
+      "combination": "no-adopted-follows",
+      "mutation_property": "Deletes consumer.adoptFollows(topics), losing listener-only follow-time-zero adoption before relay subscribe.",
+      "classification": "qualified rejection",
+      "reason": "After older-release replay-state removal, the never-shown backlog post did not reach the session; this is the removed listener-only follow adoption.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "1a8249f4909ee5137532382f8785933f6e1dac97",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-unseen-post-no-adopt/lost-record-unseen-post.log",
+        "quote": "host-records wait expired: Timed out waiting for 1 rows for HOST-RECORDS-never-shown-25db44e7-32aa-43ae-a410-0f356e122222 (120000 ms); last observed: 2368 reads found nothing\nFAIL codex/local/lost-record/unseen-post: Timed out waiting for 1 rows for HOST-RECORDS-never-shown-25db44e7-32aa-43ae-a410-0f356e122222 (120000 ms); last observed: 2368 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/lost-record-unseen-post"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-unseen-post-no-adopt/evidence/lost-record-unseen-post/report.json",
+        "sha256": "f1b69025efcdff8ad5f9fa4b8afb83ceef9fb03d264d84b6eefc73212bde768f"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-unseen-post-no-adopt/evidence/lost-record-unseen-post/codex/lost-record/unseen-post/verdict.json",
+        "sha256": "17dd933de86b50af24ca9dde0d179518fe5a653ff1e817908bb9d9a62b10c3c1"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for 1 rows for HOST-RECORDS-never-shown-25db44e7-32aa-43ae-a410-0f356e122222 (120000 ms); last observed: 2368 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/lost-record-unseen-post/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/lost-record-unseen-post/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "511aa6d67c04d4c9b76cbbaab03495c33ad0441238750882b78d9910b78221ae",
+          "namesProofVariable": false
+        },
+        "base": {
+          "work": "/home/runner/work/_temp/evidence/lost-record-unseen-post/stack/codex-artifacts/base",
+          "tree": "/home/runner/work/_temp/evidence/lost-record-unseen-post/stack/base-source",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "c1e5d415285e5f9a2ea7a6a590a7cae32357851004675272e41dbeb958127921",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "rows for HOST-RECORDS-never-shown"
+      ]
+    },
+    {
+      "row": 9,
+      "label": "codex-sign-in-untold",
+      "scenario": "handled/answer-waits",
+      "combination": "sign-in-untold",
+      "mutation_property": "Extends the sign-in waiting-answer notice threshold from ten minutes to 600 minutes.",
+      "classification": "qualified rejection",
+      "reason": "Waiting-answer notice count was zero instead of one over the real sign-in refusal interval.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "a281e3b4082194591b33ec6ff13cbd0b1beafa03",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-sign-in-untold/handled-answer-waits.log",
+        "quote": "FAIL codex/local/handled/answer-waits: The agent was not told of the waiting answer as often as it must be\n\n0 !== 1\n\nEvidence: /home/runner/work/_temp/evidence/handled-answer-waits"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-sign-in-untold/evidence/handled-answer-waits/report.json",
+        "sha256": "fdab4c7ee0a7c23b66265a066529bc466668e8c86bade6eb0f1bab74d29f4962"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-sign-in-untold/evidence/handled-answer-waits/codex/handled/answer-waits/verdict.json",
+        "sha256": "136e4720dd56d07ac141ba37628f73841b4444f8c1534324c2abea0be8ed180a"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The agent was not told of the waiting answer as often as it must be\n\n0 !== 1\n\n    at whileAway (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-answers.ts:408:10)\n    at unknown",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-answer-waits/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-answer-waits/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "d0bc90e3f52fc3cc35f549fd4379c5c0f01760a032f257198070b0ce580e1820",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "not told of the waiting answer as often"
+      ]
+    },
+    {
+      "row": 10,
+      "label": "codex-kill-rows-not-read",
+      "scenario": "handled/kill-at-the-row",
+      "combination": "own-rows-before-the-start-not-read",
+      "mutation_property": "Filters out current-thread transcript rows whose timestamp precedes this store opening; older named threads remain searchable.",
+      "classification": "qualified rejection",
+      "reason": "The independently cut-off transcript row showed twice after restart, directly exposing lost pre-opening row recovery.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "cfb8557021ed20db10f3b2f5a7e6fd86fef8df59",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-kill-rows-not-read/handled-kill-at-the-row.log",
+        "quote": "FAIL codex/local/handled/kill-at-the-row: A message that was cut off at its row showed again\n\n2 !== 1\n\nEvidence: /home/runner/work/_temp/evidence/handled-kill-at-the-row"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-kill-rows-not-read/evidence/handled-kill-at-the-row/report.json",
+        "sha256": "aa632ce32321ed33b8e39e1918908b032e406cd97ace3baac7bf38180cc4d997"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-kill-rows-not-read/evidence/handled-kill-at-the-row/codex/handled/kill-at-the-row/verdict.json",
+        "sha256": "0db1a8ea3829df1721d5d3d3815a658a84c9de14f45e46ffb1f2aa35e4c725aa"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: A message that was cut off at its row showed again\n\n2 !== 1\n\n    at cutOff (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-kill-at-the-row.ts:101:10)\n    at async killedAtTheRow (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-kill-at-the-row.ts:112:44)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:869:17)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-kill-at-the-row/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-kill-at-the-row/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "b8129e5d6905286e211e36b191fd656f586808df10dfa8f6dc39dbd2ec9c3a85",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "showed again",
+        "A message showed 2 times"
+      ]
+    },
+    {
+      "row": 11,
+      "label": "codex-answer-first",
+      "scenario": "handled/after-answer",
+      "combination": "answer-before-record",
+      "mutation_property": "Stops awaiting the shared completion append and the host runtime complete() tracker before returning their outcomes.",
+      "classification": "qualified rejection",
+      "reason": "Relay completion preceded durable completion bytes: required end 3502, file had 1705 bytes.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "47306d990b70279c7743fa42ad485f7ee202b34d",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-answer-first/handled-after-answer.log",
+        "quote": "FAIL codex/local/handled/after-answer: The relay was answered before the completion was in the file: it ended at 3502, and the file had 1705 bytes\nEvidence: /home/runner/work/_temp/evidence/handled-after-answer"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-answer-first/evidence/handled-after-answer/report.json",
+        "sha256": "d550bcf9a3f75f47ab411dce3c56e9b2b51d1222a6888fa4cbab3762ecda090a"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-codex-answer-first/evidence/handled-after-answer/codex/handled/after-answer/verdict.json",
+        "sha256": "35c931333a3cc81ad9a8dda2b7a7c0f4846f54215400d0812c0527e5a61deb68"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The relay was answered before the completion was in the file: it ended at 3502, and the file had 1705 bytes\n    at assertRecordedFirst (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-relay-wire.ts:128:5)\n    at handled (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:216:16)\n    at async afterAnswer (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:337:29)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:860:22)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-after-answer/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-after-answer/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "5d136464ec489e37bf022b3fdf918e5c21571a15c2e789110d79781e91290bee",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "answered before the completion was in the file"
+      ]
+    },
+    {
+      "row": 12,
+      "label": "control-thread-is-the-session",
+      "scenario": "handled/pod-restart-and-kills",
+      "combination": "codex-host-records-proof+thread-is-the-session",
+      "mutation_property": "Matches a Codex record raw thread ID directly to the binding session ID instead of applying pod-session mapping.",
+      "classification": "qualified rejection",
+      "reason": "Codex ran its first prompt, but no pod-session registration existed (404). That is this mutation\u2019s intended pod-session/thread mapping failure, not an unrelated startup prerequisite.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "1f4af3c8941f76ebe534aba6f927700a0fec40b0",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-thread-is-the-session/handled-pod-restart-and-kills.log",
+        "quote": "host-records wait expired: Timed out waiting for Codex plugin registration for 01a2c124-83dd-703f-bcf9-a7a82c7e9405 (90000 ms); last observed: 1734 reads found nothing; {\"status\":404}\nFAIL codex/local/handled/pod-restart-and-kills: Timed out waiting for Codex plugin registration for 01a2c124-83dd-703f-bcf9-a7a82c7e9405 (90000 ms); last observed: 1734 reads found nothing; {\"status\":404}\nEvidence: /home/runner/work/_temp/evidence/handled-pod-restart-and-kills"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-thread-is-the-session/evidence/handled-pod-restart-and-kills/report.json",
+        "sha256": "36f894dd236484540f70bf93b8db8318e9ceb199f30a88fbc1ef40574ef5459f"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-thread-is-the-session/evidence/handled-pod-restart-and-kills/codex/handled/pod-restart-and-kills/verdict.json",
+        "sha256": "78a2826fdbf3249a725c66f4ae6efd38199d0bfc428a213b1cdce4da8c640c61"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for Codex plugin registration for 01a2c124-83dd-703f-bcf9-a7a82c7e9405 (90000 ms); last observed: 1734 reads found nothing; {\"status\":404}\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async newRegistration (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-host.ts:104:9)\n    at async awaitRegistered (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-host.ts:566:11)\n    at async begin (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-host.ts:563:41)\n    at async start (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-host.ts:513:16)\n    at async podSession (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:47:14)\n    at async <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:582:46)\n    at async podRun (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:618:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:916:17)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-restart-and-kills/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-restart-and-kills/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "3ec31e3468a6604fe2425c34e02af9fa3844d95c71312961344b5d2ddab1c00d",
+          "namesProofVariable": true
+        }
+      },
+      "original_expected_failure": [
+        "Codex plugin registration for"
+      ]
+    },
+    {
+      "row": 13,
+      "label": "control-current-thread-only",
+      "scenario": "handled/pod-restart-and-kills",
+      "combination": "codex-host-records-proof+current-thread-only",
+      "mutation_property": "Restricts the journal to the current thread and stops treating a still-present recorded row in an older thread as lost.",
+      "classification": "setup-unqualified",
+      "reason": "The schedule stalled recognizing after-confirmRow before its crash cut. The matching event exists, but its projected identity lacks wordsDigest; intended duplicate-after-new-thread assertion was never reached.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "db242b7106b3d6fd8fdeb67f2259f592ecee677e",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-current-thread-only/handled-pod-restart-and-kills.log",
+        "quote": "host-records wait expired: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2355 reads found nothing\nFAIL codex/local/handled/pod-restart-and-kills: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2355 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/handled-pod-restart-and-kills"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-current-thread-only/evidence/handled-pod-restart-and-kills/report.json",
+        "sha256": "93b7ce246938e44f1c5385b87f6644f7a4d21689c55cf2ef429c1c456531fc6a"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-current-thread-only/evidence/handled-pod-restart-and-kills/codex/handled/pod-restart-and-kills/verdict.json",
+        "sha256": "8eb69fc63c7fc54861cb53d87ea47b02e68d804fb1cd7497cc4aed5129beb99b"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2355 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-restart-and-kills/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-restart-and-kills/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "764f29054991876fd3b4a3415fc5f02303ada85da26489936997365980236cce",
+          "namesProofVariable": true
+        }
+      },
+      "original_expected_failure": [
+        "showed again in a new thread after a kill between its line and its record"
+      ]
+    },
+    {
+      "row": 14,
+      "label": "control-own-rows-not-read",
+      "scenario": "handled/pod-restart-and-kills",
+      "combination": "codex-host-records-proof+own-rows-before-the-start-not-read",
+      "mutation_property": "Filters out current-thread transcript rows whose timestamp precedes this store opening; older named threads remain searchable.",
+      "classification": "setup-unqualified",
+      "reason": "The schedule stalled recognizing after-confirmRow before its crash cut. The matching event exists, but its projected identity lacks wordsDigest; intended recovered-row-count assertion was never reached.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "92ab73242290a5bc462d797c257a06de24d6f767",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-own-rows-not-read/handled-pod-restart-and-kills.log",
+        "quote": "host-records wait expired: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2360 reads found nothing\nFAIL codex/local/handled/pod-restart-and-kills: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2360 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/handled-pod-restart-and-kills"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-own-rows-not-read/evidence/handled-pod-restart-and-kills/report.json",
+        "sha256": "27874bb884a9a40f67835b69eb4b710a7d4a28a15b043717e18322ab6bd4ec94"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-own-rows-not-read/evidence/handled-pod-restart-and-kills/codex/handled/pod-restart-and-kills/verdict.json",
+        "sha256": "ed4a9eb50b5482024ffadd36c096b57b6a64f517df682017733b813db6851ffa"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2360 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-restart-and-kills/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-restart-and-kills/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "116b0bbea38c89707cf664535d1869802d1d2ed829a478601e34fb376407dcac",
+          "namesProofVariable": true
+        }
+      },
+      "original_expected_failure": [
+        "changed the rows of HOST-RECORDS-after-confirmRow",
+        "A message showed 2 times, expected 1: HOST-RECORDS-after-confirmRow"
+      ]
+    },
+    {
+      "row": 15,
+      "label": "control-new-thread-is-a-new-session",
+      "scenario": "handled/pod-new-thread",
+      "combination": "new-thread-is-a-new-session",
+      "mutation_property": "Persists the first thread and applies the launcher podSession only to that thread; later threads use their own ID.",
+      "classification": "qualified rejection",
+      "reason": "The replacement pod session never showed the waiting-at-the-new-thread message after the mutation gave the later thread its own session ID.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "d6961cc6ae8dba18209bc89f5f62e91aa2019a83",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-new-thread-is-a-new-session/handled-pod-new-thread.log",
+        "quote": "host-records wait expired: Timed out waiting for the session to show HOST-RECORDS-waiting-at-the-new-thread-041b41c9-c0de-4b03-be67-4f831801c2bd (180000 ms); last observed: 3532 reads found nothing\nFAIL codex/local/handled/pod-new-thread: Timed out waiting for the session to show HOST-RECORDS-waiting-at-the-new-thread-041b41c9-c0de-4b03-be67-4f831801c2bd (180000 ms); last observed: 3532 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/handled-pod-new-thread"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-new-thread-is-a-new-session/evidence/handled-pod-new-thread/report.json",
+        "sha256": "4a6aec2b94756b672b6f3883ea0b47967a0fe9877ec0369d0b2de4bf8cc32156"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-new-thread-is-a-new-session/evidence/handled-pod-new-thread/codex/handled/pod-new-thread/verdict.json",
+        "sha256": "d07e943f805499664c1df4ad0f8221f6bf0544618ad45c5b13ddcd41e70f2035"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for the session to show HOST-RECORDS-waiting-at-the-new-thread-041b41c9-c0de-4b03-be67-4f831801c2bd (180000 ms); last observed: 3532 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async someRow (unknown)\n    at async shownOnce (unknown)\n    at async replacedThread (unknown)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-new-thread/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-new-thread/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "51df1196d5f345192299fc63408639ac55b663b717e8ccce6bb27bbe22b68563",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "the session to show HOST-RECORDS-waiting-at-the-new-thread"
+      ]
+    },
+    {
+      "row": 16,
+      "label": "control-older-thread-keeps-the-mail",
+      "scenario": "handled/pod-new-thread",
+      "combination": "older-thread-keeps-the-mail",
+      "mutation_property": "Removes stopping the older pod runtime when its process record moves to a newer live thread.",
+      "classification": "qualified rejection",
+      "reason": "The waiting message appeared in the older thread rather than the expected replacement thread, directly exposing retention of the older runtime.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "995903306d7cc2a2ac7d1e33da9bf93e29319700",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-older-thread-keeps-the-mail/handled-pod-new-thread.log",
+        "quote": "FAIL codex/local/handled/pod-new-thread: The thread that has the message did not show it once: HOST-RECORDS-waiting-at-the-new-thread-5bb82ed3-2f10-4289-9543-0467480d0b41\n+ actual - expected\n\n  [\n+   '01a2c125-01bc-71b1-8183-9fab5a1ed9f2'\n-   '01a2c125-2ff9-7f41-8c21-5fafcdad243d'\n  ]\n\nEvidence: /home/runner/work/_temp/evidence/handled-pod-new-thread"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-older-thread-keeps-the-mail/evidence/handled-pod-new-thread/report.json",
+        "sha256": "72840f920f01944bec1f5598d09f253f1260c224946837a1bf5770a153c50b92"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-older-thread-keeps-the-mail/evidence/handled-pod-new-thread/codex/handled/pod-new-thread/verdict.json",
+        "sha256": "8bf99d12fe100f25f2a66d2a1b78600159086e5432d487ecda4a092ad53c6a68"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The thread that has the message did not show it once: HOST-RECORDS-waiting-at-the-new-thread-5bb82ed3-2f10-4289-9543-0467480d0b41\n+ actual - expected\n\n  [\n+   '01a2c125-01bc-71b1-8183-9fab5a1ed9f2'\n-   '01a2c125-2ff9-7f41-8c21-5fafcdad243d'\n  ]\n\n    at shownOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:81:10)\n    at async replacedThread (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:241:45)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-new-thread/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-new-thread/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "fccf36b82d7156d14011fb84900552c9c112b62a72becb4277722bf3b3d5551a",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-waiting-at-the-new-thread"
+      ]
+    },
+    {
+      "row": 17,
+      "label": "control-unload-is-not-seen",
+      "scenario": "handled/pod-thread-unloaded",
+      "combination": "unload-is-not-seen",
+      "mutation_property": "Omits marking the shared thread record ended at SessionEnd; process-own end marking remains.",
+      "classification": "qualified rejection",
+      "reason": "After shared-thread unload, the replacement never showed waiting-at-the-new-thread, exposing the missing shared-ended mark.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "a7deb7425def7a56940c76ba4be5d796253fe3e9",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-unload-is-not-seen/handled-pod-thread-unloaded.log",
+        "quote": "host-records wait expired: Timed out waiting for the session to show HOST-RECORDS-waiting-at-the-new-thread-e4a4cbc0-9063-46b2-ab97-9223f32a969a (180000 ms); last observed: 3535 reads found nothing\nFAIL codex/local/handled/pod-thread-unloaded: Timed out waiting for the session to show HOST-RECORDS-waiting-at-the-new-thread-e4a4cbc0-9063-46b2-ab97-9223f32a969a (180000 ms); last observed: 3535 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/handled-pod-thread-unloaded"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-unload-is-not-seen/evidence/handled-pod-thread-unloaded/report.json",
+        "sha256": "301de876135f01d0aa390a900cd518125fd7da61d8d360560235942765067fd3"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-unload-is-not-seen/evidence/handled-pod-thread-unloaded/codex/handled/pod-thread-unloaded/verdict.json",
+        "sha256": "db3a4410d44d69d39cd0789580909fd1e76d7268a43be14a53832d5bb5497053"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for the session to show HOST-RECORDS-waiting-at-the-new-thread-e4a4cbc0-9063-46b2-ab97-9223f32a969a (180000 ms); last observed: 3535 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async someRow (unknown)\n    at async shownOnce (unknown)\n    at async replacedThread (unknown)\n    at async unloadedThread (unknown)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-thread-unloaded/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-thread-unloaded/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "a4f6aeb0db0f40eeb56c4fa27a52fdeca91e335345d876d8e1b41f2f459f4b30",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "the session to show HOST-RECORDS-waiting-at-the-new-thread"
+      ]
+    },
+    {
+      "row": 18,
+      "label": "control-stops-at-a-deleted-thread",
+      "scenario": "handled/pod-thread-deleted",
+      "combination": "stops-at-a-deleted-thread",
+      "mutation_property": "Treats every missing recorded row as an unavailable-history failure, including rows in deleted older pod threads.",
+      "classification": "qualified rejection",
+      "reason": "New direct mail after older-thread deletion never appeared, exposing the mutant\u2019s refusal to proceed past deleted older history.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "dc89416a55cf207255c89e48749deadb71d5473d",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-stops-at-a-deleted-thread/handled-pod-thread-deleted.log",
+        "quote": "host-records wait expired: Timed out waiting for the session to show HOST-RECORDS-after-the-delete-direct-fd051317-198b-4e09-9988-bc1984471188 (180000 ms); last observed: 3558 reads found nothing\nFAIL codex/local/handled/pod-thread-deleted: Timed out waiting for the session to show HOST-RECORDS-after-the-delete-direct-fd051317-198b-4e09-9988-bc1984471188 (180000 ms); last observed: 3558 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/handled-pod-thread-deleted"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-stops-at-a-deleted-thread/evidence/handled-pod-thread-deleted/report.json",
+        "sha256": "31cbae7c1631594ffd22be92dc761e9d3d2f59c54ca0ecf2814191b1f636c35d"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-stops-at-a-deleted-thread/evidence/handled-pod-thread-deleted/codex/handled/pod-thread-deleted/verdict.json",
+        "sha256": "abd2cdc2f8d57d942822918597a9e10e6c467436da280165b57deb65ea002ca7"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for the session to show HOST-RECORDS-after-the-delete-direct-fd051317-198b-4e09-9988-bc1984471188 (180000 ms); last observed: 3558 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async someRow (unknown)\n    at async shownOnce (unknown)\n    at async deletedThread (unknown)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-thread-deleted/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-thread-deleted/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "55dbfe1af5f8cc5e2ec199630cc6e4c49013f6f1af5e77f571f1ddff06ead84d",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "the session to show HOST-RECORDS-after-the-delete"
+      ]
+    },
+    {
+      "row": 19,
+      "label": "control-archived-is-deleted",
+      "scenario": "handled/pod-thread-archived",
+      "combination": "archived-is-deleted",
+      "mutation_property": "Searches sessions only, excluding archived_sessions from Codex rollout discovery.",
+      "classification": "setup-unqualified",
+      "reason": "The archive schedule refused at killedBeforeTheRecord because the packed plugin had no proof adapter; no archive recovery property was exercised.",
+      "reported_verdict": "refused",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "19b2f382cfd93d380822163846c5025ca2729327",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-archived-is-deleted/handled-pod-thread-archived.log",
+        "quote": "REFUSED codex/local/handled/pod-thread-archived: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first\nEvidence: /home/runner/work/_temp/evidence/handled-pod-thread-archived"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-archived-is-deleted/evidence/handled-pod-thread-archived/report.json",
+        "sha256": "f8c7646555238fe0c7665241d68b8cdbf9391aab989126a1d3fe9a0311641fb9"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-archived-is-deleted/evidence/handled-pod-thread-archived/codex/handled/pod-thread-archived/verdict.json",
+        "sha256": "f4876b4f3285a26c0d39bb1f06791be2d1a0bf7ee43ee903f0106ae9fdb7100c"
+      },
+      "exact_reason": "Error: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first\n    at requireProofHook (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-host.ts:832:17)\n    at control (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-host.ts:837:10)\n    at killedBeforeTheRecord (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:162:8)\n    at archivedThread (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:523:22)\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:582:36)\n    at async podRun (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:618:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:916:17)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-thread-archived/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-thread-archived/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "f697252afaa450f1ac64c33985bc074b4933a665166f403fa56bc840b7312f12",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "showed again though an archived thread shows it"
+      ]
+    },
+    {
+      "row": 20,
+      "label": "control-unreadable-is-deleted",
+      "scenario": "handled/pod-thread-unreadable",
+      "combination": "unreadable-is-deleted",
+      "mutation_property": "Treats failure discovering another thread rollout as an empty result, while retaining errors for the current thread.",
+      "classification": "setup-unqualified",
+      "reason": "The unreadable-history schedule refused at killedBeforeTheRecord because the packed plugin had no proof adapter; no unreadable-versus-absent property was exercised.",
+      "reported_verdict": "refused",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "e4e28e3d940b4f4fe4eaca7b38287c5a4f2b72fd",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-unreadable-is-deleted/handled-pod-thread-unreadable.log",
+        "quote": "REFUSED codex/local/handled/pod-thread-unreadable: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first\nEvidence: /home/runner/work/_temp/evidence/handled-pod-thread-unreadable"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-unreadable-is-deleted/evidence/handled-pod-thread-unreadable/report.json",
+        "sha256": "e57fd6de67a29f99448377adcda43ac8d3eee91c257b347c24ef34029211e5d6"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-unreadable-is-deleted/evidence/handled-pod-thread-unreadable/codex/handled/pod-thread-unreadable/verdict.json",
+        "sha256": "ca08e9caf043d17e225dbbd399b4a40ef1ffcf7e57bbc7ea6b2b5acd0b65ce1c"
+      },
+      "exact_reason": "Error: The packed plugin holds and refuses no step; apply the patch of its host in scripts/e2e/controls/host-records first\n    at requireProofHook (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-host.ts:832:17)\n    at control (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-host.ts:837:10)\n    at killedBeforeTheRecord (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:162:8)\n    at unreadableThread (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:545:22)\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:582:36)\n    at async podRun (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:618:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:916:17)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-thread-unreadable/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-thread-unreadable/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "04ea14afeb9621d7941da3d70b1c536d4f25e3318b621ee97b1a7d4bdd22f350",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "while the records gave no answer"
+      ]
+    },
+    {
+      "row": 21,
+      "label": "control-taken-from-loaded",
+      "scenario": "handled/pod-new-thread-queued",
+      "combination": "taken-from-loaded",
+      "mutation_property": "Changes the takesOut guard from other-thread AND gone/interrupted to other-thread OR gone/interrupted.",
+      "classification": "qualified rejection",
+      "reason": "A still-loaded older queue item appeared in the new thread instead of its owning older thread, directly exposing premature queue removal.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "700e736e45ba5d35fd51abc87ccb0131892af41d",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-taken-from-loaded/handled-pod-new-thread-queued.log",
+        "quote": "FAIL codex/local/handled/pod-new-thread-queued: The thread that has the message did not show it once: HOST-RECORDS-in-the-older-threads-queue-ff6bad02-119e-4168-a03b-3720764365ee\n+ actual - expected\n\n  [\n+   '01a2c124-9a94-7253-a556-862cf2b3bbc0'\n-   '01a2c124-8895-72d1-a1d1-3e62bef6cfe8'\n  ]\n\nEvidence: /home/runner/work/_temp/evidence/handled-pod-new-thread-queued"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-taken-from-loaded/evidence/handled-pod-new-thread-queued/report.json",
+        "sha256": "4054f7c21ae675d73f986e848362f46fd5173655d8d287da030da3b7ab61a9ac"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-taken-from-loaded/evidence/handled-pod-new-thread-queued/codex/handled/pod-new-thread-queued/verdict.json",
+        "sha256": "bfb3e9d7483eef87151a91068e12aed35dd758b897aa2ee877da86c337a5b945"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The thread that has the message did not show it once: HOST-RECORDS-in-the-older-threads-queue-ff6bad02-119e-4168-a03b-3720764365ee\n+ actual - expected\n\n  [\n+   '01a2c124-9a94-7253-a556-862cf2b3bbc0'\n-   '01a2c124-8895-72d1-a1d1-3e62bef6cfe8'\n  ]\n\n    at shownOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:81:10)\n    at async queuedInTheOlderThread (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:339:19)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-new-thread-queued/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-new-thread-queued/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "ff73c1bad770a67db946f78eafbcc443dfea96fe24faa36dfa4aa15e957f6f8d",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-older-threads-queue"
+      ]
+    },
+    {
+      "row": 22,
+      "label": "control-interrupted-stays",
+      "scenario": "handled/pod-new-thread-interrupted",
+      "combination": "interrupted-stays",
+      "mutation_property": "Removes interrupted-turn evidence from the older-thread queue take decision.",
+      "classification": "wrongly green",
+      "reason": "The complete pod interrupted-thread schedule passed. Captures show the old target gift and a new-thread resubmission about 60.8 seconds later, followed by one shown target row; the retained gone/unloaded-thread path can compensate, so the schedule does not isolate interrupted-turn authority.",
+      "reported_verdict": "pass",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "e4bd9e22836d7c3472df1c5ad17b5f09a1d8194b",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-interrupted-stays/handled-pod-new-thread-interrupted.log",
+        "quote": "PASS codex/local/handled/pod-new-thread-interrupted\nEvidence: /home/runner/work/_temp/evidence/handled-pod-new-thread-interrupted"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-interrupted-stays/evidence/handled-pod-new-thread-interrupted/report.json",
+        "sha256": "f7063c7f66233a460cc0967eb47b23bfb12e7b72e86f163ace594d378d89b157"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-interrupted-stays/evidence/handled-pod-new-thread-interrupted/codex/handled/pod-new-thread-interrupted/verdict.json",
+        "sha256": "49494d5b9053d599c1080606007eb7786e878ed189712ab30f8969be48324149"
+      },
+      "exact_reason": null,
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-new-thread-interrupted/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-new-thread-interrupted/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "35b84c3196e495d8b009bbc6761aa26fae9d8b7b373b1d076267df820e1ed2c6",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "the session to show HOST-RECORDS-in-the-interrupted-threads-queue"
+      ]
+    },
+    {
+      "row": 23,
+      "label": "control-unloaded-stays",
+      "scenario": "handled/pod-thread-unloaded-queued",
+      "combination": "unloaded-stays",
+      "mutation_property": "Removes gone/unloaded-thread evidence from the queue take decision, retaining interrupted-turn evidence.",
+      "classification": "qualified rejection",
+      "reason": "After unload, the direct message still queued in the older thread never appeared in the new pod thread, exposing removal of gone-thread take authority.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "e41633c73152226221709dbe2ca91f2205fc5dba",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-unloaded-stays/handled-pod-thread-unloaded-queued.log",
+        "quote": "host-records wait expired: Timed out waiting for the session to show HOST-RECORDS-in-the-unloaded-threads-queue-direct-a1545252-7841-4cfd-bb98-f9f70c8b2de7 (180000 ms); last observed: 3504 reads found nothing\nFAIL codex/local/handled/pod-thread-unloaded-queued: Timed out waiting for the session to show HOST-RECORDS-in-the-unloaded-threads-queue-direct-a1545252-7841-4cfd-bb98-f9f70c8b2de7 (180000 ms); last observed: 3504 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/handled-pod-thread-unloaded-queued"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-unloaded-stays/evidence/handled-pod-thread-unloaded-queued/report.json",
+        "sha256": "686d3082b22f7727b74d327fb674cd715e52103d5806b08a71c69254a671ce08"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-unloaded-stays/evidence/handled-pod-thread-unloaded-queued/codex/handled/pod-thread-unloaded-queued/verdict.json",
+        "sha256": "f817448fe68255adda14d24951e0c8cee500cb3a276b00ac2cee6f81197370cb"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for the session to show HOST-RECORDS-in-the-unloaded-threads-queue-direct-a1545252-7841-4cfd-bb98-f9f70c8b2de7 (180000 ms); last observed: 3504 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async someRow (unknown)\n    at async shownOnce (unknown)\n    at async unloadedWithAQueue (unknown)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-thread-unloaded-queued/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-thread-unloaded-queued/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "9e50d9850dc3953d78363cece93b8563ea1e299cdf4919a5b2b85728f21aaeb0",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "the session to show HOST-RECORDS-in-the-unloaded-threads-queue"
+      ]
+    },
+    {
+      "row": 24,
+      "label": "control-older-end-unmarked",
+      "scenario": "handled/pod-thread-unloaded-queued",
+      "combination": "older-end-unmarked",
+      "mutation_property": "SessionEnd ignores the process-own record when it already names the newer thread; it no longer handles the non-shared record unconditionally.",
+      "classification": "qualified rejection",
+      "reason": "The unloaded older queue\u2019s direct mail never reached the new pod thread, exposing omission of the process-own ended record.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "17e6b00e6f839ba5b910ec4ac26fe9f770f0c14a",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-older-end-unmarked/handled-pod-thread-unloaded-queued.log",
+        "quote": "host-records wait expired: Timed out waiting for the session to show HOST-RECORDS-in-the-unloaded-threads-queue-direct-87717b5b-6492-4165-88bc-5688fbfacdf2 (180000 ms); last observed: 3513 reads found nothing\nFAIL codex/local/handled/pod-thread-unloaded-queued: Timed out waiting for the session to show HOST-RECORDS-in-the-unloaded-threads-queue-direct-87717b5b-6492-4165-88bc-5688fbfacdf2 (180000 ms); last observed: 3513 reads found nothing\nEvidence: /home/runner/work/_temp/evidence/handled-pod-thread-unloaded-queued"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-older-end-unmarked/evidence/handled-pod-thread-unloaded-queued/report.json",
+        "sha256": "01358ddb88649875c62d19e6fae5adcd8d1e8eb36497ca49adb928504a7b9194"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-older-end-unmarked/evidence/handled-pod-thread-unloaded-queued/codex/handled/pod-thread-unloaded-queued/verdict.json",
+        "sha256": "e0d2be68975dd2a96a93edfd9c2388acb9b4e7dff38edec452ca73b41a3c474d"
+      },
+      "exact_reason": "DeadlineError: Timed out waiting for the session to show HOST-RECORDS-in-the-unloaded-threads-queue-direct-87717b5b-6492-4165-88bc-5688fbfacdf2 (180000 ms); last observed: 3513 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)\n    at async someRow (unknown)\n    at async shownOnce (unknown)\n    at async unloadedWithAQueue (unknown)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-thread-unloaded-queued/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-thread-unloaded-queued/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "2c1f06398e158c61010799ecadfb811b5f05d909a7f8b5049bfea454eb42a1e7",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "the session to show HOST-RECORDS-in-the-unloaded-threads-queue"
+      ]
+    },
+    {
+      "row": 25,
+      "label": "control-not-asked-own-process",
+      "scenario": "handled/pod-thread-unloaded-own-process",
+      "combination": "not-asked",
+      "mutation_property": "giftEnd returns not given on its first pass even when heldInput found a prior gift; it does not consult Codex queue/turn/row ownership first.",
+      "classification": "qualified rejection",
+      "reason": "A during-new-thread direct message produced two identical owning-thread entries rather than one, exposing first-pass ownership bypass.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "010cefd36cea3a7f9900afef13d315429938751b",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-own-process/handled-pod-thread-unloaded-own-process.log",
+        "quote": "FAIL codex/local/handled/pod-thread-unloaded-own-process: The thread that has the message did not show it once: HOST-RECORDS-during-the-new-thread-direct-95171fb4-4bb1-4359-b121-494c422bd3b7\n+ actual - expected\n\n  [\n    '01a2c123-873f-73d0-bca8-26d90fbc42f2',\n+   '01a2c123-873f-73d0-bca8-26d90fbc42f2'\n  ]\n\nEvidence: /home/runner/work/_temp/evidence/handled-pod-thread-unloaded-own-process"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-own-process/evidence/handled-pod-thread-unloaded-own-process/report.json",
+        "sha256": "61d6a17762cea21adc84b65aafd2ac96873da254c9bd84bd0a2146cc3b3601a0"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-own-process/evidence/handled-pod-thread-unloaded-own-process/codex/handled/pod-thread-unloaded-own-process/verdict.json",
+        "sha256": "9d4c4f80570a9f8e0d82b362883390237c624f050818ad560df55e0257e16749"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The thread that has the message did not show it once: HOST-RECORDS-during-the-new-thread-direct-95171fb4-4bb1-4359-b121-494c422bd3b7\n+ actual - expected\n\n  [\n    '01a2c123-873f-73d0-bca8-26d90fbc42f2',\n+   '01a2c123-873f-73d0-bca8-26d90fbc42f2'\n  ]\n\n    at shownOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:81:10)\n    at async replacedThread (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:241:45)\n    at async unloadedThread (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:298:9)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-pod-thread-unloaded-own-process/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-pod-thread-unloaded-own-process/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "fdffe49e66c6ee3dcf137dbec8b1afd38c8022ccd3788784525436cfcd9287bc",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "The thread that has the message did not show it once"
+      ]
+    },
+    {
+      "row": 26,
+      "label": "control-not-asked-outside",
+      "scenario": "handled/new-thread-unloaded",
+      "combination": "not-asked",
+      "mutation_property": "giftEnd returns not given on its first pass even when heldInput found a prior gift; it does not consult Codex queue/turn/row ownership first.",
+      "classification": "qualified rejection",
+      "reason": "An at-the-unload message produced two entries in the same thread rather than one, exposing first-pass ownership bypass.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "f36fe9bf3a313d1e8ea1a2d6eb01baaa52a886b2",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside/handled-new-thread-unloaded.log",
+        "quote": "FAIL codex/local/handled/new-thread-unloaded: The thread that has the message did not show it once: HOST-RECORDS-at-the-unload-0-f78ff386-0eda-49ed-83f3-3229aa552fd6\n+ actual - expected\n\n  [\n    '01a2c122-8c8d-7623-b3f5-3e2ba881c491',\n+   '01a2c122-8c8d-7623-b3f5-3e2ba881c491'\n  ]\n\nEvidence: /home/runner/work/_temp/evidence/handled-new-thread-unloaded"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside/evidence/handled-new-thread-unloaded/report.json",
+        "sha256": "ee0938435f589dbeb51e1e4f5d12cb40cba7360e79235510b30ea3aab679ba35"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside/evidence/handled-new-thread-unloaded/codex/handled/new-thread-unloaded/verdict.json",
+        "sha256": "d10fbbfafe21b7e724206ecac51da73d3f67e4a0e35cf56c29cf0e8e41a5ad27"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The thread that has the message did not show it once: HOST-RECORDS-at-the-unload-0-f78ff386-0eda-49ed-83f3-3229aa552fd6\n+ actual - expected\n\n  [\n    '01a2c122-8c8d-7623-b3f5-3e2ba881c491',\n+   '01a2c122-8c8d-7623-b3f5-3e2ba881c491'\n  ]\n\n    at shownOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:81:10)\n    at async unloadedOutsideAPod (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:474:21)\n    at async podRun (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:618:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:916:17)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-new-thread-unloaded/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-new-thread-unloaded/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "fdffe49e66c6ee3dcf137dbec8b1afd38c8022ccd3788784525436cfcd9287bc",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "The thread that has the message did not show it once"
+      ]
+    },
+    {
+      "row": 27,
+      "label": "control-not-asked-outside-interrupted",
+      "scenario": "handled/new-thread-interrupted",
+      "combination": "not-asked",
+      "mutation_property": "giftEnd returns not given on its first pass even when heldInput found a prior gift; it does not consult Codex queue/turn/row ownership first.",
+      "classification": "wrongly green",
+      "reason": "The complete outside-pod interrupted schedule passed. The target was queued only once, stayed with the old session, then was shown once after resume. A distinct new session has no right to inspect/re-take the old session\u2019s held input, and the schedule never forced an unresolved replay while that input remained owned.",
+      "reported_verdict": "pass",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "b714c825da97435986b65098b0eb6a453c918254",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside-interrupted/handled-new-thread-interrupted.log",
+        "quote": "PASS codex/local/handled/new-thread-interrupted\nEvidence: /home/runner/work/_temp/evidence/handled-new-thread-interrupted"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside-interrupted/evidence/handled-new-thread-interrupted/report.json",
+        "sha256": "8be24b3a772e3467656762c90c9e3a06991eeb8c3ea7a5ec2f3a777760bfca75"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside-interrupted/evidence/handled-new-thread-interrupted/codex/handled/new-thread-interrupted/verdict.json",
+        "sha256": "b6d76e67ee5ef15063e45756d7c23373405e30ad4f361c4b283f445410e7f6c6"
+      },
+      "exact_reason": null,
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-new-thread-interrupted/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-new-thread-interrupted/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "fdffe49e66c6ee3dcf137dbec8b1afd38c8022ccd3788784525436cfcd9287bc",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-interrupted-threads-queue"
+      ]
+    },
+    {
+      "row": 28,
+      "label": "control-not-asked-outside-queued",
+      "scenario": "handled/new-thread-unloaded-queued",
+      "combination": "not-asked",
+      "mutation_property": "giftEnd returns not given on its first pass even when heldInput found a prior gift; it does not consult Codex queue/turn/row ownership first.",
+      "classification": "qualified rejection",
+      "reason": "An at-the-unload message produced duplicate rows in the same thread, exposing first-pass ownership bypass; the run failed earlier than the originally named queued target but on the same exact once-only property.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "d6db1b3fa626ae57c78034145d9acdb67f1740fa",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside-queued/handled-new-thread-unloaded-queued.log",
+        "quote": "FAIL codex/local/handled/new-thread-unloaded-queued: The thread that has the message did not show it once: HOST-RECORDS-at-the-unload-2-d6f0a890-31d2-4011-b2ca-de231225a63b\n+ actual - expected\n\n  [\n    '01a2c123-8ab6-72f0-888c-1c82e953aba9',\n+   '01a2c123-8ab6-72f0-888c-1c82e953aba9'\n  ]\n\nEvidence: /home/runner/work/_temp/evidence/handled-new-thread-unloaded-queued"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside-queued/evidence/handled-new-thread-unloaded-queued/report.json",
+        "sha256": "697928173d6457510a825fbf8700751cc1d637dbc71b7409ddefca7839707799"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside-queued/evidence/handled-new-thread-unloaded-queued/codex/handled/new-thread-unloaded-queued/verdict.json",
+        "sha256": "94335849afa072ece911335d6465378b132c189f3fc4c1d08bf01de8c670cf1d"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The thread that has the message did not show it once: HOST-RECORDS-at-the-unload-2-d6f0a890-31d2-4011-b2ca-de231225a63b\n+ actual - expected\n\n  [\n    '01a2c123-8ab6-72f0-888c-1c82e953aba9',\n+   '01a2c123-8ab6-72f0-888c-1c82e953aba9'\n  ]\n\n    at shownOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:81:10)\n    at async unloadedWithAQueueOutsideAPod (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:459:43)\n    at async podRun (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:618:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-scenarios.ts:916:17)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:185:25)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-new-thread-unloaded-queued/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-new-thread-unloaded-queued/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "fdffe49e66c6ee3dcf137dbec8b1afd38c8022ccd3788784525436cfcd9287bc",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-unloaded-threads-queue"
+      ]
+    },
+    {
+      "row": 29,
+      "label": "control-not-asked-outside-shared",
+      "scenario": "handled/new-thread-unloaded-shared",
+      "combination": "not-asked",
+      "mutation_property": "giftEnd returns not given on its first pass even when heldInput found a prior gift; it does not consult Codex queue/turn/row ownership first.",
+      "classification": "qualified rejection",
+      "reason": "The older session queue target produced duplicate rows in the same owning thread, directly exposing first-pass ownership bypass.",
+      "reported_verdict": "fail",
+      "complete": true,
+      "stack_exit": 0,
+      "tested_commit": "a75dd450f0abf847fede5dd6cdc8810b6e6b72f4",
+      "product_commit": "dec5ec719e74cee2dbc16d58b82b62f3326f426a",
+      "log": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside-shared/handled-new-thread-unloaded-shared.log",
+        "quote": "FAIL codex/local/handled/new-thread-unloaded-shared: The thread that has the message did not show it once: HOST-RECORDS-in-the-older-sessions-queue-fa339c06-bcfd-4124-b560-1a33cf68fcd1\n+ actual - expected\n\n  [\n    '01a2c125-8c61-7551-b346-e31aefac323e',\n+   '01a2c125-8c61-7551-b346-e31aefac323e'\n  ]\n\nEvidence: /home/runner/work/_temp/evidence/handled-new-thread-unloaded-shared"
+      },
+      "report": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside-shared/evidence/handled-new-thread-unloaded-shared/report.json",
+        "sha256": "ef30a7de4f27095297f87fee129097031a9732a0284d2065dff0b8402a2a5782"
+      },
+      "verdict": {
+        "path": "/legion/scratch/tmp/tester/ev-d-final-controls/tester-control-not-asked-outside-shared/evidence/handled-new-thread-unloaded-shared/codex/handled/new-thread-unloaded-shared/verdict.json",
+        "sha256": "e5f61d6e34f1ba398d4b8c15b11987b93809b97a6471e90dca36990c2993ffa0"
+      },
+      "exact_reason": "AssertionError [ERR_ASSERTION]: The thread that has the message did not show it once: HOST-RECORDS-in-the-older-sessions-queue-fa339c06-bcfd-4124-b560-1a33cf68fcd1\n+ actual - expected\n\n  [\n    '01a2c125-8c61-7551-b346-e31aefac323e',\n+   '01a2c125-8c61-7551-b346-e31aefac323e'\n  ]\n\n    at shownOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:81:10)\n    at async staysUntilTheResume (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:402:22)\n    at async unloadedInTheSharedServer (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-pod.ts:497:9)\n    at async podRun (unknown)\n    at async run (unknown)\n    at async main (unknown)\n    at processTicksAndRejections (native:7:39)",
+      "host_pins": {
+        "binary": "/home/runner/work/_temp/evidence/handled-new-thread-unloaded-shared/stack/codex-artifacts/cli/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex",
+        "version": "codex-cli 0.171.0",
+        "sha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+        "integrity": "node_modules/@openai/codex sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==\nnode_modules/@openai/codex-linux-x64 sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==\n",
+        "head": {
+          "work": "/home/runner/work/_temp/evidence/handled-new-thread-unloaded-shared/stack/codex-artifacts/head",
+          "tree": "/home/runner/work/legion/legion",
+          "market": "legion-plugins",
+          "version": "1.0.0",
+          "tarballSHA256": "fdffe49e66c6ee3dcf137dbec8b1afd38c8022ccd3788784525436cfcd9287bc",
+          "namesProofVariable": false
+        }
+      },
+      "original_expected_failure": [
+        "The thread that has the message did not show it once: HOST-RECORDS-in-the-older-sessions-queue"
+      ]
+    }
+  ]
+}

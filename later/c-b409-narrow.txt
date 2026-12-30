@@ -1,0 +1,10 @@
+stop-file-submitted-steer|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-file-submitted-aside|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-file-never-submitted-steer|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-file-never-submitted-aside|pi|||HOST_RECORDS_PI_STORAGE=file HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card stop/own-picture-stop|
+late-two-file|pi|||HOST_RECORDS_PI_STORAGE=file|handled/late-while-dispatch-is-away follows/two-sessions|
+stop-sql-submitted-steer|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-sql-submitted-aside|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-sql-never-submitted-steer|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card stop/own-picture-stop|
+stop-sql-never-submitted-aside|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card stop/own-picture-stop|
+late-two-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/late-while-dispatch-is-away follows/two-sessions|

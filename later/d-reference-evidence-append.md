@@ -1,0 +1,7 @@
+## Main reference first halves
+
+[Run 52567952525](https://github.com/cybermonklabs/legion/actions/runs/52567952525), workflow `e2a43f760e3f0d3629740cb6934f885a328c2815`, ran all four Claude first halves on 2.1.311 and 2.1.358 with packed main `e513b78e3ce5e4e8634d380a7c1c4c6afdd88197` and D's reviewed driver runtime. All eight receipts are complete first-half-only results; 10 sessions are generation 1, record-file lists and snapshots are empty, and all 20 message observations have one counted row, `received`/`done` without `nak`, and their identity in actual legacy files.
+
+`reference-source-binding.json` binds tested commit `dddef0db0a9fb33b69149e612f9329c5c5c202a5` to sole parent D `efafa944cb8d90c4b6383408c1a90fd0cd6e53ed`, unchanged product packages and the reviewed driver `a97a1d9a` on the four critical stack/boundary/scenario/entrypoint paths. The stack archives `HOST_RECORDS_BASE` to build `/stack/base/plugin`; configured session entry points and generation match. Packed output was not retained, so no independent package-hash rebuild is claimed.
+
+The tester's reader completed with exit 0; an independent reader checked all reports and receipts plus all 20 identities in legacy files. This is a main reference baseline, not a negative control, no E upgrade, and no restart/kill recovery evidence. A copied paired-run report cannot get green first-half credit, even with an explicit rig; that negative reader control exited 1.

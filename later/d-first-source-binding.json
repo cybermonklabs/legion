@@ -1,0 +1,22 @@
+{
+  "driver": "a97a1d9a21e47f818397dd29cd4cae82d9651ff8",
+  "product": "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+  "sources": {
+    "host-records-codex-cut-off.ts": {
+      "identical": true,
+      "sha256": "053931a6d3cb4f5b0982ed1d90766513e475fd9bc902b2df81e1f55a882f5e88"
+    },
+    "host-records-codex-dropped-hook.ts": {
+      "identical": true,
+      "sha256": "11bb026097ec76be5556af48072b025f3a33686b73b61b4ee7485320d9a39d75"
+    },
+    "host-records-codex-code-mode-cases.ts": {
+      "identical": true,
+      "sha256": "095f8cb9dc96194277dd65952d81d6268489425a924a4ea2cf63b29ec440504a"
+    },
+    "host-records-codex-fork-topics.ts": {
+      "identical": true,
+      "sha256": "2b412e4bbec030393c70105f524c7b3bff59fabb5324ef231558a6bec2d56033"
+    }
+  }
+}

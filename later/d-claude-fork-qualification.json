@@ -1,0 +1,24 @@
+{
+  "product": "efafa944cb8d90c4b6383408c1a90fd0cd6e53ed",
+  "priorDriver": "a97a1d9a21e47f818397dd29cd4cae82d9651ff8",
+  "qualifiedDriver": "04dadb89e2b35dde7205fe82fabca86dee9cc94f",
+  "fixture": "host-records-claude-fork-topics.ts",
+  "fixtureSha256": "94c1820a432211229b71b62c4a3301cdde54849298d064fbe96d1f3987cf17a2",
+  "bundle": {
+    "modules": 211,
+    "milliseconds": 1207
+  },
+  "selections": 11,
+  "hostStarted": false,
+  "typecheck": {
+    "exit": 2,
+    "driverDiagnostics": 0,
+    "otherDiagnostics": 6,
+    "log": "claude-fork-qualify.WVcXpe/types.log"
+  },
+  "workflow": "0fb633083bce3623e208c95022892857d09f3c71",
+  "sourceReader": "ReadClaudeDForkFrozen",
+  "assemblyReader": "ReadClaudeForkAssembly: no source blocker",
+  "runtimeResult": "workflow prepared and push started; no runtime result",
+  "immutableBindingVerified": true
+}

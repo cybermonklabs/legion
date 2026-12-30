@@ -1,0 +1,6 @@
+file-before-note|pi|||HOST_RECORDS_PI_STORAGE=file|repeat/killed-before-the-note|
+file-after-note|pi|||HOST_RECORDS_PI_STORAGE=file|repeat/killed-after-the-note|
+child-save-file|pi|||HOST_RECORDS_PI_STORAGE=file|lost-record/pi-child-save|
+child-repeat-file|pi|||HOST_RECORDS_PI_STORAGE=file|lost-record/pi-child-repeat|
+child-save-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|lost-record/pi-child-save|
+child-repeat-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|lost-record/pi-child-repeat|

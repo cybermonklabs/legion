@@ -1,0 +1,5 @@
+product=8f5c304362c44c4b17773c30b19cf9a40c3676d9
+driver=8f2c16b948ca4625c742f71b19f7e234f80b3165
+fixture=de107aca09d5959ef76a53bd44936dd74bf69db5
+workflow=6716a468214c06018819c3cad868c35ad29dcc80
+branch=scratch/INFRA-8612-tester-d-claude-compat-8f5c3043-8f2c16b9-de107aca

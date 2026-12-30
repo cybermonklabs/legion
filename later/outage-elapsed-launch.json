@@ -1,0 +1,10 @@
+{
+  "product": "39c0f76387177241a6ab9036b125da01443b6593",
+  "driver": "84ee8e0e7594e3bb44b2bbccffaeb86fdd17fad3",
+  "tested": "7c464547b732de0618c7488ed65f7e8d93046660",
+  "workflow": "35eca361436cd22be13dc2f9490eda6d8c8a898a",
+  "run": 52630659335,
+  "fixtureSHA256": "fdc208195d2ac8a18bdfdc2c4b037949e2a07719724cc71a62e92696fdfccce4",
+  "sourceReader": "ReadFinalOutageDriver: no blocker",
+  "status": "in_progress; no result"
+}

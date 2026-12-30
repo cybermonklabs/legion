@@ -1,0 +1,12 @@
+own-picture-submitted-companion-steer-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card|
+own-picture-submitted-stop-steer-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-stop|
+own-picture-submitted-companion-aside-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-returned-card|
+own-picture-submitted-stop-aside-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=submitted|stop/own-picture-stop|
+own-picture-never-submitted-companion-steer-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card|
+own-picture-never-submitted-stop-steer-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=steer HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-stop|
+own-picture-never-submitted-companion-aside-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-returned-card|
+own-picture-never-submitted-stop-aside-sql|pi|||HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_PI_INPUT_MODE=aside HOST_RECORDS_PI_OWN_PICTURE_HISTORY=never-submitted|stop/own-picture-stop|
+takeover-github-sql|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=sql|upgrade/github-source-takeover-sql|
+takeover-slack-sql|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=sql|upgrade/slack-source-takeover-sql|
+takeover-person-sql|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=sql|upgrade/agent-person-key-second-takeover-sql|
+accepted-upgrade-sql|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=sql|upgrade/accepted-before-note-on-the-database upgrade/accepted-command-before-note-on-the-database|

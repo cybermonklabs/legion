@@ -1,0 +1,786 @@
+[
+  {
+    "job": "tester-follows-1",
+    "case": "follows",
+    "name": "new-session",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-follows-1",
+    "case": "follows",
+    "name": "restart-backlog",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-follows-1",
+    "case": "follows",
+    "name": "role-message",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-1",
+    "case": "handled",
+    "name": "after-answer",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-1",
+    "case": "handled",
+    "name": "later-attempts",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-1",
+    "case": "handled",
+    "name": "over-20000-records",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-1",
+    "case": "handled",
+    "name": "side-question",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-2",
+    "case": "handled",
+    "name": "answer-waits",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-2",
+    "case": "handled",
+    "name": "burst-admission",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-2",
+    "case": "handled",
+    "name": "shared-server",
+    "verdict": "refused",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "reason",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-2",
+    "case": "handled",
+    "name": "source-collisions",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-3",
+    "case": "handled",
+    "name": "codex-queue-refused",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-3",
+    "case": "handled",
+    "name": "custom-endpoint",
+    "verdict": "refused",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "reason",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-3",
+    "case": "handled",
+    "name": "pod-new-thread",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-3",
+    "case": "handled",
+    "name": "pod-thread-unloaded",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-4",
+    "case": "handled",
+    "name": "pod-thread-archived",
+    "verdict": "refused",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "reason",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-4",
+    "case": "handled",
+    "name": "pod-thread-deleted",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-4",
+    "case": "handled",
+    "name": "pod-thread-unloaded-own-process",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-4",
+    "case": "handled",
+    "name": "pod-thread-unreadable",
+    "verdict": "refused",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "reason",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-5",
+    "case": "handled",
+    "name": "new-thread-interrupted",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-5",
+    "case": "handled",
+    "name": "new-thread-unloaded",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-5",
+    "case": "handled",
+    "name": "pod-new-thread-interrupted",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-5",
+    "case": "handled",
+    "name": "pod-new-thread-queued",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-6",
+    "case": "handled",
+    "name": "new-thread-unloaded-queued",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-6",
+    "case": "handled",
+    "name": "pod-thread-unloaded-queued",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-6",
+    "case": "handled",
+    "name": "pod-turn-interrupted",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-6",
+    "case": "handled",
+    "name": "turn-interrupted",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-7",
+    "case": "handled",
+    "name": "kill-at-the-row",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-7",
+    "case": "handled",
+    "name": "new-thread-unloaded-shared",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-7",
+    "case": "handled",
+    "name": "pod-thread-unloaded-queued-shared",
+    "verdict": "fail",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "reason",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-handled-7",
+    "case": "handled",
+    "name": "retry-in-the-other-mode",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-late",
+    "case": "handled",
+    "name": "late-while-dispatch-is-away",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-lost-record-1",
+    "case": "lost-record",
+    "name": "quoted-native-line",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-lost-record-1",
+    "case": "lost-record",
+    "name": "record-deleted",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-lost-record-1-base",
+    "case": "lost-record",
+    "name": "unseen-post",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "base",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-origin-1",
+    "case": "origin",
+    "name": "session-dispatch-collision",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-outage-1",
+    "case": "outage",
+    "name": "records-damaged",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-upgrade-1-base",
+    "case": "upgrade",
+    "name": "legacy-takeover",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "base",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-upgrade-1-base",
+    "case": "upgrade",
+    "name": "return-and-back",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "base",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-upgrade-copies",
+    "case": "upgrade",
+    "name": "killed-at-the-take",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "base",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-upgrade-copies",
+    "case": "upgrade",
+    "name": "other-mode-after-the-upgrade",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "base",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-words",
+    "case": "handled",
+    "name": "corrected-words",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  },
+  {
+    "job": "tester-words",
+    "case": "handled",
+    "name": "retry-with-its-own-key",
+    "verdict": "pass",
+    "status": null,
+    "error": null,
+    "keys": [
+      "host",
+      "case",
+      "name",
+      "placement",
+      "startedAt",
+      "endedAt",
+      "hostPins",
+      "verdict"
+    ]
+  }
+]

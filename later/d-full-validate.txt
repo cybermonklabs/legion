@@ -1,0 +1,25 @@
+handled-1|codex||||handled/after-answer handled/side-question handled/later-attempts handled/over-20000-records|
+handled-2|codex||||handled/burst-admission handled/source-collisions handled/answer-waits handled/shared-server|
+handled-3|codex||||handled/custom-endpoint handled/codex-queue-refused handled/pod-new-thread handled/pod-thread-unloaded|
+handled-4|codex||||handled/pod-thread-unloaded-own-process handled/pod-thread-deleted handled/pod-thread-archived handled/pod-thread-unreadable|
+handled-5|codex||||handled/new-thread-unloaded handled/new-thread-interrupted handled/pod-new-thread-queued handled/pod-new-thread-interrupted|
+handled-6|codex||||handled/new-thread-unloaded-queued handled/pod-thread-unloaded-queued handled/turn-interrupted handled/pod-turn-interrupted|
+handled-7|codex||||handled/new-thread-unloaded-shared handled/kill-at-the-row handled/retry-in-the-other-mode handled/pod-thread-unloaded-queued-shared|
+upgrade-1-base|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/legacy-takeover upgrade/return-and-back|
+lost-record-1|codex||||lost-record/record-deleted lost-record/quoted-native-line|
+lost-record-1-base|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||lost-record/unseen-post|
+follows-1|codex||||follows/restart-backlog follows/new-session follows/role-message|
+origin-1|codex||||origin/session-dispatch-collision|
+outage-1|codex||||outage/records-damaged|
+words|codex||||handled/corrected-words handled/retry-with-its-own-key|
+late|codex||||handled/late-while-dispatch-is-away|
+upgrade-copies|codex|a42a01bc43a6fd2a63a8c226335e6c8e3605a841|||upgrade/other-mode-after-the-upgrade upgrade/killed-at-the-take|
+expiry|codex||||expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses|e93ae7ad3361e3b09d29eedd9de5af3d5babaf85
+handled-1|codex||||handled/effect-before-record handled/record-before-answer handled/before-effect handled/nats-restore|
+handled-2|codex||||handled/answer-not-taken handled/hook-context handled/spilled-message handled/codex-delayed-person|
+handled-3|codex||||handled/codex-first-row-only handled/codex-go-back handled/topic-message handled/pod-restart-and-kills|
+outage-1|codex||||outage/before-admission outage/after-exposure outage/records-silent outage/line-stops-nothing|
+lost-record-1|codex||||lost-record/marked-card-fork|
+read-failure|codex||||conformance/read-failure|
+fixture-pi|pi||||follows/two-sessions stop/still-in-envoy outage/old-host-fence handled/command-delay-restart|
+fixture-claude|claude||||stop/still-in-envoy stop/still-in-envoy-by-bridge handled/command-delay-restart handled/command-delay-turn|

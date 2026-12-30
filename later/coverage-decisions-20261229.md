@@ -1,0 +1,12 @@
+# Current prelaunch coverage decisions
+
+No final-candidate behavior pass is recorded here.
+
+- [Codex cut turn](dispatch://INFRA-8612/comment/cf9e622c-2388-43e8-8e03-329a9703dfd6): run twice, once an agent's message starts the unanswered turn and once a person's does. A target with a saved line at interruption must be in the literal first request after the next prompt. A target with no line may arrive in its own later request. Each shows once and does not repeat after restart. Keep the four separate mail-after-Escape rows. Run pinned Claude `handled/cut-off-turn` on D sources for shared-file compatibility as well.
+- [Scope and Pi placement](dispatch://INFRA-8612/comment/471a0031-aae4-48f0-9a0a-82cad9c2f641): Claude/Codex side questions while another session is open belong wholly to the relay change after D/E. Pi's case remains in C. Pi fork is required now with file and exclusive SQL storage: own mail arrives, copied conversation does not repeat, no original-session mail is held, original session continues. Topic follows compare with main; no empty-list assumption. Its control adopts copied records as the fork's own.
+- The same placement decision requires two independent old/replacement Pi containers on a GitHub machine, distinct disks and hostnames, only the isolated test database shared, and `docker pause` for freezing the old one. The local two-process lease-loss case remains a quick proof, not the pod result.
+- C evidence census: `/legion/scratch/tmp/infra8612.qSP3vY/parts/c-driver-proof-notes.md`. Its historical real-host controls are not unit-target controls. Final C remains unnamed. Candidate `4c52249713cc42f7b4675ac6a397fbeb20d3c684` carries proof patch SHA-256 `8db75c8ce2f0306e610fcc9f973a622b9437f0366068ca367afdef7cff13d00d`; its later repair must be checked before any final product run.
+
+Current static selections are recorded in `current-static-selection-counts.json`: C file 48 plain/16 held/9 regressions/2 deadline; C SQL 55 plain/15 held/9 regressions/2 deadline, with fork and child-save lists separate. D has 51 plain/35 held. E pinned has 6 deciding/55 other plain/17 held, E diagnostic 6 deciding/58 other plain/17 held; deciding and plain are disjoint. Private measured-receipt cases run separately. Static selection is not behavior evidence.
+
+Exact additional listener pair: candidate run 52508870644 and base run 52509201054 have their completed observations recorded in `dispatch://INFRA-8612/artifact/tester-runs-md`. No C/D/E plugin result is inferred from that listener comparison.

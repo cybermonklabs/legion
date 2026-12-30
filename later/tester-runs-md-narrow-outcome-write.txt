@@ -1,0 +1,18 @@
+Applied 1 ops (version 30) (not subscribed to INFRA-8612; envoy_subscribe notifications.dispatch.issue.INFRA.INFRA-8612.> for every event on it)
+## C narrow run and remaining launches on b40986ef
+
+[Run 52613586043](https://github.com/cybermonklabs/legion/actions/runs/52613586043) completed successfully on product `b40986ef56c578e16e561fb891a7f379b04260d6`, with driver `8e51eaae08caf69ef70ae0ec566790a68c1e0ba6` composed at tested commit `6c378dd56b254578aaefe4dcf7c6562adc343f1e`. Its 20 schedule reports say `pass`, `complete`, and no patched lines. All ten exact-head qualifications report zero driver type diagnostics and reject the incompatible-assignment control with TS2322.
+
+The eight own-picture Stop histories cover file and SQL storage, Send and Aside, and previously submitted versus never-submitted messages. Their observed outcomes distinguish `stop-not-known` from `withdrawn`. While each picture was held, after it opened, and after restart, the stopped message had no conversation row, model request or counted effect. The ordinary counter message and attempt-two Retry each showed once. An independent raw-evidence reader is checking those observations and their limits. The negative control for the never-submitted history remains unrun.
+
+The file and SQL late-command rows kept both late commands from running, including after restart and redelivery. In the SQL silent trace, the ordinary compact control changed the compact counts from `[0,0]` to `[1,1]`; the late compact left them at `[1,1]`. Dispatch's final observations are `not_known`, with `isAccepted: false`, not an explicit refusal. The same-event two-session rows also reported pass. Their missing causal controls still need runs.
+
+The remaining b409 rows started without repeating those 20:
+
+| Run | Tested commit | Workflow commit | Selection |
+| --- | --- | --- | --- |
+| [52618213561](https://github.com/cybermonklabs/legion/actions/runs/52618213561) | `19bf293cda290616bb3cc8ad4cb3a66fb3d280d4` | `31e9f4dc407644eb2892c81b0d165112269
+
+the read-back shows at most 2000 characters; 3309 characters of 9 blocks are not shown here, and the document holds them
+Document token: sha256:24c170d27d07d028272e01520e375d97dbaee4b6de303c3c58fa19b7e5cc4696
+Recipients: session:01a29e94-4417-7c19-9417-f97c8f6f9bd6 (subscribed); session:01a2b604-a276-760c-af99-2a1b00c8400f (subscribed).

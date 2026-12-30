@@ -1,0 +1,6 @@
+fork-pi-fork-upgraded-file|pi|06f2ab4dcf8e55502d9f8d943893a9fb95f4332f||HOST_RECORDS_PI_STORAGE=file|lost-record/pi-fork-upgraded|
+fork-pi-fork-upgraded-sql|pi|06f2ab4dcf8e55502d9f8d943893a9fb95f4332f||HOST_RECORDS_PI_STORAGE=sql|lost-record/pi-fork-upgraded|
+fork-pi-fork-fresh-file|pi|06f2ab4dcf8e55502d9f8d943893a9fb95f4332f||HOST_RECORDS_PI_STORAGE=file|lost-record/pi-fork-fresh|
+fork-pi-fork-fresh-sql|pi|06f2ab4dcf8e55502d9f8d943893a9fb95f4332f||HOST_RECORDS_PI_STORAGE=sql|lost-record/pi-fork-fresh|
+fork-pi-fork-written-by-main-file|pi|06f2ab4dcf8e55502d9f8d943893a9fb95f4332f||HOST_RECORDS_PI_STORAGE=file|lost-record/pi-fork-written-by-main|
+fork-pi-fork-written-by-main-sql|pi|06f2ab4dcf8e55502d9f8d943893a9fb95f4332f||HOST_RECORDS_PI_STORAGE=sql|lost-record/pi-fork-written-by-main|

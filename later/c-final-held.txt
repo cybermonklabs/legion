@@ -1,0 +1,5 @@
+file-stop|pi|||HOST_RECORDS_PI_STORAGE=file|stop/stop-not-known-retry|
+sql-stop|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/stop-not-known-retry|
+sql-burst|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/burst-admission|
+file-first-read-failure|pi|||HOST_RECORDS_PI_STORAGE=file|conformance/read-failure|
+sql-first-before-admission|pi|||HOST_RECORDS_PI_STORAGE=sql|outage/before-admission|

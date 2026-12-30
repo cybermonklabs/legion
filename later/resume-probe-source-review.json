@@ -1,0 +1,9 @@
+{
+  "reader": "ReadResumeRepairProbe",
+  "fixtureSHA256": "54c02c083771f503cafcbc2a1b5d3d06271f45aac0a2d6fe6d50b9ad36e2824b",
+  "sourceVerdict": "no blocker after 15-second pre-prompt observation amendment",
+  "reviewed": ["both approved pre-prompt source-mail probes", "fork C-only/source B-only distinction", "actual native hook declaration and trust binding", "runner bundle/selection/type qualification gate"],
+  "notRun": ["host", "bundle", "types", "CI"],
+  "limits": ["queued-background race untested", "delayed rollout-start race untested", "held-role resume remains separate after duplicate repair"],
+  "runtimePass": false
+}

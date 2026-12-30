@@ -1,0 +1,30 @@
+[
+  {
+    "side": "candidate",
+    "product": "69d9ef35ecc3aa0529586c9cc6156883116324de",
+    "baseDriver": "8a05b71cd2ce70bc3594d8ab8fbb0eff0d5132bf",
+    "driver": "6df1c988603dbef5d07cad5e2e2530febf360ade",
+    "fixtureBlob": "b0354b76deaac5dbd736e3400e147e5804e9ff72",
+    "fixtureSHA256": "814808c1f1b968fbb99949260b648c9dbe09e4b48d096eef088221e8b0d13f13",
+    "review": "ReadLoadedForkFallback; source-only no blocker",
+    "status": "pass/complete",
+    "tested": "f7eb92fab21ae2c3420f4b4f8a8f53474524bd00",
+    "workflow": "45542b544afdc645eff4679afa4d984dc2174133",
+    "run": "52621651066",
+    "rawReader": "ReadLoadedForkPair: re-registration and waiting direct/topic messages qualify; topic-list ownership does not"
+  },
+  {
+    "side": "parent",
+    "product": "08a5e8911ce826f89cd210f707768a08ace357b4",
+    "baseDriver": "c004550c54a8d5ccc2c031589fb965b5eef475e5",
+    "driver": "a6ed5df7ea4d5e20e28ef11f05e881bdbd0904d4",
+    "fixtureBlob": "b0354b76deaac5dbd736e3400e147e5804e9ff72",
+    "fixtureSHA256": "814808c1f1b968fbb99949260b648c9dbe09e4b48d096eef088221e8b0d13f13",
+    "review": "ReadLoadedForkFallback; source-only no blocker",
+    "status": "fail: loaded-source registration deadline",
+    "tested": "31c26a9b52deb319f97e8f07b0d95e7a4f27939c",
+    "workflow": "dae6382b422ce43a37bc2500b7644bfad9aa2f38",
+    "run": "52622131508",
+    "rawReader": "ReadLoadedForkPair: re-registration and waiting direct/topic messages qualify; topic-list ownership does not"
+  }
+]

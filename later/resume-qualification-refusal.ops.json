@@ -1,0 +1,7 @@
+[
+  {
+    "op": "insert",
+    "after": "end",
+    "markdown": "## Resume qualification stopped before either host\n\nCandidate run52603807717 and exact-parent control52604577139 both stopped at the runner driver-type gate, before any actual host started. Bundle construction and both selector checks passed. The driver declared `QueueExit.signal` as `string | null`, but the runner's Bun declaration permits `number | Signals | null`, producing TS2322 at `host-records-codex-host.ts:928`.\n\nThe correction widens only that scratch return-field type to `string | number | null`. Its wire requires the original exact declaration once; the returned runtime value remains `child.signalCode`. An independent reader confirmed the change is type-only and neither loaded-resume probe calls this queue helper. Corrected candidate and parent drivers are being composed without local build/type work. Their runner gates must pass before either host can start.\n\nThese runs are neither observed resume failures nor qualified negative controls. The type-gate negative control did not run after the original type failure. No product change, final-D verdict or mixed-check result follows.\n"
+  }
+]

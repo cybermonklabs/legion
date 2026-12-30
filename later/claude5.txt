@@ -1,0 +1,8 @@
+late|claude||||handled/late-while-dispatch-is-away|
+late-bridge|claude||||handled/late-while-dispatch-is-away-by-bridge|72d7dc19acadc8086193e880052f7d597e033f7e
+delay-restart|claude||||handled/command-delay-restart|
+delay-restart-bridge|claude||||handled/command-delay-restart-by-bridge|72d7dc19acadc8086193e880052f7d597e033f7e
+delay-store|claude||||handled/command-delay-store|
+delay-store-bridge|claude||||handled/command-delay-store-by-bridge|72d7dc19acadc8086193e880052f7d597e033f7e
+delay-turn|claude||||handled/command-delay-turn|
+delay-turn-bridge|claude||||handled/command-delay-turn-by-bridge|72d7dc19acadc8086193e880052f7d597e033f7e

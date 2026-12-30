@@ -1,0 +1,12 @@
+diff --git a/packages/envoy-client/src/host/dispatch-answer.ts b/packages/envoy-client/src/host/dispatch-answer.ts
+--- a/packages/envoy-client/src/host/dispatch-answer.ts
++++ b/packages/envoy-client/src/host/dispatch-answer.ts
+@@ -15,7 +15,7 @@
+ 
+ const FIRST_WAIT_MS = 1_000;
+ const LONGEST_WAIT_MS = 60_000;
+-const SIGN_IN_NOTICE_MS = 10 * 60_000;
++const SIGN_IN_NOTICE_MS = 0;
+ const ONE_REQUEST: DispatchClientOptions = {
+   retryNoRoute: false,
+   writeRetry: {

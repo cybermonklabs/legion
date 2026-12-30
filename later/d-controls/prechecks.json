@@ -1,0 +1,132 @@
+[
+  {
+    "patch": "answer-before-record.patch",
+    "exit": 1,
+    "output": "error: patch failed: packages/envoy-client/src/host/record-delivery.ts:275\nerror: packages/envoy-client/src/host/record-delivery.ts: patch does not apply\nerror: patch failed: packages/claude-envoy/src/claude-record-delivery.ts:366\nerror: packages/claude-envoy/src/claude-record-delivery.ts: patch does not apply\n"
+  },
+  {
+    "patch": "archived-is-deleted.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "codex-host-records-proof.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "current-thread-only.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "interrupted-stays.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "loss-not-said.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "new-thread-is-a-new-session.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "no-adopted-follows.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "not-asked.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "notice-at-the-first-refusal.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "older-end-unmarked.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "older-thread-keeps-the-mail.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "one-list-for-all-sessions.patch",
+    "exit": 1,
+    "output": "error: patch failed: packages/envoy-client/src/host/record-delivery.ts:1\nerror: packages/envoy-client/src/host/record-delivery.ts: patch does not apply\n"
+  },
+  {
+    "patch": "own-rows-before-the-start-not-read.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "record-before-notice.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "records-told-again.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "records-told-at-once.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "retry-by-message-id.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "row-not-looked-for.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "sign-in-untold.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "stops-at-a-deleted-thread.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "taken-from-loaded.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "thread-is-the-session.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "unload-is-not-seen.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "unloaded-stays.patch",
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "patch": "unreadable-is-deleted.patch",
+    "exit": 0,
+    "output": ""
+  }
+]

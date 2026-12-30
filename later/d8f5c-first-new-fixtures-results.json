@@ -1,0 +1,26 @@
+{
+  "run": 52585722079,
+  "product": "8f5c304362c44c4b17773c30b19cf9a40c3676d9",
+  "driver": "8f2c16b948ca4625c742f71b19f7e234f80b3165",
+  "tested": "7b6a0a786fa08d90817c20d02a8c6495e31ca135",
+  "host": "codex-cli 0.171.0",
+  "binarySha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+  "rows": [
+    {
+      "selector": "follows/lost-controller-lane",
+      "verdict": "refused",
+      "cause": "fixture expected nested answer.envelope; actual HTTP200 has top-level envelope, recipients=1"
+    },
+    {
+      "selector": "upgrade/torn-sent-upgrade",
+      "verdict": "pass",
+      "rawWitnessReview": "parent confirmed exact old queue records, one-byte tear, valid imports, pending topic/role and 1 target/sibling row each D visit; independent review and controls pending"
+    },
+    {
+      "selector": "upgrade/torn-sent-return-and-back",
+      "verdict": "pass",
+      "rawWitnessReview": "parent confirmed exact old queue records, one-byte tear, valid imports, pending topic/role and 1 target/sibling row each D visit; independent review and controls pending"
+    }
+  ],
+  "scope": "unfrozen candidate fixture qualification, not finalD or mixed check pass"
+}

@@ -1,0 +1,151 @@
+{
+  "run": 52586997691,
+  "product": "2f38584a2929a12742be6e1734abd93c86f9c56f",
+  "plainProduct": "8f5c304362c44c4b17773c30b19cf9a40c3676d9",
+  "fixture": "cf0d24e4173510a4ee666d11bbe0a3487606f4c1",
+  "workflow": "917fb8257cde5e82079a40010a27479e3e7070e6",
+  "boundary": "record-before-answer",
+  "kinds": [
+    "direct"
+  ],
+  "control": null,
+  "image": "sha256:a0e0f47c63c886ec873fb04d144f19c931769cded1e43a6b7bf097d389a5ecd8",
+  "binarySha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+  "decryptedAndReviewed": true,
+  "transportRequiredComplete": true,
+  "atHold": {
+    "rowCount": 1,
+    "completionCount": 1,
+    "owed": 0,
+    "relay": [
+      "received"
+    ],
+    "operation": "after-append",
+    "heldAt": 1798569970059
+  },
+  "containerDeletion": {
+    "id": "e296f124b71a29b86154f347835f72eae0d556665ed9ce11ceec43506d7d74ac",
+    "removed": true,
+    "immediate": false,
+    "wasRunningBeforeRemoval": true,
+    "beforeRemovalPid": 19415,
+    "inspectStartedAt": 1798569970099,
+    "rmStartedAt": 1798569970255,
+    "rmFinishedAt": 1798569970983,
+    "rmDurationMs": 728,
+    "afterRemovalIssueEntries": 8977
+  },
+  "oldControllerExit": 137,
+  "replacement": {
+    "containerIdChanged": true,
+    "oldContainerAbsent": true,
+    "oldWasRunningBeforeRemoval": true,
+    "copiedIssueNewInodes": true
+  },
+  "freshEphemeralContents": {
+    "/home/legion": [],
+    "/tmp": [],
+    "/run/legion": []
+  },
+  "recovery": {
+    "rowCount": 1,
+    "completionCount": 1,
+    "newJournalIncarnation": "66305:10275759",
+    "oldJournalIncarnation": "66305:10267151",
+    "completionRecordId": "6e038c7e-68c5-418b-9563-c45ab87e58e2",
+    "displayConfirmedRecordId": "b30c10cf-adb2-491a-bb6d-00240c12ef8b",
+    "displayConfirmedNamesSavedCompletion": true,
+    "rawRecordWitness": "d8f5c-container-recovery-record-witness.json"
+  },
+  "matchingRelayFrames": 4,
+  "answers": [
+    {
+      "at": 1798569969896,
+      "data": "received",
+      "frameIndex": 0
+    },
+    {
+      "at": 1798569979840,
+      "data": "received",
+      "frameIndex": 1
+    },
+    {
+      "at": 1798569979857,
+      "data": "done",
+      "frameIndex": 1
+    },
+    {
+      "at": 1798569979980,
+      "data": "received",
+      "frameIndex": 2
+    },
+    {
+      "at": 1798569979986,
+      "data": "done",
+      "frameIndex": 2
+    },
+    {
+      "at": 1798569980031,
+      "data": "received",
+      "frameIndex": 3
+    },
+    {
+      "at": 1798569980036,
+      "data": "done",
+      "frameIndex": 3
+    }
+  ],
+  "afterModelBarrier": {
+    "rowCount": 1,
+    "completionCount": 1
+  },
+  "scope": "one positive direct record-before-answer cut on unfrozen held product2f38584a; independently reviewed with all original gaps closed; no final-D, mixed-check, other-cut or control pass",
+  "rawRowBytesVerified": [
+    {
+      "arm": "cut-0",
+      "range": [
+        64264,
+        65718
+      ],
+      "sha256": "ee1e135eda54c001a5306fac853cc7a1564dbdacd157863a4dbd8cc75468a34f",
+      "rowType": "response_item",
+      "role": "user",
+      "exactTargetIdentityInSavedBytes": true
+    },
+    {
+      "arm": "cut-1",
+      "range": [
+        64264,
+        65718
+      ],
+      "sha256": "ee1e135eda54c001a5306fac853cc7a1564dbdacd157863a4dbd8cc75468a34f",
+      "rowType": "response_item",
+      "role": "user",
+      "exactTargetIdentityInSavedBytes": true
+    }
+  ],
+  "modelObservation": {
+    "turns": [
+      "resume prompt before the first replacement receipt",
+      "final barrier after the last done"
+    ],
+    "receiptStartedModelTurn": false,
+    "directTargetRequestCount": "unmeasured: targetRequests returns an empty list for direct messages",
+    "nativeModelTurnsInReplacement": 2
+  },
+  "rawRecordCounts": {
+    "file-metadata": 1,
+    "initialization": 1,
+    "relay-position": 4,
+    "follow-change": 1,
+    "queued-input": 1,
+    "completion": 1,
+    "display-confirmed": 1
+  },
+  "rawCompletions": [
+    {
+      "id": "6e038c7e-68c5-418b-9563-c45ab87e58e2",
+      "eventId": "80a0615d-f549-42d7-9842-635e25392278"
+    }
+  ]
+}

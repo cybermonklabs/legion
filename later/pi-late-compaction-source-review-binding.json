@@ -1,0 +1,12 @@
+{
+  "driver": "8e51eaae08caf69ef70ae0ec566790a68c1e0ba6",
+  "fixtureDigests": {
+    "scripts/e2e/lib/host-records-later-copies.ts": "8faaa99571e03433fd68b062295ba6ec98d02585caad00434e5c4a040dfb2643",
+    "scripts/e2e/lib/host-records-pi-later-copies.ts": "f29029adf9d8d47cde634dfbe53ceb90d6362d08e8f5c2a2a0bbde128b04c40e"
+  },
+  "sourceReader": "ReadPiCompactionProof + ReadCNarrowFixtures",
+  "sourceResult": "no source blocker; reviewed corrected-words watcher delta is unrelated to selected late wrapper",
+  "runtimePass": false,
+  "causalControl": "unrun late compaction; baseline real compaction only",
+  "outcomeLimit": "asserts late outcome != ran; does not prove Dispatch reported refusal"
+}

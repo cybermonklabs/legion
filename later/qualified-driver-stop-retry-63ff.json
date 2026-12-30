@@ -1,0 +1,10 @@
+{
+  "product": "4c52249713cc42f7b4675ac6a397fbeb20d3c684",
+  "driver": "63ff1996358a0c34478b0c14fef94dd26e0eebfa",
+  "bundle": "passed",
+  "selections": 16,
+  "hostStarted": false,
+  "typeDiagnostics": {"driver": 0, "unrelatedDependencies": 10},
+  "sourceReview": "ReadRetryCorrection: no blocker for fixed history, full counted line and never-taken effect wait; final read-only followup",
+  "scope": "qualified scratch fixture only; no product or check pass"
+}

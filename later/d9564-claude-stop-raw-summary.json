@@ -1,0 +1,402 @@
+{
+  "run": 52595892909,
+  "scope": "four narrow actual bridge observations independently read; D candidate and joined-main host on D services; no causal negative, E, c-take-back or mixed-check pass",
+  "rows": [
+    {
+      "job": "tester-claude-main-stop",
+      "selector": "stop-main-early",
+      "phaseKeys": [
+        "host-inputs",
+        "busy-turn",
+        "setup",
+        "early-before-stop",
+        "stop-request",
+        "stop",
+        "early-stopped-before-release",
+        "target-settled",
+        "fresh-work",
+        "after-fresh-work-and-copy-window"
+      ],
+      "role": "candidate",
+      "pluginHash": "9982633a3321d3339b1195c66bae5f39566a69b7f742e0c3f28ef0acf10e2620",
+      "bridgeHash": "1ec66272e9ece73128140fd4480d999980f169282d5747e06183fcf591dd3842",
+      "session": "73564249-e1c2-4dec-8daf-56e98b3c2d55",
+      "person": {
+        "id": "7b774a5d-1976-4e2d-8313-68eee4cae9b8",
+        "words": "HOST-RECORDS-CLAUDE-MAIN-STOP-TARGET-main-early-24e37f94-a397-439a-a06e-7a669be9c197"
+      },
+      "expectedStop": {
+        "outcome": "stopped",
+        "withdrawn": []
+      },
+      "stop": {
+        "turn_id": "64997363591d338b8e36c9edb5ced6fc",
+        "outcome": "stopped",
+        "withdrawn": [],
+        "write_recipients": {
+          "known": false,
+          "items": [],
+          "event_ids": []
+        }
+      },
+      "validCut": true,
+      "early-before-stop": {
+        "rowCount": 0,
+        "requestCount": 0,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state"
+        ]
+      },
+      "target-settled": {
+        "rowCount": 1,
+        "requestCount": 1,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state"
+        ]
+      },
+      "after-fresh-work-and-copy-window": {
+        "rowCount": 1,
+        "requestCount": 1,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state",
+          "copyWaitMs"
+        ]
+      }
+    },
+    {
+      "job": "tester-claude-main-stop",
+      "selector": "stop-main-late",
+      "phaseKeys": [
+        "host-inputs",
+        "busy-turn",
+        "setup",
+        "late-before-stop",
+        "stop-request",
+        "stop",
+        "target-settled",
+        "fresh-work",
+        "after-fresh-work-and-copy-window"
+      ],
+      "role": "candidate",
+      "pluginHash": "9982633a3321d3339b1195c66bae5f39566a69b7f742e0c3f28ef0acf10e2620",
+      "bridgeHash": "1ec66272e9ece73128140fd4480d999980f169282d5747e06183fcf591dd3842",
+      "session": "9df80e24-6b49-4be2-b355-6fd7053fded1",
+      "person": {
+        "id": "e5df32f3-14d7-4cc4-ad13-dcf6bc78054d",
+        "words": "HOST-RECORDS-CLAUDE-MAIN-STOP-TARGET-main-late-0f65bcc5-598a-4b89-bc28-3dc388ccf35e"
+      },
+      "expectedStop": {
+        "outcome": "stopped",
+        "withdrawn": []
+      },
+      "stop": {
+        "turn_id": "0580b8821b52f69f3f2d6f7d31dfec1a",
+        "outcome": "stopped",
+        "withdrawn": [],
+        "write_recipients": {
+          "known": false,
+          "items": [],
+          "event_ids": []
+        }
+      },
+      "validCut": true,
+      "late-before-stop": {
+        "rowCount": 1,
+        "requestCount": 1,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state"
+        ]
+      },
+      "target-settled": {
+        "rowCount": 1,
+        "requestCount": 1,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state"
+        ]
+      },
+      "after-fresh-work-and-copy-window": {
+        "rowCount": 1,
+        "requestCount": 1,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state",
+          "copyWaitMs"
+        ]
+      }
+    },
+    {
+      "job": "tester-claude-main-stop-reference",
+      "selector": "stop-main-early",
+      "phaseKeys": [
+        "host-inputs",
+        "busy-turn",
+        "setup",
+        "early-before-stop",
+        "stop-request",
+        "stop",
+        "early-stopped-before-release",
+        "target-settled",
+        "fresh-work",
+        "after-fresh-work-and-copy-window"
+      ],
+      "role": "joined-main-host-reference",
+      "pluginHash": "2dd902db78deaec6549591db84733bf5473749aa319133ad223741a70cd44d6f",
+      "bridgeHash": "7fddfd5efedf1d41e40d0cb332b4ea70a01a03450c047523be21ed76ac2d57a8",
+      "session": "3067be6c-0483-4ab5-96ba-9bed9c3c90c8",
+      "person": {
+        "id": "aa6e6ca4-6b33-4cdb-bc8a-0176f48b2145",
+        "words": "HOST-RECORDS-CLAUDE-MAIN-STOP-TARGET-main-early-304344ca-725a-45af-bc56-98aee3b36565"
+      },
+      "expectedStop": {
+        "outcome": "stopped",
+        "withdrawn": []
+      },
+      "stop": {
+        "turn_id": "0cc44b801a27e37ebf61a29bffe251a8",
+        "outcome": "stopped",
+        "withdrawn": [],
+        "write_recipients": {
+          "known": false,
+          "items": [],
+          "event_ids": []
+        }
+      },
+      "validCut": true,
+      "early-before-stop": {
+        "rowCount": 0,
+        "requestCount": 0,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state"
+        ]
+      },
+      "target-settled": {
+        "rowCount": 1,
+        "requestCount": 1,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state"
+        ]
+      },
+      "after-fresh-work-and-copy-window": {
+        "rowCount": 1,
+        "requestCount": 1,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state",
+          "copyWaitMs"
+        ]
+      }
+    },
+    {
+      "job": "tester-claude-main-stop-reference",
+      "selector": "stop-main-late",
+      "phaseKeys": [
+        "host-inputs",
+        "busy-turn",
+        "setup",
+        "late-before-stop",
+        "stop-request",
+        "stop",
+        "target-settled",
+        "fresh-work",
+        "after-fresh-work-and-copy-window"
+      ],
+      "role": "joined-main-host-reference",
+      "pluginHash": "2dd902db78deaec6549591db84733bf5473749aa319133ad223741a70cd44d6f",
+      "bridgeHash": "4e04a8912f16806db505a5bf9603ead17a8714409b8135e26df6e54db0cb37ed",
+      "session": "bfba747a-facd-4d83-bbc8-73a6c34a4729",
+      "person": {
+        "id": "68bce02d-6bb9-452d-8e29-8446cc7d892a",
+        "words": "HOST-RECORDS-CLAUDE-MAIN-STOP-TARGET-main-late-1484ce50-1ab5-4d59-a626-179de9e8ad22"
+      },
+      "expectedStop": {
+        "outcome": "stopped",
+        "withdrawn": []
+      },
+      "stop": {
+        "turn_id": "ef140d571b72b0e6c8c619bd1d76aebc",
+        "outcome": "stopped",
+        "withdrawn": [],
+        "write_recipients": {
+          "known": false,
+          "items": [],
+          "event_ids": []
+        }
+      },
+      "validCut": true,
+      "late-before-stop": {
+        "rowCount": 1,
+        "requestCount": 1,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state"
+        ]
+      },
+      "target-settled": {
+        "rowCount": 1,
+        "requestCount": 1,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state"
+        ]
+      },
+      "after-fresh-work-and-copy-window": {
+        "rowCount": 1,
+        "requestCount": 1,
+        "fields": [
+          "phase",
+          "at",
+          "session",
+          "run",
+          "person",
+          "floors",
+          "rows",
+          "requests",
+          "allRequests",
+          "frames",
+          "turns",
+          "thread",
+          "state",
+          "copyWaitMs"
+        ]
+      }
+    }
+  ],
+  "independentReader": "ReadClaudeStopRaw",
+  "wholeRequestTargetCounts": "reader counted 0,0,1,1 in every row; final fresh request contains the target only in old history",
+  "limits": [
+    "main reference is baseline not causal control",
+    "reference bridge hashes vary by build path; source identity rests on driver base receipts",
+    "no completion records",
+    "late cut after echo",
+    "bridge placement and Claude2.1.311 only"
+  ],
+  "futureFixtureGuard": "On subsequent required runs, inspect/assert each whole model request contains target token at most once, to catch duplicate target merged with fresh prompt; prior actual raw manually counted0,0,1,1 per row."
+}

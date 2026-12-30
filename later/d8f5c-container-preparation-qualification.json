@@ -1,0 +1,11 @@
+{
+  "receipt": "codex-container-run-d8f5c-prepare-record-answer-2/receipt.json",
+  "checks": {
+    "fixturePackagesEqual": true,
+    "workflowPackagesEqual": true,
+    "launcherMatchesReceipt": true,
+    "workflowMatchesReceipt": true,
+    "oneCodexJob": true
+  },
+  "notRun": true
+}

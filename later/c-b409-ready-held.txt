@@ -1,0 +1,17 @@
+file-kills|pi|||HOST_RECORDS_PI_STORAGE=file|handled/before-effect handled/effect-before-record handled/record-before-answer|
+file-messages|pi|||HOST_RECORDS_PI_STORAGE=file|handled/message-kinds handled/side-question handled/shell-command|
+file-answer|pi|||HOST_RECORDS_PI_STORAGE=file|handled/answer-not-taken|
+file-read|pi|||HOST_RECORDS_PI_STORAGE=file|outage/before-admission outage/after-exposure conformance/read-failure|
+file-stop|pi|||HOST_RECORDS_PI_STORAGE=file|stop/stop-not-known-retry|
+file-line|pi|||HOST_RECORDS_PI_STORAGE=file|outage/line-stops-nothing|
+file-burst|pi|||HOST_RECORDS_PI_STORAGE=file|handled/burst-admission|
+file-late-card-cut|pi|||HOST_RECORDS_PI_STORAGE=file|handled/late-command-killed-after-refusal handled/late-command-killed-after-handover|
+file-records-silent|pi|||HOST_RECORDS_PI_STORAGE=file|outage/records-silent|
+sql-kills|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/before-effect handled/effect-before-record handled/record-before-answer|
+sql-messages|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/message-kinds handled/side-question handled/shell-command|
+sql-answer|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/answer-not-taken|
+sql-read|pi|||HOST_RECORDS_PI_STORAGE=sql|outage/before-admission outage/after-exposure conformance/read-failure|
+sql-stop|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/stop-not-known-retry|
+sql-line|pi|||HOST_RECORDS_PI_STORAGE=sql|outage/line-stops-nothing|
+sql-burst|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/burst-admission|
+sql-late-card-cut|pi|||HOST_RECORDS_PI_STORAGE=sql|handled/late-command-killed-after-refusal handled/late-command-killed-after-handover|

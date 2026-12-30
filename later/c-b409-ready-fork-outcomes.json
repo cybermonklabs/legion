@@ -1,0 +1,50 @@
+{
+  "reports": [
+    {
+      "file": "tester-fork-file/evidence/lost-record-pi-fork/report.json",
+      "verdict": "fail",
+      "complete": true,
+      "tested": "2f99c1cb2427a6243407033e0e9813d93c65067c",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "lost-record",
+          "name": "pi-fork",
+          "verdict": "fail",
+          "reason": "AggregateError: AssertionError [ERR_ASSERTION]: Pi fork shows a copied message 2 times in-the-forking-program: HOST-RECORDS-PI-handled-on-main-before-the-upgrade-9b4e21ac-e147-42cf-9016-f8f3bd95382f\n\n2 !== 1\n ## AssertionError [ERR_ASSERTION]: Pi fork shows a copied message 2 times in-the-forking-program: HOST-RECORDS-PI-handled-before-the-real-fork-b55d1155-4732-4f5e-9842-7f93071da330\n\n2 !== 1\n\n    at sideBySide (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:181:15)\n    at async forks (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-fork.ts:806:11)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    },
+    {
+      "file": "tester-fork-sql/evidence/lost-record-pi-fork/report.json",
+      "verdict": "fail",
+      "complete": true,
+      "tested": "2f99c1cb2427a6243407033e0e9813d93c65067c",
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "lost-record",
+          "name": "pi-fork",
+          "verdict": "fail",
+          "reason": "AggregateError: AssertionError [ERR_ASSERTION]: Pi fork shows a copied message 2 times in-the-forking-program: HOST-RECORDS-PI-handled-on-main-before-the-upgrade-906ce1b6-b8c3-43a7-8cdb-1372eee47a62\n\n2 !== 1\n ## AssertionError [ERR_ASSERTION]: Pi fork shows a copied message 2 times in-the-forking-program: HOST-RECORDS-PI-handled-before-the-real-fork-b0d6b6d2-f9e5-49f4-8d60-8e3e89f93d83\n\n2 !== 1\n\n    at sideBySide (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:181:15)\n    at async forks (unknown)\n    at async run (unknown)\n    at async main (unknown)\n    at processTicksAndRejections (native:7:39)"
+        }
+      ]
+    }
+  ],
+  "qualifications": [
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-fork/qualification-fork-file/qualification.json",
+      "commit": "2f99c1cb2427a6243407033e0e9813d93c65067c",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    },
+    {
+      "file": "/legion/scratch/tmp/tester/qual-c-b409-ready-fork/qualification-fork-sql/qualification.json",
+      "commit": "2f99c1cb2427a6243407033e0e9813d93c65067c",
+      "types": 0,
+      "control": "TS2322",
+      "selectors": 1
+    }
+  ]
+}

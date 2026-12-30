@@ -1,0 +1,12 @@
+[
+  {
+    "op": "replace",
+    "find": "Unaccepted late slash command runs; files and SQL",
+    "with": "Unaccepted late slash command runs; signed-out Dispatch, after recovery; files and SQL"
+  },
+  {
+    "op": "insert",
+    "after": "end",
+    "markdown": "\n\n### Independent control crosscheck\n\n`ReadCControlsRaw` confirms the intended raw red in all seven arms. The tester then checked each mutation in Git: its only parent is the matching plain or held product; the whole diff matches the reviewed patch; every product-to-tested package diff is empty; and the green-to-red `scripts/e2e` diff is empty. Outside the driver, each tested pair differs only in the named product source. This closes the reader's composition gap.\n\nThe slash control reaches its red only after signed-out Dispatch recovers. It gives no negative-control credit for the 503 or silent states, for execution while Dispatch is away, or for restart and replay. The cross-session control stops before switch-back; the duplicate-notice control covers the running outage with files, not startup, restored notices or SQL.\n"
+  }
+]

@@ -1,0 +1,128 @@
+[
+  {
+    "name": "line-stops-nothing",
+    "verdict": "pass",
+    "reason": null,
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-outage-1/evidence/outage-line-stops-nothing/report.json"
+  },
+  {
+    "name": "records-silent",
+    "verdict": "pass",
+    "reason": null,
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-outage-1/evidence/outage-records-silent/report.json"
+  },
+  {
+    "name": "before-admission",
+    "verdict": "pass",
+    "reason": null,
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-outage-1/evidence/outage-before-admission/report.json"
+  },
+  {
+    "name": "after-exposure",
+    "verdict": "pass",
+    "reason": null,
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-outage-1/evidence/outage-after-exposure/report.json"
+  },
+  {
+    "name": "marked-card-fork",
+    "verdict": "pass",
+    "reason": null,
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-lost-record-1/evidence/lost-record-marked-card-fork/report.json"
+  },
+  {
+    "name": "before-effect",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the host's findRow boundary (120000 ms); last observed: 2384 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-1/evidence/handled-before-effect/report.json"
+  },
+  {
+    "name": "record-before-answer",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2382 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-1/evidence/handled-record-before-answer/report.json"
+  },
+  {
+    "name": "effect-before-record",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2379 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-1/evidence/handled-effect-before-record/report.json"
+  },
+  {
+    "name": "nats-restore",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2380 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-1/evidence/handled-nats-restore/report.json"
+  },
+  {
+    "name": "codex-delayed-person",
+    "verdict": "pass",
+    "reason": null,
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-2/evidence/handled-codex-delayed-person/report.json"
+  },
+  {
+    "name": "spilled-message",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2262 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-2/evidence/handled-spilled-message/report.json"
+  },
+  {
+    "name": "hook-context",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2383 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-2/evidence/handled-hook-context/report.json"
+  },
+  {
+    "name": "answer-not-taken",
+    "verdict": "fail",
+    "reason": "AssertionError [ERR_ASSERTION]: Dispatch holds another answer: HOST-RECORDS-SIDE-ANSWER-dd9545db-8c8b-4bbf-bb62-8be065f452c5-run-12\n\n1 !== 0\n\n    at assertAnswers (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-answers.ts:139:10)\n    at killedBeforeNotice (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-answers.ts:268:3)\n    at async <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-answers.ts:529:15)\n    at async <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-answers.ts:511:17)",
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-2/evidence/handled-answer-not-taken/report.json"
+  },
+  {
+    "name": "codex-first-row-only",
+    "verdict": "pass",
+    "reason": null,
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-3/evidence/handled-codex-first-row-only/report.json"
+  },
+  {
+    "name": "pod-restart-and-kills",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the host's after-confirmRow boundary (120000 ms); last observed: 2366 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-3/evidence/handled-pod-restart-and-kills/report.json"
+  },
+  {
+    "name": "codex-go-back",
+    "verdict": "pass",
+    "reason": null,
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-3/evidence/handled-codex-go-back/report.json"
+  },
+  {
+    "name": "topic-message",
+    "verdict": "fail",
+    "reason": "DeadlineError: Timed out waiting for the host's findRow boundary (120000 ms); last observed: 2379 reads found nothing\n    at failure (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:280:9)\n    at until (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-runtime.ts:294:17)",
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-handled-3/evidence/handled-topic-message/report.json"
+  },
+  {
+    "name": "read-failure",
+    "verdict": "pass",
+    "reason": null,
+    "commit": "5e701349bd6419d2d8ecf7950faea684a38d6226",
+    "report": "/legion/scratch/tmp/tester/ev-d-final-held/tester-read-failure/evidence/conformance-read-failure/report.json"
+  }
+]

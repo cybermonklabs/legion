@@ -1,0 +1,12 @@
+{
+  "priorHeld": "24c5687e854abfcb4efca613e56efff6f5ac2b44",
+  "candidateHeld": "2f38584a2929a12742be6e1734abd93c86f9c56f",
+  "changed": [
+    "packages/envoy-client/src/consumer-delivery.ts",
+    "packages/claude-envoy/src/claude-record-delivery.ts",
+    "packages/claude-envoy/src/envoy-channel-server.ts",
+    "packages/claude-envoy/src/codex/codex-host-records.ts",
+    "packages/claude-envoy/src/codex/codex-server.ts"
+  ],
+  "oldPinsVerified": true
+}

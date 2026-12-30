@@ -1,0 +1,35 @@
+{
+  "rows": [
+    {
+      "product": "69d9ef35ecc3aa0529586c9cc6156883116324de",
+      "driver": "8a05b71cd2ce70bc3594d8ab8fbb0eff0d5132bf",
+      "productPackagesIdentical": true,
+      "fixtureBlobs": {
+        "scripts/e2e/lib/host-records-codex-host.ts": "f8dc0d9412440e432e00482f69ed6ef5aa89d2a5",
+        "scripts/e2e/lib/host-records-codex-fork-topics.ts": "75fccfba9ad16c722d6620bdb6982e2fca577ec2",
+        "scripts/e2e/lib/host-records-codex-scenarios.ts": "8e783e4ea2949c658b11a2904d6313fb26cdae64"
+      },
+      "tested": "b576cfebf4db49179019b7796a649f836b868b88",
+      "workflow": "122604d1a23ab3fde5f73e1ca2f7621a531b16f0",
+      "run": "52606381185"
+    },
+    {
+      "product": "08a5e8911ce826f89cd210f707768a08ace357b4",
+      "driver": "c004550c54a8d5ccc2c031589fb965b5eef475e5",
+      "productPackagesIdentical": true,
+      "fixtureBlobs": {
+        "scripts/e2e/lib/host-records-codex-host.ts": "f8dc0d9412440e432e00482f69ed6ef5aa89d2a5",
+        "scripts/e2e/lib/host-records-codex-fork-topics.ts": "75fccfba9ad16c722d6620bdb6982e2fca577ec2",
+        "scripts/e2e/lib/host-records-codex-scenarios.ts": "8e783e4ea2949c658b11a2904d6313fb26cdae64"
+      },
+      "tested": "6d3fa1b855b3a06aa10a6095db76f9c25c33414e",
+      "workflow": "7bf20f75e5cf0a0bce360962ddff29c19f3061cd",
+      "run": "52606598585"
+    }
+  ],
+  "sameFixture": true,
+  "sourceReview": "ReadResumeRepairProbe: QueueExit.signal type-only widening, probes unchanged",
+  "hostResult": "both loaded-new rows pass reload route only; both fork rows fail setup before resume; no loaded repair or causal control credit",
+  "rawReader": "ReadResume15Raw",
+  "evidenceDocument": "dispatch://INFRA-8612/artifact/first-merge-evidence-md@v19"
+}

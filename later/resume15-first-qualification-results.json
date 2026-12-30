@@ -1,0 +1,48 @@
+{
+  "rows": [
+    {
+      "run": 52603807717,
+      "row": "qualification-loaded-fork-resume",
+      "bundle": "pass",
+      "selectors": "pass",
+      "driverTypes": "failed TS2322 QueueExit.signal string|null narrower than Bun signalCode",
+      "hostStarted": false,
+      "source": "scratch host helper, not product",
+      "evidence": "/legion/scratch/tmp/tester/ev-d69d9-resume15-qualification/qualification-loaded-fork-resume/types.log"
+    },
+    {
+      "run": 52603807717,
+      "row": "qualification-loaded-new-resume",
+      "bundle": "pass",
+      "selectors": "pass",
+      "driverTypes": "failed TS2322 QueueExit.signal string|null narrower than Bun signalCode",
+      "hostStarted": false,
+      "source": "scratch host helper, not product",
+      "evidence": "/legion/scratch/tmp/tester/ev-d69d9-resume15-qualification/qualification-loaded-new-resume/types.log"
+    },
+    {
+      "run": 52604577139,
+      "row": "qualification-loaded-fork-resume",
+      "bundle": "pass",
+      "selectors": "pass",
+      "driverTypes": "failed TS2322 QueueExit.signal string|null narrower than Bun signalCode",
+      "hostStarted": false,
+      "source": "scratch host helper, not product",
+      "evidence": "/legion/scratch/tmp/tester/ev-d08a5-resume15-qualification/qualification-loaded-fork-resume/types.log"
+    },
+    {
+      "run": 52604577139,
+      "row": "qualification-loaded-new-resume",
+      "bundle": "pass",
+      "selectors": "pass",
+      "driverTypes": "failed TS2322 QueueExit.signal string|null narrower than Bun signalCode",
+      "hostStarted": false,
+      "source": "scratch host helper, not product",
+      "evidence": "/legion/scratch/tmp/tester/ev-d08a5-resume15-qualification/qualification-loaded-new-resume/types.log"
+    }
+  ],
+  "scope": "runner gate rejected both before hosts; neither valid product failure nor causal negative",
+  "correction": "type-only widening signal to string|number|null in exact bound helper",
+  "independentReview": "ReadResumeRepairProbe: signal type widening erased by TypeScript; no runtime expression or probe changed",
+  "correctionStatus": "source-reviewed, runner verification pending"
+}

@@ -1,0 +1,2 @@
+file-line|pi|||HOST_RECORDS_PI_STORAGE=file|outage/line-stops-nothing|
+sql-line|pi|||HOST_RECORDS_PI_STORAGE=sql|outage/line-stops-nothing|

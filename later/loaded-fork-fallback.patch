@@ -1,0 +1,454 @@
+--- a/host-records-codex-fork-topics.ts
++++ b/host-records-codex-fork-topics.ts
+@@ -2,7 +2,9 @@
+ import { Database } from "bun:sqlite";
+ import { spawnSync } from "node:child_process";
+ import { randomUUID } from "node:crypto";
+-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
++import {
++  existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync,
++} from "node:fs";
+ import {
+   createServer,
+   type ClientRequest,
+@@ -15,7 +17,7 @@
+ import { join } from "node:path";
+ import { type CodexHost, marker } from "./host-records-codex-host";
+ import { inspect, type ProcessInfo } from "./host-records-codex-process";
+-import type { Rollout } from "./host-records-codex-rollout";
++import { type Rollout, shownRows } from "./host-records-codex-rollout";
+ import type { CodexScenarios } from "./host-records-codex-scenarios";
+ import { registeredProcess } from "./host-records-host";
+ import { endHost, type Json, jsonl, present, record, Refusal, until } from "./host-records-runtime";
+@@ -498,7 +500,7 @@
+ 
+ async function nativeResume(
+   host: CodexHost, thread: string, anchor: string, leaving: string,
+-  beforePrompt?: () => Promise<void>
++  beforePrompt?: () => Promise<void>, afterPrompt?: (prompt: string) => void
+ ): Promise<void> {
+   await host.idle();
+   const engine = processAt(host);
+@@ -571,7 +573,13 @@
+     await beforePrompt();
+     await captureResume("native-resume-mail-stored-before-first-prompt");
+   }
+-  await host.prompt(prompt);
++  try {
++    await host.prompt(prompt);
++  } catch (error) {
++    if (afterPrompt && host.shown(prompt).length > 0) afterPrompt(prompt);
++    throw error;
++  }
++  afterPrompt?.(prompt);
+   await captureResume("native-resume-before-registration");
+   try {
+     await host.awaitRegistered();
+@@ -631,8 +639,23 @@
+   }
+ }
+ 
++function assertShown(
++  host: CodexHost, left: string, post: ResumePost, times: 0 | 1, moment: string
++): void {
++  const copies = (rows: readonly Json[]): number =>
++    rows.reduce((sum, row) => sum + row.text.split(post.words).length - 1, 0);
++  const mail = post.topic === undefined ? "direct message" : `post on ${post.topic}`;
++  const own = shownInThread(host, host.id, post.words);
++  assert(own.length === times && copies(own) === times,
++    `The resumed source held ${own.length} rows with ${copies(own)} copies of its waiting ${mail} ${moment}, not ${times}`);
++  const away = copies(shownInThread(host, left, post.words));
++  const allowed = post.topic === undefined ? 0 : 1;
++  assert(away <= allowed,
++    `The thread that was left held ${away} copies of the ${mail} ${moment}, more than ${allowed}`);
++}
++
+ async function mailBeforeResumePrompt(
+-  scenarios: CodexScenarios, host: CodexHost, left: string, topic?: string
++  scenarios: CodexScenarios, host: CodexHost, left: string, topic?: string, windowEnded?: () => void
+ ): Promise<ResumePost[]> {
+   const posts: ResumePost[] = [];
+   for (const route of topic === undefined ? [undefined] : [undefined, topic]) {
+@@ -644,18 +667,14 @@
+   }
+   const observedAt = Date.now();
+   await Bun.sleep(15_000);
+-  for (const post of posts) {
+-    assert.equal(shownInThread(host, host.id, post.words).length, 0,
+-      "The resumed source read its waiting mail before the first human prompt");
+-    assert.equal(shownInThread(host, left, post.words).length, 0,
+-      "Mail for the resumed source appeared in the thread that was left");
+-  }
+   record(join(host.dir, "fork-topics.jsonl"), {
+     at: Date.now(), step: "source-mail-stored-before-resume-prompt", source: host.id, left,
+     posts, observationMs: Date.now() - observedAt,
+     sourceRows: posts.map((post) => shownInThread(host, host.id, post.words)),
+     leftRows: posts.map((post) => shownInThread(host, left, post.words)),
+   });
++  windowEnded?.();
++  for (const post of posts) assertShown(host, left, post, 0, "before the first human prompt");
+   return posts;
+ }
+ 
+@@ -670,48 +689,196 @@
+     const completion = await scenarios.committed(host, delivery);
+     scenarios.relay.assertRecordedFirst(delivery, completion.id);
+     await host.idle();
+-    assert.equal(shownInThread(host, host.id, post.words).length, 1,
+-      "The resumed source did not show its pre-prompt mail once");
+-    assert.equal(shownInThread(host, left, post.words).length, 0,
+-      "The thread that was left showed mail addressed to the resumed source");
+-  }
+-  record(join(host.dir, "fork-topics.jsonl"), {
+-    at: Date.now(), step: "pre-prompt-mail-shown-on-source-only", source: host.id, left, posts,
++    assertShown(host, left, post, 1, "after the first human prompt");
++  }
++  record(join(host.dir, "fork-topics.jsonl"), {
++    at: Date.now(), step: "pre-prompt-mail-shown-once-on-source", source: host.id, left, posts,
+     sourceRows: posts.map((post) => shownInThread(host, host.id, post.words)),
+     leftRows: posts.map((post) => shownInThread(host, left, post.words)),
+   });
++}
++
++type LoadedSource = {
++  source: string;
++  sourceServer: ProcessInfo;
++  childServer: ProcessInfo;
++  sizes: ReadonlyMap<string, number>;
++  prompt?: string;
++};
++type LoadedStage =
++  "setup" | "mail before the prompt" | "prompt" | "registration" | "mail after the prompt";
++
++const identity = ({ pid, started }: ProcessInfo): string => `${pid}:${started}`;
++
++function sessionStartRows(
++  host: CodexHost, source: string, since?: ReadonlyMap<string, number>, prompt?: string
++): Json[] {
++  const rows = shownRows(host.allRollouts().filter(({ thread }) => thread === source), "")
++    .filter(({ rollout, start }) => start >= (since?.get(rollout.path) ?? 0));
++  const turn = rows.findIndex(({ route, text }) => route === "user" &&
++    (since === undefined || (prompt !== undefined && text.includes(prompt))));
++  return rows.slice(0, turn < 0 ? rows.length : turn).filter(({ route }) => route === "hook")
++    .map(({ rollout, start, text }) => ({ path: rollout.path, start, text: text.slice(0, 200) }));
++}
++
++function loadedSource(host: CodexHost, source: string, sourceServer: ProcessInfo): LoadedSource {
++  const servers = host.pluginProcesses();
++  const others = servers.filter((server) => identity(server) !== identity(sourceServer));
++  const [childServer] = others;
++  assert(others.length === servers.length - 1,
++    "The source's plugin server ended before the native /resume");
++  assert(childServer && others.length === 1,
++    `The fork added ${others.length} plugin servers, not one of its own`);
++  const startup = sessionStartRows(host, source);
++  assert(startup.length > 0,
++    "The source's own start shows no SessionStart text, so its rollout could not show a reload");
++  const sizes = new Map(host.allRollouts().filter(({ thread }) => thread === source)
++    .map(({ path, size }) => [path, size] as const));
++  record(join(host.dir, "fork-topics.jsonl"), {
++    at: Date.now(), step: "loaded-source-baseline", source, sourceServer, childServer,
++    sizes: Object.fromEntries(sizes), startup,
++  });
++  return { source, sourceServer, childServer, sizes };
++}
++
++function reloadSigns(host: CodexHost, loaded: LoadedSource, moment: string): string[] {
++  const { source, sourceServer, childServer, sizes } = loaded;
++  const servers = host.pluginProcesses();
++  const running = new Set(servers.map(identity));
++  const known = new Set([sourceServer, childServer].map(identity));
++  const startup = sessionStartRows(host, source, sizes, loaded.prompt);
++  const signs = [
++    ...(running.has(identity(sourceServer)) ? [] : ["the source's plugin server ended"]),
++    ...(running.has(identity(childServer)) ? [] : ["the fork's plugin server ended"]),
++    ...servers.filter((server) => !known.has(identity(server)))
++      .map((server) => `plugin server ${identity(server)} is new`),
++    ...(startup.length > 0 ? ["the source's rollout holds new SessionStart text"] : []),
++  ];
++  record(join(host.dir, "fork-topics.jsonl"), {
++    at: Date.now(), step: "loaded-source-check", moment, source, signs, servers, startup,
++  });
++  return signs;
++}
++
++function requireLoaded(host: CodexHost, loaded: LoadedSource, moment: string): void {
++  const signs = reloadSigns(host, loaded, moment);
++  if (signs.length > 0)
++    throw new Refusal(`Codex did not keep the source and its fork loaded until ${moment}: ${signs.join("; ")}`);
++}
++
++function loadedForkProblem(
++  host: CodexHost, stage: LoadedStage, error: unknown, loaded: LoadedSource | undefined
++): Error {
++  const message = error instanceof Error ? error.message : String(error);
++  const refused = error instanceof Refusal || stage === "setup" || stage === "prompt";
++  record(join(host.dir, "fork-topics.jsonl"), {
++    at: Date.now(), step: "loaded-fork-resume-stopped", stage, refused,
++    error: error instanceof Error ? (error.stack ?? message) : message,
++  });
++  try {
++    if (loaded) reloadSigns(host, loaded, `the stop at ${stage}`);
++  } catch (diagnosticError) {
++    record(join(host.dir, "fork-topics.jsonl"), {
++      at: Date.now(), step: "loaded-source-check-failed", diagnosticError: String(diagnosticError),
++    });
++  }
++  return refused
++    ? new Refusal(`Loaded-fork setup refused, counts for neither arm (${stage}): ${message}`, { cause: error })
++    : new Error(`Loaded-fork resume failed (${stage}): ${message}`, { cause: error });
++}
++
++const NATIVE_LOG_FLUSH_MS = 11_000;
++
++async function saveNativeLogs(host: CodexHost, hasFailed: boolean): Promise<void> {
++  try {
++    if (host.active) await Bun.sleep(NATIVE_LOG_FLUSH_MS);
++    const names = readdirSync(host.codexHome).filter((name) => /^logs_\d+\.sqlite$/.test(name));
++    assert(names.length > 0, "Codex's home holds no native log database");
++    const directory = join(host.dir, "native-logs");
++    mkdirSync(directory, { recursive: true, mode: 0o700 });
++    for (const name of names) {
++      const copy = join(directory, name);
++      const database = new Database(join(host.codexHome, name), { readonly: true });
++      try {
++        database.run("PRAGMA busy_timeout = 2000");
++        database.run("VACUUM INTO ?", [copy]);
++      } finally {
++        database.close();
++      }
++      record(join(host.dir, "fork-topics.jsonl"), {
++        at: Date.now(), step: "native-logs-saved", copy, bytes: statSync(copy).size,
++      });
++    }
++  } catch (error) {
++    record(join(host.dir, "fork-topics.jsonl"), {
++      at: Date.now(), step: "native-logs-not-saved", error: String(error),
++    });
++    if (!hasFailed)
++      throw new Refusal(`Loaded-fork evidence is incomplete, counts for neither arm: ${error}`, { cause: error });
++    console.error(`Codex's native logs were not saved: ${error}`);
++  }
+ }
+ 
+ export async function codexLoadedForkResume(scenarios: CodexScenarios, dir: string): Promise<void> {
+   const host = scenarios.host(dir);
+   let failed = true;
++  let stage: LoadedStage = "setup";
++  let loaded: LoadedSource | undefined;
+   try {
+     const topics = teamTopics();
+     const sourceAnchor = await prepareSource(scenarios, host, topics);
++    const [sourceServer, ...others] = host.pluginProcesses();
++    assert(sourceServer && others.length === 0,
++      "The source did not have exactly one plugin server before the native /fork");
+     const { source, child, engine } = await nativeFork(host);
+     await host.prompt(marker("first-prompt-in-loaded-fork"));
+     await host.awaitRegistered();
+     sameProcess(engine, host, "The loaded fork's first prompt");
+-    await topicRound(scenarios, host,
++    const forkAnchor = await topicRound(scenarios, host,
+       [topics.a, topics.b], [topics.b], "loaded-fork-keeps-B-not-ended-A");
+-    await host.follow(topics.b, true);
+-    await host.follow(topics.c);
+-    const forkAnchor = await topicRound(scenarios, host,
+-      [topics.a, topics.b, topics.c], [topics.c], "loaded-fork-now-has-only-C");
++    const baseline = loadedSource(host, source, sourceServer);
++    loaded = baseline;
+     let pending: ResumePost[] = [];
+     await nativeResume(host, source, sourceAnchor, forkAnchor, async () => {
+-      pending = await mailBeforeResumePrompt(scenarios, host, child.thread, topics.b);
+-    });
++      requireLoaded(host, baseline, "the source was displayed");
++      pending = await mailBeforeResumePrompt(scenarios, host, child.thread, topics.b, () => {
++        requireLoaded(host, baseline, "the end of the window before the prompt");
++        stage = "mail before the prompt";
++      });
++      stage = "prompt";
++    }, (words) => {
++      baseline.prompt = words;
++      requireLoaded(host, baseline, "the first human prompt");
++      stage = "registration";
++    });
++    stage = "mail after the prompt";
+     await assertResumeMail(scenarios, host, child.thread, pending);
++    const { prompt } = baseline;
++    assert(prompt, "The native /resume typed no first human prompt");
++    const [asked] = shownInThread(host, source, prompt);
++    assert(asked, "The resumed source does not show the first human prompt");
++    for (const post of pending) {
++      const [row] = shownInThread(host, source, post.words);
++      assert(row && row.path === asked.path && row.start > asked.start,
++        "The resumed source held its waiting mail before the first human prompt");
++    }
+     await topicRound(scenarios, host,
+-      [topics.a, topics.b, topics.c], [topics.b], "loaded-resume-source-keeps-own-B-not-A-or-C");
++      [topics.a, topics.b], [topics.b], "loaded-resume-source-keeps-own-B-not-ended-A");
++    await Bun.sleep(20_000);
++    for (const post of pending) assertShown(host, child.thread, post, 1, "at the end of the row");
++    sameProcess(engine, host, "The resumed source's mail");
+     record(join(host.dir, "fork-topics.jsonl"), {
+       at: Date.now(), step: "loaded-fork-resume-complete", source, child: child.thread,
+-      engine: processAt(host), topics,
++      engine: processAt(host), topics, prompt,
++      follows: { source: ownFollows(host, source).topics, child: ownFollows(host, child.thread).topics },
++      signsAtEnd: reloadSigns(host, baseline, "the end of the row"),
+     });
+     failed = false;
++  } catch (error) {
++    throw loadedForkProblem(host, stage, error, loaded);
+   } finally {
+-    await endHost(host, failed);
++    try { await saveNativeLogs(host, failed); }
++    finally { await endHost(host, failed); }
+   }
+ }
+ 
+--- a/codex-fork-topics.md
++++ b/codex-fork-topics.md
+@@ -3,6 +3,7 @@
+ Before the diagnostic-only capture edits below, the fixture passed bundle construction, selector validation and driver-only type checking.
+ Actual-host run52590606710 passed the saved-before-registration and new-process rows but failed the first same-process native resume; the remaining main-selector stages did not run.
+ The failure and evidence are recorded at dispatch://INFRA-8612/comment/dd7dec72-22f8-4ce0-a266-213cda71da4e.
++The current `loaded-fork-resume` row has not been built, type-checked or run.
+ 
+ ## Files and selectors
+ 
+@@ -20,8 +21,10 @@
+ | `--host codex --case follows --schedule fork-topics` | `codexForkTopics` | A same-live-process `/fork` keeps B and not ended A; the original source is resumed and still has its own B; a kill/restart retains fork B without listener fallback; `/new` keeps neither; direct resumes recover each session's own list. |
+ | `--host codex --case follows --schedule fork-topics-save-before-register` | `codexForkTopicsSaveBeforeRegister` | A real fork-owned append is held with no registration request; after release, the first request is held without forwarding and the committed own list must contain B and not A; a kill before registration still restores B without listener fallback. |
+ | `--host codex --case follows --schedule fork-topics-new-process` | `codexForkTopicsNewProcess` | A real CLI `codex fork <source>` in another process starts with neither A nor B; the original source still follows B. |
+-
+-All three are local-state Codex schedules and require no `--base`.
++| `--host codex --case follows --schedule loaded-fork-resume` | `codexLoadedForkResume` | A person goes from a same-process fork back to its source while Codex still holds both; mail stored before the person's first prompt there waits, then shows once in the source. |
++| `--host codex --case follows --schedule loaded-new-resume` | `codexLoadedNewResume` | A regression row for the reload route only: a person goes back to a thread that `/new` left, and that thread's waiting direct message shows once. |
++
++All five are local-state Codex schedules and require no `--base`.
+ They use the source-matched head's packed plugin and the rig's pinned real Codex binary.
+ They do not run a second model implementation or fabricate a Codex session, rollout, history reference, listener result, record, follow or delivered message.
+ 
+@@ -118,7 +121,8 @@
+ 
+ The requested pinned extract `T/codex-0171-src` contains no TUI sources.
+ A read-only scout found retained TUI source at `/legion/scratch/tmp/infra8612.qSP3vY/codex-notes/codex-src`.
+-Its `tree.json` names tree `ccf9be8cc458bd6b8336fe84d68d8893f2691a5e`; its tag provenance was not independently established here.
++Its `tree.json` names tree `ccf9be8cc458bd6b8336fe84d68d8893f2691a5e`, the commit that the parent resolved from tag `rust-v0.171.0`.
++The Git blob ids of the eight local files read for the loaded-source rows equal those in `tree.json`; the other files were not compared.
+ 
+ - `tui/src/app/event_dispatch.rs:747-852` handles the current-thread fork immediately, calls `fork_thread_at`, attaches the returned child and prints `Fork created. You can continue here.`.
+ - `tui/src/app_server_session.rs:1472-1649` sends the real `ThreadFork` request on the existing connection, not through a new process.
+@@ -151,9 +155,102 @@
+ It checks positive byte and ordinal bounds and a byte bound within the source file.
+ It does not assume a suffixed rollout ID equals the source conversation ID, and it never writes a history reference.
+ The engine's PID and `/proc` start value must remain equal through the live fork, `/new` and direct resumes.
+-Plugin subprocess continuity is not required: replacing a thread can legitimately replace its plugin subprocess.
+-
+-## Negative control
++Outside `loaded-fork-resume`, plugin subprocess continuity is not required: replacing a thread can legitimately replace its plugin subprocess.
++
++## Loaded-source rows
++
++### What `loaded-fork-resume` does
++
++The architect approved this setup in [the ruling on the fallback](dispatch://INFRA-8612/comment/c7f209aa-e25f-4738-bb7c-04c7f5fedcc5).
++
++1. The source follows A and B, then ends A.
++2. Native `/fork` creates the child, which keeps B and calls no Envoy tool.
++3. Native `/resume` shows the source again.
++4. Before anyone types there, the fixture stores one direct message to the source and one post on B, then waits 15 seconds.
++5. The fixture types the first prompt in the source and waits for the source's registration.
++
++| Mail | Source, before the prompt | Source, after the prompt | Child, at any time |
++| --- | --- | --- | --- |
++| Direct message to the source | none | exactly once | never |
++| Post on B | none | exactly once | at most once, as the child's own copy |
++
++The fixture counts copies of the words inside each row as well as the rows.
++Both messages must stand after the prompt in the same rollout file.
++The existing checks for the relay subject, the durable record before `done`, and the unchanged Codex PID and start stay in force.
++After one more topic round on the source, the fixture waits 20 seconds and counts both messages again.
++
++Source and child follow the same topic here, so this row cannot tell whose topic list the source registered.
++The architect assigned that question to a package test beside `tests/codex-new-thread.test.ts`.
++
++### Why the child keeps B
++
++The first version made the child end B and follow C, and [both runs stopped there](dispatch://INFRA-8612/comment/67926555-f784-457e-b936-e1673531f027), before `/resume`.
++In 0.171.0, `/fork` keeps the terminal's subscription to the source (`tui/src/app/event_dispatch.rs:819`, `tui/src/app/thread_routing.rs:169-188`).
++Codex unloads only a thread that has no subscriber (`app-server/src/request_processors/thread_lifecycle.rs`, `unloading_target`).
++So the source's plugin server stays, and the child's own Envoy tools do not start while it does.
++
++That subscription also makes this row reach the intended route.
++Codex shuts down and reloads an idle, unsubscribed thread when `/resume` carries a changed setting (`app-server/src/request_processors/thread_processor.rs:4873-4912`).
++With a subscriber it keeps the thread and logs `thread/resume overrides ignored for loaded thread <id>`.
++The saved log database can show that line, but the row does not require it.
++
++`/new` ends the subscription, and both earlier `loaded-new-resume` runs reloaded the source.
++That row therefore says nothing about a thread that Codex still holds.
++
++### Which failures count
++
++| Message starts with | Verdict | Meaning |
++| --- | --- | --- |
++| `Loaded-fork setup refused, counts for neither arm` | `refused` | The setup failed, the prompt did not reach the source, or Codex did not keep both threads loaded. |
++| `Loaded-fork evidence is incomplete, counts for neither arm` | `refused` | Every check passed, but the native logs were not saved. |
++| `Loaded-fork resume failed` | `fail` | The prompt's turn or the registration did not finish, or mail was missing, early, repeated or in the wrong thread. |
++
++The stage stands in brackets after the first and third messages.
++`fork-topics.jsonl` keeps the original error and stack.
++A product fault during setup is also `refused`; the `fork-topics` row is the one that judges the fork itself.
++
++The fixture checks the loaded route when the source is displayed, at the end of the 15 seconds, and after the first prompt's turn.
++If the source shows the prompt but its turn does not finish, the fixture makes the same check and then reports `Loaded-fork resume failed (registration)` with the turn's timeout.
++It refuses the row when any of these differs from the state just before `/resume`:
++
++- the source's plugin server, by PID and start;
++- the child's plugin server, by PID and start, since "never in the child" says little about a child that Codex unloaded;
++- the set of plugin servers, where a new one has appeared;
++- the source's rollout, where new SessionStart text stands after the baseline and before the person's prompt.
++
++Codex records SessionStart text before the user message of a turn (`core/src/session/turn.rs:409`).
++The baseline refuses a source whose own first turn shows no such text, so the check is known to find it.
++After the first prompt has passed these checks, a later change is recorded with the result and no longer refuses the row.
++
++### Native logs
++
++At the end, pass or fail, the fixture copies each `logs_*.sqlite` to `native-logs` in the host's evidence directory with SQLite's `VACUUM INTO`.
++It waits 11 seconds first, since Codex writes its log lines at least every 10 seconds (`state/src/log_db.rs`, `LOG_FLUSH_INTERVAL`).
++A save that fails after the row has already failed is recorded and printed, and the first failure stays the result.
++
++### Limits of the timing
++
++- The route checks run at three moments.
++  A plugin server that starts and ends between two of them is missed.
++  A reload would still replace the source's server for good.
++- The 15 seconds start after the source is displayed and both messages are stored.
++  The time before and after that window has no count of its own.
++  The order check finds a source row from before the prompt, and the last count finds a direct message in the child.
++- The last count comes about 20 seconds after the last topic round, so a later copy is missed.
++- The source must get B in a relay frame of its own.
++  If the plugin showed B without one, the row would fail at that wait although the text was shown. [INFERENCE]
++- Codex drops log lines when its queue of 2,048 is full, and a slow write can take longer than the 11 seconds.
++  The saved log can then miss lines.
++- The size of the saved logs is unknown, so the evidence upload may need a higher limit.
++
++### Arms
++
++The candidate is `69d9ef35ecc3aa0529586c9cc6156883116324de` or its successor, and it must pass.
++Its parent `08a5e8911ce826f89cd210f707768a08ace357b4` must end with `Loaded-fork resume failed (registration)` and the timeout for `Codex plugin registration`.
++If the parent is refused or passes, the row proves nothing about the repair.
++Runs 52606381185 and 52606598585 used the first version and count for neither arm.
++
++## Negative control for `fork-topics`
+ 
+ Use the exact real product candidate `e97c09a593d331ecc062a052bf4e8ada73d0ecd8`, with the same composed driver and normal proof instrumentation, as the expected-failing baseline for `follows/fork-topics`.
+ The architect's decision identifies its unconditional `adoptHandoff` `userTopics.clear()` as the wrong fork behavior.
+@@ -163,7 +260,7 @@
+ The save-order selector fails if any child registration request reaches the gate while the real append or its completed B-list batch is held; its later registration capture and kill/restart test are additional oracles.
+ 
+ No control was run here.
+-First require the repaired product to pass all three selectors with the same composed driver.
++First require the repaired product to pass the three `fork-topics*` selectors with the same composed driver.
+ Only then run the exact D candidate as the intended red control.
+ Do not report that candidate as a red control until the real program has completed source setup, created a distinct child with genuine `history_base` in the same Codex process, started that child's real first turn, and failed the named fork behavior.
+ A refusal, missing command, setup timeout before those facts, auth failure, absent proof instrumentation, absent selector, or unrelated runtime failure gives no control credit.

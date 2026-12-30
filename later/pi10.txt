@@ -1,0 +1,3 @@
+stop-c|pi|||HOST_RECORDS_PI_UNCONFIRMED=1|stop/retried-then-stopped
+stop-main|pi|542802a62f07cfb655bb9eb41ba4c24bcd68087c||HOST_RECORDS_PI_UNCONFIRMED=1 HOST_RECORDS_STAYS_ON_BASE=1|stop/retried-then-stopped
+asking-main|pi|542802a62f07cfb655bb9eb41ba4c24bcd68087c||HOST_RECORDS_PI_UNCONFIRMED=1 HOST_RECORDS_STAYS_ON_BASE=1|stop/stopped-while-asking

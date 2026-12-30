@@ -1,0 +1,47 @@
+{
+  "from": "72db99c95b0987e366adbec7e2344e99dfa65d43",
+  "to": "2881663c9a932a57d2b44d083d9f204b86297f0e",
+  "helpers": [
+    {
+      "path": "scripts/e2e/lib/host-records-pi-doors.ts",
+      "oldBlob": "db97a82316efac8ada405be73d8f3cd0b3e8f33e",
+      "newBlob": "db97a82316efac8ada405be73d8f3cd0b3e8f33e",
+      "identical": true
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-relay-wire.ts",
+      "oldBlob": "ac7a2d417b6ed983712c160d0f418f0a6b63278b",
+      "newBlob": "ac7a2d417b6ed983712c160d0f418f0a6b63278b",
+      "identical": true
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-model.ts",
+      "oldBlob": "63be9f334cb1487fba72e162fe293e357d7e911c",
+      "newBlob": "63be9f334cb1487fba72e162fe293e357d7e911c",
+      "identical": true
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-runtime.ts",
+      "oldBlob": "4ccfeaa2c9bbf68ea5466afcdfb21c752cb3b735",
+      "newBlob": "4ccfeaa2c9bbf68ea5466afcdfb21c752cb3b735",
+      "identical": true
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-codex-process.ts",
+      "oldBlob": "b027c055a25058e2486cee95a0e094fa5ff3d6a0",
+      "newBlob": "b027c055a25058e2486cee95a0e094fa5ff3d6a0",
+      "identical": true
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-codex-code-mode.ts",
+      "oldBlob": "86d4054c47e62213d3361602250ad0042d1aff0c",
+      "newBlob": "86d4054c47e62213d3361602250ad0042d1aff0c",
+      "identical": true
+    }
+  ],
+  "review": "ReadPiStopRetryOracle: Retry-only fixture correction does not affect old negative causes or companion boundaries; all saved Retry rows satisfy corrected assertions",
+  "scope": "old controls only, not final C carry",
+  "comparisonScope": "Driver helper equivalence only. Products differ intentionally: wrong-outcome4c52 versus genuine missing-outcomea284. No cross-product runtime equivalence claimed.",
+  "otherPiHelpers": "Pi scenarios and Dispatch gate identical, recorded in c4c52-stop-control-commit-binding.json; relay/Pi host/row parser already bound.",
+  "productDifferences": "Full requested scripts/e2e+packages diff includes intended distinct product trees and unrelated Codex fixtures. No assertion that only Retry changes across entire products."
+}

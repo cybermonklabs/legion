@@ -1,0 +1,139 @@
+name: Tester schedules
+run-name: 'Tester schedules of INFRA-8612 · 3859ec58894f6330482b84972589cb4519ca97be'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-tester-gh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  relay:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: claude-list, ref: '3859ec58894f6330482b84972589cb4519ca97be', host: claude, cases: 'handled/tester-list-bridge handled/tester-list-terminal handled/tester-forged' }
+          - { name: claude-clear, ref: '3859ec58894f6330482b84972589cb4519ca97be', host: claude, cases: 'handled/tester-clear' }
+          - { name: claude-stop, ref: '3859ec58894f6330482b84972589cb4519ca97be', host: claude, cases: 'handled/tester-stop-unechoed' }
+          - { name: claude-open, ref: '3859ec58894f6330482b84972589cb4519ca97be', host: claude, cases: 'handled/tester-cannot-open upgrade/tester-old-file-damaged' }
+          - { name: claude-scale-keeper, ref: '3859ec58894f6330482b84972589cb4519ca97be', host: claude, cases: 'upgrade/tester-scale-keeper' }
+          - { name: codex-open, ref: '3859ec58894f6330482b84972589cb4519ca97be', host: codex, cases: 'handled/tester-forged handled/tester-cannot-open' }
+          - { name: joined-claude, ref: 'e0809d5af782e1853c1962006a1bbb566ff384d3', host: claude, cases: 'expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses handled/effect-before-record upgrade/legacy-takeover' }
+          - { name: joined-codex, ref: 'e0809d5af782e1853c1962006a1bbb566ff384d3', host: codex, cases: 'expiry/two-losses-quiet-control expiry/reconnect-losses expiry/unread-losses handled/effect-before-record upgrade/legacy-takeover' }
+    env:
+      BASE: '442ad5d6019c02793e527c4b37e4e3efaafeb2f0'
+      CASES: ${{ matrix.cases }}
+      HOST_KIND: ${{ matrix.host }}
+      TESTED_REF: ${{ matrix.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Install missing prerequisites
+        run: |
+          packages=()
+          command -v tmux >/dev/null 2>&1 || packages+=(tmux)
+          command -v socat >/dev/null 2>&1 || packages+=(socat)
+          command -v psql >/dev/null 2>&1 || packages+=(postgresql-client)
+          if [ "${#packages[@]}" -ne 0 ]; then
+            sudo apt-get update >/dev/null
+            sudo apt-get install -y --no-install-recommends "${packages[@]}" >/dev/null
+          fi
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - run: bun install --frozen-lockfile --ignore-scripts >/dev/null
+      - run: bun packages/contracts/scripts/gen-api.ts >/dev/null
+      - name: Drive the packed hosts
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_REF"
+          docker run -d --name tester-pg --cpus 2 --memory 2g --shm-size 1g -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=host-records-private \
+            ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 postgres -c max_connections=400 >/dev/null
+          for _ in $(seq 180); do docker exec tester-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 0.5; done
+          port=$(docker port tester-pg 5432/tcp)
+          export LEGION_TEST_PG_DSN="postgres://postgres:host-records-private@127.0.0.1:${port##*:}/postgres?sslmode=disable"
+          export TESTER_SCALE=2000
+          out=$RUNNER_TEMP/tester status=0
+          mkdir -p "$out" "$RUNNER_TEMP/bins"
+          for c in $CASES; do
+            d=$RUNNER_TEMP/evidence/${c//\//-} base=
+            mkdir -p "$RUNNER_TEMP/evidence"
+            [ "${c%%/*}" = upgrade ] && base=$BASE
+            HOST_RECORDS_PREBUILT_DIR=$([ -x "$RUNNER_TEMP/bins/legion" ] && echo "$RUNNER_TEMP/bins") \
+              bash scripts/e2e/host-records-relay.sh --host "$HOST_KIND" --case "${c%%/*}" --schedule "${c#*/}" ${base:+--base "$base"} --evidence-dir "$d" > "$out/${c//\//-}.log" 2>&1 || status=1
+            [ -x "$RUNNER_TEMP/bins/legion" ] || cp "$d"/stack/bin/* "$RUNNER_TEMP/bins/" 2>/dev/null || true
+            grep -E '^(PASS|FAIL|REFUSED|LIST) ' "$out/${c//\//-}.log" | cut -c1-3000 || tail -n 40 "$out/${c//\//-}.log"
+            rm -rf -- "$d/stack"
+          done
+          cp -r "$RUNNER_TEMP/evidence" "$out/evidence" || true
+          exit "$status"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tester-${{ matrix.name }}
+          path: ${{ runner.temp }}/tester/
+          include-hidden-files: true
+          retention-days: 7
+
+  mutants:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '988ba57919610cf47144b3caa79e7ba6a484cac6'
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: tester-files
+          sparse-checkout: tester
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - run: bun install --frozen-lockfile >/dev/null
+      - run: bun packages/contracts/scripts/gen-api.ts >/dev/null
+      - name: Run each mutant against the tests that should catch it
+        run: |
+          mv tester-files/tester "$RUNNER_TEMP/tester-files" && rm -rf tester-files
+          sudo mkdir -p /work/out && sudo chown -R "$USER" /work
+          docker run -d --name tester-pg --cpus 2 --memory 2g --shm-size 1g -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=host-records-private \
+            ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 postgres -c max_connections=400 >/dev/null
+          for _ in $(seq 180); do docker exec tester-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 0.5; done
+          port=$(docker port tester-pg 5432/tcp)
+          export LEGION_TEST_PG_DSN="postgres://postgres:host-records-private@127.0.0.1:${port##*:}/postgres?sslmode=disable"
+          export DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
+          python3 "$RUNNER_TEMP/tester-files/mut.py" 3 "$RUNNER_TEMP/tester-files/mutants-pi.json" "$RUNNER_TEMP/tester-files/mutants-claude.json" | cut -c1-600
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tester-mutants
+          path: /work/out/mut/
+          retention-days: 7

@@ -1,0 +1,9 @@
+{
+  "product": "69d9ef35ecc3aa0529586c9cc6156883116324de",
+  "heldProduct": "530161d1a21b7d3dd96f1ab02143d0cb4fc32f4d",
+  "driver": "90369dd811277d3a571dcd736844759ed478e319",
+  "previousRefusedRun": 52635794643,
+  "reason": "plain product lacks required proof hook; no fork started",
+  "nextSelectors": "follows/fork-topics",
+  "state": "prepared; not launched"
+}

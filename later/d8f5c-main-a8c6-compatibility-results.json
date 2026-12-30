@@ -1,0 +1,14 @@
+{
+  "run": 52589670198,
+  "main": "a8c6bf7fad6212c0382308ab2999b213a7b88ae2",
+  "product": "8f5c304362c44c4b17773c30b19cf9a40c3676d9",
+  "workflow": "6716a468214c06018819c3cad868c35ad29dcc80",
+  "inputPreparation": "source-prepared-not-run",
+  "tests": 112,
+  "suites": 11,
+  "failures": 0,
+  "expects": 316,
+  "testElapsedRunnerSeconds": 12.74,
+  "observedSource": "result.log and immutable manifest",
+  "scope": "untouched main no-record compatibility suites on candidate D, not actual-host proof or mixed check pass"
+}

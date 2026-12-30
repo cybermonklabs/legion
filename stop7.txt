@@ -1,0 +1,1 @@
+stop|claude|542802a62f07cfb655bb9eb41ba4c24bcd68087c|||stop/released-plugin-stop

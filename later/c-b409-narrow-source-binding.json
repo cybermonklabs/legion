@@ -1,0 +1,30 @@
+{
+  "product": "b40986ef56c578e16e561fb891a7f379b04260d6",
+  "driver": "8e51eaae08caf69ef70ae0ec566790a68c1e0ba6",
+  "priorControlDriver": "2881663c9a932a57d2b44d083d9f204b86297f0e",
+  "files": [
+    "scripts/e2e/host-records-relay.ts",
+    "scripts/e2e/lib/host-records-pi-own-picture-stop.ts",
+    "scripts/e2e/lib/host-records-pi-host.ts",
+    "scripts/e2e/lib/host-records-pi-scenarios.ts",
+    "scripts/e2e/lib/host-records-dispatch-gate.ts",
+    "scripts/e2e/lib/host-records-pi-rows.ts",
+    "scripts/e2e/lib/host-records-model.ts",
+    "scripts/e2e/lib/host-records-pi-agent.ts",
+    ".omp-pin"
+  ],
+  "deltaFile": "/legion/scratch/tmp/tester/later/c-b409-narrow-vs-288-Stop.diff",
+  "runtimeQualified": false,
+  "tested": "6c378dd56b254578aaefe4dcf7c6562adc343f1e",
+  "workflow": "6fc5e95205580d140d02b7268af8b0f62e4f6d84",
+  "qualifierSha256": "d798856e958050887394c1e042c9283078aa9128d693306165ffe99346902f1d",
+  "productPackagesIdentical": true,
+  "closureClaim": "nine listed critical files identical; other loaded closure deltas independently read by ReadCNarrowFixtures",
+  "oldControlAttribution": "submitted-history Stop only; never-submitted has no qualifying a284 red",
+  "supportDiff": "/legion/scratch/tmp/tester/later/c-b409-tested-vs-a284-support.diff",
+  "digestCollectorSmoke": "5 files, loaded plugin and omp hashes, raw rig token sentinel omitted",
+  "sourceReview": "ReadCNarrowFixtures no source blocker; submitted-only old control attribution",
+  "run": "52613586043",
+  "status": "in_progress from Envoy; no outcome yet",
+  "preservedSourcesCommit": "e95fde9ee0b85608c8a0ac0a3484dfa44317a556"
+}

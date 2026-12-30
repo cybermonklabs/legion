@@ -1,0 +1,170 @@
+{
+  "outage-elapsed": {
+    "reports": [
+      {
+        "file": "tester-sql-line/evidence/outage-line-stops-nothing/report.json",
+        "tested": "7c464547b732de0618c7488ed65f7e8d93046660",
+        "verdict": "pass",
+        "complete": true,
+        "patchedLines": [],
+        "rows": [
+          {
+            "case": "outage",
+            "name": "line-stops-nothing",
+            "verdict": "pass",
+            "reason": null
+          }
+        ]
+      },
+      {
+        "file": "tester-file-line/evidence/outage-line-stops-nothing/report.json",
+        "tested": "7c464547b732de0618c7488ed65f7e8d93046660",
+        "verdict": "pass",
+        "complete": true,
+        "patchedLines": [],
+        "rows": [
+          {
+            "case": "outage",
+            "name": "line-stops-nothing",
+            "verdict": "pass",
+            "reason": null
+          }
+        ]
+      }
+    ],
+    "qualifications": [
+      {
+        "commit": "7c464547b732de0618c7488ed65f7e8d93046660",
+        "driverTypeDiagnostics": 0,
+        "typeNegativeControl": "TS2322"
+      },
+      {
+        "commit": "7c464547b732de0618c7488ed65f7e8d93046660",
+        "driverTypeDiagnostics": 0,
+        "typeNegativeControl": "TS2322"
+      }
+    ]
+  },
+  "probe-pause-fixed": {
+    "reports": [
+      {
+        "file": "tester-sql-takeover-person-sql/evidence/upgrade-agent-person-key-second-takeover-sql/report.json",
+        "tested": "31596cb761d0b800e05563645f71286530e9ec72",
+        "verdict": "pass",
+        "complete": true,
+        "patchedLines": [],
+        "rows": [
+          {
+            "case": "upgrade",
+            "name": "agent-person-key-second-takeover-sql",
+            "verdict": "pass",
+            "reason": null
+          }
+        ]
+      },
+      {
+        "file": "tester-file-takeover-person-file/evidence/upgrade-agent-person-key-second-takeover-file/report.json",
+        "tested": "31596cb761d0b800e05563645f71286530e9ec72",
+        "verdict": "pass",
+        "complete": true,
+        "patchedLines": [],
+        "rows": [
+          {
+            "case": "upgrade",
+            "name": "agent-person-key-second-takeover-file",
+            "verdict": "pass",
+            "reason": null
+          }
+        ]
+      }
+    ],
+    "qualifications": [
+      {
+        "commit": "31596cb761d0b800e05563645f71286530e9ec72",
+        "driverTypeDiagnostics": 0,
+        "typeNegativeControl": "TS2322"
+      },
+      {
+        "commit": "31596cb761d0b800e05563645f71286530e9ec72",
+        "driverTypeDiagnostics": 0,
+        "typeNegativeControl": "TS2322"
+      }
+    ]
+  },
+  "deadline-held": {
+    "reports": [
+      {
+        "file": "tester-file-deadline-edge-file/evidence/handled-command-deadline-hung/report.json",
+        "tested": "fe55385d19a84f7a448bc5e41d3165e5e709811a",
+        "verdict": "refused",
+        "complete": true,
+        "patchedLines": [],
+        "rows": [
+          {
+            "case": "handled",
+            "name": "command-deadline-hung",
+            "verdict": "refused",
+            "reason": "Error: The deadline schedule requires its source-guarded proof observation patch\n    at premise (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-code-mode.ts:39:25)\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:137:5)"
+          }
+        ]
+      },
+      {
+        "file": "tester-file-deadline-edge-file/evidence/handled-command-deadline-slow-refusal/report.json",
+        "tested": "fe55385d19a84f7a448bc5e41d3165e5e709811a",
+        "verdict": "refused",
+        "complete": true,
+        "patchedLines": [],
+        "rows": [
+          {
+            "case": "handled",
+            "name": "command-deadline-slow-refusal",
+            "verdict": "refused",
+            "reason": "Error: The deadline schedule requires its source-guarded proof observation patch\n    at premise (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-code-mode.ts:39:25)\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:137:5)"
+          }
+        ]
+      },
+      {
+        "file": "tester-sql-deadline-edge-sql/evidence/handled-command-deadline-hung/report.json",
+        "tested": "fe55385d19a84f7a448bc5e41d3165e5e709811a",
+        "verdict": "refused",
+        "complete": true,
+        "patchedLines": [],
+        "rows": [
+          {
+            "case": "handled",
+            "name": "command-deadline-hung",
+            "verdict": "refused",
+            "reason": "Error: The deadline schedule requires its source-guarded proof observation patch\n    at premise (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-code-mode.ts:39:25)\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:137:5)"
+          }
+        ]
+      },
+      {
+        "file": "tester-sql-deadline-edge-sql/evidence/handled-command-deadline-slow-refusal/report.json",
+        "tested": "fe55385d19a84f7a448bc5e41d3165e5e709811a",
+        "verdict": "refused",
+        "complete": true,
+        "patchedLines": [],
+        "rows": [
+          {
+            "case": "handled",
+            "name": "command-deadline-slow-refusal",
+            "verdict": "refused",
+            "reason": "Error: The deadline schedule requires its source-guarded proof observation patch\n    at premise (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-codex-code-mode.ts:39:25)\n    at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-deadline-edge.ts:137:5)"
+          }
+        ]
+      }
+    ],
+    "qualifications": [
+      {
+        "commit": "fe55385d19a84f7a448bc5e41d3165e5e709811a",
+        "driverTypeDiagnostics": 0,
+        "typeNegativeControl": "TS2322"
+      },
+      {
+        "commit": "fe55385d19a84f7a448bc5e41d3165e5e709811a",
+        "driverTypeDiagnostics": 0,
+        "typeNegativeControl": "TS2322"
+      }
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+[
+  {
+    "side": "candidate",
+    "run": "52612668334",
+    "tested": "cf657e6d43a0638639518096e25a31c49f7bfd42",
+    "workflow": "c9672f7ef71eeb362f979337baa03e15fee3d1f0",
+    "exactQualifierSHA256": "d798856e958050887394c1e042c9283078aa9128d693306165ffe99346902f1d",
+    "forkFixtureSHA256": "54c02c083771f503cafcbc2a1b5d3d06271f45aac0a2d6fe6d50b9ad36e2824b",
+    "strictExitZeroBeforeReport": true,
+    "sourceReader": "ReadOriginalForkPairRaw"
+  },
+  {
+    "side": "parent",
+    "run": "52613023634",
+    "tested": "81a7b9dcc1f2bf38bac4a021472ddbc255b17665",
+    "workflow": "d7103fbe8be434bb5852055a79daaf37d0c85648",
+    "exactQualifierSHA256": "d798856e958050887394c1e042c9283078aa9128d693306165ffe99346902f1d",
+    "forkFixtureSHA256": "54c02c083771f503cafcbc2a1b5d3d06271f45aac0a2d6fe6d50b9ad36e2824b",
+    "strictExitZeroBeforeReport": true,
+    "sourceReader": "ReadOriginalForkPairRaw"
+  }
+]

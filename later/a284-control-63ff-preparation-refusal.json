@@ -1,0 +1,9 @@
+{
+  "command": "pi-own-picture-stop-wire.py old-control --driver 63ff1996358a0c34478b0c14fef94dd26e0eebfa --positive-product 4c52249713cc42f7b4675ac6a397fbeb20d3c684",
+  "status": "refused",
+  "cause": "Shared-pod memory guard killed git pid54645 while pod anonymous memory was12.02GiB of16GiB; git itself held2.01MiB.",
+  "lastRead": "a284c746e1291d489bf8e5fdcd6be17253790366:scripts/e2e/lib/host-records-cut-command.ts",
+  "runtimeRun": false,
+  "productFailure": false,
+  "retryDecision": "Do not repeat whole overlay read while shared pod remains near bound; use qualified direct composition or a capable runner."
+}

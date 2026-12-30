@@ -1,0 +1,85 @@
+{
+  "onlyStatic": true,
+  "files": [
+    {
+      "file": "c-file-plain.txt",
+      "machines": 27,
+      "scheduleInstances": 48
+    },
+    {
+      "file": "c-file-held.txt",
+      "machines": 9,
+      "scheduleInstances": 16
+    },
+    {
+      "file": "c-file-regressions.txt",
+      "machines": 8,
+      "scheduleInstances": 9
+    },
+    {
+      "file": "c-file-deadline.txt",
+      "machines": 1,
+      "scheduleInstances": 2
+    },
+    {
+      "file": "c-sql-plain.txt",
+      "machines": 33,
+      "scheduleInstances": 55
+    },
+    {
+      "file": "c-sql-held.txt",
+      "machines": 8,
+      "scheduleInstances": 15
+    },
+    {
+      "file": "c-sql-regressions.txt",
+      "machines": 8,
+      "scheduleInstances": 9
+    },
+    {
+      "file": "c-sql-deadline.txt",
+      "machines": 1,
+      "scheduleInstances": 2
+    },
+    {
+      "file": "d-plain.txt",
+      "machines": 26,
+      "scheduleInstances": 51
+    },
+    {
+      "file": "d-held.txt",
+      "machines": 19,
+      "scheduleInstances": 35
+    },
+    {
+      "file": "e-2.1.311-plain.txt",
+      "machines": 31,
+      "scheduleInstances": 55
+    },
+    {
+      "file": "e-2.1.311-held.txt",
+      "machines": 8,
+      "scheduleInstances": 17
+    },
+    {
+      "file": "e-2.1.311-deciding.txt",
+      "machines": 2,
+      "scheduleInstances": 6
+    },
+    {
+      "file": "e-2.1.358-plain.txt",
+      "machines": 32,
+      "scheduleInstances": 58
+    },
+    {
+      "file": "e-2.1.358-held.txt",
+      "machines": 8,
+      "scheduleInstances": 17
+    },
+    {
+      "file": "e-2.1.358-deciding.txt",
+      "machines": 2,
+      "scheduleInstances": 6
+    }
+  ]
+}

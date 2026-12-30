@@ -1,0 +1,49 @@
+{
+  "status": "prepared only; not qualified or launched",
+  "listenerCurrentMainRead": "6a21b77586e86da409452cf9adf48e8db7e3aa7c",
+  "listenerMustRebindBeforeRun": true,
+  "priorPassesCarried": 0,
+  "removedAlreadyLaunchedRows": 20,
+  "groups": {
+    "file-plain": {
+      "jobs": 26,
+      "schedules": 46
+    },
+    "file-held": {
+      "jobs": 9,
+      "schedules": 16
+    },
+    "file-regressions": {
+      "jobs": 4,
+      "schedules": 5
+    },
+    "file-deadline": {
+      "jobs": 1,
+      "schedules": 2
+    },
+    "file-child-save": {
+      "jobs": 1,
+      "schedules": 2
+    },
+    "sql-plain": {
+      "jobs": 32,
+      "schedules": 53
+    },
+    "sql-held": {
+      "jobs": 8,
+      "schedules": 15
+    },
+    "sql-regressions": {
+      "jobs": 4,
+      "schedules": 5
+    },
+    "sql-deadline": {
+      "jobs": 1,
+      "schedules": 2
+    },
+    "sql-child-save": {
+      "jobs": 1,
+      "schedules": 2
+    }
+  }
+}

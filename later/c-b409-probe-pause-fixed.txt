@@ -1,0 +1,2 @@
+file-takeover-person-file|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=file|upgrade/agent-person-key-second-takeover-file|
+sql-takeover-person-sql|pi|e513b78e3ce5e4e8634d380a7c1c4c6afdd88197||HOST_RECORDS_PI_STORAGE=sql|upgrade/agent-person-key-second-takeover-sql|

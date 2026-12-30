@@ -1,0 +1,47 @@
+{
+  "run": 52595892909,
+  "product": "9564e8757c78b993e64c3e8beeeca6236896ba44",
+  "tested": "5a34e7b4a59721e0f0395815cb494d17b4955e29",
+  "driver": "6c07505b278063ea0354636ec15b061c318fba18",
+  "productPackagesIdentical": true,
+  "driverBindings": [
+    {
+      "path": "scripts/e2e/lib/host-records-codex-role-new.ts",
+      "driverBlob": "16c1e51b799c5369aa723c25b080e76208853442",
+      "testedBlob": "16c1e51b799c5369aa723c25b080e76208853442"
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-codex-host.ts",
+      "driverBlob": "fdcc8a814dc81d432e5b6d07aa37f1d28fa82d4e",
+      "testedBlob": "fdcc8a814dc81d432e5b6d07aa37f1d28fa82d4e"
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-codex-scenarios.ts",
+      "driverBlob": "af4c0209329f354230a87f295b8f66d881e05784",
+      "testedBlob": "af4c0209329f354230a87f295b8f66d881e05784"
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-codex-rollout.ts",
+      "driverBlob": "4dc71d8231b5b79dc0b663140887d73035fff844",
+      "testedBlob": "4dc71d8231b5b79dc0b663140887d73035fff844"
+    },
+    {
+      "path": "scripts/e2e/lib/host-records-relay-wire.ts",
+      "driverBlob": "ac7a2d417b6ed983712c160d0f418f0a6b63278b",
+      "testedBlob": "ac7a2d417b6ed983712c160d0f418f0a6b63278b"
+    }
+  ],
+  "sourceExports": [
+    {
+      "path": "packages/claude-envoy/src/codex/codex-takes.ts",
+      "blob": "900568c2a5c7bb32811941d142aba0340cb572cc",
+      "export": "/legion/scratch/tmp/tester/later/d9564-role-reviewed-product-source/codex-takes.ts"
+    },
+    {
+      "path": "packages/envoy-client/src/host/identity.ts",
+      "blob": "51335078a85e44744df58bcd762233c8f7a0a178",
+      "export": "/legion/scratch/tmp/tester/later/d9564-role-reviewed-product-source/identity.ts"
+    }
+  ],
+  "scope": "immutable product and fixture identity; no new behavior/control result"
+}

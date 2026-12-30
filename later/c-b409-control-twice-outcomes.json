@@ -1,0 +1,26 @@
+{
+  "reports": [
+    {
+      "file": "tester-file-records-silent/evidence/outage-records-silent/report.json",
+      "head": "99798dbe4a4c21a9e1ad508fe2bb601610d6628c",
+      "verdict": "fail",
+      "complete": true,
+      "patchedLines": [],
+      "rows": [
+        {
+          "case": "outage",
+          "name": "records-silent",
+          "verdict": "fail",
+          "reason": "AssertionError [ERR_ASSERTION]: The agent was not told exactly once that its records give no answer\n+ actual - expected\n\n  {\n+   began: 2,\n-   began: 1,\n    ended: 0\n  }\n\n    at toldOnce (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-unanswered-records.ts:144:10)\n    at async withSomeWaiting (unknown)\n    at async silentRecords (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-unanswered-records.ts:251:9)\n    at async storeGivesNoAnswer (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-handled.ts:537:9)\n    at async run (/home/runner/work/legion/legion/scripts/e2e/lib/host-records-pi-scenarios.ts:111:15)\n    at async main (/home/runner/work/legion/legion/scripts/e2e/host-records-relay.ts:188:25)"
+        }
+      ]
+    }
+  ],
+  "qualifications": [
+    {
+      "commit": "99798dbe4a4c21a9e1ad508fe2bb601610d6628c",
+      "driverTypeDiagnostics": 0,
+      "typeNegativeControl": "TS2322"
+    }
+  ]
+}

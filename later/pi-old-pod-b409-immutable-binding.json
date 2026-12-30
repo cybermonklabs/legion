@@ -1,0 +1,28 @@
+{
+  "arms": [
+    {
+      "arm": "candidate",
+      "fixture": "fa12f68cdaa460b15209f9a8356a6ea1fef8299b",
+      "workflow": "259decfb202bebb69af74a89390096e854be31f3",
+      "workflowSHA256": "054440fabc02307f8ffd1b2e15315a63e037287f091423abee3ade38619a365f",
+      "driverFilesCompared": 212,
+      "productPackagesUnchanged": true,
+      "pushed": true
+    },
+    {
+      "arm": "control",
+      "fixture": "1e40998bcfc7669aeb1fb3b4ea2d7fda9ce7c6cb",
+      "workflow": "436ba495a3eaa73ee13e1b644065f6d6ee3926f0",
+      "workflowSHA256": "8dea4410cb845237da936e5a96d4740fbd586118e56b010ecbefcc2784e80faa",
+      "driverFilesCompared": 212,
+      "productPackagesUnchanged": true,
+      "pushed": true
+    }
+  ],
+  "fixtureTreesEqual": true,
+  "reader": "ReadPiFenceGenerated; no source blocker; remote runtime unrun",
+  "runs": {
+    "candidate": 52625625528,
+    "control": 52626165232
+  }
+}
