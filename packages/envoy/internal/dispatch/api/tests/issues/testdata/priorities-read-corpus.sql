@@ -443,9 +443,38 @@ from corpus_issues i;
 -- once it holds rows, the table is read through its key, as writeListCorpus reads it for the same
 -- reason. An issue's parent can stand anywhere in the order, so the first write would refuse a
 -- parent the second writes: the parent's foreign key is deferred to the end of this file, which
--- checks every row then and makes the key immediate again. The rows, their order and every
--- trigger's writes are those of one write of them all.
+-- checks every row then and makes the key immediate again. The rows and their order are those of
+-- one write of them all, and so is every trigger's write but the three below.
 alter table issues alter constraint issues_parent_key_fkey deferrable initially deferred;
+
+-- The three per-row triggers that keep priority_members and issue_resolved are off while this file
+-- writes issues and priority_tuples, as seedSpeedCorpus's are while it copies its rows. Deferred to
+-- the end of this file, they would run once for each row written: priority_members' recompute of
+-- each issue with a parent and its subtree (13,585 calls), issue_resolved's of each issue (17,623),
+-- and priority_members' recompute of each `advances` relation's issue and its subtree (1,279), 20
+-- to 26 s of the build at 7b04cd31 (pg_stat_statements, two hosted runs). The end of this file
+-- turns them on again and makes the same recomputes in the same order, 20 issues a call instead
+-- of one. Every other trigger runs as before, the parent's key and the twins that mark the lock
+-- exclusive among them.
+-- The writes of each issue's embedding and of its search coverage stand down too while the issues
+-- are written, and the block after the last write makes them: issues_embeddings_enqueue writes one
+-- embeddings row a call, so the embeddings table's statement triggers ran once for each of 17,646
+-- rows. The block writes the rows in one statement, in the order the issues were written, and
+-- refreshes each issue's search coverage in that order, as the embeddings statement trigger did for
+-- each row (search_coverage_issues_rows' second refresh of the same issue changed nothing). None of
+-- these tables is read by the priorities read's plans, and nothing in them writes issues.
+-- With priorities_read_corpus.write_path = 'triggers' every trigger runs per row as it does in
+-- production: the corpus's layout check builds the corpus both ways and compares them.
+do $$
+begin
+  if current_setting('priorities_read_corpus.write_path', true) is distinct from 'triggers' then
+    alter table issues disable trigger issues_priority_members_insert,
+                       disable trigger issues_issue_resolved_insert,
+                       disable trigger issues_embeddings_enqueue,
+                       disable trigger search_coverage_issues_rows;
+    alter table priority_tuples disable trigger priority_tuples_priority_members;
+  end if;
+end $$;
 
 insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at, last_seq)
 select copy.key, copy.project, copy.number, i.title, i.status, i.created_by,
@@ -470,6 +499,54 @@ select key, project, number, title, status, created_by, rank, parent_key, create
 from corpus_issue_rows
 order by project, number
 offset 1000;
+
+-- The embeddings and search coverage of the issues written above (embeddings_enqueue_issue,
+-- embeddings_enqueue, search_coverage_count_embeddings), when the triggers stood down.
+do $$
+declare
+  written int;
+  issue_key text;
+begin
+  if current_setting('priorities_read_corpus.write_path', true) is distinct from 'triggers' then
+    alter table embeddings disable trigger search_coverage_embeddings_insert;
+    insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+    select 'issue', w.key, t.text, encode(sha256(convert_to(t.text, 'UTF8')), 'hex'), embeddings_owner_project_key('issue', w.key)
+    from (select key, row_number() over (order by copy desc, project, number) as place
+          from (select key, project, number, true as copy from corpus_first_issue_copies
+                union all
+                select key, project, number, false from corpus_issues) written) w
+    join issues i on i.key = w.key
+    cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as text) t
+    order by w.place
+    on conflict (kind, id) do update
+      set text_snapshot = excluded.text_snapshot,
+          content_hash = excluded.content_hash,
+          project_key = excluded.project_key,
+          attempt_count = 0,
+          confirmed_failures = 0,
+          next_attempt_at = now(),
+          dead = false,
+          dead_model = null,
+          pending_since = now()
+      where embeddings.content_hash is distinct from excluded.content_hash;
+    get diagnostics written = row_count;
+    if written > 0 then
+      perform pg_notify('dispatch_embeddings', '');
+    end if;
+    alter table embeddings enable trigger search_coverage_embeddings_insert;
+    analyze embeddings;
+    for issue_key in
+      select key
+      from (select key, row_number() over (order by copy desc, project, number) as place
+            from (select key, project, number, true as copy from corpus_first_issue_copies
+                  union all
+                  select key, project, number, false from corpus_issues) written) issue
+      order by place
+    loop
+      perform search_coverage_issue_refresh(issue_key);
+    end loop;
+  end if;
+end $$;
 
 update projects p set next_number = (select max(number) + 1 from issues i where i.project_key = p.key)
 where p.key = any (string_to_array(current_setting('priorities_read_corpus.projects'), ','));
@@ -772,12 +849,99 @@ join corpus_vectors v on v.class = c.vector
 join events e on e.issue_key = c.key and e.seq = c.events
 where i.key = c.key;
 
--- The deferred triggers run here, in the order they would at commit: priority_members' and
--- issue_resolved's recomputes, issue_sessions', and the check of every issue's parent, deferred
--- above. Once none is left to run, the parent's key is made immediate again, as its migration
--- made it.
+-- The deferred triggers still on run here, in the order they would at commit: among them
+-- issue_sessions', task_progress's, priority_members' newest-event pair, which finds no row of an
+-- issue this file wrote, and the check of every issue's parent, deferred above. Once none is left
+-- to run, the parent's key is made immediate again, as its migration made it, and the three
+-- triggers turned off above are turned on again: Postgres refuses either ALTER TABLE while an event
+-- of a deferred trigger is pending. Then the block below makes the recomputes the three would have
+-- made, in the order their events were queued: issue_resolved's of each issue this file wrote, in
+-- the order it wrote them; priority_members' of each of those with a parent and its subtree; and
+-- priority_members' of each `advances` relation's issue and its subtree under the relation's
+-- priority, in seq order. Each call takes 20 issues, or the relations on one priority among 20
+-- relations in seq order, where a trigger takes one. So each row of priority_members is written as
+-- many times as the triggers write it, and each version goes to places as scattered through the
+-- table's indexes. That keeps the corpus's pages within a few of those the triggers leave. Over
+-- this file and the migrations of 2692a7b3, after the vacuum (pgstattuple and pgstatindex, local):
+-- issues, events, asks, priority_nodes, priority_tuples, graph_nodes and embeddings hold the same
+-- heap, TOAST and index leaf pages and dead tuples either way; priority_members holds 790 heap
+-- pages against the triggers' 791, and the leaf pages of its indexes are 245 against 238
+-- (priority_members_closed), 141 against 139 (_pkey), 760 against 762 (_order), 135 against 136
+-- (_newest) and 101 against 102 (_issue); issue_resolved_pkey's are 106 against 107. A second
+-- build with the triggers on matches the first in every one of these. One recompute of each
+-- table over every issue instead writes each row once, in key order, and leaves priority_members
+-- about three times as tightly packed (40 leaf pages of priority_members_open against the
+-- triggers' 115, and 250 heap pages against 791), so the read would read up to a quarter fewer
+-- buffers than over the corpus the triggers build. Every recompute reads the rows as
+-- they stand now, so it writes the rows of priority_members and issue_resolved that the three would
+-- have written. The block runs in this file's transaction, so a failure leaves no template with a
+-- trigger off.
 set constraints all immediate;
 alter table issues alter constraint issues_parent_key_fkey not deferrable;
+do $$
+begin
+  if current_setting('priorities_read_corpus.write_path', true) is distinct from 'triggers' then
+    alter table issues enable trigger issues_priority_members_insert,
+                       enable trigger issues_issue_resolved_insert,
+                       enable trigger issues_embeddings_enqueue,
+                       enable trigger search_coverage_issues_rows;
+    alter table priority_tuples enable trigger priority_tuples_priority_members;
+  end if;
+end $$;
+do $$
+declare
+  keys text[];
+  priority text;
+begin
+  if not (current_setting('priorities_read_corpus.write_path', true) is distinct from 'triggers') then
+    return;
+  end if;
+  for keys in
+    select array_agg(key order by place)
+    from (select key, row_number() over (order by copy desc, project, number) as place
+          from (select key, project, number, true as copy from corpus_first_issue_copies
+                union all
+                select key, project, number, false from corpus_issues) written) issue
+    group by (place - 1) / 20
+    order by (place - 1) / 20
+  loop
+    perform issue_resolved_recompute(keys, false);
+  end loop;
+  for keys in
+    select array_agg(key order by place)
+    from (select key, row_number() over (order by project, number) as place
+          from corpus_issues
+          where parent_key is not null) issue
+    group by (place - 1) / 20
+    order by (place - 1) / 20
+  loop
+    perform priority_members_recompute(keys, null, true);
+  end loop;
+  for priority, keys in
+    select to_id, array_agg(from_id order by seq)
+    from (select from_id, to_id, seq, (row_number() over (order by seq) - 1) / 20 as batch
+          from priority_tuples
+          where from_kind = 'issue' and kind = 'advances' and to_kind = 'priority') relation
+    group by batch, to_id
+    order by batch, min(seq)
+  loop
+    perform priority_members_recompute(keys, priority, true);
+  end loop;
+end $$;
+
+do $$
+begin
+  if exists (select from pg_trigger
+             where tgrelid in ('issues'::regclass, 'priority_tuples'::regclass, 'embeddings'::regclass) and tgenabled = 'D') then
+    raise exception 'a trigger of issues, priority_tuples or embeddings is still disabled after the corpus write';
+  end if;
+  if exists (select from issues i where not exists (select from issue_resolved r where r.issue_key = i.key)) then
+    raise exception 'an issue has no issue_resolved row after the corpus write';
+  end if;
+  if exists (select from issues i where not exists (select from embeddings e where e.kind = 'issue' and e.id = i.key)) then
+    raise exception 'an issue has no embedding after the corpus write';
+  end if;
+end $$;
 
 drop view corpus_issue_rows;
 
