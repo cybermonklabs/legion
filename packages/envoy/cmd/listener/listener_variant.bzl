@@ -1,11 +1,4 @@
-"""listener_variant: the listener linked from a shared main archive with one test's linker settings.
-
-Each of the listener's test executables differs from the others only by main package variables
-(x_defs). listener_variant links the archive of a go_binary built with the same tags and race mode
-and no linker overrides, so the main package compiles once for each such program, not once for
-each executable. It lives apart from test_groups.bzl, which holds only the test groups that
-bazel/go/go_name_lists.py reads.
-"""
+"""Link the listener test programs from the plain and observation archives."""
 
 load("@rules_go//go:def.bzl", "GoArchive", "go_context")
 load("//bazel/go:variant.bzl", "go_variant_rule", "program_attr")
