@@ -470,6 +470,10 @@ For `pg_textsearch` 1.5.1, set `pg_textsearch.compress_segments=off`: the compre
 `dev-postgres.sh` supplies these development settings.
 The stack creates and drops its own broker and Dispatch databases and checks that each derived URL selects the intended database.
 
+`DEV_STACK_LOG_DIR`, when set, is the directory each process of the stack writes its log in while it runs, in place of the work directory's `logs/`, and the banner's `logs:` line names it.
+The run's tokens, keys and secrets stay in the work directory, and no server writes one of them in its log.
+`nats-callout-sessions.sh` sets it to its Bazel test's undeclared outputs, so a run killed at its deadline keeps each server's lines; a caller that reads `$DEV_STACK_DIR/logs` leaves it unset.
+
 ## dev-airlock.sh
 
 Brings up the whole local surface the airlock's checks run on, with no container

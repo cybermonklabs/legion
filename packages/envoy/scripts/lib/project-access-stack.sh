@@ -18,7 +18,7 @@ AIRLOCK_PROFILES_FILE="$WORK_DIR/profiles.json"
 AIRLOCK_IMAGE="${DEV_STACK_AIRLOCK_IMAGE:-docker.io/library/python:3.12-slim}"
 AIRLOCK_CONTAINER="dev-stack-stands-$(printf '%s' "${WORK_DIR##*.}" | tr '[:upper:]' '[:lower:]')"
 AIRLOCK_FRONT_JSON="$WORK_DIR/airlock-proxy-front.json"
-AIRLOCK_FRONT_LOG="$WORK_DIR/logs/airlock-proxy-front.log"
+AIRLOCK_FRONT_LOG="$LOG_DIR/airlock-proxy-front.log"
 AIRLOCK_PROXY_BACKENDS="$WORK_DIR/airlock-proxy-backends"
 AIRLOCK_FRONT_PID=""
 
