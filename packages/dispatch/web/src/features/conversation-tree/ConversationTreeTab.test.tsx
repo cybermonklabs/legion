@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: the held q below is a keydown and then its repeat, marked `repeat` with the same code and no keyup between, which user-event has no form for
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
@@ -10,6 +11,8 @@ import type { IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import type { PersonKeys } from "../shell/keymap-catalogue";
+import { refusalOf } from "../shell/keymap-refusal";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import ConversationTreeTab from "./ConversationTreeTab";
@@ -117,7 +120,10 @@ async function withTree(
     readonly user: ReturnType<typeof userEvent.setup>;
     readonly retarget: (target: string | null) => void;
   }) => Promise<void>,
-  { isClosed = false }: { readonly isClosed?: boolean } = {}
+  {
+    isClosed = false,
+    personKeys,
+  }: { readonly isClosed?: boolean; readonly personKeys?: PersonKeys } = {}
 ): Promise<void> {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -148,7 +154,7 @@ async function withTree(
   const user = userEvent.setup();
   const drawn = (target: string | null) => (
     <QueryClientProvider client={client}>
-      <KeymapProvider>
+      <KeymapProvider personKeys={personKeys}>
         <ConversationTreeTab isClosed={isClosed} issueKey={KEY} target={target} />
         <SelectedWordsBar />
       </KeymapProvider>
@@ -803,6 +809,49 @@ test("n moves to the next proposal that waits, q to the next open question, and 
     await user.keyboard("n");
     await waitFor(() => expect(document.activeElement).toBe(row(R1)));
   });
+});
+
+const HELD_QUESTION = "a-ask-held";
+
+test("a held q moves on through the open questions, one at each repeat of the key", async () => {
+  const given = server(
+    conversationPage([
+      ...samplePage().nodes,
+      treeNode({
+        id: HELD_QUESTION,
+        kind: "ask",
+        made_at: "2026-12-22T09:00:00Z",
+        text: "Should the map fold its rows with the tree?",
+      }),
+    ])
+  );
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(POST));
+    fireEvent.keyDown(row(POST), { code: "KeyQ", key: "q" });
+    await waitFor(() => expect(document.activeElement).toBe(row(`ask/${HELD_QUESTION}`)));
+    // The press runs inside `act`, so the row it shows has the focus when the press returns.
+    fireEvent.keyDown(row(`ask/${HELD_QUESTION}`), { code: "KeyQ", key: "q", repeat: true });
+    expect(document.activeElement).toBe(row(Q2));
+  });
+});
+
+test("a key of two presses that Settings gives Edit runs in the tree, though the tree keeps every letter it does not use", async () => {
+  const personKeys = { "tree.edit": ["m m"] };
+  expect(refusalOf("tree.edit", ["m m"], {})).toEqual({ kind: "accepted", notices: [] });
+  const given = server();
+  await withTree(
+    given,
+    async ({ row, user }) => {
+      await pick(user, row(R1));
+      await user.keyboard("m");
+      expect(appKeymap.pending()).toBe("m");
+      await user.keyboard("m");
+      await waitFor(() =>
+        expect(within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel })).toBeTruthy()
+      );
+    },
+    { personKeys }
+  );
 });
 
 const menuActs = () =>
