@@ -338,7 +338,7 @@ func TestIssueStopSourceMigrationKeepsTheDonorColumn(t *testing.T) {
 
 func TestTaskImportStagesTheExistingAncestorStopSource(t *testing.T) {
 	t.Parallel()
-	const importStage = taskPreparationRemovedVersion - 1
+	const importStage = 20261228153458 // 20261228153458_task_workflow_imports stages each issue's legacy capture.
 	const donor = 20261228153503
 	ctx := t.Context()
 	st := emptyStore(t)
