@@ -330,6 +330,7 @@ func checkFailedOutsideArchitectTask(t *testing.T, role, agent string, ownArchit
 	putOutboxIssue(t, st.Pool(), records, parentIssue)
 	putOutboxIssue(t, st.Pool(), records, childIssue)
 	holdSlot(t, st.Pool(), root, child)
+	openTree(t, st.Pool(), "legion", root)
 	team, err := st.EnsureAdmittedTaskTeamRun(ctx, "LEGION", child)
 	if err != nil || team == "" {
 		t.Fatalf("admit the child task team: %q, %v", team, err)
@@ -432,6 +433,10 @@ func checkFailedOutsideArchitectTask(t *testing.T, role, agent string, ownArchit
 		t.Fatalf("the named worker did not fail at the exact launch generation: %+v, found %t, %v", failed, found, err)
 	}
 	if ownArchitectFailed {
+		owner, found, err := st.ReadClaim(ctx, owner.Token)
+		if err != nil || !found || owner.State != supervise.StateWorking || owner.Tree != root {
+			t.Fatalf("the child has no working architect before the independent failure: %+v, found %t, %v", owner, found, err)
+		}
 		owner.State, owner.FailedAt, owner.Generation = supervise.StateFailed, clock.Now(), failed.Generation
 		owner.Failure, owner.FailureCause = "local checkout failed", supervise.CauseLaunchRefused
 		if _, err := st.PutClaim(ctx, owner); err != nil {
