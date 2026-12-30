@@ -357,12 +357,18 @@ func (c pipeWhoseEmptyWritesReturn) Write(b []byte) (int, error) {
 
 // The server ends each connection once it has read the client's CONNECT. A connection that comes up in this bubble
 // would leave a timer of the bubble in nats.go's timer pool, which the process's other connections share.
+// Close waits for the lock that a try holds through its handshake, and the bubble's clock stands still while a goroutine
+// waits for a lock, so the last try ends before the connection closes.
 func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndTheBackgroundHearsASlowServerOut(t *testing.T) {
 	t.Parallel()
 	const slow = 4 * time.Second
 	synctest.Test(t, func(t *testing.T) {
 		var heardOut atomic.Int64
+		var over atomic.Bool
 		slowly := dialContextFunc(func(context.Context, string, string) (net.Conn, error) {
+			if over.Load() {
+				return nil, net.ErrClosed
+			}
 			time.Sleep(slow)
 			client, server := net.Pipe()
 			go func() {
@@ -380,7 +386,11 @@ func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndTheBackgroundHearsASlowServ
 			[]string{"nats://slow:4222"}, func(o *nats.Options) error { o.RetryOnFailedConnect = true; return nil },
 			&socks5Dialer{proxy: slowly, timeout: connectTimeout, lastErr: new(atomic.Pointer[error])}, connectCallbacks{}, nil)
 		require.NoError(t, err)
-		defer conn.Close()
+		defer func() {
+			over.Store(true)
+			time.Sleep(3 * slow)
+			conn.Close()
+		}()
 		require.Equal(t, connectTimeout, time.Since(began), "how long the first round held its caller")
 		require.Zero(t, heardOut.Load(), "the first round's try heard the server out")
 		time.Sleep(time.Minute)
