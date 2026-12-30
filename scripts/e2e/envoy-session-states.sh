@@ -576,7 +576,7 @@ start_natsd() {
 begin services
 start_natsd
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
+provision_fixture_buckets dispatch "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 
 restart_natsd() {
   start_process natsd "$work/bin/natsd" -a "$nats_host" -p "$nats_port" -store_dir "$work/nats-store"

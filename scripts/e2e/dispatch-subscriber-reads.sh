@@ -110,7 +110,7 @@ claim_nats_host "$work/bin" || fail "no loopback address could be claimed for NA
 start_process nats "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
 until_true 60 "the nats-server to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
 nats_url="nats://$nats_host:$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:')"
-provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
+provision_fixture_buckets dispatch "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 
 psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null || fail "could not create database $database in LEGION_TEST_PG_DSN"
 database_created=1

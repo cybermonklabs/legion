@@ -15,10 +15,10 @@ body: |-
   variable set or not, this now holds for that registry, for Dispatch's private-projects writer and
   notification stream check and, once for the process, for session relays that wait for
   `ENVOY_CI_COPIES`.
-  With the variable set or not, a listener that finds `envoy_private_projects` missing or not
-  finished by Dispatch reads no list of private projects from its first read: it answers a broker
-  token's act for a project the token does not name `503 private_projects_unknown`, and names the
-  bucket every 30 seconds.
+  With the variable set, a listener that finds `envoy_private_projects` missing or not finished by
+  Dispatch reads no list of private projects from its first read: it answers a broker token's act
+  for a project the token does not name `503 private_projects_unknown`, and names the bucket every
+  30 seconds. With it unset such a listener reads no project as private, as before.
   The topology table declares three more stores: `envoy_merge_state` and
   `envoy_webhook_redelivery`, with the settings their owning code gives them, and
   `envoy_presence`, a stream-form row whose bucket refuses rollup headers.

@@ -303,10 +303,17 @@ start_process() {
 }
 
 provision_fixture_buckets() {
+  local private_projects
+  case "$1" in
+  dispatch) private_projects=-private-projects ;;
+  no-dispatch) private_projects=-private-projects-synced ;;
+  *) fail "provision_fixture_buckets takes dispatch or no-dispatch first, not '$1'" ;;
+  esac
+  shift
   if [ -n "${3:-}" ]; then
-    "$1" -url "$2" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
+    "$1" -url "$2" "$private_projects" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
   else
-    "$1" -url "$2" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
+    "$1" -url "$2" "$private_projects" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
   fi
 }
 

@@ -109,7 +109,7 @@ func (p *deliveryRankProof) stateListener() string {
 			fixtureenv.Unset(p.t, name)
 		}
 	}
-	return startIdleRigListener(p.t, p.broker, "delivery-rank-proof").url
+	return startIdleRigListener(p.t, p.broker, "delivery-rank-proof", "-private-projects").url
 }
 
 func (p *deliveryRankProof) mixed() {

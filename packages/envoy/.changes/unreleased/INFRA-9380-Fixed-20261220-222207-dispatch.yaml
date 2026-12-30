@@ -22,8 +22,8 @@ body: |-
   reads (`natsgrant.PrivateProjectsRead`); no static grant holds either, so on a hub whose clients
   connect as static users Dispatch logs the refusal once at INFO, asks again after a one-minute
   backoff and serves on.
-  Roll out the provisioner and Dispatch before the listeners: a listener fails closed on a missing,
-  unsynced or refused bucket from its first read, until Dispatch's writer has put `synced`.
+  The provisioner, Dispatch and the listeners roll out in any order: a listener acts as before
+  until its first synced listing, then fails closed on a missing, unsynced or refused bucket.
 time: 2026-12-20T22:22:07Z
 custom:
     Issue: INFRA-9380

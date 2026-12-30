@@ -296,7 +296,7 @@ nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connec
 nats_url=nats://$nats_address
 # No listener creates a bucket it copies: the run provisions its own server with them before the
 # listener starts, which otherwise waits for them and answers /healthz 503 "waiting" meanwhile.
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
+provision_fixture_buckets dispatch "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 note "JetStream on $nats_url, holding the buckets a listener copies"
 pass
 

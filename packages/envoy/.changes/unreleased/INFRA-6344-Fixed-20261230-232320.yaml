@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A listener now holds no list of private projects from its first read when `envoy_private_projects` is missing or holds no `synced` marker, with `ENVOY_STREAMS_OPERATOR_MADE` set or not.
+  Before, a listener that had read no synced list since it started took such a bucket as absent and read no project as private.
+  While it holds no list, it answers each request that would act for a project its caller's broker token does not name `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list waits.
+  Callers that present no broker token, the shared bearer and open loopback among them, name no project, so each of their requests that acts for a project gets this answer too.
+  The `envoy_private_projects_absent` gauge is removed, and so are the log lines `listener finds no synced list of private projects: it reads no project as private until Dispatch writes one` and `listener found the bucket of private projects: it holds each broker token to the private projects it names`.
+  Roll out the topology provisioner and Dispatch's private-projects writer first, then the listeners: the provisioner makes the bucket, and the writer puts the list and `synced`.
+  A listener holds a list it may act on when its `envoy_private_projects_unknown` gauge reads 0.
+  `fixturebuckets -private-projects-synced` makes the bucket with `synced` and no project, for a test hub that no Dispatch fills; `-private-projects` still makes the empty bucket, for a Dispatch beside the hub to fill.
+  The loadtest rigs (`loadtest/cluster/cluster.sh`, `loadtest/stack.sh` and `loadtest/vm/vm.sh`) and the other development and end-to-end stacks that run a Dispatch now make the bucket before the listener and Dispatch start, so Dispatch writes the list and `synced` as in production.
+time: 2026-12-30T23:23:20Z
+custom:
+    Issue: INFRA-6344

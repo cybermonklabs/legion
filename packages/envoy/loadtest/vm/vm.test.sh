@@ -1251,6 +1251,10 @@ for file in "$remote/app/stub-embed.pem" "$remote/app/loadgen" "$remote/app/fixt
   grep -qF "	$file" <<<"$put_files" || fail "up put no $file on a machine: $put_files"
 done
 pass "every file up puts on a machine is at the mode its own reader needs: the certificate 644 for the container's user, every credential 600, the loadgen and fixturebuckets copies executable"
+provisioned=$(awk -F'\t' '$1 == "fixturebuckets" && index(" " $3 " ", " -private-projects ") > 0 { print $2 }' "$fake/actions.log")
+[ -n "$provisioned" ] ||
+  fail "up gave NATS no private-projects bucket, which Dispatch fills and every listener reads: $(grep '^fixturebuckets' "$fake/actions.log")"
+pass "up gives NATS on its machine ($provisioned) the private-projects bucket, as production's topology Job gives the hub"
 
 given_to_containers=$(awk '$2 == "run" {
     name = ""

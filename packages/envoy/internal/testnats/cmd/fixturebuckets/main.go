@@ -1,8 +1,8 @@
 // Command fixturebuckets provisions a test's or dev rig's NATS server with the buckets a
 // listener copies and marks it as a fixture (bustest.Provision).
 //
-//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects] [-ci-evidence]
-//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects] [-ci-evidence]
+//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence]
+//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence]
 //
 // A script whose URL can carry a credential, a password or a token, gives it in FIXTUREBUCKETS_URL:
 // every user of the machine reads a process's arguments, and only its owner its environment.
@@ -37,7 +37,8 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	flags := flag.NewFlagSet("fixturebuckets", flag.ContinueOnError)
 	url := flags.String("url", "", "the fixture's own NATS server, on loopback (FIXTUREBUCKETS_URL when not given)")
 	replicas := flags.Int("replicas", 1, "the copies each bucket is created with")
-	privateProjects := flags.Bool("private-projects", false, "also provision the private-projects topology row")
+	privateProjects := flags.Bool("private-projects", false, "also provision the private-projects bucket, empty, for a Dispatch beside the hub to fill with the list and its synced marker")
+	privateProjectsSynced := flags.Bool("private-projects-synced", false, "also provision the private-projects bucket holding only its synced marker, as Dispatch leaves it with no private project, for a hub no Dispatch writes; without this or -private-projects a listener there answers 503 private_projects_unknown to what needs the list")
 	ciEvidence := flags.Bool("ci-evidence", false, "also provision the dedicated CI copy and receipt streams")
 	ciEvidenceMaxBytes := flags.Int64("ci-evidence-max-bytes", 64<<20, "maximum bytes per dedicated CI stream")
 	if err := flags.Parse(args); err != nil {
@@ -46,11 +47,14 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	if *ciEvidence && *ciEvidenceMaxBytes <= 0 {
 		return fmt.Errorf("-ci-evidence-max-bytes must be positive")
 	}
+	if *privateProjects && *privateProjectsSynced {
+		return fmt.Errorf("-private-projects and -private-projects-synced ask for two states of one bucket: give -private-projects where a Dispatch fills it, and -private-projects-synced where none runs")
+	}
 	if *url == "" {
 		*url = getenv("FIXTUREBUCKETS_URL")
 	}
 	if *url == "" || flags.NArg() > 0 {
-		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects] [-ci-evidence], or FIXTUREBUCKETS_URL in place of -url")
+		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects | -private-projects-synced] [-ci-evidence], or FIXTUREBUCKETS_URL in place of -url")
 	}
 	if strings.Contains(*url, ",") {
 		return fmt.Errorf("the URL names a list of servers (it holds a ','), and nats.go would dial any of them: a fixture provisions one server, its own, so give it that server alone")
@@ -73,7 +77,11 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		return err
 	}
 	defer conn.Close()
-	if err := bustest.Provision(conn, *replicas); err != nil {
+	provision, made := bustest.Provision, fmt.Sprint(bus.CopiedBuckets())
+	if *privateProjectsSynced {
+		provision, made = bustest.ProvisionSynced, fmt.Sprintf("%v, %s holding only %s", bus.CopiedBuckets(), bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
+	}
+	if err := provision(conn, *replicas); err != nil {
 		return err
 	}
 	if *privateProjects || *ciEvidence {
@@ -92,6 +100,6 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 			}
 		}
 	}
-	_, err = fmt.Fprintf(stdout, "provisioned the server at %s: %v and %s\n", server, bus.CopiedBuckets(), bustest.MarkerStream)
+	_, err = fmt.Fprintf(stdout, "provisioned the server at %s: %s and %s\n", server, made, bustest.MarkerStream)
 	return err
 }

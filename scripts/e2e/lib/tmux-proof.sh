@@ -673,7 +673,7 @@ proof_rig() {
   start_postgres
   start_nats
   note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
-  provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
+  provision_fixture_buckets dispatch "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 
 
   (cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)

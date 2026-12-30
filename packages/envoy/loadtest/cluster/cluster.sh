@@ -1609,11 +1609,11 @@ nats_provision() {
     fi
     sleep 0.5
   done
-  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 >>"$log" 2>&1 || rc=$?
+  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 -private-projects >>"$log" 2>&1 || rc=$?
   kill "$pf" 2>/dev/null || true
   wait "$pf" 2>/dev/null || true
   ((rc == 0)) || die "fixturebuckets could not create the KV buckets of the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
-  note "the copy's NATS holds the buckets a listener copies, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
+  note "the copy's NATS holds the buckets a listener copies and the private-projects bucket, which Dispatch fills, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
 }
 
 start_copy() {

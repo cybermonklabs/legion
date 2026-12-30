@@ -16,15 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Provision creates, on the test's own server at uri, every bucket a listener copies and the
-// marker that says the server is a fixture's (bustest.Provision), at the copies the listener's
-// environment env asks for (ENVOY_NATS_REPLICAS, else one), as the operator's `envoy-infra
-// buckets` does before a deployment's first listener starts: no listener creates one, and a
-// listener started without them waits at its start. It acts once per server, so a test that
-// deletes a bucket and starts a listener again on the same server finds the bucket still missing.
-// It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
-// one, and closes that connection before it returns, so the listener finds the server's
-// connections as the test left them.
+// Provision creates, on the test's own server at uri, every bucket a listener copies and the marker
+// that says the server is a fixture's (bustest.Provision), at the copies the listener's environment
+// env asks for (ENVOY_NATS_REPLICAS, else one), as the operator's `envoy-infra buckets` does before a
+// deployment's first listener starts: no listener creates one, and a listener started without them
+// waits at its start. Where env names no nkey seed (NATS_NKEY_SEED), it also creates
+// envoy_private_projects with the synced marker and no project, as Dispatch's writer leaves it, since
+// no Dispatch runs beside these listeners; a listener with a seed reads no such bucket. It acts once
+// per server, so a test that deletes a bucket and starts a listener again finds it still missing. It
+// connects as the listener does, with that seed, and closes the connection before it returns.
 func Provision(t testing.TB, uri string, env []string) {
 	t.Helper()
 	replicas := 1
@@ -43,7 +43,7 @@ func Provision(t testing.TB, uri string, env []string) {
 		}
 	}
 	if seed == "" {
-		bustest.ProvisionURL(t, uri, replicas)
+		bustest.ProvisionSyncedURL(t, uri, replicas)
 		return
 	}
 	conn, err := testnats.ConnectSeed(t, uri, seed)

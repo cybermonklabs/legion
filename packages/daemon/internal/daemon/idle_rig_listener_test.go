@@ -33,13 +33,13 @@ type idleRigListener struct {
 
 const idleRigAgentWait = 10 * time.Second
 
-func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) *idleRigListener {
+func startIdleRigListener(t *testing.T, natsURL, machine, privateProjects string, env ...string) *idleRigListener {
 	t.Helper()
 	socket, port := heldSocket(t)
-	return startIdleRigListenerOn(t, natsURL, machine, socket, port, env...)
+	return startIdleRigListenerOn(t, natsURL, machine, privateProjects, socket, port, env...)
 }
 
-func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
+func startIdleRigListenerOn(t *testing.T, natsURL, machine, privateProjects string, socket *os.File, port int, env ...string) *idleRigListener {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
 	var seedFile string
@@ -48,7 +48,7 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 			seedFile = file
 		}
 	}
-	testbuild.ProvisionFixtureBucketsAs(t, natsURL, seedFile)
+	testbuild.ProvisionFixtureBucketsAs(t, natsURL, seedFile, privateProjects)
 	home := testtmp.Dir(t, "listener.log")
 	logs := filepath.Join(home, "listener.log")
 	file, err := os.Create(logs)

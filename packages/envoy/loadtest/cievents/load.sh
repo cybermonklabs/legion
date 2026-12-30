@@ -136,7 +136,7 @@ for i in 0 1 2; do
   [ "$ready" = 1 ] || unknown "nats-server $i did not become healthy; see $OUT/nats-$i.log"
 done
 "$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1 || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
-"$DATA/bin/fixturebuckets" -url "$NATS_URL" -replicas 3 -ci-evidence -ci-evidence-max-bytes "$STREAM_MAX_BYTES" > "$OUT/ci-evidence.log" 2>&1 ||
+"$DATA/bin/fixturebuckets" -url "$NATS_URL" -replicas 3 -ci-evidence -ci-evidence-max-bytes "$STREAM_MAX_BYTES" -private-projects > "$OUT/ci-evidence.log" 2>&1 ||
   unknown "fixturebuckets could not provision the CI streams; see $OUT/ci-evidence.log"
 
 LISTENER_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')

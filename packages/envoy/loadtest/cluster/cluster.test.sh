@@ -1135,6 +1135,7 @@ if [ "${*: -1}" = ./internal/testnats/cmd/fixturebuckets ]; then
 # stream (FAKE_DIR/fixture-marker, which the fake nats-box lists and removes) as it is, and on any
 # other makes the buckets and the marker.
 [ -f "$FAKE_DIR/fixture-marker" ] || : >"$FAKE_DIR/fixture-marker"
+[[ " $* " != *" -private-projects "* ]] || : >"$FAKE_DIR/private-projects-bucket"
 FIXTUREBUCKETS
   chmod +x "$out"
   exit 0
@@ -1566,7 +1567,7 @@ reset_fake() {
     "$fake/sleep.log" "$fake/replay-template" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
     "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" \
-    "$fake/fixture-marker" \
+    "$fake/fixture-marker" "$fake/private-projects-bucket" \
     "$fake/identity-probes" "$fake/clock" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
     "$fake/drive-job.log" "$fake/drive-credentials" \
@@ -1895,6 +1896,9 @@ dispatch_at=$(grep -n -m1 -- 'scale deployment dispatch --replicas 1' "$fake/kub
 grep -qF "the listener takes a send's role mark from Dispatch's token: system:serviceaccount:$ns:default, issued by $issuer" "$tmp/out" ||
   fail "up did not say the listener takes the role mark from Dispatch's token"
 pass "up mints the copy's own token issuer, serves its key inside the namespace before the listener starts, gives Dispatch the minted token for the listener's issuer, principal and audience, and checks the listener takes the role mark from it"
+[ -f "$fake/private-projects-bucket" ] ||
+  fail "up left the copy's NATS without the private-projects bucket, which Dispatch fills and every listener reads"
+pass "up gives the copy's NATS the private-projects bucket, as production's topology Job gives the hub"
 
 run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC"

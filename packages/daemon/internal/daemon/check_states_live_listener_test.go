@@ -47,7 +47,7 @@ func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener
 	if binary == "" {
 		binary = testbuild.EnvoyBinary(t, "./cmd/listener")
 	}
-	testbuild.ProvisionFixtureBuckets(t, natsURL, "-ci-evidence")
+	testbuild.ProvisionFixtureBuckets(t, natsURL, "-ci-evidence", "-private-projects")
 	socket, port := heldSocket(t)
 	l := &statesListener{t: t, binary: binary, natsURL: natsURL, home: t.TempDir(), socket: socket,
 		base: fmt.Sprintf("http://127.0.0.1:%d", port), log: io.Discard}

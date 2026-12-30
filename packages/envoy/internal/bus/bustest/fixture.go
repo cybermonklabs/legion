@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -30,12 +31,16 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 }
 
 func Provision(conn *natsgo.Conn, replicas int) error {
-	return provision(context.Background(), conn, replicas, createCopied)
+	return provision(context.Background(), conn, replicas, createCopied, false)
+}
+
+func ProvisionSynced(conn *natsgo.Conn, replicas int) error {
+	return provision(context.Background(), conn, replicas, createCopied, true)
 }
 
 func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
 	t.Helper()
-	return provision(testwait.Context(t), conn, replicas, createCopied, testnats.MaxWait(t))
+	return provision(testwait.Context(t), conn, replicas, createCopied, false, testnats.MaxWait(t))
 }
 
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
@@ -48,6 +53,18 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 		}
 	}
 	return fmt.Errorf("topology does not declare %s", topology.PrivateProjectsBucket)
+}
+
+func provisionSyncedPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
+	if err := ProvisionPrivateProjects(js, replicas); err != nil {
+		return err
+	}
+	kv, err := js.KeyValue(topology.PrivateProjectsBucket)
+	if err != nil {
+		return err
+	}
+	_, err = kv.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)))
+	return err
 }
 
 func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
@@ -91,7 +108,7 @@ func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 	return err
 }
 
-func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
+func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, synced bool, jsOpts ...natsgo.JSOpt) error {
 	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
 		return err
@@ -115,6 +132,11 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 			return fmt.Errorf("create %s: %w", buckets[i], err)
 		}
 	}
+	if synced {
+		if err := provisionSyncedPrivateProjects(js, replicas); err != nil {
+			return fmt.Errorf("create %s with its %s marker: %w", topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, err)
+		}
+	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
 		return fmt.Errorf("mark the server as a fixture's (%s): %w", MarkerStream, err)
 	}
@@ -123,10 +145,20 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 
 func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.ConnectOption) {
 	t.Helper()
+	provisionURL(t, uri, replicas, false, options...)
+}
+
+func ProvisionSyncedURL(t testing.TB, uri string, replicas int, options ...bus.ConnectOption) {
+	t.Helper()
+	provisionURL(t, uri, replicas, true, options...)
+}
+
+func provisionURL(t testing.TB, uri string, replicas int, synced bool, options ...bus.ConnectOption) {
+	t.Helper()
 	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
 	defer Close(t, client)
 	testnats.AwaitJetStream(t, client.Connection())
-	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
+	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, synced, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
 	}
 }

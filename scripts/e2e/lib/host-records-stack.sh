@@ -127,7 +127,7 @@ advertised_nats_port=$nats_port
 if [ "$advertise" != 127.0.0.1 ]; then
   start_held nats_forward advertised_nats_port PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$nats_port"
 fi
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
+provision_fixture_buckets dispatch "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 dispatch_identity_issuer_bin=$work/bin/dev-oidc-issuer
 dispatch_identity_start
 keep_port listener_socket local_listener_port

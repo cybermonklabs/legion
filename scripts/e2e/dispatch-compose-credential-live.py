@@ -559,7 +559,7 @@ class CredentialProof:
         address = self.logs[bootstrap].event("nats_address")
         require(address, "bootstrap NATS reported no client address")
         self.address(address)
-        fixture = self.helper("fixturebuckets", "fixturebuckets", ["-url", "nats://" + address, "-replicas", "1"])
+        fixture = self.helper("fixturebuckets", "fixturebuckets", ["-url", "nats://" + address, "-replicas", "1", "-private-projects"])
         self.start(fixture)
         status = self.docker("waiting for bucket provisioning", "wait", fixture).stdout.strip()
         require(status == "0", "fixturebuckets did not provision the real hub")
