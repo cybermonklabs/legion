@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func createDesignGateChild(t *testing.T, handler http.Handler, project, parent, title string) struct {
@@ -40,7 +41,8 @@ func requireNoDesignGates(t *testing.T, superseded *supersededApproval, what str
 
 func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	limit := &adviceLimitProbe{read: "from artifact_reviews"}
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{issuesTestOptions: issuesTestOptions{adviceBound: testwait.UntilGiveUp(t)}, tracer: limit})
 	createAdviceProject(t, handler, "DGATE")
 	publishGatedSteps(t, handler, "DGATE", []string{model.GatedStepCriteria, model.GatedStepSpec})
 	spec := "# Design\n\nThe design, as approved.\n"
@@ -462,7 +464,13 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			answered <- response
 		}()
 		waitForDatabaseLocks(t, lockTx, 1)
-		response := <-answered
+		var cancelled bool
+		if err := lockTx.QueryRow(context.Background(), `select pg_cancel_backend(pid) from pg_locks
+			where relation = 'design_gates'::regclass and not granted
+			and database = (select oid from pg_database where datname = current_database())`).Scan(&cancelled); err != nil || !cancelled {
+			t.Fatalf("cancel the gate read: cancelled %t, %v", cancelled, err)
+		}
+		response := awaitResponse(t, answered)
 
 		superseded := adviceFromResponse(t, response.Code, response.Body.String()).SupersededApproval
 		if superseded == nil || superseded.ApprovedVersion != approved || superseded.Version != approved+1 {
@@ -475,5 +483,13 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			t.Fatalf("the document's approval = %#v, want version %d stored and that approval stale",
 				read.Approval, approved+1)
 		}
+
+		served.deps.AdviceBound = 0
+		limited := httptest.NewRecorder()
+		handler.ServeHTTP(limited, designGateEditRequest(t, issue.PrimaryArtifactID, "A sentence the limit let through."))
+		if superseded := adviceFromResponse(t, limited.Code, limited.Body.String()).SupersededApproval; superseded != nil {
+			requireNoDesignGates(t, superseded, "a write whose gate read ran into its limit")
+		}
+		limit.requireLimitedRead(t)
 	})
 }

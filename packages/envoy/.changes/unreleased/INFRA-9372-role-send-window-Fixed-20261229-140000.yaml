@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Delivery relays recheck their send limit and release ownership after waiting to record a try. The listener client also checks the limit after obtaining its identity token before each request, while preserving the answer of a request already started. An unsent delivery keeps its remaining window when its first-try time is cleared. Unsent cleanup clears only its own time and recorded session under the publisher hold. A session's copy proceeds past an abandoned role mention, including after a failed Retry. A mention Retry and the role's copy use that Retry's stored key. No production start sets a role sender.
+time: 2026-12-29T14:00:00Z
+custom:
+  Issue: INFRA-9372

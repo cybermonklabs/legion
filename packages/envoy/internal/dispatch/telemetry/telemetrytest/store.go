@@ -445,7 +445,7 @@ func (s *Store) Migrate(t testing.TB) []int {
 
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
-	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}

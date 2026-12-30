@@ -376,7 +376,7 @@ test("Claude sends a bound review using the head in the report, not the review c
     session: "ses_reviewer",
     summary: "Reviewed.",
     body: report,
-    status: "applied",
+    status: "accepted",
   }
   const sent: Request[] = []
   const fetchReport = (async (input, init) => {
