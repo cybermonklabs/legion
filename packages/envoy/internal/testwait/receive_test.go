@@ -23,7 +23,7 @@ func TestAReceiveThatGivesUpReportsItsReadingAsItsOwnWait(t *testing.T) {
 		receiveUntilTheGiveUpAsAChild(t)
 		return
 	}
-	stdout, stderr, err := RunChild(t, os.Args[0], time.Minute, "^TestAReceiveThatGivesUpReportsItsReadingAsItsOwnWait$", receiveChildEnv+"=1")
+	stdout, stderr, err := RunChild(t, os.Args[0], time.Minute, "^TestAReceiveThatGivesUpReportsItsReadingAsItsOwnWait$", receiveChildEnv+"=1", "LEGION_ACTION_DEADLINE_MS=")
 	want := "testwait: TestAReceiveThatGivesUpReportsItsReadingAsItsOwnWait: gave up waiting for a value nothing sends " +
 		"15s before the test binary's deadline; last read: " + shared.Describe(theReading)
 	if err == nil || !strings.Contains(stderr, want) {
