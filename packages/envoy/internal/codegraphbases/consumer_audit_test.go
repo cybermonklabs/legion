@@ -153,8 +153,10 @@ func TestEngineStoreEntryOrigins(t *testing.T) {
 		t.Fatalf("Go engine store entries: got %d, err=%v", len(entries), err)
 	}
 	hosts := []string{"build.lock", "rebuild.lock"}
+	written := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		hosts = append(hosts, entry.Name())
+		written[entry.Name()] = true
 	}
 	t.Logf("engine store entries: %q", hosts)
 
@@ -170,6 +172,9 @@ func TestEngineStoreEntryOrigins(t *testing.T) {
 	}
 	for _, host := range hosts {
 		t.Run(host, func(t *testing.T) {
+			if written[host] && !isEngineStoreEntryHost(strings.ToLower(host)) {
+				t.Errorf("Prepare does not reserve engine store entry host %q", host)
+			}
 			for _, spelling := range []string{host, strings.ToUpper(host)} {
 				repo := spelling + "/owner/widget"
 				if err := ValidateRepo(repo); err == nil {
