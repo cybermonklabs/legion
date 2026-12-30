@@ -197,6 +197,7 @@ go_test(
         "//packages/envoy/cirecord",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",

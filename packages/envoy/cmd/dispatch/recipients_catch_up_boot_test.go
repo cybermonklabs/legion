@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -35,10 +34,9 @@ var recipientsCatchUpBootTemplate = storetest.Filled{
 	},
 }
 
-const (
-	recipientsCatchUpBootMessage = "dispatch: caught up the recipients of the events an older build published"
-	recipientsCatchUpBootLine    = `msg="` + recipientsCatchUpBootMessage + `"`
-	recipientsCatchUpTickLine    = `msg="dispatch: a tick of the recipients' catch-up pass wrote rows or waits on a hidden start"`
+var (
+	recipientsCatchUpBootLine = logLine("dispatch: caught up the recipients of the events an older build published")
+	recipientsCatchUpTickLine = logLine("dispatch: a tick of the recipients' catch-up pass wrote rows or waits on a hidden start")
 )
 
 // The tick's event is inserted published so this process's outbox does not route it.
@@ -55,15 +53,15 @@ func TestDispatchBootAndTickWriteTheRowsOfWhatAnOlderBuildPublished(t *testing.T
 	}
 
 	process := startDispatchProcess(t, databaseURLOf(t, database))
-	process.awaitLog(t, recipientsCatchUpBootLine)
+	process.awaitLoggedLine(t, recipientsCatchUpBootLine)
 	process.waitHealthy(t)
-	if lines := process.logLines(recipientsCatchUpBootLine, "rows=1 "); len(lines) != 1 {
+	if lines := process.linesMatching(recipientsCatchUpBootLine.with("rows", "1")); len(lines) != 1 {
 		t.Fatalf("the boot logged the catch-up pass's line with one row written %d times; want once:\n%s", len(lines), process.Output.String())
 	}
-	caughtUp, listening := process.logIndex(logLine(recipientsCatchUpBootMessage)), process.logIndex(process.listeningWant())
+	caughtUp, listening := process.logIndex(recipientsCatchUpBootLine), process.logIndex(process.listeningWant())
 	if caughtUp < 0 || listening < 0 || caughtUp > listening {
-		t.Fatalf("the boot's line %q is line %d of its log and its listening line is line %d; want the catch-up pass before listening:\n%s",
-			recipientsCatchUpBootMessage, caughtUp, listening, process.Output.String())
+		t.Fatalf("the boot's line %s is line %d of its log and its listening line is line %d; want the catch-up pass before listening:\n%s",
+			recipientsCatchUpBootLine, caughtUp, listening, process.Output.String())
 	}
 	if rows := publishedRecipients(t, ctx, database, booted); len(rows) != 1 || rows[0] != "session-boot" {
 		t.Fatalf("after the boot the template's event holds the published rows %v; want session-boot's", rows)
@@ -77,9 +75,9 @@ func TestDispatchBootAndTickWriteTheRowsOfWhatAnOlderBuildPublished(t *testing.T
 		rows := publishedRecipients(t, ctx, database, ticked)
 		return rows, len(rows) == 1 && rows[0] == "session-tick"
 	})
-	process.awaitLog(t, recipientsCatchUpTickLine, "rows=1 ")
+	process.awaitLoggedLine(t, recipientsCatchUpTickLine.with("rows", "1"))
 	t.Logf("the tick wrote the row of event %d, published at its insert, by %s",
-		ticked, process.loggedAt(t, recipientsCatchUpTickLine, "rows=1 ").Format("15:04:05.000"))
+		ticked, process.loggedLineAt(t, recipientsCatchUpTickLine.with("rows", "1")).Format("15:04:05.000"))
 }
 
 func TestAnAPIProcessAloneListsWhatAnOlderBuildPublished(t *testing.T) {
@@ -134,14 +132,13 @@ func TestAStepOnProcessCatchesUpTheRecipientsBeforeItsGateOpens(t *testing.T) {
 
 	process := stepProcess(t, database, env)
 	waitReadyz(t, process)
-	process.WaitForOutput(t, gateOpenedLine)
-	if lines := process.logLines(recipientsCatchUpBootLine, "rows=1 "); len(lines) != 1 {
+	process.awaitLoggedLine(t, gateOpenedLine)
+	if lines := process.linesMatching(recipientsCatchUpBootLine.with("rows", "1")); len(lines) != 1 {
 		t.Fatalf("the step-on boot logged the catch-up pass's line with one row written %d times; want once:\n%s", len(lines), process.Output.String())
 	}
-	output := process.Output.String()
-	if passIdx, gateIdx := strings.Index(output, recipientsCatchUpBootLine), strings.Index(output, gateOpenedLine); passIdx < 0 || gateIdx < 0 || passIdx > gateIdx {
-		t.Fatalf("boot output has %s at %d and %s at %d; want the catch-up pass before the gate opens:\n%s",
-			recipientsCatchUpBootLine, passIdx, gateOpenedLine, gateIdx, output)
+	if passIdx, gateIdx := process.logIndex(recipientsCatchUpBootLine), process.logIndex(gateOpenedLine); passIdx < 0 || gateIdx < 0 || passIdx > gateIdx {
+		t.Fatalf("the boot logged %s at line %d and %s at line %d; want the catch-up pass before the gate opens:\n%s",
+			recipientsCatchUpBootLine, passIdx, gateOpenedLine, gateIdx, process.Output.String())
 	}
 	if rows := publishedRecipients(t, ctx, database, booted); len(rows) != 1 || rows[0] != "session-boot" {
 		t.Fatalf("after the step-on boot the template's event holds the published rows %v; want session-boot's", rows)

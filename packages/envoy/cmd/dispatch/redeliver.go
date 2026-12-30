@@ -178,7 +178,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
 	if *continuous {
 		if err := redeliverUntilComplete(ctx, sweeper, database, natsClient.Conn); err != nil {
 			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
