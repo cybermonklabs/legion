@@ -11,7 +11,6 @@ import {
   cut,
   giveUpRead,
   hearReach,
-  isComplete,
   isNext,
   isReadHeard,
   isSafe,
@@ -259,7 +258,7 @@ export class MailboxRun {
   }
 
   hears(copy: SessionMessageCopy, store = "m1"): string {
-    const isKnown = this.#host.has(copy.message_id) || isComplete(this.#state, copy.message_id);
+    const isKnown = this.#host.has(copy.message_id);
     const next = isNext(
       this.#state,
       { mailbox_id: store, copy },
