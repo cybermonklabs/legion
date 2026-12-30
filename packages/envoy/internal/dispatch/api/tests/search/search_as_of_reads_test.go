@@ -236,6 +236,8 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	}
 }
 
+const wordsStatement = "from text_standing w),"
+
 type wordsAhead struct {
 	*apitest.StatementCounter
 	by    time.Duration
@@ -244,7 +246,7 @@ type wordsAhead struct {
 
 func (d *wordsAhead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, queued := range data.Batch.QueuedQueries {
-		if strings.Contains(queued.SQL, "'standing', (select") {
+		if strings.Contains(queued.SQL, wordsStatement) {
 			d.ahead.Add(int64(d.by))
 		}
 	}
@@ -274,7 +276,7 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 				most, degraded = most+keywordBound, contracts.SearchDegradedEmbedderUnavailable
 			}
 			isPage := func(sql string) bool {
-				return strings.Contains(sql, c.page) && !strings.Contains(sql, "'standing', (select")
+				return strings.Contains(sql, c.page) && !strings.Contains(sql, wordsStatement)
 			}
 			searchStatementSent(t, ahead.StatementCounter, handler,
 				testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut), built.cut.String(),
@@ -324,7 +326,7 @@ func (m *searchMemory) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data
 		if set, found := strings.CutPrefix(queued.SQL, "set local work_mem = "); found {
 			given = strings.Trim(set, "'")
 		}
-		for _, statement := range []struct{ name, part string }{{"the words", "'standing', (select"}, {"the page", "::json->'standing'"}} {
+		for _, statement := range []struct{ name, part string }{{"the words", wordsStatement}, {"the page", "::json->'standing'"}} {
 			if strings.Contains(queued.SQL, statement.part) {
 				m.mu.Lock()
 				m.given = append(m.given, statement.name+" with "+given)
@@ -873,7 +875,7 @@ func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 			testwait.UntilPolling(t, 5*time.Millisecond, "the ranking of the words to wait and be ended", func() (bool, bool) {
 				sent := trace.Recorded()
 				at := slices.IndexFunc(sent, func(event apitest.StatementTraceEvent) bool {
-					return strings.Contains(event.Sql, "'standing', (select")
+					return strings.Contains(event.Sql, wordsStatement)
 				})
 				if at < 0 {
 					return false, false

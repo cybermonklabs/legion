@@ -350,6 +350,7 @@ go_library(
         "search_origins.go",
         "search_record.go",
         "search_request.go",
+        "search_shared_reads.go",
         "search_status_comment.go",
         "seen_target.go",
         "server.go",

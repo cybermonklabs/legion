@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -649,6 +650,14 @@ var SearchTraceStartReadForTest = (*SearchTrace).startRead
 var SearchTraceStartForTest = (*SearchTrace).start
 
 var SearchTraceStartStatementForTest = (*SearchTrace).startStatement
+
+// SearchAsOfHeldWordsForTest is what a page's statement gets of the words that sql ranks: sql is
+// SearchAsOfWordsQueryForTest's text.
+func SearchAsOfHeldWordsForTest(ctx context.Context, q store.Queryer, sql string, parameters SearchParameters) (json.RawMessage, error) {
+	var words rankedWords
+	err := q.QueryRow(ctx, sql, searchAsOfWordsArguments(parameters)...).Scan(&words.standing, &words.bounds, &words.documents)
+	return words.encoded(), err
+}
 
 func SearchTraceStatementForTest(v *SearchTrace) *searchStepClock { return &v.statement }
 

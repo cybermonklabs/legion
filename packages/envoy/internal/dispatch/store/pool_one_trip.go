@@ -44,7 +44,7 @@ func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.B
 }
 
 func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	tx, err := pooledTx(tx)
+	tx, err := pooledTx(tx, func() error { return requireBatchRules(ctx, batch) })
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
@@ -56,7 +56,7 @@ func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pg
 // SendTxBatchUnnamed sends a batch in one exchange that prepares nothing, for texts a decorator bound
 // to a cut: none stays on its connection as a prepared statement.
 func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	tx, err := pooledTx(tx)
+	tx, err := pooledTx(tx, func() error { return requireBatchRules(ctx, batch) })
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
@@ -110,11 +110,18 @@ func (r *preparedResults) Close() error {
 	return err
 }
 
-func pooledTx(tx pgx.Tx) (pgx.Tx, error) {
+func pooledTx(tx pgx.Tx, rules func() error) (pgx.Tx, error) {
+	onLentConnection := false
 	if tracked, ok := tx.(*trackedTx); ok {
-		tx = tracked.Tx
+		tx, onLentConnection = tracked.Tx, tracked.releaseConn != nil
 	}
-	if _, plain := tx.(*pgxpool.Tx); !plain {
+	if request, ok := tx.(*requestTx); ok {
+		if err := rules(); err != nil {
+			return nil, err
+		}
+		tx = request.Tx
+	}
+	if _, plain := tx.(*pgxpool.Tx); !plain && !onLentConnection {
 		return nil, fmt.Errorf("store: a %T sends no one-trip batch", tx)
 	}
 	return tx, nil

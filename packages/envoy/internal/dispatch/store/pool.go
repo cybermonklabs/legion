@@ -128,6 +128,8 @@ type Pool struct {
 // opens a read-only transaction on the pgx pool the Pool wraps, never the delivery relay's, that
 // marks no hold and takes no BeforeCommit step. On a request pool the transaction carries the
 // reader and the role that its context names, and the server's own work opens it on the system pool.
+// PlanTxStatement takes a transaction of this pool, so a decorator that binds the text of a
+// transaction's statements binds its text too.
 // CheckContext refuses method, by which the pool is about to hand out a connection that sends
 // what its holder writes, under a context the decorator does not let such a connection serve.
 type Conn interface {
@@ -138,6 +140,7 @@ type Conn interface {
 	SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
 	SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
+	PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Duration, sql string, args []any, open ...int) (*PlannedStatement, error)
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	BeginRead(ctx context.Context) (pgx.Tx, error)
 	CheckContext(ctx context.Context, method string) error
@@ -2150,6 +2153,9 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 
 func (p *Pool) beginRouted(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	options = effectiveTransactionOptions(options)
+	if snapshot, ok := ctx.Value(snapshotKey{}).(string); ok {
+		options.BeginQuery = beginSQL(options) + "; set transaction snapshot " + QuoteLiteral(snapshot)
+	}
 	source, _ := ctx.Value(transactionViewerSourceKey{}).(TransactionViewerSource)
 	if p.request != nil {
 		carried, _ := ctx.Value(scopeKey{}).(*scope)
@@ -2242,6 +2248,18 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 		}
 	}
 	return tx, nil
+}
+
+type snapshotKey struct{}
+
+// BeginReadBeside opens a read-only transaction in the snapshot that another transaction exported
+// (pg_export_snapshot) and still holds open. The BEGIN itself takes the snapshot, since PostgreSQL
+// refuses it once the transaction has read, and a reader's viewer is read first. It takes only a
+// connection that is free at once: where it would wait for one or open one, it answers ErrAcquireWait
+// or the end of acquireCtx.
+func (p *Pool) BeginReadBeside(ctx, acquireCtx context.Context, snapshot string) (pgx.Tx, error) {
+	return p.BeginTxWithAcquireBound(context.WithValue(ctx, snapshotKey{}, snapshot), acquireCtx,
+		pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 }
 
 // ErrAcquireWait reports that the pool waited for capacity or made a connection.

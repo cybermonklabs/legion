@@ -248,7 +248,7 @@ func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
 	go func() { answered <- apitest.ServeSearch(handler, apitest.SearchAs(target, "alice", "")) }()
 	testwait.Receive(t, "the search's query embedding to start", embedder.entered)
 	testwait.Until(t, "the words to be ranked while the query embedding is held", func() (string, bool) {
-		at := sent("'standing', (select", true)
+		at := sent(wordsStatement, true)
 		return fmt.Sprintf("their statement ended at %d of the search's", at), at >= 0
 	})
 	if at := sent("meaning_ask_candidates", false); at >= 0 {
