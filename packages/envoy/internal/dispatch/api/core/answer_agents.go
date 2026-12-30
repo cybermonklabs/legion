@@ -172,6 +172,7 @@ func readMessageTargets(ctx context.Context, q Queryer, attempts []attemptPlace,
 	if len(messages) == 0 {
 		return nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, `select id::text, coalesce(target, '') from messages where id = any($1::uuid[])`, messages)
 	if err != nil {
 		return fmt.Errorf("read the targets of messages: %w", err)

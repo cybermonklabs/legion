@@ -82,6 +82,7 @@ func ReadAgentSight(ctx context.Context, q Queryer, viewer model.Viewer, session
 	if len(sessions) == 0 {
 		return AgentSight{}, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, agentSightQuery, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return AgentSight{}, fmt.Errorf("read what the caller may be told of agents: %w", err)
@@ -110,6 +111,7 @@ func VisibleSessions(ctx context.Context, q Queryer, viewer model.Viewer, sessio
 		}
 		return seen, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, toldSessionsQuery, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
@@ -143,6 +145,7 @@ func HiddenRoles(ctx context.Context, q Queryer, viewer model.Viewer, roles []st
 	if len(projects) == 0 {
 		return nil, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, hiddenRoleProjectsQuery, projects, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)

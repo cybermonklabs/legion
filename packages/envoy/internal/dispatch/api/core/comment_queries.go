@@ -170,6 +170,7 @@ func (s *Server) readCommentListAgents(ctx context.Context, owner Owner) (AgentS
 	if err != nil {
 		return AgentSight{}, err
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select d.target, d.session_id, d.error, d.resolve_error
 		from comments c join comment_deliveries d on d.comment_id = c.id

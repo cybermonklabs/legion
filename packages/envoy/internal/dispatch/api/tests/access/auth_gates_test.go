@@ -180,6 +180,13 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	apitest.NameLegionDaemon(t, rig.Handler, own.Key, "https://legion.example")
 	apitest.SeedLegionObservation(t, rig.Database, own.Key, own.Issue, legion.FieldPhase, `"awaiting_person"`, time.Now())
 	apitest.SeedLegionObservation(t, rig.Database, own.Key, own.Issue, legion.FieldWaitingOn, `{"kind":"ask","ask":"`+own.Ask+`"}`, time.Now())
+	told := testserver.SeededID(t, rig, "comment", issue+"/comments", map[string]any{"body": "It went to an agent."})
+	apitest.SeedExec(t, rig.Database, "a comment and a message that went to an agent of the hidden project", `
+		with placed as (insert into session_projects (session_id, project_key) values ('ses-hidden', $1)),
+		commented as (insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($2::uuid, 'session:ses-hidden', 1, 'btw', 'ses-hidden', 'sent'))
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($3::uuid, 1, 'btw', 'ses-hidden', 'sent')`,
+		hidden.Key, told, own.Message)
 
 	asPerson := func(method, path string, body any) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
@@ -252,14 +259,18 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of every project's admission block", Gate: "core.MissesProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/legion/admission-blocks", nil)},
 		{What: "a person's read of an ask", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/asks/"+own.Ask, nil)},
 		{What: "a person's read of a comment's followers", Gate: "api.commentProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/comments/"+own.Comment+"/followers", nil)},
+		{What: "a person's read of a comment that went to an agent", Gate: "core.ReadAgentSight", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/comments/"+told, nil)},
+		{What: "a person's read of an issue's comments, one of which went to an agent", Gate: "core.(*Server).readCommentListAgents", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/comments", nil)},
+		{What: "a person's read of a message that went to an agent they cannot see", Gate: "core.readMessageTargets", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/messages/"+own.Message, nil)},
 		{What: "a person's read of their mark on a document", Gate: "api.artifactProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/me/documents/"+own.Document+"/read", nil)},
 		{What: "a person's read of a deleted document's block", Gate: "core.hidesBlock", Status: http.StatusGone, Send: asPerson(http.MethodGet, "/api/v1/references?to="+url.QueryEscape(goneBlock), nil)},
 		{What: "a person's read of the search's coverage", Gate: "api.(*server).searchCoverage", Status: http.StatusNotFound, Send: asPerson(http.MethodGet, "/api/v1/search/coverage", nil)},
 		{What: "a person's read of the roster", Gate: "api.(*server).addOwnedPodSessions", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
 		{What: "a person's read of the pods of a session they see and of one their pod runs", Gate: "api.(*server).addOwnedPodSessions", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/pods?id=ses-seen&id=ses-of-a-pod", nil)},
-		{What: "a person's read of the roster, where an agent's role names a hidden project", Gate: "api.(*server).withoutHiddenRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
-		{What: "a person's read of that agent's state", Gate: "api.(*server).withoutHiddenRoles", Status: http.StatusOK,
+		{What: "a person's read of the roster, where an agent's role names a hidden project", Gate: "core.HiddenRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
+		{What: "a person's read of the sessions on the roster", Gate: "core.VisibleSessions", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
+		{What: "a person's read of that agent's state", Gate: "core.HiddenRoles", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/states?id=ses-of-a-pod", nil)},
 		{What: "a person's marks on a document", Gate: "api.(*server).hiddenDocuments", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "document", "id": own.Document, "read_version": 1}}})},
