@@ -92,7 +92,7 @@ func TestAFastBatchStoresItsEnvelopesInOrderWithOneCommit(t *testing.T) {
 	_, url := testnats.Start(t)
 	client := batchClient(t, url)
 	items := batchItems(40)
-	requireBatchCovered(t, testwait.Receive(t, "batch commit", client.WindowUntil(nil).(bus.BatchSender).PublishBatchAsync(t.Context(), items).Outcome), 40)
+	requireBatchCovered(t, testwait.Receive(t, "batch commit", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome), 40)
 	requireBatchPrefix(t, client, items, 40)
 }
 
@@ -104,7 +104,7 @@ func TestAFastBatchThatLosesAMessageStoresNothingPastIt(t *testing.T) {
 	items := batchItems(20)
 	held := proxy.Withhold(items[4].Topic, items[4].Payload)
 	defer held.Release()
-	outcome := testwait.Receive(t, "lost batch outcome", client.WindowUntil(nil).(bus.BatchSender).PublishBatchAsync(t.Context(), items).Outcome)
+	outcome := testwait.Receive(t, "lost batch outcome", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
 	t.Logf("lost fifth outcome: %+v", outcome)
 	testwait.Receive(t, "fifth message withheld", held.Held())
 	if (!errors.Is(outcome.Err, bus.ErrBatchStopped) && !errors.Is(outcome.Err, bus.ErrNotAcknowledged)) || outcome.Stored > 4 {
@@ -120,7 +120,7 @@ func TestAFastBatchTheStreamRefusesMidwayStopsWithItsStoredPrefix(t *testing.T) 
 	items := batchItems(20)
 	items[4].Payload = strings.Repeat("p", 4096)
 	bustest.SetStreamMaxMsgSize(t, client.Conn, 2048)
-	outcome := testwait.Receive(t, "refused batch outcome", client.WindowUntil(nil).(bus.BatchSender).PublishBatchAsync(t.Context(), items).Outcome)
+	outcome := testwait.Receive(t, "refused batch outcome", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
 	if !errors.Is(outcome.Err, bus.ErrBatchStopped) || outcome.Stored > 4 {
 		t.Fatalf("refused batch = %+v, want a stopped prefix of at most 4", outcome)
 	}
@@ -132,7 +132,7 @@ func TestAFastBatchWhoseFirstEnvelopeTheStreamHoldsGoesOn(t *testing.T) {
 	_, url := testnats.Start(t)
 	client := batchClient(t, url)
 	items := batchItems(20)
-	w := client.WindowUntil(nil).(bus.BatchSender)
+	w := client.WindowUntil(nil)
 	if err := testwait.Receive(t, "first envelope", w.PublishAsync(items[0])); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestAFastBatchOnAStreamThatAllowsNoBatchesSendsNothing(t *testing.T) {
 	client := batchClient(t, url)
 	items := batchItems(20)
 	bustest.SetStreamAllowsBatches(t, client.Conn, false)
-	w := client.WindowUntil(nil).(bus.BatchSender)
+	w := client.WindowUntil(nil)
 	outcome := testwait.Receive(t, "gate refusal", w.PublishBatchAsync(t.Context(), items).Outcome)
 	var stopped *bus.BatchStopError
 	if !errors.As(outcome.Err, &stopped) || !stopped.BatchesNotAllowed() || outcome.Sent != 0 {
@@ -158,7 +158,7 @@ func TestAFastBatchOnAStreamThatAllowsNoBatchesSendsNothing(t *testing.T) {
 	if !errors.Is(still.Err, bus.ErrBatchStopped) || still.Sent != 0 {
 		t.Fatalf("same window forgot its gate: %+v", still)
 	}
-	requireBatchCovered(t, testwait.Receive(t, "new window gate", client.WindowUntil(nil).(bus.BatchSender).PublishBatchAsync(t.Context(), items).Outcome), 20)
+	requireBatchCovered(t, testwait.Receive(t, "new window gate", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome), 20)
 }
 
 // stopAfterThird's deadline passes, or its cancel runs, at the third read after the first message's
@@ -193,7 +193,7 @@ func TestAFastBatchWhoseDeadlinePassesMidBatchStopsWithItsPrefix(t *testing.T) {
 				wantSent = 0
 			}
 			items := batchItems(20)
-			outcome := testwait.Receive(t, "deadline outcome", client.WindowUntil(deadline).(bus.BatchSender).PublishBatchAsync(t.Context(), items).Outcome)
+			outcome := testwait.Receive(t, "deadline outcome", client.WindowUntil(deadline).PublishBatchAsync(t.Context(), items).Outcome)
 			if !errors.Is(outcome.Err, bus.ErrWindowDeadline) || outcome.Sent != wantSent || outcome.Stored > wantSent {
 				t.Fatalf("deadline batch = %+v, want deadline with Sent %d", outcome, wantSent)
 			}
@@ -215,7 +215,7 @@ func TestAFastBatchWhoseDeadlinePassesAfterItsCommitIsCovered(t *testing.T) {
 		return time.Now().Add(time.Minute)
 	}
 	items := batchItems(20)
-	requireBatchCovered(t, testwait.Receive(t, "batch answered before its deadline", client.WindowUntil(deadline).(bus.BatchSender).PublishBatchAsync(t.Context(), items).Outcome), 20)
+	requireBatchCovered(t, testwait.Receive(t, "batch answered before its deadline", client.WindowUntil(deadline).PublishBatchAsync(t.Context(), items).Outcome), 20)
 	requireBatchPrefix(t, client, items, 20)
 }
 
@@ -226,7 +226,7 @@ func TestAFastBatchWhoseContextEndsSendsNoMore(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	items := batchItems(20)
-	w := client.WindowUntil(stopAfterThird(t, client, cancel)).(bus.BatchSender)
+	w := client.WindowUntil(stopAfterThird(t, client, cancel))
 	outcome := testwait.Receive(t, "cancelled batch outcome", w.PublishBatchAsync(ctx, items).Outcome)
 	if !errors.Is(outcome.Err, context.Canceled) || outcome.Sent != 3 || outcome.Stored > 3 {
 		t.Fatalf("cancelled batch = %+v, want canceled with Sent 3", outcome)
@@ -242,7 +242,7 @@ func TestAFastBatchWhoseConnectionIsCutAnswersUnavailable(t *testing.T) {
 	items := batchItems(20)
 	held := proxy.Withhold(items[19].Topic, items[19].Payload)
 	defer held.Release()
-	answer := client.WindowUntil(nil).(bus.BatchSender).PublishBatchAsync(t.Context(), items).Outcome
+	answer := client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome
 	testwait.Receive(t, "commit withheld", held.Held())
 	proxy.Cut()
 	outcome := testwait.Receive(t, "cut batch outcome", answer)
@@ -303,7 +303,7 @@ func TestAFastBatchThatStopsLeavesNoSubscription(t *testing.T) {
 				}
 			}
 			before := client.Conn.NumSubscriptions()
-			answer := client.WindowUntil(until).(bus.BatchSender).PublishBatchAsync(t.Context(), items).Outcome
+			answer := client.WindowUntil(until).PublishBatchAsync(t.Context(), items).Outcome
 			if cut != nil {
 				cut()
 			}
@@ -331,7 +331,7 @@ func TestAFastBatchTakesAtMostMaxBatchMessages(t *testing.T) {
 	_, url := testnats.Start(t)
 	client := batchClient(t, url)
 	items := batchItems(bus.MaxBatchMessages + 1)
-	w := client.WindowUntil(nil).(bus.BatchSender)
+	w := client.WindowUntil(nil)
 	outcome := testwait.Receive(t, "an overlong batch", w.PublishBatchAsync(t.Context(), items).Outcome)
 	if !errors.Is(outcome.Err, bus.ErrBatchStopped) || outcome.Sent != 0 {
 		t.Fatalf("batch of %d = %+v, want an unsent stop", len(items), outcome)
@@ -347,7 +347,7 @@ func TestAFastBatchWhoseCommitAnswerIsLostAnswersNotAcknowledged(t *testing.T) {
 	items := batchItems(20)
 	held := proxy.WithholdPublishAck(bus.Stream, 20)
 	defer held.Release()
-	outcome := testwait.Receive(t, "unanswered commit", client.WindowUntil(nil).(bus.BatchSender).PublishBatchAsync(t.Context(), items).Outcome)
+	outcome := testwait.Receive(t, "unanswered commit", client.WindowUntil(nil).PublishBatchAsync(t.Context(), items).Outcome)
 	testwait.Receive(t, "commit answer held", held.Held())
 	if !errors.Is(outcome.Err, bus.ErrNotAcknowledged) {
 		t.Fatalf("lost commit outcome = %+v, want not acknowledged", outcome)

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os/exec"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -134,24 +133,22 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		for _, ref := range forTheTick {
 			awaitThisBuildsCure(t, builds, ref)
 		}
-		objectNodes := regexp.MustCompile(`\bobject_nodes=([0-9]+)\b`)
-		documentRows := regexp.MustCompile(`\bkind=artifact\b.*\brows=([0-9]+)\b`)
 		var ticks, steps []string
 		written := 0
-		for _, line := range strings.Split(current.Output.String(), "\n") {
-			var field []string
-			switch {
-			case strings.Contains(line, `msg="dispatch: block index"`):
-				ticks = append(ticks, line)
-				field = objectNodes.FindStringSubmatch(line)
-			case strings.Contains(line, `msg="dispatch: decisions step stated rows written before this release on the store"`):
-				if field = documentRows.FindStringSubmatch(line); field != nil {
-					steps = append(steps, line)
+		for _, line := range current.serverLines() {
+			var count string
+			switch line.Message {
+			case "dispatch: block index":
+				ticks = append(ticks, line.Raw)
+				count, _ = line.Field("object_nodes")
+			case "dispatch: decisions step stated rows written before this release on the store":
+				if kind, _ := line.Field("kind"); kind == "artifact" {
+					steps = append(steps, line.Raw)
+					count, _ = line.Field("rows")
 				}
 			}
-			if field != nil {
-				count, _ := strconv.Atoi(field[1])
-				written += count
+			if nodes, err := strconv.Atoi(count); err == nil {
+				written += nodes
 			}
 		}
 		t.Logf("this build's block-index ticks: %q", ticks)
