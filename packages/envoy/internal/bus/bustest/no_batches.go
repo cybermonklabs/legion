@@ -3,6 +3,7 @@ package bustest
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -29,6 +30,9 @@ func (NoBatches) PublishBatchAsync(_ context.Context, items []contracts.Envelope
 
 // Stop does nothing: the test sender has no batch to stop and no answer to take back.
 func (NoBatches) Stop() {}
+
+// AcknowledgedAt is zero, no time read: a test sender whose answers are timed overrides it.
+func (NoBatches) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
 
 // FanOutBatch gives each of n items its answer from one batch outcome, for the test senders: it
 // reads the outcome once, answers each item as bus.BatchItemAnswer gives it, and passes the outcome

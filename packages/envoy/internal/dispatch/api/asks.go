@@ -418,7 +418,7 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 	ask.OpenedEventID = &event.ID
-	s.publish(r.Context(), appendedEvents(appended...)...)
+	s.publishAt(r.Context(), ledger.CommittedAt(), appendedEvents(appended...)...)
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
 	source := suggestionSource{kind: "ask", askID: ask.ID, actor: actor}
 	if owner.IssueKey != nil {
@@ -579,7 +579,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	s.publish(r.Context(), *event)
+	s.publishAt(r.Context(), ledger.CommittedAt(), *event)
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
 	return ask, true

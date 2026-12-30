@@ -357,11 +357,12 @@ func (s *server) settleRelayIntent(
 			return model.IntentOutcome{}, err
 		}
 	}
-	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment); err != nil {
+	committed, err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment)
+	if err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if receipt != nil {
-		s.publish(ctx, event)
+		s.publishAt(ctx, committed, event)
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
@@ -384,7 +385,7 @@ func (s *server) endUnreadableIntent(
 		return model.IntentOutcome{}, nil
 	}
 	intentState := attemptStateToIntentState(state)
-	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, nil, true, fence, nil); err != nil {
+	if _, err := commitSettledIntent(ctx, tx, intent, intentState, lastError, nil, true, fence, nil); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
@@ -396,7 +397,7 @@ func (s *server) endUnreadableIntent(
 func commitSettledIntent(
 	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, state string, lastError *string, receiptID *int64,
 	attemptEnded bool, fence model.Fence, comment model.CommitComment,
-) error {
+) (committed time.Time, err error) {
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("settle delivery intent", settleIntentSQL, intent.ID, state, lastError, receiptID)
 		b.Queue("notify delivery intent settled", `select pg_notify($1, $2)`,
@@ -406,15 +407,15 @@ func commitSettledIntent(
 		}
 		return nil
 	}); err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if comment != nil {
 		return comment(ctx, fence.Lock)
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
-		return err
+		return time.Time{}, err
 	}
-	return tx.Commit(ctx)
+	return time.Time{}, tx.Commit(ctx)
 }
 
 func keptDeliveryExpired(

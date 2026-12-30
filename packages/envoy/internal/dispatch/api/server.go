@@ -3272,9 +3272,11 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 // stores nothing, and loses no tree by it: such an event carries a text its own write already
 // stored.
 func (s *server) publish(ctx context.Context, committed ...model.Event) {
-	for _, event := range committed {
-		s.deps.Events.Publish(event)
-	}
+	s.publishAt(ctx, time.Time{}, committed...)
+}
+
+func (s *server) publishAt(ctx context.Context, at time.Time, committed ...model.Event) {
+	s.deps.Events.PublishAt(at, committed...)
 	events.ObserveCommitted(ctx, committed...)
 	s.storeEventDisplayTrees(ctx, committed)
 }

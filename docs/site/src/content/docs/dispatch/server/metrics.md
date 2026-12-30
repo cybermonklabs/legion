@@ -97,6 +97,34 @@ A failed send adds no observation, with two exceptions, which are timed and then
 `envoy_dispatch_outbox_events_published_total` separately counts each event the outbox marked published.
 `created_at` is on the database's clock and the end of the send on the sending process's, so those clocks must agree.
 
+[`envoy_dispatch_live_delivery_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/events/live_delivery.go) measures from an event's commit to the latest known acknowledgement of its sends, for events the outbox newly marked published.
+It starts when the committing server reads Postgres's answer to the commit, so the time that answer took to arrive is not in the measure.
+It ends when the sending server's bus client reads the acknowledgement, not when the outbox handles it.
+A kept role copy ends at its keep acknowledgement, not at a later handover to a new holder.
+Both servers' clocks must agree.
+A missing answer time is not a zero-duration delivery.
+An intent that was omitted by the batch or settled without a send has no known answer time, even if another send of the event was acknowledged; that event counts as `no_bus_answer` rather than a histogram observation.
+Each `workflow.report.accepted` event counts there too, with or without a notice, since the batch does not read the intent of a notice about a report.
+Report the `no_bus_answer` count beside the bus histogram's p99.
+An event of the judged commit with no known answer makes its timing unmeasured.
+The [server's package comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/doc.go) lists the counters of events that it cannot time.
+
+The `dispatch outbox: sent batch` line can follow its sends by up to the 60-second wait for commit stamps.
+Its `first_id` and `last_id` are the minimum and maximum newly published event IDs, or `0`/`0` when none were newly published.
+Its `sent` count remains the count of events sent.
+Its `published` count is the number of those newly published events: the total membership of four disjoint sets, written as short id ranges and omitted when empty:
+
+- `timed_ids`: events with a usable commit stamp and every needed acknowledgement.
+- `unstamped_ids`: events whose sends were acknowledged, but whose commit stamp is missing or unusable.
+- `no_send_ids`: events whose outcome proves that no message was ever needed for their destinations.
+- `unacked_ids`: events with a missing acknowledgement time, a refusal or an unknown prior outcome.
+
+`max_commit_to_ack_ms` and `max_commit_to_ack_id` give the maximum over `timed_ids` alone.
+A missing stamp for another event does not suppress that maximum.
+`commit_to_ack_before_commit_ids` also names the members of `unstamped_ids` whose acknowledgement precedes the commit stamp by more than 10 ms, as short id ranges omitted when empty.
+When those ids exist, `commit_to_ack_before_commit_gap_ms` gives the largest positive gap in milliseconds.
+A timing judgment needs a clock-offset correction at least that large, as well as the measured uncertainty between the servers' clocks.
+
 [`envoy_dispatch_webhook_projection_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/projections.go) starts at the webhook's stream-store timestamp, read from the message's metadata by the [delivery intake](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) or, for `ci`, by the [CI intake](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/ci_event_intake.go), and ends at the commit of a write made of it.
 `projection` is `head`, a pull request's head row (`event` is the webhook's kind), or `check_states_owed`, the mark that its issues' check states are owed (`event` is `checks` for a settlement and `ci` for a batch of the CI intake, timed from its oldest webhook that changed a commit's checks).
 A `check_states_owed` sample counts even where that write marks no issue, such as for a commit that no open pull request holds.
@@ -104,4 +132,4 @@ Other writes that a webhook leads to are not timed.
 It includes time waiting in the stream and the intake's work before that commit, not time before the listener stored the webhook.
 A write that rolls back, a head older than the stored one, a repair's answer and a replayed message add no sample, and neither does a message with no stream timestamp.
 The stream's clock and the Dispatch process's clock must agree.
-Both histograms clamp a negative duration to zero, so clock skew can hide or inflate latency.
+The send and projection histograms clamp a negative duration to zero, so clock skew can hide or inflate latency.

@@ -1409,7 +1409,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		s.beforeSettleCommit(room)
 	}
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
-	if err = s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
+	if err = s.commitConsuming(ctx, ledger.stampingCommit(tx.Commit), captures, ended); err != nil {
 		if advanced {
 			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
 		}

@@ -190,9 +190,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()
-	for _, event := range st.published {
-		s.events.Publish(event)
-	}
+	s.events.PublishAt(ledger.committedAt, st.published...)
 	st.reconciliation.logCopiedBlocks(s.logger, room)
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)

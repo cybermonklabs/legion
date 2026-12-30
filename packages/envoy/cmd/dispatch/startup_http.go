@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -27,6 +28,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -272,6 +274,16 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
+	sendLastStamps := startCommitStamps(ctx, runner, state.broker.Delivery(), database.Pool)
+	deregister := deregisterAfterDrain(registration)
+	var exitDeadline time.Time
+	armExit := func(by time.Time) {
+		exitDeadline = by
+		background.ArmExit(by)
+	}
+	afterDrain := func() {
+		deregisterBeside(func() { sendLastStamps(exitDeadline) }, deregister)
+	}
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
 	runner.startJob(jobRegistryPrune, func() {
@@ -324,13 +336,30 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, armExit, waitBackground, waitIntakes,
+		afterDrain, registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe), state.accessLines)
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopGitHubRate()
 		state.exit(1)
+	}
+}
+
+func deregisterBeside(sendLast, deregister func()) {
+	var sending sync.WaitGroup
+	sending.Go(sendLast)
+	deregister()
+	sending.Wait()
+}
+
+func startCommitStamps(ctx context.Context, runner *jobRunner, delivery *events.LiveDelivery, pool *store.Pool) (sendLast func(by time.Time)) {
+	stopped := runner.startTrackedJob(jobCommitStamps, func() { delivery.Run(ctx, pool) })
+	return func(by time.Time) {
+		waitForJob(stopped)
+		sending, cancel := context.WithDeadline(context.WithoutCancel(ctx), by)
+		defer cancel()
+		delivery.SendLast(sending, pool)
 	}
 }
 

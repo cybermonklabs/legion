@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -826,9 +827,12 @@ type scanEnd struct {
 // scan serve starts next sees it, and so is one spent on a batch that read past the owners the
 // others held when the scan stopped before reading them again: that wake may be a reconnect's,
 // which a batch releasing its events for the new connection waits on. Every batch that sent
-// anything is logged as a sent batch with this process's instance, the span of event ids it sent,
-// how many events it sent at least one envelope of (sent) and how many it marked published
-// (published).
+// anything or newly closed an event is logged once as a sent batch with this process's instance, the
+// span of event ids it newly published (or 0 to 0 when none), how many events it sent at least one envelope of (sent) and how many it
+// newly marked published (published). Where the process times its events' commits, LiveDelivery writes
+// that line once each published event with an acknowledged send has its commit time or was given up
+// on, and the scan does not wait for it. The line's maximum covers timed_ids alone and is omitted
+// when that subset is empty.
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
@@ -890,9 +894,14 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 			if batch.unansweredProbe != nil {
 				unansweredProbes = append(unansweredProbes, batch.unansweredProbe)
 			}
-			if batch.sent > 0 {
-				slog.Info("dispatch outbox: sent batch", "instance", o.instance,
-					"sent", batch.sent, "published", batch.published, "first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started)
+			if batch.sent > 0 || len(batch.closed) > 0 {
+				line := batch.sentLine(o.instance)
+				deferred := batch.acknowledged.Then(func(times events.GroupTimes) {
+					slog.Info(sentBatchMessage, append(line, batch.commitToAck(times)...)...)
+				})
+				if !deferred {
+					slog.Info(sentBatchMessage, line...)
+				}
 			}
 			// A batch this scan ended, or the process's stop ended, reports that end and not
 			// a failure of its own.

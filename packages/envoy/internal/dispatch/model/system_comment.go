@@ -17,11 +17,12 @@ type SystemComment struct {
 }
 
 // CommitComment commits the transaction that a SystemComment was queued in: it writes the comment,
-// runs last as the transaction's last statement, commits, and then publishes the comment's event.
+// runs last as the transaction's last statement, commits, and then publishes the comment's event. It
+// answers with the time at which the commit returned, for the publish of the transaction's other events.
 // An error of any step before the commit rolls the transaction back. The writes can wait for the
 // row of the comment's issue or document, so a lock that must not be held through that wait is
 // taken in last. None of the writes is sent before it, so one that is never called needs no release.
-type CommitComment func(ctx context.Context, last func(context.Context, pgx.Tx) error) error
+type CommitComment func(ctx context.Context, last func(context.Context, pgx.Tx) error) (committed time.Time, err error)
 
 // ErrCommentDocumentDeleted answers a SystemComment on a project document that is deleted. The
 // transaction it was asked in can go on without the comment.

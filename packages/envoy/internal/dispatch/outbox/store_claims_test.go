@@ -40,7 +40,7 @@ func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
 			},
 			partOf(graphstore.KindSession, first, graphstore.KindRole, parent, at, event),
 		}}
-		if _, err := recordBatch(ctx, deps, []outcome{{id: event, state: released}}, uuid.New(), claims); err != nil {
+		if _, _, err := recordBatch(ctx, deps, []outcome{{id: event, state: released}}, uuid.New(), claims); err != nil {
 			t.Fatalf("record event %d: %v", event, err)
 		}
 	}
@@ -184,7 +184,7 @@ func TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole(t *testing.T) {
 func recordResolution(t *testing.T, deps Deps, role string, event int64, holder string, resolvedAt time.Time) {
 	t.Helper()
 	reached := resolvedRoleWrite(role, event, holder, resolvedAt)
-	if _, err := recordBatch(context.Background(), deps, []outcome{{id: event, state: released}}, uuid.New(), reached); err != nil {
+	if _, _, err := recordBatch(context.Background(), deps, []outcome{{id: event, state: released}}, uuid.New(), reached); err != nil {
 		t.Fatalf("record event %d: %v", event, err)
 	}
 }

@@ -600,7 +600,7 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, committed...)
+	s.publishAt(ctx, ledger.CommittedAt(), committed...)
 	WriteJSON(w, http.StatusOK, record)
 }
 
@@ -735,7 +735,7 @@ func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(ctx, append(appendedEvents(append([]*model.Event{planEvent}, notices...)...), eligibility...)...)
+	s.publishAt(ctx, ledger.CommittedAt(), append(appendedEvents(append([]*model.Event{planEvent}, notices...)...), eligibility...)...)
 	WriteJSON(w, http.StatusOK, record)
 }
 
