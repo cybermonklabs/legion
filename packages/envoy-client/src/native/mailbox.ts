@@ -147,7 +147,7 @@ export function otherMailbox(state: Mailbox, store: string): Mailbox {
   return state.leftStores.has(store) ? hearOther(state, store) : move(state, store);
 }
 
-/** @internal A heartbeat that went out after `pages` pages names the present mailbox. */
+/** @internal The answer to a call that went out after `pages` pages names the present mailbox. */
 export function endWait(state: Mailbox, store: string, pages: number): Mailbox {
   const { wait, ...rest } = state;
   return wait === undefined || wait.store === store || pages < wait.page ? state : rest;
