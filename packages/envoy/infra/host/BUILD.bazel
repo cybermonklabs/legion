@@ -27,12 +27,13 @@ go_test(
         "export_test.go",
         "listener_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["//packages/envoy:deploy/envoy-watchdog.sh"],
     deadline = 60,  # keep
     embed = [":host"],
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/testexec",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
