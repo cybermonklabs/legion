@@ -355,7 +355,7 @@ func (r *readyWorkerRig) startTasks(sup *supervisor, boot int64) {
 	work.taskIssues = queue
 	go queue.runRoster(pg.Worker(life, pg.ClassSupervise))
 	sup.OnDurableState((&workflowRuntime{pool: r.pool, records: r.records, handlers: []intake.Handler{r.engine}, log: jsonLogger(r.taskLogs),
-		bootStore: r.st, life: life, taskIssues: queue}).claimDurableState)
+		life: life, taskIssues: queue}).claimDurableState)
 	r.tasks, r.queue, r.endLife = work, queue, end
 }
 
