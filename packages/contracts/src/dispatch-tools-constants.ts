@@ -19,6 +19,12 @@ export const MAX_COMMENT_MENTIONS = 10;
 
 export const SEARCH_QUERY_MAX = 1000;
 
+export const PRIORITY_SCHEDULING =
+  "Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
+  "These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, " +
+  "and P0 work uses the high model-gateway class. " +
+  "A holder's resolved priority decides which cap counts it and which gateway class it gets. ";
+
 type SearchKindParameter = NonNullable<
   NonNullable<paths["/api/v1/search/results"]["get"]["parameters"]["query"]>["kind"]
 >[number];
