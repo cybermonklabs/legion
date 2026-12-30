@@ -405,7 +405,7 @@ func TestAStatusChangeStepDoesNotCloseOnADeployReadBeforeAnEarlierStep(t *testin
 	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
 	apitest.CloseCheckStatus(t, rig.Database, parent, "triage", false)
 	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "live")
-	if got, want := changedOf(t, response), []string{child + " done under " + rig.Key}; !slices.Equal(got, want) {
+	if got, want := testserver.ChangedOf(t, response), []string{child + " done under " + rig.Key}; !slices.Equal(got, want) {
 		t.Errorf("the refusal names the changes %v, want %v", got, want)
 	}
 
@@ -413,7 +413,7 @@ func TestAStatusChangeStepDoesNotCloseOnADeployReadBeforeAnEarlierStep(t *testin
 	rig.Record(t, rig.Key, "live", "tester", "pass", apitest.AfterMergeC2)
 	repeated := apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice")
 	apitest.RequireTaken(t, "repeat the status change once the check passes at the new deploy", repeated, http.StatusOK)
-	if got, want := changedOf(t, repeated), []string{rig.Key + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
+	if got, want := testserver.ChangedOf(t, repeated), []string{rig.Key + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
 		t.Errorf("the repeat changed %v, want %v", got, want)
 	}
 	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "done", true)
