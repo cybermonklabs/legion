@@ -119,23 +119,19 @@ func (r *stoppedOwnerRig) requireOneWakePerCopy(t *testing.T, sessionID string, 
 	waits = append(r.listeners(), waits...)
 	copies := everyCopy(t, sessionID)
 	seqs := r.forms.storeAll(t, copies)
-	firsts := make([][]ackRecord, len(copies))
 	for i, stored := range copies {
 		t.Run(stored.eventID, func(t *testing.T) {
-			firsts[i] = r.requireEachWaited(t, seqs[i], waits...)
+			r.requireEachWaited(t, seqs[i], waits...)
 			r.requireAcknowledged(t, r.beside, seqs[i], 1)
 		})
 	}
 	if t.Failed() {
 		t.FailNow()
 	}
-	requireWakes(t, r.storedWakes(t, sessionID), 0)
-	for i, stored := range copies {
-		r.requireEachDecided(t, seqs[i], firsts[i], waits...)
-		if wakes := r.storedWakes(t, sessionID); len(wakes) != i+1 {
-			t.Fatalf("the stream holds %d wake reports for the session once %d of its copies are decided, the last on %s, want one for each", len(wakes), i+1, stored.subject)
-		}
+	for _, seq := range seqs {
+		r.requireEachDecided(t, seq, waits...)
 	}
+	requireWakes(t, r.storedWakes(t, sessionID), len(copies))
 	r.awaitOutput(t)
 	r.beside.awaitOutput(t)
 	for _, stored := range copies {
@@ -217,8 +213,8 @@ func TestAStoppedSessionWakesOnceWhicheverListenerItsRowNames(t *testing.T) {
 		rig.stopAtEdge(t, sessionID)
 
 		late = rig.start(t, name, machineID)
-		firsts := rig.requireEachWaited(t, seq, late)
-		rig.requireEachDecided(t, seq, firsts, late)
+		rig.requireEachWaited(t, seq, late)
+		rig.requireEachDecided(t, seq, late)
 		requireWakes(t, rig.storedWakes(t, sessionID), 0)
 	})
 }

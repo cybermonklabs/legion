@@ -10,7 +10,7 @@ body: |-
   wake of it. A message that the session took before it stopped still raises no wake.
   A listener that gets no answer when it asks how far such a session has read sends the message back
   for the wait of `ENVOY_UNPLACEABLE_RETRY_WINDOW` and logs WARN `listener could not read how far the
-  session's consumer has read`. Only at the stream's 20th and last delivery does it report the wake
+  session's consumer has read`. Only at the handler's last try does it report the wake
   without that answer. A live session's message that finds all 64 of the listener's waits taken is now
   decided by how far the session has read, where its wake was reported without a look.
 time: 2026-12-29T11:05:00Z

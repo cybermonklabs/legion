@@ -121,7 +121,7 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 
 func TestARefusedLookAtTheStreamKeepsTheLetterOwed(t *testing.T) {
 	t.Parallel()
-	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+	server, uri := testnats.StartConfig(t, listenerGrantConfig(), []string{"-js"}, false)
 	rig := newHourRigOn(t, asListenerUser(t, uri))
 	const role, sender = "notice-refused-look", "ses_notice_refused_look"
 	listener, lane := rig.listeners[0], keptLane{role: role}
@@ -138,14 +138,14 @@ func TestARefusedLookAtTheStreamKeepsTheLetterOwed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := server.Reload(t, listenerGrant("$JS.API.STREAM.INFO."+bus.Stream)); err != nil {
+	if err := server.Reload(t, listenerGrantConfig("$JS.API.STREAM.INFO."+bus.Stream)); err != nil {
 		t.Fatalf("leave the stream's reads out of the grant: %v", err)
 	}
 	_, err = walkKeptRole(t.Context(), listener.cfg, lane, "", session.SessionEntry{}, head, rig.now, reportsInline)
 	if !errors.Is(err, bus.ErrPublishDenied) || !strings.Contains(err.Error(), "read the stream before sending") {
 		t.Fatalf("the walk ended with %v, want the refused look at the stream", err)
 	}
-	if err := server.Reload(t, listenerGrant()); err != nil {
+	if err := server.Reload(t, listenerGrantConfig()); err != nil {
 		t.Fatalf("give the stream's reads back: %v", err)
 	}
 	if err := walkNoticeRole(t, listener.cfg, role, rig.now); err != nil {

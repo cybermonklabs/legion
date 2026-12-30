@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -185,6 +186,37 @@ func TestTwoListenersShareThePendingNoticeOfEachRole(t *testing.T) {
 	rig := newHourRig(t)
 	addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
 	const previous, successor = "ses_notice_previous", "ses_notice_successor"
+	t.Run("a held first attempt reads the other listeners winning identity", func(t *testing.T) {
+		const role = "notice-held-first-write"
+		relay := testnats.StartUnansweredRelayOn(t, rig.uri, bus.HandoverNoticeSubject(role, previous, successor))
+		client := setupPublishTestClientOn(t, relay.URL())
+		release := make(chan struct{})
+		defer close(release)
+		relay.HoldNext(release)
+		type answer struct {
+			identity bus.NoticeIdentity
+			err      error
+		}
+		done := make(chan answer, 1)
+		fresh := newNoticeIdentity()
+		go func() {
+			identity, err := client.HandoverNoticeIdentity(testwait.Context(t), role, previous, successor, fresh)
+			done <- answer{identity, err}
+		}()
+		testwait.Eventually(t, "the first identity write to reach the relay", func() bool { return relay.Sent() == 1 })
+		winner, err := rig.listeners[1].harness.client.HandoverNoticeIdentity(testwait.Context(t), role, previous, successor, newNoticeIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		release <- struct{}{}
+		held := testwait.Receive(t, "the held identity write to read its winner", done)
+		if held.err != nil {
+			t.Fatal(held.err)
+		}
+		if held.identity != winner || held.identity == fresh {
+			t.Fatalf("the losing write returned %+v, want the winning identity %+v rather than its fresh ids %+v", held.identity, winner, fresh)
+		}
+	})
 	roles := []string{"notice-role-a", "notice-role-b"}
 	for _, listener := range rig.listeners {
 		listener.cfg.known = openKnownSessionsOn(t, listener.harness.client.Conn, time.Now)
@@ -325,6 +357,17 @@ func TestRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T) 
 			lines := linesIn(rig.listeners[0].harness.logs.String(), agentSubjectNoticeLine, map[string]any{"event_id": before.EventID, "session_id": sender})
 			if len(lines) != 1 || lines[0]["error"] == nil {
 				t.Fatalf("a notice on the agent subject whose acknowledgement was lost is named by %v, want one line with the error", lines)
+			}
+			notStored := rig.listeners[0].cfg
+			notStored.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error {
+				return bus.ErrSubjectNotDeployed
+			}
+			path := sessionNoticePath{subject: first.Subject, session: sender}
+			if err := path.publish(t.Context(), notStored, before, first.MsgID); !notSent(err) {
+				t.Fatalf("the unsent notice returned %v, want a not-sent error", err)
+			}
+			if lines := linesIn(rig.listeners[0].harness.logs.String(), agentSubjectNoticeLine, map[string]any{"event_id": before.EventID, "session_id": sender}); len(lines) != 1 {
+				t.Fatalf("an unsent notice added a sent line: %v", lines)
 			}
 			addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
 			rig.holdClock(rig.now().Add(bus.KeptRoleClaimWindow + time.Second))

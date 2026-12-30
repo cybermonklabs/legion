@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -42,9 +43,10 @@ type holdOptions struct {
 	item       *contracts.Envelope
 	header     natsgo.Header
 	preload    int
-	front      func(msg *natsgo.Msg, handler natsgo.MsgHandler)
+	front      func(ctx context.Context, msg *natsgo.Msg, handler durableHandler)
 	grant      *consumerGrantAnswer
 	unanswered *unansweredConsumer
+	youngTerm  bool
 }
 
 type unansweredConsumer struct {
@@ -70,26 +72,26 @@ func (u *unansweredConsumer) expire(t *testing.T, read *testnats.Withheld) {
 	endUnansweredReads(t, u.clock, 1)
 }
 
-func onceReady(t *testing.T, ready <-chan struct{}) func(*natsgo.Msg, natsgo.MsgHandler) {
-	return func(msg *natsgo.Msg, handler natsgo.MsgHandler) {
+func onceReady(t *testing.T, ready <-chan struct{}) func(context.Context, *natsgo.Msg, durableHandler) {
+	return func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
 		select {
 		case <-ready:
-			handler(msg)
+			handler(ctx, msg)
 		case <-t.Context().Done():
 		}
 	}
 }
 
-func lastOnceReady(t *testing.T, ready <-chan struct{}) func(*natsgo.Msg, natsgo.MsgHandler) {
+func lastOnceReady(t *testing.T, ready <-chan struct{}) func(context.Context, *natsgo.Msg, durableHandler) {
 	last := onceReady(t, ready)
-	return func(msg *natsgo.Msg, handler natsgo.MsgHandler) {
+	return func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
 		if meta, err := msg.Metadata(); err == nil && meta.NumDelivered < consumerMaxDeliver {
 			if err := msg.Nak(); err != nil {
 				t.Errorf("NAK delivery %d of the copy on %s: %v", meta.NumDelivered, msg.Subject, err)
 			}
 			return
 		}
-		last(msg, handler)
+		last(ctx, msg, handler)
 	}
 }
 
@@ -128,6 +130,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	rig.held = newUnplaceableDeferrals(capWait)
 	preloadDeferrals(t, rig.held, opts.preload)
 	cfg.deferredUnplaceable = rig.held
+	cfg.now = func() time.Time { return time.Now().Add(capWait) }
 	if opts.grant != nil {
 		cfg.consumerGrant = opts.grant
 	}
@@ -135,10 +138,13 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 		cfg.client = setupPublishTestClientOn(t, opts.unanswered.proxy.URL())
 		cfg.clock = opts.unanswered.clock
 	}
+	if opts.youngTerm {
+		cfg.undecided.begin(0, 0, cfg.now())
+	}
 	handler := jetStreamDeliveryHandler(cfg)
 	if opts.front != nil {
 		listener := handler
-		handler = func(msg *natsgo.Msg) { opts.front(msg, listener) }
+		handler = func(ctx context.Context, msg *natsgo.Msg) { opts.front(ctx, msg, listener) }
 	}
 	item := listenerTestEnvelope(subject, "hold-"+target)
 	if opts.item != nil {
@@ -226,6 +232,7 @@ func (r *holdRig) startBeside(t *testing.T) string {
 	cfg := harness.config
 	cfg.unplaceableRetryWindow = capWait
 	cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
+	cfg.now = func() time.Time { return time.Now().Add(capWait) }
 	durable := r.consumer + "-beside"
 	startDurable(t, harness, jetStreamDeliveryHandler(cfg), durable, contracts.LegacyAgentSubject(r.target))
 	return durable
@@ -302,6 +309,7 @@ func startDispatchGrantHold(t *testing.T, target string, live bool) *holdRig {
 	cfg.consumerHold = capWait
 	held := newUnplaceableDeferrals(capWait)
 	cfg.deferredUnplaceable = held
+	cfg.now = func() time.Time { return time.Now().Add(capWait) }
 	rig := &holdRig{target: target, consumers: consumers, name: start.Name, wakes: agentWakeProbe(t, harness),
 		acks: watchAcks(t, listenerURL), held: held, server: server}
 	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, subject,
@@ -447,7 +455,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		})
 	})
 
-	t.Run("the stream's last delivery is decided, never held", func(t *testing.T) {
+	t.Run("the handler's last try is decided, never held", func(t *testing.T) {
 		t.Parallel()
 		last := func(t *testing.T, target string, taken bool) *holdRig {
 			ready := make(chan struct{})
@@ -547,7 +555,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 
 	t.Run("a wake report the stream did not store is made again at the next delivery", func(t *testing.T) {
 		t.Parallel()
-		server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
+		server, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
 		uri = asListenerUser(t, uri)
 		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
@@ -584,7 +592,7 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		if got := storedWakeCount(t, client); got != 0 {
 			t.Fatalf("the stream holds %d wake reports while the grant leaves the wake subject out, want none", got)
 		}
-		if err := server.Reload(t, listenerGrant()); err != nil {
+		if err := server.Reload(t, listenerGrantConfig()); err != nil {
 			t.Fatalf("give the listener's user the wake subject: %v", err)
 		}
 		rig.acks.redeliverNow(t, second)
@@ -594,20 +602,20 @@ func TestACopyLeftToItsSessionsConsumerIsHeldUntilTheConsumerTakesIt(t *testing.
 		}
 		rig.requireWake(t)
 		if lines := deliveryRecords(t, harness.logs.String(), "listener agent wake not stored"); len(lines) != 0 {
-			t.Errorf("%d lines say a report was not stored, want none below the stream's last delivery", len(lines))
+			t.Errorf("%d lines say a report was not stored, want none below the handler's last try", len(lines))
 		}
 	})
 
 	t.Run("a listener that restarts during the hold decides the copy after holding it again", func(t *testing.T) {
 		t.Parallel()
 		restart := func(t *testing.T, target string, taken bool) *holdRig {
-			var current atomic.Pointer[natsgo.MsgHandler]
-			rig := startHold(t, target, holdOptions{front: func(msg *natsgo.Msg, handler natsgo.MsgHandler) {
+			var current atomic.Pointer[durableHandler]
+			rig := startHold(t, target, holdOptions{front: func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
 				if restarted := current.Load(); restarted != nil {
-					(*restarted)(msg)
+					(*restarted)(ctx, msg)
 					return
 				}
-				handler(msg)
+				handler(ctx, msg)
 			}})
 			first := rig.requireHeld(t, 1)
 			cfg := rig.harness.config
@@ -690,7 +698,7 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 		rig.requireAcknowledged(t, 3)
 		rig.requireNoWake(t)
 	})
-	t.Run("the read of the consumer gets no answer at the stream's last delivery either: one wake", func(t *testing.T) {
+	t.Run("the read of the consumer gets no answer on the handlers last try either: one wake", func(t *testing.T) {
 		t.Parallel()
 		unanswered := startUnansweredConsumer(t)
 		ready := make(chan struct{})
@@ -702,6 +710,42 @@ func TestTheGonePathDoesNotWakeASessionWhoseConsumerTookTheMessage(t *testing.T)
 		rig.requireAcknowledged(t, consumerMaxDeliver)
 		rig.requireWake(t)
 	})
+	for _, cancelled := range []bool{false, true} {
+		name := "a young term retries an unanswered consumer read after delivery 20"
+		if cancelled {
+			name = "a cancelled handling retries an unanswered consumer read after delivery 20"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			unanswered := startUnansweredConsumer(t)
+			ready := make(chan struct{})
+			front := lastOnceReady(t, ready)
+			if cancelled {
+				last := front
+				front = func(ctx context.Context, msg *natsgo.Msg, handler durableHandler) {
+					last(ctx, msg, func(ctx context.Context, msg *natsgo.Msg) {
+						ctx, cancel := context.WithCancelCause(ctx)
+						cancel(handBackCancel{delay: handBackDelay})
+						handler(ctx, msg)
+					})
+				}
+			}
+			rig := startHold(t, "ses_gone_unread_retry_"+id.New(), holdOptions{front: front, unanswered: unanswered, youngTerm: !cancelled})
+			rig.stop(t, true)
+			read := unanswered.withhold(t, rig.name)
+			close(ready)
+			unanswered.expire(t, read)
+			answer := rig.acks.answer(t, rig.consumer, rig.seq, consumerMaxDeliver)
+			want := durableRetryDelay
+			if cancelled {
+				want = handBackDelay
+			}
+			if !answer.waited(want) {
+				t.Fatalf("the unanswered consumer read was answered %s, want a retry after %s", answer, want)
+			}
+			rig.requireNoWake(t)
+		})
+	}
 }
 
 func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
