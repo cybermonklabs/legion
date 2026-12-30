@@ -18,24 +18,23 @@ type treeEvent struct {
 	project string
 	kind    string
 	payload any
-	author  model.Actor
+	actor   model.Actor
 }
 
-func conversationTreeEvents(project, marker string, first int64, author model.Actor) []treeEvent {
+func conversationTreeEvents(project, marker string, first int64, author, editor model.Actor) []treeEvent {
 	issue := project + "-1"
 	id := func(n int) string { return fmt.Sprintf("%s-0000-4000-8000-%012d", marker, n) }
 	requirement, check, source := "dispatch://requirement/"+id(1), "dispatch://check/"+id(2), "dispatch://"+issue+"/message/"+id(3)
 	settled := "settled"
 	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	byPerson := author.Kind == "user"
-	written := model.NodeChangedEventPayload{ByPerson: byPerson, Nodes: []model.ChangedNode{
+	written := model.NodeChangedEventPayload{ByPerson: author.Kind == "user", Nodes: []model.ChangedNode{
 		{Address: requirement, Kind: "requirement", Text: project + " requirement: writes keep their order.", Under: source,
 			StateAfter: settled, Act: model.NodeActAccepted, Author: author},
 		{Address: check, Kind: "check", Text: project + " check: two writes read back in order.", Under: requirement,
 			StateAfter: settled, Act: model.NodeActAccepted, Author: author,
 			Fields: map[string]string{"when": "after_merge", "surface": "api"}, Serves: []string{requirement}},
 	}}
-	edited := model.NodeChangedEventPayload{ByPerson: byPerson, Nodes: []model.ChangedNode{
+	edited := model.NodeChangedEventPayload{ByPerson: editor.Kind == "user", Nodes: []model.ChangedNode{
 		{Address: requirement, Kind: "requirement", Text: project + " requirement: every write keeps its order.", Under: source,
 			StateBefore: &settled, StateAfter: settled, Act: model.NodeActEdited, Author: author},
 	}}
@@ -49,7 +48,7 @@ func conversationTreeEvents(project, marker string, first int64, author model.Ac
 	}
 	return []treeEvent{
 		{first, project, model.NodeChangedEventType, written, author},
-		{first + 1, project, model.NodeChangedEventType, edited, author},
+		{first + 1, project, model.NodeChangedEventType, edited, editor},
 		{first + 2, project, "ask.opened", ask(4, requirement), author},
 		{first + 3, project, "ask.opened", ask(5, ""), author},
 		{first + 4, project, "comment.created", comment(6, check), author},
@@ -67,7 +66,8 @@ func conversationTreeEvents(project, marker string, first int64, author model.Ac
 // row of any table or view legion_reader reads (TestTheReaderRolesReadTheStoreUnderTheirLimits's
 // list, a view of parameters read at its sample arguments) names NAPRIV or holds an id or address
 // of NAPRIV-1's tree, matched over the whole row; legion_reader reads each of NAPUB-1's events in
-// events.dispatch_events_public, with its words and the ids and addresses it names. Controls: the
+// events.dispatch_events_public, with its words and the ids and addresses it names, and tells who
+// changed a node (actor_kind, actor_id) from who wrote it first (the payload's author). Controls: the
 // same match over events.dispatch_events, as the admin reads it, finds each of NAPRIV-1's events,
 // and over events.bus each of their envelopes, so the match can fail; and with the view's project
 // rule taken out, legion_reader's own match finds each of NAPRIV-1's events.
@@ -79,12 +79,12 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 		{Project: "NAPUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "NAPRIV", EventID: 1, Visibility: model.ProjectPrivate}}); err != nil {
 		t.Fatal(err)
 	}
-	public := conversationTreeEvents("NAPUB", "0a0a0a0a", 97101, model.Actor{Kind: "user", ID: "alice"})
-	private := conversationTreeEvents("NAPRIV", "0b0b0b0b", 97201, model.Actor{Kind: "session", ID: "ses_napriv01"})
+	public := conversationTreeEvents("NAPUB", "0a0a0a0a", 97101, model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: "ses_napub02"})
+	private := conversationTreeEvents("NAPRIV", "0b0b0b0b", 97201, model.Actor{Kind: "session", ID: "ses_napriv01"}, model.Actor{Kind: "user", ID: "bob"})
 	sent := map[string][]string{}
 	for _, event := range slices.Concat(public, private) {
 		issue := event.project + "-1"
-		publish := dispatchEventBy(t, event.id, event.project, issue, event.kind, event.payload, event.author)
+		publish := dispatchEventBy(t, event.id, event.project, issue, event.kind, event.payload, event.actor)
 		messages, err := publish.Messages()
 		if err != nil {
 			t.Fatal(err)
@@ -138,6 +138,17 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 	}
 	if seen := matched(telemetrytest.Reader, "dispatch_events_public", "event_id", "positionCaseInsensitive(row, 'napub') > 0 AND position(row, '0a0a0a0a') > 0"); seen != ids(public) {
 		t.Errorf("legion_reader reads events %q of public NAPUB-1, with their words and ids, in events.dispatch_events_public, want %s", seen, ids(public))
+	}
+	actors := store.Query(t, telemetrytest.Reader, `SELECT DISTINCT event_id, actor_kind, actor_id,
+		if(type = 'node.changed', JSONExtractString(payload, 'nodes', 1, 'author', 'kind'), JSONExtractString(payload, 'author', 'kind')),
+		if(type = 'node.changed', JSONExtractString(payload, 'nodes', 1, 'author', 'id'), JSONExtractString(payload, 'author', 'id'))
+		FROM events.dispatch_events_public WHERE event_id BETWEEN 97101 AND 97106 ORDER BY event_id`)
+	want = want[:0]
+	for _, event := range public {
+		want = append(want, fmt.Sprintf("%d\t%s\t%s\tuser\talice", event.id, event.actor.Kind, event.actor.ID))
+	}
+	if actors != strings.Join(want, "\n") {
+		t.Errorf("legion_reader reads who acted, then who wrote first, as\n%s\nwant\n%s", actors, strings.Join(want, "\n"))
 	}
 	if held := matched(telemetrytest.Admin, "dispatch_events", "event_id", privateRow); held != ids(private) {
 		t.Errorf("control: the match finds events %q of NAPRIV-1 in events.dispatch_events, want %s, so it cannot tell a private row", held, ids(private))
