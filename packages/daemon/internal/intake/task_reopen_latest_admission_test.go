@@ -20,17 +20,19 @@ func TestVerifiedCloseRecoveryUsesOnlyTheCurrentAuthorizedAdmission(t *testing.T
 	firstTodo := json.RawMessage(`{"id":118,"seq":18,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"first-admitter"},"payload":{"key":"ACME-1","status":"todo","labels":["legion"],"changed":["status"]}}`)
 	secondPark := json.RawMessage(`{"id":119,"seq":19,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"parker"},"payload":{"key":"ACME-1","status":"backlog","labels":["legion"],"changed":["status"]}}`)
 	secondTodo := json.RawMessage(`{"id":120,"seq":20,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"latest-admitter"},"payload":{"key":"ACME-1","status":"todo","labels":["legion"],"changed":["status"]}}`)
-	maskedParentChange := json.RawMessage(`{"id":119,"seq":19,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"owner"},"payload":{"key":"ACME-1","status":"todo","parent":null,"labels":["legion"],"changed":["parent"]}}`)
+	parentChange := json.RawMessage(`{"id":119,"seq":19,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"owner"},"payload":{"key":"ACME-1","status":"todo","parent":null,"labels":["legion"],"changed":["parent"]}}`)
 	secondClose := json.RawMessage(`{"id":119,"seq":19,"type":"issue.closed","issue_key":"ACME-1","payload":{"key":"ACME-1","status":"done","closed_at":"2026-12-10T12:03:00Z","close":{"disposition":"verified","request_id":"0e36977c-f403-42ec-a567-5dd0b5ab9a64"}}}`)
 	for _, tc := range []struct {
 		name    string
 		tail    []json.RawMessage
 		through int64
+		admits  int64
+		by      string
 		wantErr string
 	}{
-		{name: "latest todo after a second park", tail: []json.RawMessage{secondPark, secondTodo}, through: 20},
+		{name: "latest todo after a second park", tail: []json.RawMessage{secondPark, secondTodo}, through: 20, admits: 120, by: "latest-admitter"},
+		{name: "a parent change keeps the root's todo", tail: []json.RawMessage{parentChange}, through: 19, admits: 118, by: "first-admitter"},
 		{name: "an earlier todo no longer admits while parked", tail: []json.RawMessage{secondPark}, through: 19, wantErr: "no authorized"},
-		{name: "a masked parent change supersedes the root's todo", tail: []json.RawMessage{maskedParentChange}, through: 19, wantErr: "root membership changed"},
 		{name: "missing intervening revision", tail: []json.RawMessage{secondTodo}, through: 20, wantErr: "unavailable at revision 19"},
 		{name: "a second close is a distinct period", tail: []json.RawMessage{secondClose, secondTodo}, through: 20, wantErr: "supersedes"},
 	} {
@@ -48,9 +50,9 @@ func TestVerifiedCloseRecoveryUsesOnlyTheCurrentAuthorizedAdmission(t *testing.T
 				}
 				return
 			}
-			if err != nil || got.Reopen.Event != 117 || got.Hint.Event != 120 || got.Issue.PersonActor != "latest-admitter" ||
+			if err != nil || got.Reopen.Event != 117 || got.Hint.Event != tc.admits || got.Issue.PersonActor != tc.by ||
 				len(got.Failures) != 1 || got.Failures[0].Event != 116 {
-				t.Fatalf("recovery returned %+v, %v, want reopen 117, admission 120, and closed result 116", got, err)
+				t.Fatalf("recovery returned %+v, %v, want reopen 117, admission %d by %s, and closed result 116", got, err, tc.admits, tc.by)
 			}
 		})
 	}
