@@ -48,12 +48,14 @@ var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 // occurrences of the marker, while public non-author text survives and length/line/link counts
 // are preserved. The display trees it holds are the ones the server's fill stores for the copy's
 // texts, and no other. It copies the newest of copySchemas, which holds each table and column that
-// a rule names.
+// a rule names. The source's server stops before the planting, since the settlement of a document
+// deletes rows of it, and each marker is read back from a private row before the copy.
 func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	t.Parallel()
 	database := openPersonAnswersSchema(t)
 	ctx := context.Background()
-	handler := newCopyTestServer(t, database)
+	handler, stop := newStoppableCopyTestServer(t, database)
+	t.Cleanup(stop)
 
 	const (
 		marker      = "PrivateSentinel7159Alpha"
@@ -152,6 +154,11 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyTestPost(t, handler, "/api/v1/artifacts/"+privArtID+"/approval-requests", fmt.Sprintf(`{"summary":"Approve %s"}`, marker))
+
+	stop()
+	if owing := countTable(t, ctx, database.Pool, "doc_settlements_pending"); owing != 0 {
+		t.Fatalf("the stopped server left %d documents owing a settlement, which would delete rows that the test plants", owing)
+	}
 
 	origVec := make([]float32, stubEmbedDimension)
 	origVec[0] = 1.0
@@ -302,6 +309,15 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	for _, table := range slices.Sorted(maps.Keys(valueTuples)) {
 		if valueTuples[table] == 0 {
 			t.Errorf("%s: no private node got a value tuple, so the test checks none of its values", table)
+		}
+	}
+	for _, p := range plantedCols {
+		if p.held == "" {
+			continue
+		}
+		var holding int
+		if err := database.Pool.QueryRow(ctx, fmt.Sprintf("select count(*) from %s t where %s and (%s)", quoteIdent(p.table), owned.privateWhere(p.table, "t", 0), p.held), privateKeys).Scan(&holding); err != nil || holding == 0 {
+			t.Errorf("%s.%s: no private row holds what the test planted there, so the copy would pass without testing it (%s): %v", p.table, p.column, p.held, err)
 		}
 	}
 	if t.Failed() {
