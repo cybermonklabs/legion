@@ -861,6 +861,7 @@ Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and a
 Before you roll the image back on a stream that allows fast batches, set it to `1` on each running server that runs the `worker` role, and wait until `/healthz` reports `outbox_one_at_a_time` `true` on each, so that no fast batch goes while two builds take turns at the outbox.
 A stopped run's rest goes again at once, one publish at a time.
 So does every event that may have been sent before, which is each one numbered no higher than the last event the server read once it had taken the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
+So does a copy for one session on Dispatch's own form of its subject (`DISPATCH_SESSION_COPY_FORM=on`): it carries the message id of the agent subject, which a fast batch cannot give it.
 In a run that went unanswered on a live connection, the first event the stream did not confirm backs off with one attempt counted, and the events behind it wait for it.
 Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
 After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.
