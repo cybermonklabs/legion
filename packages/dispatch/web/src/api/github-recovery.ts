@@ -36,6 +36,8 @@ interface GitHubAnswer {
   readonly merged?: boolean;
   readonly whole?: boolean;
   readonly verifyPending?: boolean;
+  readonly checkAtFloor?: boolean;
+  readonly noticeGeneration?: number | undefined;
   readonly retryAt?: number;
   readonly pull_request?: object;
 }
@@ -159,14 +161,16 @@ export function githubRetryAt(response: Response): number | undefined {
   return delay === undefined ? undefined : Date.now() + delay;
 }
 
-function recoveryReason(client: QueryClient, query: Query): "checks" | "unsettled" | "verify" | undefined {
+function recoveryReason(client: QueryClient, query: Query): "checks" | "unsettled" | "floor" | undefined {
   const state = query.state;
   const data = state.data as GitHubAnswer | undefined;
   if (isFinalGitHubProxyError(state.error)) return undefined;
   const [kind] = query.queryKey;
-  // A check pass that got pages from Dispatch's stored record owes a read pinned to GitHub. It is
-  // due at once, so the floor and any Retry-After alone decide when it starts.
-  if (kind === "github-link-checks" && data?.verifyPending === true && state.status !== "error") return "verify";
+  if (kind === "github-link-checks") {
+    const notice = githubRecordNotice(client, query.queryKey);
+    if (data?.checkAtFloor === true && (notice === undefined || notice.generation === data.noticeGeneration)) return "floor";
+    if (data?.verifyPending === true && state.status !== "error") return "floor";
+  }
   if (kind === "github-link-checks" && data?.whole !== true) return "checks";
   if (state.status === "error" || data?.kept === true) return "unsettled";
   if (kind === "github-link-checks") return undefined;
@@ -321,7 +325,7 @@ class GitHubReads {
       const reason = recoveryReason(this.client, query);
       const last = Math.min(Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt), now);
       let dueAt = read.requestedAt ?? Number.POSITIVE_INFINITY;
-      if (reason === "verify") {
+      if (reason === "floor") {
         dueAt = Math.min(dueAt, last);
       } else if (reason === "checks" && last > 0) {
         dueAt = Math.min(dueAt, nextCheckAt.get(query) ?? last + CHECK_INTERVAL_MS);
@@ -360,8 +364,7 @@ class GitHubReads {
       if (document.visibilityState === "hidden" || Date.now() < this.retryAt) return;
       if (this.members.get(query) !== read || !this.matchesCurrentHead(query.queryKey)) continue;
       if (Date.now() < this.readNotBefore(query, read)) continue;
-      // The verifying read finishes the refresh before it, so the five-minute check keeps its slot.
-      const verifying = recoveryReason(this.client, query) === "verify";
+      const atFloor = recoveryReason(this.client, query) === "floor";
       if (read.requestedAt === undefined) {
         overdueCheckEvents.delete(query);
         read.attempts++;
@@ -369,7 +372,7 @@ class GitHubReads {
       read.requestedAt = undefined;
       this.recordReadStart(query.queryKey);
       await query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
-      if (query.queryKey[0] === "github-link-checks" && !verifying) {
+      if (query.queryKey[0] === "github-link-checks" && !atFloor) {
         const skippedSlots = Math.floor(Math.max(0, Date.now() - dueAt) / CHECK_INTERVAL_MS);
         nextCheckAt.set(query, dueAt + (skippedSlots + 1) * CHECK_INTERVAL_MS);
       }

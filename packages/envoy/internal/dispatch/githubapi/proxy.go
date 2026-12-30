@@ -29,12 +29,16 @@ const GitHubProxyCaller = "proxy"
 
 // SourceHeader names the source of a proxy answer. SourceStored comes from Facts and SourceGitHub
 // comes from GitHub. To verify a stored page against GitHub, the dashboard sends SourceGitHub,
-// which bypasses the facts.
+// which bypasses the facts as the source of the response body.
 const (
 	SourceHeader = "X-Dispatch-Source"
 	SourceStored = "stored"
 	SourceGitHub = "github"
 )
+
+// RecordHeader reports whether Dispatch's stored record would answer a pinned check or workflow
+// list read. It is "whole" when the stored record can answer and "partial" otherwise.
+const RecordHeader = "X-Dispatch-Record"
 
 var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>[0-9A-Fa-f]{7,64})/check-runs|(?<runs>actions/runs))$`)
 
@@ -307,8 +311,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	}
 	revalidate := revalidateCache(r.Header)
 	useStored := r.Header.Get(SourceHeader) != SourceGitHub
-	if facts != nil && read.stored != nil && useStored &&
-		!slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
+	canReadStored := facts != nil &&
+		!slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) })
+	if useStored && canReadStored && read.stored != nil {
 		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
 		switch {
 		case err != nil:
@@ -395,6 +400,26 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	}
 	if answer.contentType != "" {
 		w.Header().Set("Content-Type", answer.contentType)
+	}
+	if !useStored && answer.status == http.StatusOK && (read.group == checksGroup || read.group == runsGroup) {
+		record := "partial"
+		if canReadStored {
+			sha := group
+			if read.group == runsGroup {
+				sha = r.URL.Query().Get(workflowRunsCommit)
+			}
+			_, whole, err := facts.Head(r.Context(), name, sha)
+			switch {
+			case err != nil:
+				if !accesslog.ClosedByClient(w, err) {
+					slog.Warn("dispatch: GitHub proxy could not read the stored facts",
+						append([]any{"path", target}, apirefusal.LogFields(err)...)...)
+				}
+			case whole:
+				record = "whole"
+			}
+		}
+		w.Header().Set(RecordHeader, record)
 	}
 	w.Header().Set(SourceHeader, SourceGitHub)
 	w.WriteHeader(answer.status)

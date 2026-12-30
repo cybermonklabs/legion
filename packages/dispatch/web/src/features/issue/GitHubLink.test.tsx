@@ -74,9 +74,13 @@ test("a pull request whose checks could not be read says so beside its title and
   }
 });
 
-const sourced = (body: unknown, source: string) =>
+const sourced = (body: unknown, source: string, record?: "whole" | "partial") =>
   new Response(JSON.stringify(body), {
-    headers: { "Content-Type": "application/json", "X-Dispatch-Source": source },
+    headers: {
+      "Content-Type": "application/json",
+      "X-Dispatch-Source": source,
+      ...(record === undefined ? {} : { "X-Dispatch-Record": record }),
+    },
   });
 const buildPassed = { conclusion: "success", id: 1, name: "build", status: "completed" };
 const lintFailed = { conclusion: "failure", id: 2, name: "lint", status: "completed" };
@@ -96,14 +100,15 @@ for (const stored of ["check runs", "workflow runs", "both lists"] as const) {
           return json({ head: { sha: "abc123" }, state: "open", title: "Ship the header" });
         }
         const pinned = init?.headers?.["X-Dispatch-Source"] === "github";
+        const record = pinned ? (stored === "both lists" ? "whole" : "partial") : undefined;
         listReads.push({ path, headers: init?.headers, at: Date.now() });
         if (path === checkPage) {
           return !pinned && stored !== "workflow runs"
             ? sourced({ check_runs: [buildPassed] }, "stored")
-            : sourced({ check_runs: [buildPassed, lintFailed] }, "github");
+            : sourced({ check_runs: [buildPassed, lintFailed] }, "github", record);
         }
         if (path === workflowPage) {
-          return sourced({ total_count: 0, workflow_runs: [] }, !pinned && stored !== "check runs" ? "stored" : "github");
+          return sourced({ total_count: 0, workflow_runs: [] }, !pinned && stored !== "check runs" ? "stored" : "github", record);
         }
         throw new Error(`no answer for ${path}`);
       });
@@ -118,7 +123,7 @@ for (const stored of ["check runs", "workflow runs", "both lists"] as const) {
         await within(view.container).findByText(`checks: ${stored === "workflow runs" ? "failure" : "success"}`);
         expect(listReads.map(({ path, headers }) => [path, headers])).toEqual([[checkPage, {}], [workflowPage, {}]]);
         expect(client.getQueryData(["github-link-checks", sourcedPull, "abc123"]))
-          .toMatchObject({ verifyPending: true, whole: stored === "both lists" });
+          .toMatchObject({ verifyPending: true, whole: false });
         const lastPage = listReads.at(-1)?.at ?? 0;
         await tick(lastPage + 29_500 - Date.now());
         expect(listReads).toHaveLength(2);

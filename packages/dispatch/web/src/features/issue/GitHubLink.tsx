@@ -53,10 +53,13 @@ const pageSize = 100;
 const SOURCE_HEADER = "X-Dispatch-Source";
 const GITHUB_SOURCE = "github";
 const STORED_SOURCE = "stored";
+const RECORD_HEADER = "X-Dispatch-Record";
+type RecordCompleteness = "whole" | "partial";
 
 interface ListAnswer {
   readonly sources: Set<string>;
   kept: boolean;
+  record?: RecordCompleteness;
 }
 
 // Every page request records a read start, so the next refresh waits out the floor from the last
@@ -85,6 +88,10 @@ async function readEveryPage<T>(
     }
     answer.sources.add(response.headers.get(SOURCE_HEADER) ?? "");
     answer.kept ||= response.headers.has("Age");
+    const record = response.headers.get(RECORD_HEADER);
+    if (record === "partial" || (record === "whole" && answer.record === undefined)) {
+      answer.record = record;
+    }
     items.push(...(pageItems as T[]));
     if (pageItems.length < pageSize) return items;
   }
@@ -94,6 +101,7 @@ interface HeadLists {
   readonly checkRuns: CheckRun[];
   readonly kept: boolean;
   readonly mixed: boolean;
+  readonly record: RecordCompleteness | undefined;
   readonly stored: boolean;
   readonly workflowRuns: WorkflowRun[];
 }
@@ -126,6 +134,7 @@ async function readHeadChecks(
     checkRuns,
     kept: answer.kept,
     mixed: answer.sources.size > 1,
+    record: answer.record,
     stored: answer.sources.has(STORED_SOURCE),
     workflowRuns,
   };
@@ -218,16 +227,17 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         verdict: string;
         noticeGeneration: number | undefined;
         verifyPending: boolean;
+        provisionalWhole: boolean;
+        checkAtFloor: boolean;
       }>(queryKey);
       const gap = takeGitHubGap(client, queryKey);
       const notice = githubRecordNotice(client, queryKey);
       const freshNotice = notice !== undefined && notice.generation !== previous?.data?.noticeGeneration;
       const knownWhole = freshNotice ? notice.whole : previous?.data?.whole === true && !gap;
-      // The read that verifies a pass with stored pages is pinned to GitHub and revalidates,
-      // whatever the notices say about completeness.
       const verify = previous?.data?.verifyPending === true;
-      const pinned = knownWhole || verify;
-      const revalidate = verify || gap || (freshNotice && knownWhole) ||
+      const checkAtFloor = !freshNotice && previous?.data?.checkAtFloor === true;
+      const pinned = knownWhole || verify || checkAtFloor;
+      const revalidate = verify || checkAtFloor || gap || (freshNotice && knownWhole) ||
         (previous !== undefined && (previous.data?.kept === true || previous.errorUpdatedAt > previous.dataUpdatedAt));
       const head = await readHeadChecks(
         `repos/${address?.owner}/${address?.name}`,
@@ -237,18 +247,24 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       );
       const verifyPending = !pinned && (head.mixed || head.stored);
       const latestNotice = githubRecordNotice(client, queryKey);
-      const whole = latestNotice !== undefined && latestNotice.generation !== notice?.generation
-        ? latestNotice.whole
-        : knownWhole || (head.stored && !head.mixed);
-      const noticeGeneration = notice?.generation;
+      const newerNotice = latestNotice !== undefined && latestNotice.generation !== notice?.generation;
+      const verifyWhole = !freshNotice && verify && previous?.data?.provisionalWhole === true;
+      const whole = newerNotice ? latestNotice.whole : verifyWhole ? head.record === "whole" : knownWhole;
+      const completeness = {
+        whole,
+        noticeGeneration: notice?.generation,
+        verifyPending,
+        provisionalWhole: verifyPending && head.stored && !head.mixed && !newerNotice,
+        checkAtFloor: !newerNotice && (checkAtFloor || (verifyWhole && head.record === "partial")),
+      };
       if (head.kept && previous?.data !== undefined) {
-        return { ...previous.data, kept: true, whole, noticeGeneration, verifyPending };
+        return { ...previous.data, kept: true, ...completeness };
       }
       // Until the verification, a pass whose pages came from both sources keeps the card's verdict,
       // since its two lists may describe the head at different moments. With no verdict yet it shows
       // its own. A pass entirely from the stored record shows that record's verdict.
       if (verifyPending && head.mixed && previous?.data !== undefined) {
-        return { verdict: previous.data.verdict, kept: false, whole, noticeGeneration, verifyPending };
+        return { verdict: previous.data.verdict, kept: false, ...completeness };
       }
       const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
       const pending = checkRuns.some(
@@ -264,7 +280,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
           : checkRuns.length > 0
             ? "success"
             : "no checks yet";
-      return { verdict, kept: head.kept, whole, noticeGeneration, verifyPending };
+      return { verdict, kept: head.kept, ...completeness };
     },
     retry: false,
   });

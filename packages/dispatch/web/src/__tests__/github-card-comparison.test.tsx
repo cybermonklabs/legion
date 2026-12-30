@@ -37,7 +37,7 @@ type NewsCase = `${'focus' | 'notice'}-news-${(typeof newsOffsets)[number]}`;
 
 type Check = 'empty' | 'pending' | 'success' | 'failure';
 type PullState = 'open' | 'merged' | 'closed';
-type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}` | (typeof roundElevenCases)[number] | (typeof roundTwelveCases)[number] | (typeof roundFourteenCases)[number] | (typeof roundFifteenCases)[number] | NewsCase;
+type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}` | (typeof roundElevenCases)[number] | (typeof roundTwelveCases)[number] | (typeof roundFourteenCases)[number] | (typeof roundFifteenCases)[number] | (typeof storedRecordCases)[number] | NewsCase;
 const roundElevenCases = [
   'trigger-burst', 'unchanged-trigger-burst', 'same-pull-alias', 'tight-mixed',
   'whole-false-during-read', 'accepted-then-former-head', 'lost-reopen-signal', 'pull-without-notice',
@@ -45,6 +45,7 @@ const roundElevenCases = [
 const roundTwelveCases = ['case-unfurls', 'obsolete-check-in-ready-batch', 'check-resumes-after-missed-slots', 'mixed-check-sources'] as const;
 const roundFourteenCases = ['pagination-cooldown', 'cached-workflow'] as const;
 const roundFifteenCases = ['mixed-loss', 'workflow-prefix-invalidation'] as const;
+const storedRecordCases = ['stored-flap', 'stored-confirmed', 'stored-flap-then-notice'] as const;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
 type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number; chargedBody?: string; reader?: 'other' };
@@ -131,10 +132,14 @@ class ProxyModel {
       seen('stored');
       return reply(JSON.stringify(this.body(path, true)), { 'X-Dispatch-Source': 'stored' });
     }
+    const githubHeaders = {
+      'X-Dispatch-Source': 'github',
+      ...(source === 'github' && head !== null ? { 'X-Dispatch-Record': stored ? 'whole' : 'partial' } : {}),
+    };
     const held = this.cache.get(path);
     if (!forced && held !== undefined && !held.stale && now - held.validated < FRESH_WINDOW) {
       seen('cache');
-      return reply(held.body, { 'X-Dispatch-Source': 'github' });
+      return reply(held.body, githubHeaders);
     }
     const fail = this.fail.get(path);
     if (fail !== undefined) {
@@ -145,7 +150,7 @@ class ProxyModel {
       }
       if (fail === 'keep' && held !== undefined && !held.stale && now - held.validated <= FALLBACK_WINDOW) {
         seen('kept', 503);
-        return reply(held.body, { 'X-Dispatch-Source': 'github', Age: String(Math.max(1, Math.floor((now - held.validated) / 1_000))) });
+        return reply(held.body, { ...githubHeaders, Age: String(Math.max(1, Math.floor((now - held.validated) / 1_000))) });
       }
       seen('upstream', 503);
       return Promise.reject(new Error('fake GitHub upstream 503 with no usable kept answer'));
@@ -156,7 +161,7 @@ class ProxyModel {
     }
     seen('upstream', held?.body === body ? 304 : 200);
     this.cache.set(path, { body, validated: now, stale: false });
-    return reply(body, { 'X-Dispatch-Source': 'github' });
+    return reply(body, githubHeaders);
   }
 }
 
@@ -195,6 +200,7 @@ const cases: Timing[] = [
   ...roundTwelveCases,
   ...roundFourteenCases,
   ...roundFifteenCases,
+  ...storedRecordCases,
   ...residualMinutes.map((minute): Timing => `residual-${minute}`),
   ...residualMinutes.map((minute): Timing => `settled-${minute}`),
   ...newsOffsets.flatMap((offset): NewsCase[] => [`focus-news-${offset}`, `notice-news-${offset}`]),
@@ -213,17 +219,20 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
   const verdictChanges: VerdictChange[] = [];
   const stopWatch = client.getQueryCache().subscribe((cacheEvent) => {
     if (cacheEvent.type !== 'updated' || cacheEvent.query.queryKey[0] !== 'github-link-checks') return;
-    const data = cacheEvent.query.state.data as { verdict?: string; whole?: boolean; verifyPending?: boolean } | undefined;
+    const cached = cacheEvent.query.state.data as string | { verdict?: string; whole?: boolean; verifyPending?: boolean } | undefined;
+    const data = typeof cached === 'string' ? undefined : cached;
+    const verdict = typeof cached === 'string' ? cached : data?.verdict;
     if (cacheEvent.action.type === 'fetch') {
       checkFetches.push({ at: Date.now(), verify: data?.verifyPending === true, from: fake.hits.length });
-    } else if (cacheEvent.action.type === 'success' && data?.verdict !== undefined) {
+    } else if (cacheEvent.action.type === 'success' && verdict !== undefined) {
       const last = verdictChanges.at(-1);
-      if (last?.verdict !== data.verdict || last.whole !== data.whole || last.verifyPending !== data.verifyPending) {
-        verdictChanges.push({ at: Date.now(), verdict: data.verdict, whole: data.whole, verifyPending: data.verifyPending });
+      if (last?.verdict !== verdict || last.whole !== data?.whole || last.verifyPending !== data?.verifyPending) {
+        verdictChanges.push({ at: Date.now(), verdict, whole: data?.whole, verifyPending: data?.verifyPending });
       }
     }
   });
-  const startsSettled = name.startsWith('settled-') ||
+  const probesStoredRecord = storedRecordCases.some((row) => row === name);
+  const startsSettled = probesStoredRecord || name.startsWith('settled-') ||
     ['visible-focus', 'short-focus', 'age', 'warm-mount', 'age-reopen', 'lost-whole', 'lost-reopen-signal', 'pull-without-notice'].includes(name);
   if (startsSettled) fake.result(A, 'success');
   if (name === 'lost-reopen-signal') fake.result(A, 'success', true);
@@ -454,6 +463,49 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
           verified = inspect();
         }
         break;
+      case 'stored-flap':
+      case 'stored-confirmed':
+      case 'stored-flap-then-notice': {
+        await at(2_000);
+        notice(A);
+        await at(26_000);
+        if (name === 'stored-confirmed') {
+          const record = fake.checks.get(A);
+          if (record === undefined) throw new Error('missing stored head');
+          record.whole = true;
+        } else {
+          fake.result(A, 'success', true);
+          notice(A);
+        }
+        behind();
+        await at(31_000);
+        if (!baseline) {
+          const stored = fake.hits.filter((hit) => hit.at >= started + 26_000 && hit.proxy === 'stored');
+          expect(stored.map(({ path, at }) => [path, at - started])).toEqual([
+            [checkPath, 30_001],
+            [`repos/${REPO}/actions/runs?head_sha=${A}&per_page=100&page=1`, 30_001],
+          ]);
+        }
+        if (name !== 'stored-confirmed') {
+          fake.result(A, 'success', false);
+          notice(A);
+        }
+        await at(39_000);
+        expect(frames).toBe(baseline && name !== 'stored-confirmed' ? 2 : 1);
+        await at(61_000);
+        verified = inspect();
+        if (name !== 'stored-confirmed') fake.missingFailure = true;
+        await at(91_000);
+        intermediate = inspect();
+        if (name === 'stored-flap-then-notice') {
+          await at(105_000);
+          fake.result(A, 'failure', false);
+          notice(A);
+          await at(116_000);
+          expect(frames).toBe(baseline ? 3 : 2);
+        }
+        break;
+      }
       case 'rate-limit': {
         await at(1_000);
         fake.fail.set(checkPath, 'rate');
@@ -954,7 +1006,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       ]));
     };
     const cardHits = () => fake.hits.filter((hit) => hit.reader === undefined);
-    if (['mixed-check-sources', 'pagination-cooldown', 'cached-workflow', ...roundFifteenCases].includes(name)) {
+    if (probesStoredRecord || ['mixed-check-sources', 'pagination-cooldown', 'cached-workflow', ...roundFifteenCases].includes(name)) {
       upstreamGaps = upstreamGapsOf(cardHits());
     }
     stopTrace?.();
@@ -966,8 +1018,13 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     if (name === 'rapid-ci') await at(VISIBLE_WINDOW + 10_500);
     const end = inspect();
     if (shortestGaps !== undefined) await at(60 * MINUTE + 2_000);
-    const afterBurst = shortestGaps === undefined ? undefined : { counts: tally(fake.hits), end: inspect() };
-    let hour: ReturnType<typeof tally> | undefined;
+    const revision120 = name === 'trigger-burst'
+      ? fake.hits.find((hit) => hit.path === PULL_PATH && hit.chargedBody?.includes(' v120 '))
+      : undefined;
+    const afterBurst = shortestGaps === undefined ? undefined : {
+      counts: tally(fake.hits), end: inspect(), revision120PullAt: revision120 === undefined ? undefined : revision120.at - started,
+    };
+    let hour: typeof ten | undefined = shortestGaps === undefined ? undefined : ten;
     if (['never-settles', 'two-cards', 'hidden'].includes(name)) {
       await at(60 * MINUTE);
       expect(sockets.latest()).toBe(socket);
@@ -1016,6 +1073,31 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       }
       for (const refresh of refreshGaps) {
         if (refresh.gap !== null) expect(refresh.gap, `check refresh at +${refresh.at} ms`).toBeGreaterThanOrEqual(30_000);
+      }
+    }
+    if (probesStoredRecord) {
+      expect(verified?.checks).toBe('success');
+      expect(intermediate?.checks).toBe(name === 'stored-confirmed' ? 'success' : 'failure');
+      expect(end.checks).toBe(intermediate?.checks);
+      if (!baseline) {
+        const afterStored = listReads().filter((hit) => hit.at >= started + 60_000);
+        expect(afterStored[0]).toMatchObject({ at: started + 60_001, source: 'github', cacheControl: 'no-cache' });
+        if (name === 'stored-confirmed') {
+          expect(verdicts).toContainEqual({ at: 30_001, verdict: 'success', whole: false, verifyPending: true });
+          expect(verdicts).toContainEqual({ at: 60_001, verdict: 'success', whole: true, verifyPending: false });
+          expect(afterStored).toHaveLength(1);
+        } else {
+          expect(verdicts.find((change) => change.verdict === 'failure')?.at).toBe(90_001);
+          expect(afterStored[1]).toMatchObject({ at: started + 90_001, source: 'github', cacheControl: 'no-cache' });
+          if (name === 'stored-flap-then-notice') {
+            expect(afterStored.map((hit) => [hit.at - started, hit.source])).toEqual([
+              [60_001, 'github'], [90_001, 'github'], [120_001, undefined], [415_101, undefined],
+            ]);
+          }
+        }
+        for (const path of [PULL_PATH, checkPath, `repos/${REPO}/actions/runs?head_sha=${A}&per_page=100&page=1`]) {
+          expect(shortestGap(path) ?? Infinity, path).toBeGreaterThanOrEqual(30_000);
+        }
       }
     }
     // The card shows no failure from the probe's change at +27 s on: a false failure in these rows.

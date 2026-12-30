@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -295,22 +296,56 @@ func TestAStoredAnswerNeedsTheGrantGitHubsReadNeeds(t *testing.T) {
 // A read the dashboard pins to GitHub (X-Dispatch-Source: github), as it does when one poll's
 // answers came from both sources, is GitHub's answer whatever the facts hold.
 func TestAReadPinnedToGitHubIsReadFromGitHub(t *testing.T) {
-	client, fake := newProxyRig(t)
-	now := time.Now()
-	cache := clockedCache(&now)
-	facts := &fakeFacts{heads: map[string]Head{headSHA: {CheckRuns: []CheckRun{storedRun(3, "build", "success", 6)}, WorkflowRuns: []WorkflowRun{}}}}
-	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/commits/"+headSHA+"/check-runs?per_page=100&page=1", nil)
-	request.Header.Set(SourceHeader, SourceGitHub)
-	proxyREST(response, request, client, facts, cache)
-	if response.Code != http.StatusOK || response.Body.String() != checkRunsTrimmed || response.Header().Get(SourceHeader) != SourceGitHub {
-		t.Fatalf("a pinned read: status %d source %q body %q, want GitHub's answer", response.Code, response.Header().Get(SourceHeader), response.Body.String())
-	}
-	if asked := facts.wasAsked(); len(asked) != 0 {
-		t.Fatalf("a pinned read asked the facts %q, want nothing", asked)
-	}
-	if seen := fake.seen(); len(seen) != 1 {
-		t.Fatalf("GitHub reads %q, want one", seen)
+	for _, read := range []struct{ path, upstreamBody, body string }{
+		{"repos/acme/web/commits/" + headSHA + "/check-runs?per_page=100&page=1", checkRunsAnswer, checkRunsTrimmed},
+		{"repos/acme/web/actions/runs?head_sha=" + headSHA + "&per_page=100&page=1",
+			`{"total_count":1,"workflow_runs":[{"id":5,"check_suite_id":6,"event":"push","path":".github/workflows/ci.yml"}]}`,
+			`{"total_count":1,"workflow_runs":[{"check_suite_id":6,"event":"push","path":".github/workflows/ci.yml"}]}` + "\n"},
+	} {
+		t.Run(read.path, func(t *testing.T) {
+			client, fake := newProxyRig(t)
+			const validator = `"head-v1"`
+			var revalidated atomic.Bool
+			fake.read = func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("If-None-Match") == validator {
+					revalidated.Store(true)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", validator)
+				answering(read.upstreamBody)(w, r)
+			}
+			now := time.Now()
+			cache := clockedCache(&now)
+			facts := &fakeFacts{heads: map[string]Head{headSHA: {CheckRuns: []CheckRun{storedRun(3, "build", "success", 6)}, WorkflowRuns: []WorkflowRun{}}}}
+			for _, want := range []string{"whole", "partial"} {
+				if want == "partial" {
+					facts.set(func(f *fakeFacts) { delete(f.heads, headSHA) })
+				}
+				request := httptest.NewRequest(http.MethodGet, Prefix+read.path, nil)
+				request.Header.Set(SourceHeader, SourceGitHub)
+				if want == "partial" {
+					request.Header.Set("Cache-Control", "no-cache")
+				}
+				response := httptest.NewRecorder()
+				proxyREST(response, request, client, facts, cache)
+				if response.Code != http.StatusOK || response.Body.String() != read.body || response.Header().Get(SourceHeader) != SourceGitHub {
+					t.Fatalf("a pinned read: status %d source %q body %q, want GitHub's answer", response.Code, response.Header().Get(SourceHeader), response.Body.String())
+				}
+				if got := response.Header().Get("X-Dispatch-Record"); got != want {
+					t.Errorf("X-Dispatch-Record %q, want %q", got, want)
+				}
+			}
+			if asked := facts.wasAsked(); !slices.Equal(asked, []string{"head acme/web@" + headSHA, "head acme/web@" + headSHA}) {
+				t.Fatalf("a pinned read asked the facts %q, want a lookup per response", asked)
+			}
+			if seen := fake.seen(); len(seen) != 2 || !revalidated.Load() {
+				t.Fatalf("GitHub reads %q, want a 200 and a conditional 304 (conditional request received: %t)", seen, revalidated.Load())
+			}
+			if got := factsRequest(client, facts, cache, read.path).Header().Get("X-Dispatch-Record"); got != "" {
+				t.Errorf("unpinned list read returned X-Dispatch-Record %q", got)
+			}
+		})
 	}
 }
 
