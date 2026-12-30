@@ -27,6 +27,7 @@ find it: a case that no fault makes fail shows nothing where it passes.
 import argparse
 import concurrent.futures
 import dataclasses
+import json
 import os
 import pathlib
 import queue
@@ -267,7 +268,11 @@ class Case:
     without which Lake can't build it: then nothing is built from nothing either, and the case is not judged. `because` names, by a
     change, modules that have to compile after it, each with a part of the reason that `leanplug` has to give, or none. `waits` names, by
     a change, modules that ran in the build after it before something else that they read changed: they do not start again in that
-    build, and `leanplug` has to say that the next one starts them. A build that takes more than `limit` seconds has gone wrong."""
+    build, and `leanplug` has to say that the next one starts them. Of no other module it may say that something changed after it had
+    run. `meanwhile` names, by a change, the lines that `leanplug` has to say in the build after it of what changed while a module
+    compiled, as pairs of the module and the path. In each other build it says none, but of the modules in `unordered`: nothing orders
+    them and another one that writes what they read. `unchanged` are paths at which nothing changes, and no line may say that it did.
+    A build that takes more than `limit` seconds has gone wrong."""
 
     what: str
     files: dict
@@ -286,6 +291,9 @@ class Case:
     because: dict = dataclasses.field(default_factory=dict)
     waits: dict = dataclasses.field(default_factory=dict)
     limit: int = LIMIT
+    meanwhile: dict = dataclasses.field(default_factory=dict)
+    unordered: tuple = ()
+    unchanged: tuple = ()
 
 
 OPENED = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}\n'.format
@@ -434,6 +442,8 @@ COUNTS = WITH + SAY('(← System.FilePath.readDir "shared").size')
 MARKS = '  unless ← System.FilePath.pathExists "box/mark" do\n    IO.FS.writeFile "box/mark" ""\n'
 MOVES = '  discard <| (IO.FS.rename "box/old" "box/new").toBaseIO\n'
 WAITS = "nothing starts twice in one run for that: the next run starts it"
+AFTER = " changed after it had run, and nothing starts twice"
+MEANWHILE = " changed while it ran: the next run starts it"
 RAN_TWICE = "it ran twice in this run, and the second time what it wrote the first time was there"
 SECOND = "; it had run in this run already, and this was its second start"
 # This reads an output of `Late`, which imports it and so always compiles after it, and says whether that is the one of an older source
@@ -471,15 +481,17 @@ def peeks(what, steps, acts, **settings):
     return Case(what, files(**{"Garden/Late.lean": late("late_one", *acts)}, **looks_for("late_none")), steps(both), first=[fill], lake=False, **{"found_by": ("files",)} | settings)
 
 
-def changes_meanwhile(what, look, was, change, place, because, fault="during", **more):
+def changes_meanwhile(what, look, was, change, place, because, faults=("during",), named=None, reader=None, text="new", is_of_ours=False, **more):
     """A case in which compile-time code of `Reader` looks at something, opens `box/now` and does not end for 10 s, and that of
     `Writer`, once somebody has `box/now` open, renames a file to `place`, which no record tells. So that changes while `Reader`
     compiles, whichever of the two is faster. `Reader` writes nothing and looks once only, so that its record holds all that it did,
     and nothing but that change can have it compile again. Both do so only where `box/now` is there, and only as long as `look`
-    gives what it gave at first."""
+    gives what it gave at first. That build has to say so of the path `named`, or of `place`, and of nothing else, and no other build
+    says it. `reader` is another source of `Reader`, and `text` what `Writer` puts there. With `is_of_ours` nothing changes while all is
+    built from nothing."""
     begins = f"run_cmd do\n  let look : IO String := {look}\n  let first ← look\n"
     is_first = f'  if first == "{was}" && (← System.FilePath.pathExists "box/now") then\n'
-    reader = f'import Lean.Elab.Command\n\n{begins}  Lean.logInfo first\n{is_first}    let hand ← IO.FS.Handle.mk "box/now" .read\n    IO.sleep 10000\n    discard <| hand.getLine\n'
+    reader = reader or f'import Lean.Elab.Command\n\n{begins}  Lean.logInfo first\n{is_first}    let hand ← IO.FS.Handle.mk "box/now" .read\n    IO.sleep 10000\n    discard <| hand.getLine\n'
     writer = f"""import Lean.Elab.Command
 
 {IS_OPEN}
@@ -492,7 +504,7 @@ def changes_meanwhile(what, look, was, change, place, because, fault="during", *
         IO.sleep 100
     unless is_so do
       throwError "nobody opened it"
-    IO.FS.writeFile "aside" "new"
+    IO.FS.writeFile "aside" {json.dumps(text)}
     IO.FS.rename "aside" "{place}"
 """
     return Case(
@@ -500,16 +512,42 @@ def changes_meanwhile(what, look, was, change, place, because, fault="during", *
         files(**{"Garden/Reader.lean": reader, "Garden/Writer.lean": writer}) | more,
         [
             # Here `Reader` says what it saw first, in a build from nothing too.
-            ("it changes meanwhile", write("box/now", "")),
+            ("it changes meanwhile", lambda one: None if is_of_ours and one.name == "nothing" else write("box/now", "")(one)),
             ("nothing changes after it", lambda one: change(one) if one.name == "nothing" else None),
             ("nor now", nothing),
         ],
         because={"nothing changes after it": {"Garden.Reader": because}},
         kept={"nor now": ("Garden.A", "Garden.B", "Garden.Reader", "Garden.Writer")},
+        meanwhile={"it changes meanwhile": (("Garden.Reader", named or place),)},
         # as in `written-beside`
         lake=False,
-        found_by=(fault,),
+        found_by=(*faults, "meanwhile"),
     )
+
+
+def puts_twice(text):
+    """A module that puts another file at `note`, which `Kept` read, and one beside `shared/closed`, which `Shut` could not open."""
+    return f"""import Lean.Elab.Command
+import Garden.Kept
+import Garden.Shut
+
+run_cmd do
+  for path in ["note", "shared/two"] do
+    IO.FS.writeFile "aside" "{text}"
+    IO.FS.rename "aside" path
+"""
+
+
+# A module that compiles for 10 s with `box/now` open, where that is there, and its next source.
+WAITS_OPEN = """import Lean.Elab.Command
+
+run_cmd do
+  if ← System.FilePath.pathExists "box/now" then
+    let hand ← IO.FS.Handle.mk "box/now" .read
+    IO.sleep 10000
+    discard <| hand.getLine
+"""
+ANOTHER = 'import Lean.Elab.Command\n\nrun_cmd Lean.logInfo "another"\n'
 
 
 def fill(one):
@@ -797,6 +835,7 @@ CASES = {
         "compile-time code writes in a directory that compile-time code of another module lists",
         files(**{"Garden/Give.lean": WRITES(""), "Garden/List.lean": LISTS}),
         [("nothing changes", nothing), ("one more entry is written", write("Garden/Give.lean", WRITES('  IO.FS.writeFile "shared/two" "two"\n')))],
+        unordered=("Garden.List",),
         # Lake keeps `Garden.List` on the listing from before: it compares what a module read before anything of this build ran.
         lake=False,
     ),
@@ -922,6 +961,7 @@ CASES = {
         write("shared/two", "new"),
         "shared/two",
         'shared"} changed while it ran',
+        named="shared",
         **{"shared/one": ""},
     ),
     "missed-while-renamed": changes_meanwhile(
@@ -932,7 +972,87 @@ CASES = {
         "late",
         "",
         # Lean's record says that nothing was there, so only what does not ask for it before the end misses the change.
-        fault="late",
+        faults=("late",),
+    ),
+    "source-while-renamed": changes_meanwhile(
+        "the source of a module changes while it compiles",
+        'return toString ((← IO.FS.readFile "Garden/Reader.lean").splitOn "another").length',
+        "1",
+        write("Garden/Reader.lean", ANOTHER),
+        "Garden/Reader.lean",
+        "its source changed while it compiled",
+        faults=(),
+        reader=WAITS_OPEN,
+        text=ANOTHER,
+        # Lake's build fails where a source changes while it compiles.
+        is_of_ours=True,
+    ),
+    "read-and-renamed-itself": Case(
+        "a module puts another file where it had read one, and does not say so",
+        files(
+            **{
+                "note": "old",
+                "Garden/Itself.lean": WITH
+                + 'let was ← IO.FS.readFile "note"\n  Lean.logInfo was\n  if was == "old" then\n    IO.FS.writeFile "aside" "new"\n    IO.FS.rename "aside" "note"\n',
+            }
+        ),
+        # The first build does it. It is no news that the next one starts the module: a build from nothing does it once too.
+        [("nothing changes", lambda one: write("note", "new")(one) if one.name == "nothing" else None), ("nor now", nothing)],
+        kept={"nor now": ("Garden.A", "Garden.B", "Garden.Itself")},
+        lake=False,
+        found_by=("own-doing",),
+    ),
+    # Lean writes down that nothing was there for each file that did not open. Nobody can tell why, so `Shut` compiles in every build. In
+    # each of these builds all is decided once more, as `Give` puts another `note` where `Kept` had looked.
+    "not-opened-and-decided-twice": Case(
+        "a module can not open what is at two paths, in a build that decides all once more for another reason",
+        files(
+            **{
+                "note": "one",
+                "shut/in": "",
+                "shared/closed": "",
+                "Garden/Shut.lean": WITH + TRY('IO.FS.readFile "shut/none"') + "  " + TRY('IO.FS.Handle.mk "shared/closed" .readWrite'),
+                "Garden/Kept.lean": WITH + SAY('← IO.FS.readFile "note"'),
+                "Garden/Give.lean": puts_twice("two"),
+            }
+        ),
+        [
+            ("nothing changes", lambda one: write("note", "two")(one) if one.name == "nothing" else None),
+            ("another text is put there", also(write("Garden/Give.lean", puts_twice("three")), lambda one: write("note", "three")(one) if one.name == "nothing" else None)),
+            ("nothing changes after it", nothing),
+        ],
+        first=[mode("shut", 0), mode("shared/closed", 0o444)],
+        waits={"before a change": ("Garden.Kept",)},
+        unchanged=("shut/none", "shared/closed"),
+        kept={"nothing changes after it": ("Garden.A", "Garden.B", "Garden.Kept")},
+        # as in `written-beside`
+        lake=False,
+        rights=True,
+        found_by=("not-opened",),
+    ),
+    # The same, and a module fails in each of these builds. Nothing that it read changes, so there is nothing to say of it.
+    "fails-and-decided-twice": Case(
+        "a module fails in a build that decides all once more for another reason",
+        files(
+            **{
+                "note": "one",
+                "shut/in": "",
+                "shared/closed": "",
+                "Garden/Fails.lean": "import Garden.A\n\n#eval Garden.nowhere\n",
+                "Garden/Kept.lean": WITH + SAY('← IO.FS.readFile "note"'),
+                "Garden/Shut.lean": "",
+                "Garden/Give.lean": puts_twice("two"),
+            }
+        ),
+        [
+            ("nothing changes", lambda one: write("note", "two")(one) if one.name == "nothing" else None),
+            ("another text is put there", also(write("Garden/Give.lean", puts_twice("three")), lambda one: write("note", "three")(one) if one.name == "nothing" else None)),
+            ("nothing changes after it", nothing),
+        ],
+        # as in `written-beside`
+        waits={"before a change": ("Garden.Kept",)},
+        lake=False,
+        found_by=("failed-saw",),
     ),
     "rights-beside": Case(
         "compile-time code changes nothing but the rights to a file that compile-time code of another module opens",
@@ -946,6 +1066,7 @@ CASES = {
         # So `Open` is kept until `Give` has set the rights, and only they can have it compile then. Lean writes down that nothing was
         # there for `Open` then, so it starts at once in each later build, and a third change of the rights would come beside it.
         because={"nobody may write it": {"Garden.Open": '"opens","shared/one"'}},
+        unordered=("Garden.Open",),
         # Lake keeps `Garden.Open`: it compares what a module read before anything of this build ran, and never the rights.
         lake=False,
         rights=True,
@@ -1472,13 +1593,13 @@ class World:
                     if count:
                         case.changes[count - 1][1](program)
                     only = BODIES if what in case.unrecorded else None
-                    rows.append((name, program.name, what, *self.judge(case, self.build(program, case), right, bool(count), only, case.kept.get(what, ()), case.because.get(what, {}), case.waits.get(what, ()))))
+                    rows.append((name, program.name, what, *self.judge(case, self.build(program, case), right, bool(count), only, case.kept.get(what, ()), case.because.get(what, {}), case.waits.get(what, ()), case.meanwhile.get(what, ()))))
                 except RuntimeError as why:
                     rows.append((name, program.name, what, "NOT JUDGED", str(why), {}))
             program.set = usual
         return rows
 
-    def judge(self, case, ours, right, is_later, only, keeps, because, waits):
+    def judge(self, case, ours, right, is_later, only, keeps, because, waits, meanwhile):
         """What a build came to, a reason, and what ran."""
         gives, says = right.given(), f": {complaint(ours.said)}"
         if ours.exit < 0:
@@ -1503,6 +1624,15 @@ class World:
         lines = [line for line in ours.said.splitlines() if WAITS in line]
         if ours.has is not None and (untold := [module for module in waits if not any(f"{module}: " in line for line in lines)]):
             return "WRONG", f"it does not say that the next build starts these: {untold}", ours.ran
+        may_come = tuple(f"{module}: " for module in case.unordered)
+        after = [line for line in lines if AFTER in line and not line.startswith((*may_come, *(f"{module}: " for module in waits)))]
+        if ours.has is not None and after:
+            return "WRONG", f"it says that something changed after a module had run, where nothing did: {after}", ours.ran
+        if untrue := [line for line in ours.said.splitlines() if any(f"{path} changed " in line for path in case.unchanged)]:
+            return "WRONG", f"it says that something changed where nothing did: {untrue}", ours.ran
+        while_it_ran = sorted(line for line in ours.said.splitlines() if line.endswith(MEANWHILE) and not line.startswith(may_come))
+        if ours.has is not None and while_it_ran != sorted(f"{module}: {path}{MEANWHILE}" for module, path in meanwhile):
+            return "WRONG", f"what it says of changes while a module compiled is not {list(meanwhile)}: {while_it_ran}", ours.ran
         if ours.has is not None and (again := sorted(set(keeps) & ours.ran.keys())):
             return "MORE", f"it compiled what it had to keep: {again}", ours.ran
         if has != gives or bool(ours.exit) != bool(right.exit):

@@ -97,7 +97,7 @@ impl Races {
         place: impl Fn(&str) -> PathBuf,
     ) -> Vec<Raced> {
         let given_out = self.running.remove(unit).unwrap_or_default();
-        let changed = own.changed.iter().map(|path| Changed { path: place(path), has_below: !path.ends_with('/') });
+        let changed = own.changed.iter().map(|path| Changed { path: place(path), has_below: Own::has_below(path) });
         let places = |paths: &[String]| paths.iter().map(|path| place(path)).collect();
         let one = One {
             unit: unit.to_owned(),
