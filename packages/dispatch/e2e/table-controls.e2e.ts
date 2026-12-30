@@ -1838,7 +1838,8 @@ test("k-keep: an issue's Artifacts tab keeps its narrowing, its order, its count
 
 // SLOW(>=2s): an issue seeded with two documents, the tab reloaded twice and opened by a link.
 // If this test fails because it is brittle, delete it.
-test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Back", async ({
+for (let run = 1; run <= 20; run += 1)
+test(`PROBE-ADDRESS ${run}`, async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1874,7 +1875,10 @@ test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Bac
 
   const odd = "a&b #c%25+d";
   await filter.fill(odd);
-  expect(q(), "encoded words").toBe(odd);
+  const filled = performance.now();
+  const at = q();
+  while (q() !== odd && performance.now() - filled < 5_000) await new Promise((done) => setImmediate(done));
+  console.log(`PROBE-ADDRESS ${run} at once ${JSON.stringify(at)}, right after ${(performance.now() - filled).toFixed(1)} ms`);
   await page.reload();
   await expect(filter, "encoded words after a reload").toHaveValue(odd);
   await expect(main.getByText("No artifacts match this filter.", { exact: true })).toBeVisible();

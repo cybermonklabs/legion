@@ -446,8 +446,20 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
   });
 }
 
+for (const [how, runs] of [["as-is", 8], ["late-old", 3], ["late-new", 3]] as const)
+for (let run = 1; run <= runs; run += 1)
 for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
-  test(`Create issue ${label} keeps keyboard focus during creation`, async ({ page }) => {
+  test(`PROBE-CREATE ${how} ${label} ${run}`, async ({ page }) => {
+    const opened = Date.now();
+    let projectsRead = 0;
+    page.on("response", (response) => {
+      if (new URL(response.url()).pathname === "/api/v1/projects") projectsRead = Date.now() - opened;
+    });
+    if (how !== "as-is")
+      await page.route("**/api/v1/projects", async (route) => {
+        await new Promise((done) => setTimeout(done, 4_000));
+        await route.fallback();
+      });
     const subject = "Astrolabe drift spoils the mooring calibration of the quadrant bezel";
     if (label === "Create anyway")
       await seedIssue(subject, "The astrolabe drifts during calibration.\n");
@@ -462,6 +474,9 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
     const title = dialog.getByRole("textbox", { name: "Title" });
     await expect(title, `${label}: creation dialog opens on Title`).toBeFocused();
     await title.fill(label === "Create anyway" ? subject : "New replay tool");
+    if (how === "late-new")
+      await expect(button(dialog, "Create"), `${label}: the projects are read`).toBeEnabled();
+    console.log(`PROBE-CREATE ${how} ${label} ${run} filled at ${Date.now() - opened}, projects read at ${projectsRead}, says ${JSON.stringify(await dialog.innerText())}`);
     const spec = dialog.getByRole("textbox", { name: "Spec (optional)" });
     if (label === "Spec box") await spec.fill("Check the replay window.\n");
     if (label === "Create anyway") {

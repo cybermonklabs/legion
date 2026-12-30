@@ -136,6 +136,22 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
     ({ cardSelector }) => {
       const samples: Sample[] = [];
       window.__plainSamples = samples;
+      const long: unknown[] = [];
+      (window as unknown as { __long: unknown[] }).__long = long;
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          const frame = entry as unknown as {
+            blockingDuration: number; duration: number; renderStart: number; startTime: number;
+            styleAndLayoutStart: number;
+            scripts: { duration: number; forcedStyleAndLayoutDuration: number; invoker: string; sourceFunctionName: string; startTime: number }[];
+          };
+          long.push({
+            ms: Math.round(frame.duration), start: Math.round(frame.startTime), render: Math.round(frame.renderStart),
+            layout: Math.round(frame.styleAndLayoutStart),
+            scripts: frame.scripts.map((s) => `${Math.round(s.duration)}ms ${s.invoker} ${s.sourceFunctionName} forced ${Math.round(s.forcedStyleAndLayoutDuration)}`),
+          });
+        }
+      }).observe({ buffered: true, type: "long-animation-frame" });
       const focused = document.activeElement;
       const tenths = (value: number) => Math.round(value * 10) / 10;
       const sample = (t: number) => {
@@ -551,9 +567,10 @@ test("one change of the drawing's height starts one ease, not two", () => {
   expect(() => expectStationary(heldSamples([6, 5.4, 4.8, 4.1, 3.2], 20), 115)).not.toThrow();
 });
 
+for (let run = 1; run <= 12; run += 1)
 for (const surface of ["reading pane", "conversation"] as const) {
   // SLOW(>=2s): a rewrite in 50 ms pieces, and every frame to 3 s after it applies.
-  test(`a plain card keeps its question in place through a Rewrite: ${surface}`, async ({
+  test(`a plain card keeps its question in place through a Rewrite: ${surface} ${run}`, async ({
     browser,
   }) => {
     await seedProject();
@@ -572,6 +589,24 @@ for (const surface of ["reading pane", "conversation"] as const) {
 
       const samples = await samplesOf(page);
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
+      const long = (await page.evaluate(() => (window as unknown as { __long: unknown[] }).__long)) as {
+        ms: number; start: number;
+      }[];
+      const began = samples[0]?.t ?? 0;
+      const gaps = samples.flatMap((sample, index) => {
+        const before = samples[index - 1];
+        if (before === undefined || sample.t - before.t <= 34) return [];
+        return [{
+          at: Math.round(sample.t - began), ms: Math.round(sample.t - before.t),
+          during: long.filter((one) => one.start < sample.t && one.start + one.ms > before.t),
+        }];
+      });
+      const first = samples.findIndex((sample) => sample.asked !== "" && sample.asked !== samples[0]?.asked);
+      const saved = samples.findIndex((sample, at) => at > first && sample.wording === "saved");
+      console.log(`PROBE-FRAMES ${surface} ${run} ${JSON.stringify({
+        applied: Math.round((samples[applied]?.t ?? 0) - began), first: Math.round((samples[first]?.t ?? 0) - began),
+        gaps, longest: Math.max(0, ...long.map((one) => one.ms)), saved: Math.round((samples[saved]?.t ?? 0) - began),
+      })}`);
       lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
       expectStationary(samples, applied);
       for (const [index, paragraph] of REWRITTEN_PARAGRAPHS.entries()) {
