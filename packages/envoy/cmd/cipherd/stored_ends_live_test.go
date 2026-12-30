@@ -6,11 +6,13 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +47,8 @@ type endsStand struct {
 	google    *oidctest.Issuer
 	googleKey *oidctest.Key
 	cutoff    time.Time
+	// googleOperator makes the operator a Google account, which can end as a pod's account cannot.
+	googleOperator bool
 }
 
 func newEndsStand(t *testing.T) *endsStand {
@@ -67,10 +71,32 @@ func newEndsStandOn(t *testing.T, databaseURL string) *endsStand {
 
 func (s *endsStand) cuts(t *testing.T) []string {
 	t.Helper()
-	return []string{
-		config.NATSServerNamesVariable + "=example-hub-0", storedEndsServices + " connection-cut/-/*=" + cutBroker,
+	settings := []string{
+		config.NATSServerNamesVariable + "=" + s.hubName(t), storedEndsServices + " connection-cut/-/*=" + cutBroker,
 		natscred.ServiceTokenFileEnvVar + "=" + writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")),
 	}
+	if s.googleOperator {
+		settings = append(settings, "BROKER_NATS_SERVICES=operator/-/*=google:"+endOperator+" jsread/-/*="+podAccount+" connection-cut/-/*="+cutBroker, "BROKER_NATS_GOOGLE_AUDIENCE="+cutGoogle)
+	}
+	return settings
+}
+
+// hubName is the name by which a copy finds the hub's one server: that server has no name of its own, so it goes by its id.
+func (s *endsStand) hubName(t *testing.T) string {
+	t.Helper()
+	list, err := s.server.Connz()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list.ID
+}
+
+func (s *endsStand) operatorToken(t *testing.T) string {
+	t.Helper()
+	if s.googleOperator {
+		return s.operatorAt(t, time.Now().Add(-5*time.Second))
+	}
+	return s.pathStand.operatorToken(t)
 }
 
 func (s *endsStand) startWithoutAHub(t *testing.T, databaseURL string) *brokerProcess {
@@ -101,6 +127,8 @@ type endsCaller struct {
 	traded string
 }
 
+// tradeBeforeTheEnds has each caller trade once. The last one's token is six minutes younger than its account's end,
+// since broker reconcile-service-ends also takes a machine login whose token is up to five minutes younger.
 func (s *endsStand) tradeBeforeTheEnds(t *testing.T, broker *brokerProcess) []*endsCaller {
 	t.Helper()
 	pod := func(name, uid, session string, ends bool) *endsCaller {
@@ -118,7 +146,7 @@ func (s *endsStand) tradeBeforeTheEnds(t *testing.T, broker *brokerProcess) []*e
 		pod("the ended pod", endedPod, "ses_ended", true),
 		pod("another pod of the account", unendedPod, unendedSession, false),
 		machine("a machine with a token of before its account's end", "example-pool-1", s.cutoff.Add(-time.Minute), true),
-		machine("a machine with a token of after its account's end", "example-pool-2", s.cutoff.Add(time.Minute), false),
+		machine("a machine with a token of after its account's end", "example-pool-2", s.cutoff.Add(6*time.Minute), false),
 	}
 	for _, caller := range callers {
 		caller.key = proofKey(t)
@@ -146,7 +174,12 @@ func (s *endsStand) storeEnds(t *testing.T) {
 
 func (s *endsStand) askEnd(t *testing.T, broker *brokerProcess, pod string) (int, map[string]any) {
 	t.Helper()
-	return newPlainBroker(broker.Addr).callAs(t, http.MethodPost, "/v1/nats/ends", s.operatorToken(t), "application/json",
+	return askEndAs(t, broker, s.operatorToken(t), pod)
+}
+
+func askEndAs(t *testing.T, broker *brokerProcess, token, pod string) (int, map[string]any) {
+	t.Helper()
+	return newPlainBroker(broker.Addr).callAs(t, http.MethodPost, "/v1/nats/ends", token, "application/json",
 		`{"pod_uid":"`+pod+`","reason":"a test ends it"}`)
 }
 
@@ -241,7 +274,9 @@ func TestStoredEndsAcrossCopiesAndRestores(t *testing.T) {
 	})
 	t.Run("a-restart-without-the-logins-database", restartWithoutTheLoginsDatabase)
 	t.Run("ends-of-the-login-alone-and-a-restored-broker", endsOfTheLoginAloneAndARestoredBroker)
-	t.Run("both-databases-from-one-backup", bothDatabasesFromOneBackup)
+	t.Run("the-brokers-database-from-a-backup", func(t *testing.T) { theBrokersDatabaseFromABackup(t, false, false) })
+	t.Run("the-brokers-database-from-an-older-backup", func(t *testing.T) { theBrokersDatabaseFromABackup(t, true, false) })
+	t.Run("one-database-for-both-from-a-backup", func(t *testing.T) { theBrokersDatabaseFromABackup(t, false, true) })
 }
 
 func (s *endsStand) requireEachCopyDecides(t *testing.T, loginURL string) {
@@ -298,7 +333,13 @@ func restartWithoutTheLoginsDatabase(t *testing.T) {
 
 func (s *endsStand) reconcile(t *testing.T, databaseURL, when, want string) {
 	t.Helper()
-	ran := runAtStart(t, "broker "+reconcileServiceEndsCommand, s.binary, slices.Concat(productionEnv(t, s.env), s.env, []string{"BROKER_DATABASE_URL=" + databaseURL}), reconcileServiceEndsCommand)
+	addresses := []string{"BROKER_DATABASE_URL=" + databaseURL}
+	for _, setting := range s.env {
+		if strings.HasPrefix(setting, config.NATSLoginDatabaseVariable+"=") {
+			addresses = append(addresses, setting)
+		}
+	}
+	ran := runReconcile(t, s.binary, addresses)
 	if ran.exit != 0 || ran.stdout != want {
 		t.Fatalf("%s the command exited %d and printed %q (%s), want 0 and %q", when, ran.exit, ran.stdout, ran.stderr, want)
 	}
@@ -428,55 +469,246 @@ func (s *endsStand) giveEnd(t *testing.T, broker *brokerProcess, end map[string]
 	}
 }
 
-func bothDatabasesFromOneBackup(t *testing.T) {
+func (s *endsStand) giveEnds(t *testing.T, broker *brokerProcess, records ...map[string]any) {
+	t.Helper()
+	for _, end := range records {
+		end["reason"] = "its token leaked"
+		s.giveEnd(t, broker, end)
+	}
+}
+
+// theBrokersDatabaseFromABackup sets the broker's database back to before the ends of three pods and two accounts, one of
+// them the operator's own, and gives the login a new, empty database. With older, the backup is of a release that has no
+// table of the ends. With one, the login's tables stood in the broker's database. The first command ends each right of the
+// backup, so the pod that has not ended registers and trades again.
+func theBrokersDatabaseFromABackup(t *testing.T, older, one bool) {
 	t.Parallel()
-	s, loginURL := newEndsStand(t), storetest.DatabaseURL(t)
-	s.env = append(s.env, config.NATSLoginDatabaseVariable+"="+loginURL)
+	s := newEndsStand(t)
+	loginURL := s.databaseURL
+	if !one {
+		loginURL = storetest.DatabaseURL(t)
+		s.env = append(s.env, config.NATSLoginDatabaseVariable+"="+loginURL)
+	}
+	s.env = append(s.env, "BROKER_SWEEP_SECONDS=1")
+	s.googleOperator = true
 	settings := s.cuts(t)
+	awayFromTheHub := func() *brokerProcess {
+		t.Helper()
+		return startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, settings, []string{"BROKER_NATS_URLS=nats://127.0.0.1:1"})})
+	}
 	s.start(t, settings)
 	callers := s.tradeBeforeTheEnds(t, s.brokers[0])
 	later := callers[len(callers)-1]
 	later.name, later.ends = "a machine with a later token of the ended account", true
 	s.start(t)
-	backupURL, backupLoginURL := backupOf(t, s.databaseURL), backupOf(t, loginURL)
+	backupURL := backupOf(t, s.databaseURL)
+	var emptyURL, aloneURL string
+	if !older {
+		emptyURL, aloneURL = backupOf(t, s.databaseURL), backupOf(t, s.databaseURL)
+	}
 
 	s.start(t, settings)
-	for _, end := range []map[string]any{{"pod_uid": endedPod}, {"pod_uid": endedRegistrar}, {"account": "google:" + poolFleetAccount}} {
-		end["reason"] = "its token leaked"
-		s.giveEnd(t, s.brokers[0], end)
+	live, pod, account := s.brokers[0], map[string]any{"pod_uid": endedPod}, map[string]any{"account": "google:" + poolFleetAccount}
+	atTheHub, trades := map[string][]string{}, map[string][]url.Values{}
+	mintForEndedPods := func() {
+		t.Helper()
+		for _, uid := range []string{endedPod, lateEndedPod} {
+			atTheHub[uid] = append(atTheHub[uid], mintPodToken(t, s.cluster, s.key, podAccount, pathHubAudience, uid))
+			trades[uid] = append(trades[uid], exchangeForm(mintPodToken(t, s.cluster, s.key, podAccount, exchangeAudience, uid), "ses_of_"+uid))
+		}
 	}
-	s.requireDecides(t, "before the restore", s.brokers[0], callers, true)
-	acts := testwait.Until(t, "the log's lines for the three ends", func() ([]map[string]any, bool) {
-		stored := recordsWith(s.brokers[0].Log(), endActLine, nil)
-		return stored, len(stored) == 3
+	mintForEndedPods()
+	s.giveEnds(t, live, pod, map[string]any{"pod_uid": endedRegistrar}, account)
+	s.requireDecides(t, "before the restore", live, callers, true)
+	tokenAt := func(session string) url.Values {
+		t.Helper()
+		issued := time.Now().Truncate(time.Second).Add(time.Second)
+		awaitTime(t, issued)
+		return machineForm(s.googleToken(t, lifeOf(issued, issued.Add(time.Hour))), session)
+	}
+	between := tokenAt("example-pool-3")
+	s.giveEnds(t, live, account)
+	since := tokenAt("example-pool-4")
+	if _, err := connectTo(t, loginURL).Exec(testwait.Context(t), `alter table nats_ended add constraint refused check (record <> '`+lateEndedPod+`')`); err != nil {
+		t.Fatal(err)
+	}
+	if status, answer := s.askEnd(t, live, lateEndedPod); status != http.StatusServiceUnavailable {
+		t.Fatalf("the end of a pod that the login's database refuses = %d %v, want 503", status, answer)
+	}
+	acts := testwait.Until(t, "the log's lines for the four ends", func() ([]map[string]any, bool) {
+		stored := recordsWith(live.Log(), endActLine, nil)
+		return stored, len(stored) == 4
 	})
 	s.start(t)
+	newestFirst := slices.Collect(strings.Lines(live.Log()))
+	slices.Reverse(newestFirst)
+	operatorEnded := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	byHand := `{"message":"login: an operator's act was stored","act":"pod_ended","pod_uid":"` + lateEndedPod + `","at":"` + time.Now().UTC().Format(time.RFC3339) + `"}` + "\n" +
+		`{"message":"login: an operator's act was stored","act":"account_ended","account":"` + endOperator + `","at":"` + operatorEnded.Format(time.RFC3339) + `"}` + "\n"
+	file := writeTempFile(t, "since-the-backup.jsonl", []byte(strings.Join(newestFirst, "")+byHand))
+	mintForEndedPods()
 
-	s.databaseURL, s.env = backupURL, append(s.env, "BROKER_DATABASE_URL="+backupURL, config.NATSLoginDatabaseVariable+"="+backupLoginURL)
-	s.reconcile(t, backupURL, "without the ends since the backup", endsChanged(0, 0, 0, 0))
-	alone := startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, settings, []string{"BROKER_NATS_URLS=nats://127.0.0.1:1"})})
-	s.requireDecides(t, "without the ends since the backup", alone, callers, false)
-
-	for _, act := range acts {
-		end := map[string]any{"reason": "given again after a restore"}
-		if account, ofAnAccount := act["account"].(string); ofAnAccount {
-			end["account"] = "google:" + account
-		} else {
-			end["pod_uid"] = act["pod_uid"]
+	newLoginURL := storetest.DatabaseURL(t)
+	own, login := connectTo(t, backupURL), connectTo(t, newLoginURL)
+	if older {
+		backToBeforeTheEnds(t, own)
+	}
+	awaitNoServingCopy(t, own)
+	s.databaseURL, s.env = backupURL, append(s.env, "BROKER_DATABASE_URL="+backupURL, config.NATSLoginDatabaseVariable+"="+newLoginURL)
+	for run, stored := range []int{5, 0} {
+		ran := runEndOfRights(t, s.binary, backupURL, file)
+		if ran.exit != 0 || !strings.Contains(ran.stdout, "\n  ends stored: "+strconv.Itoa(stored)+"\n") {
+			t.Fatalf("run %d of the first command exited %d and printed %s%s, want 0 and %d ends stored", run+1, ran.exit, ran.stdout, ran.stderr, stored)
 		}
-		s.giveEnd(t, alone, end)
+		requireEachLineCounted(t, ran.stdout, len(newestFirst)+2)
 	}
-	s.reconcile(t, backupURL, "after two pods and an account were ended again, each a moment earlier at the broker than at the login,", endsChanged(2, 1, 0, 0))
-	atBroker, atLogin := endsIn(t, connectTo(t, backupURL), brokerEnds), endsIn(t, connectTo(t, backupLoginURL), loginEnds)
-	if len(atBroker) != 3 || !maps.Equal(atBroker, atLogin) {
-		t.Errorf("the restored databases have the ends %v and %v, want the same three", atBroker, atLogin)
+	atBroker := endsIn(t, own, brokerEnds)
+	for record, act := range map[string]map[string]any{"pod " + endedPod: acts[0], "service " + poolFleetAccount: acts[3]} {
+		if at, _ := act["at"].(string); at == "" || !strings.HasPrefix(atBroker[record], at+" ") {
+			t.Errorf("the end of the %s is stored as %q, want the time of the line %v", record, atBroker[record], act)
+		}
 	}
-	s.requireDecides(t, "the copy that took the ends again", alone, callers, true)
+	early := runReconcile(t, s.binary, []string{"BROKER_DATABASE_URL=" + backupURL, config.NATSLoginDatabaseVariable + "=" + newLoginURL})
+	if early.exit != exitUnknown || early.stdout != "" || !strings.Contains(early.stderr, "changed nothing: the login's database has no table of the ends") {
+		t.Errorf("before the login's tables are made the second command exited %d and printed %q, %q; want %d and that it changed nothing", early.exit, early.stdout, early.stderr, exitUnknown)
+	}
+	if tables, stored := tablesIn(t, login), endsIn(t, own, brokerEnds); len(tables) != 0 || len(stored) != 5 || !maps.Equal(stored, atBroker) {
+		t.Errorf("before the login's tables are made the second command left the login's tables %v and the broker's ends %v, want no table and the five ends %v", tables, stored, atBroker)
+	}
 
+	refuses := func(copied string, broker *brokerProcess, what string, form url.Values) {
+		t.Helper()
+		status, answer := newLiveBroker(broker.Addr, proofKey(t)).exchange(t, form)
+		if description, _ := answer["error_description"].(string); status != http.StatusBadRequest || !strings.Contains(description, "The operator has ended the pod or the account") {
+			t.Errorf("%s: a trade with %s = %d %v, want 400 that names the end", copied, what, status, answer)
+		}
+	}
+	requireOnHTTP := func(copied string, broker *brokerProcess) {
+		t.Helper()
+		for uid, forms := range trades {
+			for i, form := range forms {
+				refuses(copied, broker, fmt.Sprintf("the token %d of the ended pod %s", i+1, uid), form)
+			}
+		}
+		unended := newLiveBroker(broker.Addr, callers[1].key)
+		unended.registered(t, mintPodToken(t, s.cluster, s.key, podAccount, enrolmentAudience, unendedPod), unendedSession,
+			mintPodToken(t, s.cluster, s.key, registrarAccount, enrolmentAudience, unendedRegistrar))
+		callers[1].traded = unended.exchanged(t, callers[1].form(t))
+		s.requireDecides(t, copied, broker, callers, true)
+		refuses(copied, broker, "the account's token of between its two ends", between)
+	}
+	const withoutTheHub, firstAtTheHub = "the first copy, away from the hub", "the first copy at the hub"
+	away := awayFromTheHub()
+	requireOnHTTP(withoutTheHub, away)
+	s.reconcile(t, backupURL, "once a copy has made the login's tables", endsChanged(5, 0, 0, 0))
+	s.reconcile(t, backupURL, "the second time", endsChanged(0, 0, 0, 0))
+	if atLogin := endsIn(t, login, loginEnds); !maps.Equal(atBroker, atLogin) {
+		t.Errorf("the login's database has the ends %v, want the broker's %v", atLogin, atBroker)
+	}
+	stopBroker(t, away)
 	s.start(t, settings)
-	s.requireDecides(t, "a copy that started after them", s.brokers[0], callers, true)
-	s.requireAtTheHub(t, "a copy that started after them", false)
-	issued := time.Now().Truncate(time.Second).Add(time.Second)
-	awaitTime(t, issued)
-	newLiveBroker(s.brokers[0].Addr, proofKey(t)).exchanged(t, machineForm(s.googleToken(t, lifeOf(issued, issued.Add(time.Hour))), "example-pool-3"))
+	requireOnHTTP(firstAtTheHub, s.brokers[0])
+	s.requireAtTheHub(t, firstAtTheHub, false)
+	for uid, tokens := range atTheHub {
+		for i, token := range tokens {
+			if err := connectService(t, s.hub, natscred.ServiceUser, token); !errors.Is(err, nats.ErrAuthorization) {
+				t.Errorf("%s: the hub's answer to the token %d of the ended pod %s is %v, want it refused", firstAtTheHub, i+1, uid, err)
+			}
+		}
+	}
+	newLiveBroker(s.brokers[0].Addr, proofKey(t)).exchanged(t, since)
+	newLiveBroker(s.brokers[0].Addr, proofKey(t)).exchanged(t, machineForm(
+		mintMachineToken(t, s.google, s.googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName), "ses_another_account"))
+	operatorEnds := func(what string, issued time.Time, ended bool) {
+		t.Helper()
+		token, want := s.operatorAt(t, issued), http.StatusOK
+		if ended {
+			want = http.StatusForbidden
+		}
+		if status, answer := askEndAs(t, s.brokers[0], token, endedRegistrar); status != want || ended != (answer["error"] == "service_ended") {
+			t.Errorf("%s: an end by the operator's token of %s = %d %v, want %d", firstAtTheHub, what, status, answer, want)
+		}
+		if status, answer := newPlainBroker(s.brokers[0].Addr).callAs(t, http.MethodGet, "/v1/nats/sessions/ses_ended/path", token, "", ""); status != want || ended != (answer["error"] == "service_ended") {
+			t.Errorf("%s: the read of a path by the operator's token of %s = %d %v, want %d", firstAtTheHub, what, status, answer, want)
+		}
+		if err := connectService(t, s.hub, natscred.ServiceUser, token); (err == nil) == ended || err != nil && !errors.Is(err, nats.ErrAuthorization) {
+			t.Errorf("%s: the hub's answer to the operator's token of %s is %v, want it refused: %t", firstAtTheHub, what, err, ended)
+		}
+	}
+	operatorEnds("the time of its end", operatorEnded, true)
+	operatorEnds("the second after its end", operatorEnded.Add(time.Second), false)
+
+	s.giveEnds(t, s.brokers[0], pod, account, map[string]any{"account": "google:" + endOperator})
+	for side, again := range map[string]map[string]string{"broker's": endsIn(t, own, brokerEnds), "login's": endsIn(t, login, loginEnds)} {
+		if again["pod "+endedPod] != atBroker["pod "+endedPod] || again["service "+poolFleetAccount] <= atBroker["service "+poolFleetAccount] {
+			t.Errorf("both ends once more left the %s ends %v after %v, want the pod's as it was and the account's later", side, again, atBroker)
+		}
+	}
+	if rows := countRows(t, login, `select count(*) from nats_cuts where record = $1`, endedPod); rows != 2 {
+		t.Errorf("the hub has %d rows to cut the first pod's connections, want one of the restore and one of its end once more", rows)
+	}
+	refuses(firstAtTheHub, s.brokers[0], "the account's token of before its last end", since)
+	operatorEnds("before its last end", operatorEnded.Add(time.Second), true)
+	if older {
+		return
+	}
+
+	endRightsWithoutALine := func(databaseURL string) {
+		t.Helper()
+		awaitNoServingCopy(t, connectTo(t, databaseURL))
+		if ran := runEndOfRights(t, s.binary, databaseURL, writeTempFile(t, "empty.jsonl", nil)); ran.exit != 0 || !strings.Contains(ran.stdout, "\nlines of the file: 0\n") {
+			t.Fatalf("with an empty file the command exited %d and printed %s%s, want 0 and no line", ran.exit, ran.stdout, ran.stderr)
+		}
+	}
+	endRightsWithoutALine(emptyURL)
+	s.env = append(s.env, "BROKER_DATABASE_URL="+emptyURL, config.NATSLoginDatabaseVariable+"="+storetest.DatabaseURL(t))
+	unknowing := awayFromTheHub()
+	s.reconcile(t, emptyURL, "after an empty file", endsChanged(0, 0, 0, 0))
+	served := newLiveBroker(unknowing.Addr, callers[0].key)
+	served.registered(t, mintPodToken(t, s.cluster, s.key, podAccount, enrolmentAudience, endedPod), "ses_ended",
+		mintPodToken(t, s.cluster, s.key, registrarAccount, enrolmentAudience, unendedRegistrar))
+	served.exchanged(t, callers[0].form(t))
+	if one {
+		return
+	}
+
+	endRightsWithoutALine(aloneURL)
+	s.env = append(s.env, "BROKER_DATABASE_URL="+aloneURL, config.NATSLoginDatabaseVariable+"="+loginURL)
+	s.reconcile(t, aloneURL, "beside the login's own database", endsChanged(0, 3, 0, 0))
+	delete(trades, lateEndedPod)
+	s.start(t, settings)
+	requireOnHTTP("the broker's database alone", s.brokers[0])
+	s.requireAtTheHub(t, "the broker's database alone", false)
+}
+
+// Each connection is from before the end that the broker's database has, and the account's from after the one that the
+// login's has.
+func TestReconcileServiceEndsCutsTheConnectionsOfTheEndsThatItBrings(t *testing.T) {
+	t.Parallel()
+	s, loginURL := newEndsStand(t), storetest.DatabaseURL(t)
+	s.googleOperator = true
+	s.env = append(s.env, config.NATSLoginDatabaseVariable+"="+loginURL)
+	s.start(t, s.cuts(t))
+	end := func(kind, record string, at time.Time) serviceends.End {
+		return serviceends.End{Kind: kind, Record: record, At: at, Reason: "a test ends it", By: pathOperator}
+	}
+	storeEndIn(t, connectTo(t, loginURL), loginEnds, end(serviceends.KindAccount, endOperator, time.Now().Add(-time.Hour)))
+	in := func(uid, whose string) *nats.Conn {
+		t.Helper()
+		return requireServiceIn(t, s.hub, mintPodToken(t, s.cluster, s.key, podAccount, pathHubAudience, uid), whose)
+	}
+	pod, other, account := in(endedPod, "the pod"), in(unendedPod, "another pod"), requireServiceIn(t, s.hub, s.operatorToken(t), "the account")
+	own := connectTo(t, s.databaseURL)
+	storeEndIn(t, own, brokerEnds, end(serviceends.KindPod, endedPod, time.Now()))
+	storeEndIn(t, own, brokerEnds, end(serviceends.KindAccount, endOperator, time.Now()))
+	if pod.IsClosed() || account.IsClosed() {
+		t.Fatal("a connection is gone before the command ran, so its cut is not seen")
+	}
+	copied := time.Now()
+	s.reconcile(t, s.databaseURL, "beside a copy at the hub", endsChanged(2, 0, 0, 0))
+	requireCutInTime(t, pod, copied, "the pod")
+	requireCutInTime(t, account, copied, "the account")
+	if other.IsClosed() {
+		t.Error("the connection of the pod that has not ended is gone too")
+	}
 }

@@ -1,0 +1,18 @@
+# service-end-stop-counts-no-accounts-end: the end of an account is not in the number of a copy that stops.
+# package: ./cmd/cipherd/
+# must fail: TestACopyThatStopsLogsHowManyActLinesItWrote/requests_that_end_within_the_shutdown
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -284,7 +284,11 @@
+ 	if answer.ActorBinding != nil {
+ 		line = append(line, "actor_binding", *answer.ActorBinding)
+ 	}
+-	s.deps.ActLines.write(OperatorActMessage, line...)
++	acts := s.deps.ActLines
++	if end.Kind == serviceends.KindAccount {
++		acts = nil
++	}
++	acts.write(OperatorActMessage, line...)
+ 	if end.Kind == serviceends.KindPod {
+ 		answer.PodUID = end.Record
+ 	} else {

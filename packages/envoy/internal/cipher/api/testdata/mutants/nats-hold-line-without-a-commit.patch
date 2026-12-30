@@ -7,7 +7,7 @@
  		writeHoldRefusal(w, http.StatusConflict, "below_floor", fmt.Sprintf("the hold row the move starts from reads as unknown: %v: another row at the gen this broker served, read or wrote, or a row of an earlier history", err), nil)
  		return
  	case !errors.As(err, &conflict):
-+		logHoldChange(asked, &row)
++		s.logHoldChange(asked, &row)
  		writeUnavailable(w, "DATABASE_UNAVAILABLE", "move the hold row", err)
  		return
  	case errors.Is(err, natshold.ErrGenLogged):

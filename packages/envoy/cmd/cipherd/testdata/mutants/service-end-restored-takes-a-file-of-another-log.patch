@@ -1,0 +1,15 @@
+# service-end-restored-takes-a-file-of-another-log: a file that has lines and none of either kind counts as an empty one.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/a_file_without_a_line_of_either_kind
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/a_file_with_an_empty_line_alone
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -145,7 +145,7 @@
+ 			return logSinceBackup{}, fmt.Errorf("%s: line %d %w", path, number, err)
+ 		}
+ 	}
+-	if number != 0 && log.signIns()+log.acts() == 0 {
++	if number < 0 {
+ 		return logSinceBackup{}, fmt.Errorf("%s: it has %d lines and none with the message %q or %q; where the log has none since the backup, give an empty file",
+ 			path, number, api.SignInRevokedMessage, api.OperatorActMessage)
+ 	}
