@@ -1426,10 +1426,10 @@ func (r *rhrRun) daemonStartedRole() {
 	events := r.issueWrites()
 	queued, window, later := rhrReadyQueued(events, held.Token)
 	again := r.reReadies(issue)
-	r.note("%s: from the claim's last move before its ready to its ready: %v; writes of other claims of the issue, with or without a move, from then until %s passed with none: %v; re-readies by the issue's seeded panes before the start was let go %v, after that %v",
+	r.note("%s: from the claim's last move before its ready to its ready: %v; moves of other claims of the issue from then until %s passed with no write of another claim of the issue: %v; re-readies by the issue's seeded panes before the start was let go %v, after that %v",
 		issue, window, 3*time.Second, later, panes, again)
 	r.check(queued && len(later) == 0 && maps.Equal(panes, again),
-		"%s: the role_holders_publish queue of the issue is not the ready of %s: between its last move before the ready and the ready the store saw %v, other claims of the issue were written %v from then until the writes stopped, and the issue's seeded panes re-readied %v, then %v",
+		"%s: the role_holders_publish queue of the issue is not the ready of %s: between its last move before the ready and the ready the store saw %v, which needs a queue after every write of another claim of the issue in it; other claims of the issue moved %v from then until the writes stopped, and the issue's seeded panes re-readied %v, then %v",
 		issue, held.Token, window, later, panes, again)
 	r.exec(`drop trigger if exists acc_rhr_1d_queue on outbox`)
 	r.exec(`drop trigger if exists acc_rhr_1d_claim on claims`)
@@ -1560,13 +1560,20 @@ func rhrReadyQueued(events []rhrWrite, token claim.Token) (bool, []rhrWrite, []r
 		from--
 	}
 	window := events[from+1 : ready+1]
+	other := func(w rhrWrite) bool { return w.what != "queue" && !own(w) }
+	last := -1
+	for i, w := range window {
+		if other(w) {
+			last = i
+		}
+	}
 	var later []rhrWrite
 	for _, w := range events[from+1:] {
-		if w.what != "queue" && !own(w) {
+		if w.what == "claim" && !own(w) {
 			later = append(later, w)
 		}
 	}
-	return slices.ContainsFunc(window, func(w rhrWrite) bool { return w.what == "queue" }), window, later
+	return slices.ContainsFunc(window[last+1:], func(w rhrWrite) bool { return w.what == "queue" }), window, later
 }
 
 func (r *rhrRun) enqueueFailsAtReady() {

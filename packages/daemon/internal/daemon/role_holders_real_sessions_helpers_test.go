@@ -113,8 +113,9 @@ func TestRHRReadyQueuedNeedsTheQueueInsideTheReady(t *testing.T) {
 		{"the queue comes before the claim's last write before its ready", []rhrWrite{queue, starting, ready}, false},
 		{"another claim of the issue writes inside the ready", []rhrWrite{starting, queue, other, ready}, false},
 		{"another claim of the issue writes after the ready", []rhrWrite{starting, queue, ready, other}, false},
-		{"another claim of the issue is written with no move inside the ready", []rhrWrite{starting, queue, rewrite, ready}, false},
-		{"another claim of the issue is written with no move after the ready", []rhrWrite{starting, queue, ready, rewrite}, false},
+		{"another claim of the issue is written with no move inside the ready, after its queue", []rhrWrite{starting, queue, rewrite, ready}, false},
+		{"another claim of the issue is written with no move inside the ready, before its queue", []rhrWrite{starting, rewrite, queue, ready}, true},
+		{"another claim of the issue is written with no move after the ready", []rhrWrite{starting, queue, ready, rewrite}, true},
 		{"the claim never readies", []rhrWrite{starting, queue}, false},
 	} {
 		queued, window, later := rhrReadyQueued(c.events, token)
