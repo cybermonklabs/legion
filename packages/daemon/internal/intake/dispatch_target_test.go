@@ -155,14 +155,13 @@ func TestADispatchTargetThatIsNotReadIsTheStreamsLastMessage(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, _ := testJetStream(t)
-	masked := &lagStandIn{JetStream: js}
-	consumers := openLagConsumers(t, masked, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
 	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	foreign := publish(t, js, anotherRepositorysSubject, []byte(`{}`))
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target != int64(issue.Sequence) {
 		t.Fatalf("control: DispatchTarget = %d, %v, want the issue sequence %d", target, err, issue.Sequence)
 	}
-	masked.info = nats.ErrNoResponders
+	consumers.names = refusedInfo{consumers.names, nats.ErrNoResponders}
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target != int64(foreign.Sequence) {
 		t.Errorf("DispatchTarget = %d, %v with consumer info unavailable, want the stream's last message, %d", target, err, foreign.Sequence)
 	}
@@ -236,14 +235,32 @@ func TestADispatchTargetWithoutAReadableStreamTailReturnsAnError(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	js, _ := testJetStream(t)
-	masked := &lagStandIn{JetStream: js}
-	consumers := openLagConsumers(t, masked, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
-	masked.info = nats.ErrNoResponders
-	cut := &cutOnStream{JetStream: masked, cut: cancel}
+	consumers.names = refusedInfo{consumers.names, nats.ErrNoResponders}
+	cut := &cutOnStream{JetStream: js, cut: cancel}
 	consumers.js = cut
 	if target, err := consumers.DispatchTarget(ctx); !cut.done || target != 0 || !errors.Is(err, context.Canceled) {
 		t.Errorf("DispatchTarget = %d, %v with the fallback stream read canceled = %t, want no target and cancellation", target, err, cut.done)
+	}
+}
+
+func TestADispatchTargetIsReadWhileNATSCountsWhatWaits(t *testing.T) {
+	t.Parallel()
+	for _, counting := range []bool{true, false} {
+		t.Run(fmt.Sprintf("counting %t", counting), func(t *testing.T) {
+			t.Parallel()
+			js, _ := testJetStream(t)
+			consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+			want := int64(publish(t, js, anotherRepositorysSubject, []byte(`{}`)).Sequence)
+			if counting {
+				want = 0
+			}
+			answersPending(t, consumers, 3, counting)
+			if target, err := consumers.DispatchTarget(testwait.Context(t)); err != nil || target != want {
+				t.Errorf("DispatchTarget = %d, %v with no Dispatch event stored and 3 answered as waiting, want %d", target, err, want)
+			}
+		})
 	}
 }
 

@@ -113,15 +113,16 @@ func (m *sessionRelays) expiryRecordsLocked(sessionID, streamID string) func(yie
 
 // expiryStarting reports whether sessionID's relay here still has to get its first message, or to ask for it. The server
 // answers a question about the consumer only once its search for that message has ended, so one that is asked now holds
-// the message back. A session with no waiting mail counts as started after one cycle.
+// the message back. A session with no waiting mail counts as started after one cycle. A create under way counts for a
+// live session only: nobody reads the consumer of a session that ended, so its create can stay under way for ever.
 func (m *sessionRelays) expiryStarting(sessionID string) bool {
-	if m.delivery.inFlight(sessionID) != nil {
+	entry, state := m.sessions.Lookup(sessionID)
+	if m.delivery.inFlight(sessionID) != nil || state == session.Live && m.delivery.consumerCreating(sessionID) {
 		return true
 	}
 	if started, relayed := m.expiryStarted(sessionID); relayed {
 		return !started
 	}
-	entry, state := m.sessions.Lookup(sessionID)
 	return m.owned.Load() && state == session.Live && entry.MachineID == m.machineID
 }
 

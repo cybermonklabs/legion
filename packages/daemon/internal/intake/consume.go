@@ -609,7 +609,8 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
 }
 
 func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, error) {
-	info, err := c.consumerInfo(ctx, name)
+	watched, counting := watchCounting(ctx)
+	info, err := c.consumerInfo(watched, name)
 	if err != nil {
 		return 0, fmt.Errorf("read consumer info: %w", err)
 	}
@@ -617,7 +618,7 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 	if err != nil {
 		return 0, err
 	}
-	if info.NumPending > 0 && last <= info.Delivered.Stream || info.NumAckPending > 0 && last <= info.AckFloor.Stream {
+	if !counting.Load() && info.NumPending > 0 && last <= info.Delivered.Stream || info.NumAckPending > 0 && last <= info.AckFloor.Stream {
 		return 0, fmt.Errorf("the last message read is %d, although %d wait for delivery after %d and %d for their acknowledgement after %d",
 			last, info.NumPending, info.Delivered.Stream, info.NumAckPending, info.AckFloor.Stream)
 	}
@@ -998,9 +999,14 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	defer cancel()
 	handled := progress.lastHandled()
 	lag := ConsumerLag{Name: progress.name, LastHandledAt: handled}
-	info, err := c.consumerInfo(ctx, progress.name)
+	watched, counting := watchCounting(ctx)
+	info, err := c.consumerInfo(watched, progress.name)
 	if err != nil {
 		lag.Unavailable = "read the consumer's info: " + err.Error()
+		return lag
+	}
+	if counting.Load() && info.NumPending > 0 {
+		lag.Unavailable = "the number of waiting messages is not known yet: NATS is still counting them"
 		return lag
 	}
 	lag.Waiting = info.NumPending + uint64(info.NumAckPending)

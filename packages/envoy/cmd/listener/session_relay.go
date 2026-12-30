@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"maps"
 	"slices"
@@ -138,10 +139,12 @@ const (
 	relayNakDelayMax          = 30 * time.Second
 	relayRetryFirst           = time.Second
 	relayRetryMax             = 30 * time.Second
-	relayMissingBound         = 30 * time.Second
+	relayMissingBound         = 2 * time.Minute
 	relayPruneInterval        = 30 * time.Second
 	relayRequeueRepeats       = 2
 	relayRestartLimit         = 32
+	relayCreateLookFirst      = 2 * time.Second
+	relayCreateLookWait       = time.Second
 	relayRefusedReplyLogEvery = time.Minute
 )
 
@@ -1603,10 +1606,12 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // A restart that read the floor and then failed, its delete or its create, leaves the consumer's
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
-// restart loses the session's position. A consumer missing with no start pending was never created,
+// restart loses the session's position. A create that was lost leaves its start pending as well
+// (bus.SessionConsumers.CreateUnderWay). A consumer missing with no start pending was never created,
 // was removed after its inactive threshold, or was deleted by another listener's restart, which
 // creates it again: the relay looks again (lookAgain) and pauses until the next registration only
-// once the consumer has been missing for relayMissingBound.
+// once the consumer has been missing for relayMissingBound. While a create of it is unanswered
+// (bus.SessionConsumers.CreateUnderWay), the relay looks without that bound.
 //
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the
@@ -1695,6 +1700,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			}
 		}
 	}
+	if m.delivery.inFlight(sessionID) == nil && !m.createSettled(ctx, run) {
+		if !m.lookAgain(ctx, run) {
+			return bus.SessionConsumerStart{}, nil, relayEnded
+		}
+		return bus.SessionConsumerStart{}, nil, relayMissing
+	}
 	select {
 	case m.restarts <- struct{}{}:
 	case <-ctx.Done():
@@ -1761,6 +1772,21 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		}
 	}
 	return m.restartFailed(ctx, run, err)
+}
+
+func (m *sessionRelays) createSettled(ctx context.Context, run *relayRun) bool {
+	consumers := m.delivery.consumers
+	if !consumers.CreateUnderWay(run.sessionID) {
+		return true
+	}
+	run.attemptedAt.Store(m.delivery.mark())
+	if run.missingUntil.IsZero() {
+		return false
+	}
+	look, cancel := clock.WithShownTimeout(m.clk(), ctx, relayCreateLookWait)
+	defer cancel()
+	_, _ = consumers.Info(look, run.sessionID)
+	return !consumers.CreateUnderWay(run.sessionID)
 }
 
 func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, start bus.SessionConsumerStart) {
@@ -1889,8 +1915,8 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 	switch {
 	case ctx.Err() != nil:
 		return bus.SessionConsumerStart{}, nil, relayEnded
-	case errors.Is(err, bus.ErrSessionConsumerNotFound) || errors.Is(err, bus.ErrNoSessionConsumerName):
-		if errors.Is(err, bus.ErrSessionConsumerNotFound) && m.lookAgain(ctx, run) {
+	case errors.Is(err, bus.ErrSessionConsumerNotFound) || errors.Is(err, bus.ErrSessionConsumerCreating) || errors.Is(err, bus.ErrNoSessionConsumerName):
+		if !errors.Is(err, bus.ErrNoSessionConsumerName) && m.lookAgain(ctx, run) {
 			return bus.SessionConsumerStart{}, nil, relayMissing
 		}
 		m.delivery.registrations.mark(sessionID)
@@ -1908,6 +1934,14 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 	}
 }
 
+func firstCreateLook(sessionID string) time.Duration {
+	spread := fnv.New64a()
+	_, _ = spread.Write([]byte(sessionID))
+	return relayCreateLookFirst + time.Duration(spread.Sum64()%uint64(relayCreateLookFirst/2))
+}
+
+func nextConsumerLook(wait time.Duration) time.Duration { return min(2*wait, relayRetryMax) }
+
 func (m *sessionRelays) lookAgain(ctx context.Context, run *relayRun) bool {
 	now := m.clk().Now()
 	newLoss := m.consumerCounts().foundNone(ctx, run.sessionID)
@@ -1915,12 +1949,22 @@ func (m *sessionRelays) lookAgain(ctx context.Context, run *relayRun) bool {
 		return false
 	}
 	m.delivery.registrations.mark(run.sessionID)
+	if m.delivery.consumers.CreateUnderWay(run.sessionID) {
+		if run.missingUntil.IsZero() {
+			run.missingUntil, run.missingWait = now.Add(relayMissingBound), firstCreateLook(run.sessionID)
+			m.logger.Info("session relay waits for the session's consumer: its create brought no answer, so the relay looks until the server has made it",
+				slog.String("session_id", run.sessionID))
+		} else {
+			run.missingWait = nextConsumerLook(run.missingWait)
+		}
+		return true
+	}
 	if newLoss || run.missingUntil.IsZero() {
 		run.missingUntil, run.missingWait = now.Add(relayMissingBound), relayRetryFirst
 		m.logger.Info("session relay found no consumer for the session; it looks again before it pauses",
 			slog.String("session_id", run.sessionID), slog.String("bound", relayMissingBound.String()))
 	} else {
-		run.missingWait *= 2
+		run.missingWait = nextConsumerLook(run.missingWait)
 	}
 	left := run.missingUntil.Sub(now)
 	run.missingWait = min(run.missingWait, left)

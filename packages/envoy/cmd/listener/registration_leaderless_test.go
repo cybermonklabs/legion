@@ -110,12 +110,14 @@ var leaderlessCreateAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_
 func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		sessionID string
-		boundEnds bool
+		name       string
+		sessionID  string
+		boundEnds  bool
+		unanswered bool
 	}{
 		{name: "a later create is answered", sessionID: "ses_leaderless_create_then_answered"},
-		{name: "no later create is answered before the create's bound ends", sessionID: "ses_leaderless_create_then_refused", boundEnds: true},
+		{name: "every later create is answered so until the create's bound ends", sessionID: "ses_leaderless_create_then_refused", boundEnds: true},
+		{name: "the create sent again has no answer when the create's bound ends", sessionID: "ses_leaderless_create_then_starting", boundEnds: true, unanswered: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -180,36 +182,66 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 			rig.deps.consumers.clock = clock
 			start := clock.Now()
 			relay.stall(create)
+			consumers := rig.deps.consumers.consumers
+			var creates atomic.Int32
+			consumers.SetCreateFault(func(name string) error {
+				if name != consumer || creates.Add(1) == 1 || tc.unanswered {
+					return nil
+				}
+				return fmt.Errorf("%w: %w", bus.ErrConsumerWriteUnconfirmed, leaderlessRead(name))
+			})
+			t.Cleanup(func() { consumers.SetCreateFault(nil) })
 			var registration listenerwire.SubscribeRequest
 			if err := json.Unmarshal([]byte(body), &registration); err != nil {
 				t.Fatalf("decode the registration: %v", err)
 			}
-			refused := make(chan *deliveryRefusal, 1)
+			type registered struct {
+				outcome sessionDeliveryOutcome
+				refusal *deliveryRefusal
+			}
+			answered := make(chan registered, 1)
 			go func() {
 				outcome, refusal, unlock := rig.deps.consumers.consumerFor(t.Context(), nil, registration, []string{contracts.LegacyAgentSubject(tc.sessionID)}, false, nil)
 				unlock()
-				if outcome.answer != nil {
-					refusal = nil
-				}
-				refused <- refusal
+				answered <- registered{outcome, refusal}
 			}()
 			const sentAgain = "session consumer call answered that JetStream is temporarily unavailable; the registration sends it again"
 			answerLeaderless("the create answered 10008 to be sent again", func() bool {
 				return len(linesIn(rig.harness.logs.String(), sentAgain, map[string]any{"session_id": tc.sessionID})) > 0
 			})
-			testwait.Next(t, "the relay to drop the create sent again", &relay.dropped, func(request droppedRequest) bool {
-				return request.subject == create
-			})
-			clock.Set(start.Add(rig.deps.consumers.createBound() - consumerCreateInfoShare))
-			refusal := testwait.Receive(t, "the registration whose create's bound ended to answer", refused)
-			if refusal == nil {
-				t.Fatal("the registration whose create was answered 10008 and never answered after was given a consumer; want a refusal")
+			if tc.unanswered {
+				testwait.Next(t, "the relay to drop the create sent again", &relay.dropped, func(request droppedRequest) bool {
+					return request.subject == create
+				})
+			} else {
+				testwait.Until(t, "the create sent again to be answered 10008", func() (int32, bool) {
+					sent := creates.Load()
+					return sent, sent >= 2
+				})
 			}
-			if !refusal.filtered || refusal.unanswered != nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError {
-				t.Fatalf("the refusal after a create answered 10008 = %+v; want 503 %s with filtered set, since that create may have been made", refusal, refusedConsumerError)
+			clock.Set(start.Add(rig.deps.consumers.createBound() - consumerCreateInfoShare))
+			end := testwait.Receive(t, "the registration whose create's bound ended to answer", answered)
+			underWay, starting := consumers.StartUnderWay(tc.sessionID)
+			if tc.unanswered {
+				if end.refusal != nil || end.outcome.answer == nil || !end.outcome.createLate {
+					t.Fatalf("the registration whose create sent again brought no answer = %+v, refusal %+v; want the answer that its consumer is still starting", end.outcome, end.refusal)
+				}
+				if !starting || end.outcome.consumerStart != underWay.StartSeq {
+					t.Fatalf("the registration was told start %d with a create under way = %t at %d; want the start of the create under way", end.outcome.consumerStart, starting, underWay.StartSeq)
+				}
+			} else {
+				if end.refusal == nil || end.outcome.answer != nil {
+					t.Fatalf("the registration whose every create was answered 10008 = %+v, refusal %+v; want a refusal", end.outcome, end.refusal)
+				}
+				if refusal := end.refusal; !refusal.filtered || refusal.unanswered != nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError {
+					t.Fatalf("the refusal after creates answered 10008 = %+v; want 503 %s with filtered set, since such a create may have been made", refusal, refusedConsumerError)
+				}
+				if starting {
+					t.Fatalf("a create at start %d is under way after every create was answered; want none", underWay.StartSeq)
+				}
 			}
 			if info, err := rig.consumers.Info(testwait.Context(t), tc.sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
-				t.Fatalf("the consumer of %s after the refusal = %+v (%v); want none, since the server saw no create", tc.sessionID, info, err)
+				t.Fatalf("the consumer of %s after the registration = %+v (%v); want none, since the server saw no create", tc.sessionID, info, err)
 			}
 		})
 	}

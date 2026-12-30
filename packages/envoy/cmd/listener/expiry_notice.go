@@ -270,7 +270,7 @@ func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body list
 		return nil
 	}
 	gone := frontGone(answer.Delivery, streamFirst)
-	creating := d.consumers.inFlight(body.SessionID) != nil
+	creating := d.consumers.consumerCreating(body.SessionID)
 	var notice *expiryNotice
 	var err error
 	if !creating {

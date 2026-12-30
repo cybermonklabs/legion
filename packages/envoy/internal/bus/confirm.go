@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -69,7 +70,14 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 			(*begins)(requestCtx)
 		}
 	}
-	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, watch.conn.PublishMsg)
+	sent, watched := ctx.Value(requestSentKey{}).(*atomic.Bool)
+	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
+		err := watch.conn.PublishMsg(msg)
+		if watched && err == nil {
+			sent.Store(true)
+		}
+		return err
+	})
 	if errors.Is(err, errHeldStateUnread) {
 		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
 	}

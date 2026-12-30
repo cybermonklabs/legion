@@ -51,7 +51,17 @@ func (f *fixedNaming) again(ctx context.Context, physical string) (jetstream.Con
 }
 
 func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	consumer, err := readEachTry(ctx, f.spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) { return f.stream.Consumer(ctx, name) })
+	read := func(ctx context.Context) (jetstream.Consumer, error) { return f.stream.Consumer(ctx, name) }
+	if ctx.Value(countingKey{}) != nil {
+		js, err := countingRead(ctx, f.js)
+		if err != nil {
+			return nil, err
+		}
+		read = func(ctx context.Context) (jetstream.Consumer, error) {
+			return js.Consumer(ctx, notificationStream, name)
+		}
+	}
+	consumer, err := readEachTry(ctx, f.spec.Clock, read)
 	eventline.APIError("fixedNaming.info", "CONSUMER.INFO", err)
 	if err != nil {
 		return nil, err

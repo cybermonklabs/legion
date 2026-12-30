@@ -17,10 +17,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -69,6 +71,31 @@ func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
 	})
 	if len(r.logged("dispatch ci intake: the hold is lost; it stops delivering")) == 0 {
 		t.Error("the holder never logged that it lost the hold")
+	}
+}
+
+func TestTheIntakesLagHasNoValueWhileTheServerCounts(t *testing.T) {
+	t.Parallel()
+	const lag, counted = "envoy_dispatch_ci_intake_lag_messages", "answers.counted"
+	url := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+ciRigDurable)
+	r := newCIRigOn(t, relay.URL(), recordingRegistry(&recordingCI{}), ciRigOptions{})
+	testnats.CountOn(t, testnats.Connect(t, url), counted, relay.Subject())
+	r.start()
+	for _, counting := range []bool{false, true, false} {
+		want := "0"
+		relay.Arm(0)
+		if counting {
+			want = ""
+			relay.Misdirect(0, 1<<20, counted)
+		}
+		testwait.Until(t, fmt.Sprintf("the lag of the intake to read %q with the server counting %t", want, counting), func() (string, bool) {
+			got := r.metricValue(lag)
+			return got, got == want
+		})
+		if !strings.Contains(r.metric(lag), "# TYPE "+lag+" gauge") {
+			t.Fatalf("with the server counting %t the intake exports no gauge %s:\n%s", counting, lag, r.metric(lag))
+		}
 	}
 }
 

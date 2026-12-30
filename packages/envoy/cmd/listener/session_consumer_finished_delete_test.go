@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -402,4 +403,55 @@ func TestAFloorReadThatFinishesALapsedSessionsDeleteWritesOneLapsedLine(t *testi
 	rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
 	finished.running.Wait()
 	lines.RequireSessionEnds(t, lapsing, fmt.Sprintf("after the floor read again, which answered %v, and the retry by name", err), lapsedOnce)
+}
+
+func TestADeleteWhoseAnswerIsLostCountsWhatItsConsumerOwedOnce(t *testing.T) {
+	t.Parallel()
+	unanswered := func(string) error { return fmt.Errorf("the answer is lost: %w", context.DeadlineExceeded) }
+	unsent := func(string) error { return errors.New("the delete never reached the server") }
+	for _, tt := range []struct {
+		name    string
+		id      string
+		fail    func(consumers *bus.SessionConsumers)
+		returns bool
+		want    float64
+	}{
+		{name: "the server made the delete", id: "ses_owed_made", want: 1,
+			fail: func(consumers *bus.SessionConsumers) { consumers.SetDeleteAnswerFault(unanswered) }},
+		{name: "the delete never reached the server", id: "ses_owed_unsent", want: 1,
+			fail: func(consumers *bus.SessionConsumers) { consumers.SetDeleteSendFault(unsent) }},
+		{name: "the session registered again before the retry", id: "ses_owed_back", returns: true, want: 0,
+			fail: func(consumers *bus.SessionConsumers) { consumers.SetDeleteAnswerFault(unanswered) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSessionConsumerRig(t)
+			met := metrics.New()
+			rig.deps.consumers.outcomes = newDeliveryOutcomes(met)
+			consumers := rig.deps.consumers.consumers
+			rig.subscribe(t, consumerRegistration(tt.id, "epoch-1"))
+			publish(t, rig.harness.client, newEnvelope("agent", contracts.LegacyAgentSubject(tt.id), "owed"))
+			testwait.Until(t, "the consumer of "+tt.id+" to owe the message", func() (uint64, bool) {
+				info, err := rig.consumers.Info(testwait.Context(t), tt.id)
+				if err != nil {
+					return 0, false
+				}
+				return info.NumPending, info.NumPending == 1
+			})
+
+			tt.fail(consumers)
+			rig.deregister(t, tt.id, "")
+			consumers.SetDeleteAnswerFault(nil)
+			consumers.SetDeleteSendFault(nil)
+			requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): 0, outcomeSeries(outcomeExpired): 0})
+
+			if tt.returns {
+				rig.subscribe(t, consumerRegistration(tt.id, "epoch-2"))
+			}
+			for range 2 {
+				rig.deps.consumers.retryFailedDeletes(testwait.Context(t), rig.deps)
+				requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): tt.want, outcomeSeries(outcomeExpired): tt.want})
+			}
+		})
+	}
 }

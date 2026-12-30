@@ -1,7 +1,9 @@
 package intake
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -427,6 +430,29 @@ func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Co
 	return consumer, err
 }
 
+type countingKey struct{}
+
+func watchCounting(ctx context.Context) (context.Context, *atomic.Bool) {
+	counting := new(atomic.Bool)
+	return context.WithValue(ctx, countingKey{}, counting), counting
+}
+
+func countingRead(ctx context.Context, js jetstream.JetStream) (jetstream.JetStream, error) {
+	counting, watched := ctx.Value(countingKey{}).(*atomic.Bool)
+	if !watched {
+		return js, nil
+	}
+	prefix := cmp.Or(js.Options().APIPrefix, jetstream.DefaultAPIPrefix)
+	return jetstream.NewWithAPIPrefix(js.Conn(), prefix, jetstream.WithClientTrace(&jetstream.ClientTrace{
+		ResponseReceived: func(_ string, payload []byte, _ nats.Header) {
+			var answer struct {
+				Counting bool `json:"counting"`
+			}
+			counting.Store(json.Unmarshal(payload, &answer) == nil && answer.Counting)
+		},
+	}))
+}
+
 func (s durableServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	js := s.d.own
 	if consumernames.LogicalOf(name) != name {
@@ -434,6 +460,10 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 		if js, err = s.d.on(ctx, name); err != nil {
 			return nil, err
 		}
+	}
+	js, err := countingRead(ctx, js)
+	if err != nil {
+		return nil, &readFailure{op: operationInfo, physical: name, err: err}
 	}
 	consumer, err := js.Consumer(ctx, notificationStream, name)
 	eventline.APIError("durableServer.Info", "CONSUMER.INFO", err)

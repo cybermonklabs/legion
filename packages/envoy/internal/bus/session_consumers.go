@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -82,6 +83,12 @@ var ErrConsumerLimitReached = errors.New("bus: the stream holds as many consumer
 
 var ErrConsumerWriteUnconfirmed = errors.New("bus: the hub answered a session consumer write that JetStream is temporarily unavailable, which leaves open whether the write was made")
 
+// ErrSessionConsumerCreating refuses the create of a session's consumer while an earlier one that
+// brought no answer can still be made (SessionConsumers.CreateUnderWay). Nothing was sent.
+var ErrSessionConsumerCreating = errors.New("bus: an earlier create of the session consumer brought no answer and can still be made, so no second one is sent")
+
+const unansweredCreateSettles = 60 * time.Second
+
 const clusterNotAvailable jetstream.ErrorCode = 10008
 
 var ErrSessionConsumerNotFound = errors.New("bus: no session consumer")
@@ -121,6 +128,7 @@ type SessionConsumers struct {
 	pending                    map[string]uint64
 	restartRecords             map[string]restartRecord
 	pendingPastEnd             map[string]bool
+	creating                   map[string]sentCreate
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
 	deleteAnswerFault          func(consumer string) error
@@ -709,7 +717,10 @@ func (state sessionStreamState) firstStart() uint64 {
 	return min(max(state.firstSeq, 1), state.lastSeq+1)
 }
 
-// SessionConsumerDelete is what Delete did to a session's consumer, in either naming mode.
+// SessionConsumerDelete is what Delete did to a session's consumer, in either naming mode. Owed is
+// how many messages the consumer still held for its session, as read before the delete. In the fixed
+// naming mode it is also set beside the error of a delete that brought no answer: the server may have
+// made that delete, and the retry then finds no consumer to read it from.
 type SessionConsumerDelete struct {
 	Floor   uint64
 	Deleted bool
@@ -816,7 +827,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 	s.forgetRestartRecord(name)
 	deleted, err := s.delete(ctx, name)
 	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
-	if deleted {
+	if deleted || errors.Is(err, errDeleteUnanswered) {
 		answer.Owed = info.NumPending + uint64(info.NumAckPending)
 	}
 	return answer, err
@@ -846,6 +857,10 @@ func (s *SessionConsumers) pendingStart(name string) (uint64, bool) {
 func (s *SessionConsumers) setPendingStart(name string, start uint64) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
+	s.setPendingStartLocked(name, start)
+}
+
+func (s *SessionConsumers) setPendingStartLocked(name string, start uint64) {
 	delete(s.pendingPastEnd, name)
 	if start == 0 {
 		delete(s.pending, name)
@@ -919,8 +934,30 @@ func (s *SessionConsumers) ConsumerCallAnswered() bool { return s.client.consume
 
 const sessionConsumerListSubject = "$JS.API.CONSUMER.LIST." + Stream
 
+type sessionConsumerPage struct{ consumerListPage }
+
+func (p *sessionConsumerPage) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &p.consumerListPage); err != nil || !bytes.Contains(data, []byte(`"counting"`)) {
+		return err
+	}
+	var counts struct {
+		Consumers []struct {
+			Counting bool `json:"counting"`
+		} `json:"consumers"`
+	}
+	if err := json.Unmarshal(data, &counts); err != nil {
+		return err
+	}
+	for i, consumer := range counts.Consumers {
+		if consumer.Counting {
+			p.Consumers[i].NumPending = 0
+		}
+	}
+	return nil
+}
+
 func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (consumerListPage, error) {
-	var page consumerListPage
+	var page sessionConsumerPage
 	if err := s.client.consumerRequest(ctx, sessionConsumerListSubject, struct {
 		Offset int `json:"offset"`
 	}{offset}, &page); err != nil {
@@ -930,7 +967,7 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 		eventline.APIErrorCode("SessionConsumers.listConsumerPage", "CONSUMER.LIST", int(page.Error.ErrorCode))
 		return consumerListPage{}, fmt.Errorf("bus: list the consumers of %s: %w", Stream, page.Error)
 	}
-	return page, nil
+	return page.consumerListPage, nil
 }
 
 func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (listed map[string]*jetstream.ConsumerInfo, complete bool, err error) {
@@ -1495,7 +1532,7 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 	return start, err
 }
 
-func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
+func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string, start SessionConsumerStart, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	s.pendingMu.Lock()
 	fault := s.createFault
 	s.pendingMu.Unlock()
@@ -1504,12 +1541,105 @@ func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string,
 			return nil, err
 		}
 	}
-	return s.upsert(ctx, name, config, "create")
+	if s.fresh != nil {
+		return s.upsert(ctx, name, config, "create")
+	}
+	began, ok := s.beginCreate(name, start)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerCreating, name)
+	}
+	sent := new(atomic.Bool)
+	info, err := s.upsert(context.WithValue(ctx, requestSentKey{}, sent), name, config, "create")
+	if !sent.Load() || !createUnanswered(err) {
+		s.settleCreate(name, began)
+	}
+	return info, err
+}
+
+type requestSentKey struct{}
+
+func createUnanswered(err error) bool {
+	return sendUnanswered(err) || errors.Is(err, ErrPublishUnconfirmed)
+}
+
+type sentCreate struct {
+	at    time.Time
+	start SessionConsumerStart
+}
+
+func (s *SessionConsumers) beginCreate(name string, start SessionConsumerStart) (sent sentCreate, ok bool) {
+	sent = sentCreate{at: s.client.ownClock().Now(), start: start}
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if _, underWay := s.creating[name]; underWay {
+		return sentCreate{}, false
+	}
+	if s.creating == nil {
+		s.creating = map[string]sentCreate{}
+	}
+	s.creating[name] = sent
+	return sent, true
+}
+
+func (s *SessionConsumers) createSent(name string) (sentCreate, bool) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	sent, ok := s.creating[name]
+	return sent, ok
+}
+
+func (s *SessionConsumers) settleCreate(name string, sent sentCreate) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.creating[name].at.Equal(sent.at) {
+		delete(s.creating, name)
+	}
+}
+
+func (s *SessionConsumers) loseCreate(name string, sent sentCreate) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.creating[name].at.Equal(sent.at) {
+		delete(s.creating, name)
+		s.setPendingStartLocked(name, sent.start.StartSeq)
+	}
+}
+
+// CreateUnderWay reports whether a create of sessionID's consumer was sent and can still be made: it
+// brought no answer, and no read of the consumer (Info) has settled it since. A second create of a
+// consumer while the server still makes the first can leave the consumer hanging, so none is sent
+// meanwhile (ErrSessionConsumerCreating).
+//
+// A create was sent once the NATS client took it without an error. nats.go returns an error only for a
+// message that it did not write whole, which no server takes.
+//
+// A read settles the create that finds the consumer, or that finds none 60 s or more after the create
+// was sent. In the second case the create was lost, and its start becomes the pending start at which the
+// next RestartAtFloor or registration makes the consumer. A younger "not found" proves nothing:
+// nats-server also answers it for a consumer that it is still making, for a create that its meta group
+// has still to apply, and from a new meta leader that has still to catch up.
+//
+// In the fresh naming mode the answer is always false: no two creates there share a name, and the
+// session's selection record holds the one under way. A nil SessionConsumers has sent none.
+func (s *SessionConsumers) CreateUnderWay(sessionID string) bool {
+	_, underWay := s.StartUnderWay(sessionID)
+	return underWay
+}
+
+// StartUnderWay returns the start of the create of sessionID's consumer that is under way, and false
+// when none is (CreateUnderWay).
+func (s *SessionConsumers) StartUnderWay(sessionID string) (SessionConsumerStart, bool) {
+	name, ok := SessionConsumerName(sessionID)
+	if !ok || s == nil || s.fresh != nil {
+		return SessionConsumerStart{}, false
+	}
+	sent, underWay := s.createSent(name)
+	return sent.start, underWay
 }
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
 	s, name := c.s, c.Start.Name
-	info, err := s.createUnlessFaulted(ctx, name, c.config)
+	info, err := s.createUnlessFaulted(ctx, name, c.Start, c.config)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -1577,7 +1707,8 @@ func consumerAPI(op, name string) string {
 
 type consumerResponse struct {
 	jetstream.ConsumerInfo
-	Error *jetstream.APIError `json:"error"`
+	Counting bool                `json:"counting"`
+	Error    *jetstream.APIError `json:"error"`
 }
 
 func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
@@ -1604,12 +1735,23 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 			return nil, err
 		}
 	}
-	info, err := s.client.consumerInfo(ctx, name)
+	sent, underWay := s.createSent(name)
+	watched, counting := WatchCounting(ctx)
+	info, err := s.client.consumerInfo(watched, name)
 	var refused *jetstream.APIError
 	if !errors.As(err, &refused) {
+		if err == nil && underWay {
+			s.settleCreate(name, sent)
+		}
+		if err == nil && counting.Load() {
+			info.NumPending = 0
+		}
 		return info, err
 	}
 	if refused.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
+		if underWay && s.client.ownClock().Now().Sub(sent.at) >= unansweredCreateSettles {
+			s.loseCreate(name, sent)
+		}
 		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
 	}
 	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)
@@ -1684,6 +1826,9 @@ func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.Cons
 			if read.response.Error != nil {
 				eventline.APIErrorCode("Client.consumerInfo", "CONSUMER.INFO", int(read.response.Error.ErrorCode))
 				return nil, read.response.Error
+			}
+			if counting, ok := ctx.Value(countingKey{}).(*atomic.Bool); ok {
+				counting.Store(read.response.Counting)
 			}
 			return &read.response.ConsumerInfo, nil
 		case <-timer.C():

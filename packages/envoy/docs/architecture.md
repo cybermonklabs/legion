@@ -1158,7 +1158,8 @@ Production promises no bound on distinct deliveries: receipt state kept across l
 - `stream_removed`: a framed copy that the stream removed before the session completed it, which the presence observer (below) finds by the copy's stored sequence, not only by the stream's first sequence, so a copy removed from the middle of the stream counts too.
 
 - `session_gone`: the messages a session's consumer still owed when it is deleted, `NumPending` plus `NumAckPending` from the info the delete read.
-  The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts only a delete that found a consumer.
+  The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts a delete that found a consumer.
+  When the answer to that delete is lost, the listener keeps the number in memory: its retry by name counts it once if it finds no consumer, and does not count it if the session has registered again.
 
 Each such delete first records the consumer's floor on the session's resume lane (`SessionConsumers.Delete`, `recordDeregisteredFloor`), and the next registration of that session id makes its consumer at that floor plus 1.
 So a session that registers again within the stream's age is delivered its `session_gone` messages again, and since its new relay's boundary is the stream's last sequence at its start, their receipts count as receipts after a hand-over, not as delivered: the reason tells a reading these messages apart.
@@ -1609,11 +1610,28 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 
 `envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each time a session's consumer went missing.
 
-A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
+A relay that finds no consumer looks again 1, 3, 7, 15, 31, 61, 91 and 120 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
+That is longer than the time between two registrations of a session, so the relay still looks when the next one makes the consumer through another listener.
 Another listener's restart may have deleted the consumer and not made it again yet.
 An older build's listener does so in the first roll to this build, when its link to NATS comes back: it relays beside the lease holder until its next self-health check, at most 30 s later.
 A listener of this build without a lease also relays beside the holder once its link comes back, on the same subject, and goes on until it is stopped (`judgeReconnect` keeps the term, and `probe` accepts it).
 A consumer that is back holds the session's own position, so the relay goes on from there.
+
+A create of a session's consumer that brought no answer can still be made, also long after the listener stopped to wait for it.
+While one is under way (`bus.SessionConsumers.CreateUnderWay`), this listener sends no second create of that consumer: a registration is answered with a warning that the consumer is still starting, and the relay looks for it.
+The first look comes 2 to 3 s after the listener stopped to wait, at a time that depends on the session's id, and each next wait is twice as long, up to 30 s.
+The looks end when the consumer is there or the session has ended, and a consumer that is there is delivered to at once.
+A create counts as lost once a look finds no consumer 60 s or more after it was sent; an earlier "not found" proves nothing, since the server also gives it for a consumer that it is still making.
+That look sends the create again, at the start that the lost one carried, so the session needs no new registration and gets every message from the start that it was told.
+A create that was cut off with its connection after it was sent is held to the same 60 s, and one that never left the listener is not.
+A registration whose own create was cut off with its connection is answered with the create's start and the same warning, not refused.
+
+This rule has two limits:
+
+- Only the process that sent the create knows of it.
+  Another listener, or this one after a restart, can send a second create of the same consumer while the first still runs.
+- A session that ends and registers again while its create is lost waits until that create counts as lost, 60 s or more after it was sent.
+
 The looks hold no restart turn, and all of them count as one find.
 Each marks the session, so a registration meanwhile makes the consumer, and it wakes the relay at once.
 A consumer that was made again and is lost again before the next look is a new find, with a bound of its own.
