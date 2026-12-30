@@ -218,7 +218,7 @@ func TestUnknownReplySourceRefusesALimitedViewerWhoSeesEveryProject(t *testing.T
 		if err := json.Unmarshal(stored, &fields); err != nil {
 			t.Fatal(err)
 		}
-		projected, err := contracts.ProjectableDispatchEvent("comment.created").Apply(stored, fields, "REPLY", func(string) bool { return true }, unknown, nil)
+		projected, err := contracts.ProjectableDispatchEvent("comment.created").Apply(stored, fields, func(string) bool { return true }, unknown, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

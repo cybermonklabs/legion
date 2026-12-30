@@ -436,10 +436,11 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 		return statements
 	}
 	one := page(first-1, want[:1])
-	for _, plans := range []int{2, len(want)} {
-		if statements := page(first-1, want[:plans]); len(statements) != len(one) {
-			t.Errorf("a page of %d plans sends %d statements, and a page of one sends %d; want one number:\n%s",
-				plans, len(statements), len(one), strings.Join(statements, "\n"))
+	const readOfTheAgentsThatWrote = 1
+	for plans, more := range map[int]int{2: 0, len(shapes) + 1: readOfTheAgentsThatWrote, len(want): readOfTheAgentsThatWrote} {
+		if statements := page(first-1, want[:plans]); len(statements) != len(one)+more {
+			t.Errorf("a page of %d plans sends %d statements, and a page of one sends %d; want %d more:\n%s",
+				plans, len(statements), len(one), more, strings.Join(statements, "\n"))
 		}
 	}
 	if statements := page(want[6].ID, want[7:10]); len(statements) != len(one)-1 {

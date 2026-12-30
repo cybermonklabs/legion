@@ -8,8 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -17,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
@@ -307,6 +312,60 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 					t.Errorf("%s for the agent of %s: lists the message to its person's agent: %t; to the other person's agent: %t",
 						path, reader.person, strings.Contains(text, toOwn), strings.Contains(text, toOther))
 				}
+			}
+		})
+	}
+}
+
+// TestEventRoutesRefuseAHiddenOwnerBeforeTheyReadTheLog: each event route that takes an issue or a document answers a hidden one
+// as one that does not exist and sends the same statements for both, so neither the answer nor its time tells the two apart. A
+// route whose path names the owner sends no read of the events then, and one for the project's owner. The route of many issues
+// joins the events to the issues that the reader sees.
+func TestEventRoutesRefuseAHiddenOwnerBeforeTheyReadTheLog(t *testing.T) {
+	t.Parallel()
+	sent := &testserver.RoundTrips{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Store: apitest.TracePublicSocketStore(t, storetest.Open(t), sent)})
+	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "dave", "restricted", apitest.BrokerTestProject)
+	issue := rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil)
+	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.PrivateTestProject, "A hidden document", "# Hidden\n").ID
+	rig.MakePrivate(t)
+	testserver.SettleServed(t, rig.Served)
+	missingDocument := uuid.NewString()
+	for _, route := range []struct {
+		name, hidden, missing string
+		joined                bool
+	}{
+		{"/api/v1/issues/{key}/events", "/api/v1/issues/" + issue + "/events", "/api/v1/issues/" + apitest.MissingIssue + "/events", false},
+		{"/api/v2/issues/{key}/events", "/api/v2/issues/" + issue + "/events", "/api/v2/issues/" + apitest.MissingIssue + "/events", false},
+		{"/api/v1/artifacts/{id}/events", "/api/v1/artifacts/" + document + "/events", "/api/v1/artifacts/" + missingDocument + "/events", false},
+		{"/api/v2/artifacts/{id}/events", "/api/v2/artifacts/" + document + "/events", "/api/v2/artifacts/" + missingDocument + "/events", false},
+		{"/api/v2/events/pages?issue=", "/api/v2/events/pages?issue=" + issue, "/api/v2/events/pages?issue=" + apitest.MissingIssue, true},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			read := func(path, login string) (answer string, statements []string, reads int) {
+				t.Helper()
+				sent.Take()
+				response := testserver.ListRead(t, rig.Handler, path, apitest.ListReadOptions{Login: login, Counted: true})
+				statements = sent.Take()
+				for _, statement := range statements {
+					if strings.Contains(statement, "from events") {
+						reads++
+					}
+				}
+				body := strings.NewReplacer(issue, "<owner>", apitest.MissingIssue, "<owner>", document, "<owner>", missingDocument, "<owner>").Replace(response.Body.String())
+				return strconv.Itoa(response.Code) + " " + body, statements, reads
+			}
+			for _, login := range []string{"bob", "dave"} {
+				hidden, hiddenStatements, hiddenReads := read(route.hidden, login)
+				missing, missingStatements, _ := read(route.missing, login)
+				if hidden != missing || !slices.Equal(hiddenStatements, missingStatements) || !route.joined && hiddenReads != 0 {
+					t.Errorf("%s: the hidden owner answers %s by\n%s\nand the missing one %s by\n%s", login,
+						hidden, strings.Join(hiddenStatements, "\n"), missing, strings.Join(missingStatements, "\n"))
+				}
+			}
+			if owner, _, reads := read(route.hidden, apitest.BrokerTestPerson); !strings.HasPrefix(owner, "200") || !strings.Contains(owner, ".created") || reads == 0 {
+				t.Errorf("the project's owner gets no event after %d reads of events: %s", reads, owner)
 			}
 		})
 	}

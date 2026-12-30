@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/events", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightFilteredForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/events/log"),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
 			"log's safe horizon. Position: id, each " +
@@ -23,6 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the " +
 			"credential of the write it records proved it (a browser's person, a broker-issued token's session), and no " +
 			"proven when the request only named it or the event was written before Dispatch recorded the mark. " +
+			"Events outside the caller's stored project, party or copied-source protection are omitted before the limit and offset. " +
 			directConversationEventsText,
 		Handler:  (&server{Server: s}).listEventLogV2,
 		Resource: "events", Kind: core.KindLogForAPI, Position: eventIDPosition,

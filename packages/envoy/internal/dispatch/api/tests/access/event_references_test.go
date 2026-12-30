@@ -66,11 +66,6 @@ func TestEventReferencesUseTheSameProjectionOnListsReplayAndLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(changes.Targets, func(reference model.ChangedReference) bool {
-		return reference.ID == hidden && reference.Project != nil && *reference.Project == apitest.PrivateTestProject
-	}) {
-		t.Fatalf("the stored entries record no project for an answer to leave out: %+v", changes.Targets)
-	}
 	stored := map[int64]model.Event{}
 	for _, kind := range referenceEventKinds {
 		var eventPayload any
@@ -134,11 +129,7 @@ func TestEventReferencesUseTheSameProjectionOnListsReplayAndLive(t *testing.T) {
 				!apitest.NamesReference(event.Payload.References, "issue", issue) || !apitest.NamesReference(event.Payload.References, "ask", ask.ID) {
 				t.Errorf("%s references authorized=%t: %s", event.Type, authorized, raw)
 			}
-			for _, reference := range event.Payload.References {
-				if reference.Project != nil {
-					t.Errorf("%s answers the project %q that its stored entry of %s %s records", event.Type, *reference.Project, reference.Kind, reference.ID)
-				}
-			}
+
 		}
 		for _, kind := range referenceEventKinds {
 			if ownerList && kind == "references.published" {
@@ -223,7 +214,7 @@ func TestUnknownEventReferencesUseOneCurrentRequestRoleRead(t *testing.T) {
 	events := []model.Event{makeEvent([]model.ChangedReference{
 		{Kind: "ask", ID: ids[0], ArtifactID: &document.ID},
 		{Kind: "ask", ID: ids[1], ArtifactID: &document.ID},
-		{Kind: "ask", ID: ids[2], IssueKey: &hidden, Project: new("")},
+		{Kind: "ask", ID: ids[2], IssueKey: &hidden},
 	})}
 	queries.take()
 	named := func(viewer model.Viewer, page []model.Event) []model.ChangedReference {
@@ -325,9 +316,9 @@ func TestUnknownReferencesKeepReadableItemsAcrossAnUnrelatedPrivateProject(t *te
 	event, err := rig.Deps.Events.Append(t.Context(), tx, core.IssueOwnerForTest(issue).Event("message.created", model.Actor{Kind: "user", ID: "alice"}, map[string]any{
 		"body": "Guess PRIV-1", "references_changed": []model.ChangedReference{
 			{Kind: "ask", ID: publicAsk, ArtifactID: &public.ID},
-			{Kind: "artifact", ID: ownFile, Ref: "dispatch://agent/session-dave/artifact/reference-dave", Project: new("")},
-			{Kind: "artifact", ID: otherFile, Ref: "dispatch://agent/session-bob/artifact/reference-bob", Project: new("")},
-			{Kind: "artifact", ID: hiddenFile, Ref: "dispatch://agent/session-carol/artifact/reference-carol", Project: new("")},
+			{Kind: "artifact", ID: ownFile, Ref: "dispatch://agent/session-dave/artifact/reference-dave"},
+			{Kind: "artifact", ID: otherFile, Ref: "dispatch://agent/session-bob/artifact/reference-bob"},
+			{Kind: "artifact", ID: hiddenFile, Ref: "dispatch://agent/session-carol/artifact/reference-carol"},
 		},
 	}))
 	if err != nil {
@@ -407,9 +398,9 @@ func TestIssueEventCachesRecheckCurrentReferenceProtection(t *testing.T) {
 	}
 	block := refKey + "#current-block"
 	event := appendReferenceCacheEvent(t, rig, issue, []model.ChangedReference{
-		{Kind: "ask", ID: ask, Project: new("")},
-		{Kind: "artifact", ID: file.Artifact.ID, Project: new("")},
-		{Kind: "block", ID: block, Project: new("")},
+		{Kind: "ask", ID: ask},
+		{Kind: "artifact", ID: file.Artifact.ID},
+		{Kind: "block", ID: block},
 	})
 	sequence := apitest.IssueLastSeq(t, rig.Database, issue)
 	paths := []string{"/api/v1/issues/" + issue + "/events", "/api/v2/issues/" + issue + "/events"}
@@ -650,7 +641,7 @@ func TestIssueEventReferenceRevocationAfterThePageRead(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: queries, Files: filestest.NewMemory()})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "Late reference revocation", nil)
 	file := uploadConversationFile(t, rig, "bob", "late-reference.txt", "A file whose next version is private.").Artifact.ID
-	event := appendReferenceCacheEvent(t, rig, issue, []model.ChangedReference{{Kind: "artifact", ID: file, Project: new("")}})
+	event := appendReferenceCacheEvent(t, rig, issue, []model.ChangedReference{{Kind: "artifact", ID: file}})
 	sequence := apitest.IssueLastSeq(t, rig.Database, issue)
 	rig.MakePrivate(t)
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
