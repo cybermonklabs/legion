@@ -11,10 +11,14 @@ func (s *Server) CorrectionActor(w http.ResponseWriter, r *http.Request, supplie
 	if !ok {
 		return model.Actor{}, false
 	}
-	if !CredentialProvesSession(caller) && !ActorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson) {
+	if CorrectionActsAsPerson(caller, supplied) {
 		return s.ActingPerson(w, r)
 	}
 	return s.RequireActor(w, r, supplied)
+}
+
+func CorrectionActsAsPerson(caller model.Actor, supplied *model.Actor) bool {
+	return !CredentialProvesSession(caller) && !ActorNamesWriter(supplied) && caller.Credential.Holds(model.ScopePerson)
 }
 
 type AcceptedComment struct {
