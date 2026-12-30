@@ -306,3 +306,27 @@ for _ in range(2):
         [sys.executable, "runs.py"], capture_output=True, text=True, cwd=tmp_path, env=env
     )
     assert (done.returncode, done.stdout, done.stderr) == (0, "gone True\n", "")
+
+
+def test_what_happens_after_the_modules_are_taken_apart_is_no_error(tmp_path: pathlib.Path) -> None:
+    """Of a module that somebody still holds then, Python puts None in the place of each name: first
+    of those with a line before them."""
+    ends = """
+import posix
+
+import incremental_watch as watch
+from incremental_watch import _hooks
+
+watch.install(own=[])
+lists, names = posix.listdir, vars(_hooks)
+for is_first in (True, False):
+    for name in names:
+        if name != "__builtins__" and name.startswith("_") is is_first:
+            names[name] = None
+    lists(".")
+"""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    done = subprocess.run(
+        [sys.executable, "-c", ends], capture_output=True, text=True, cwd=tmp_path, env=env
+    )
+    assert (done.returncode, done.stderr) == (0, "")
