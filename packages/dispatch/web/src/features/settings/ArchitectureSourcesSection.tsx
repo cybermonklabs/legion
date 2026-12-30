@@ -95,6 +95,10 @@ export function ArchitectureSourcesSection(): ReactNode {
       void queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
   });
   const formHeld = saveSource.isPending || deleteSource.isPending;
+  const refreshing = (source: SourceKey) =>
+    refreshSource.isPending &&
+    refreshSource.variables.project === source.project &&
+    refreshSource.variables.repo === source.repo;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (formHeld) return;
@@ -164,14 +168,14 @@ export function ArchitectureSourcesSection(): ReactNode {
               ) : (
                 sources.data.map((source) => (
                   <TableRow key={`${source.project} ${source.repo}`}>
-                    <TableCell mono tone="primary">
-                      {source.project}
+                    <TableCell tone="primary">
+                      <code className="font-mono">{source.project}</code>
                     </TableCell>
-                    <TableCell mono tone="primary">
-                      {source.repo}
+                    <TableCell tone="primary">
+                      <code className="font-mono">{source.repo}</code>
                     </TableCell>
-                    <TableCell mono tone="secondary">
-                      {source.branch}
+                    <TableCell tone="secondary">
+                      <code className="font-mono">{source.branch}</code>
                     </TableCell>
                     <TableCell tone="secondary">
                       {source.last_error !== null ? (
@@ -180,7 +184,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                           {source.last_commit !== null ? (
                             <div className={textMutedOnSurface}>
                               Previous model stays up at{" "}
-                              <span className="font-mono">{source.last_commit.slice(0, 12)}</span>
+                              <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
                               {` · ${componentCount(source.components)}`}
                             </div>
                           ) : null}
@@ -188,7 +192,7 @@ export function ArchitectureSourcesSection(): ReactNode {
                       ) : source.last_commit !== null ? (
                         <>
                           Synced{" "}
-                          <span className="font-mono">{source.last_commit.slice(0, 12)}</span>
+                          <code className="font-mono">{source.last_commit.slice(0, 12)}</code>
                           {` · ${componentCount(source.components)}`}
                           {source.last_sync_at !== null ? (
                             <>
@@ -211,14 +215,15 @@ export function ArchitectureSourcesSection(): ReactNode {
                               refreshSource.mutate({ project: source.project, repo: source.repo })
                             ).onClick
                           }
-                          pending={formHeld || refreshSource.isPending}
+                          pending={formHeld || refreshing(source)}
+                          refused={
+                            formHeld || !refreshSource.isPending || refreshing(source)
+                              ? undefined
+                              : "Another source is refreshing."
+                          }
                           variant="link"
                         >
-                          {refreshSource.isPending &&
-                          refreshSource.variables.project === source.project &&
-                          refreshSource.variables.repo === source.repo
-                            ? "Refreshing…"
-                            : "Refresh"}
+                          {refreshing(source) ? "Refreshing…" : "Refresh"}
                         </Button>
                         <Button
                           aria-label={`Delete architecture source ${source.repo} for ${source.project}`}

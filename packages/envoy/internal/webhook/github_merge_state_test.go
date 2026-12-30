@@ -43,7 +43,8 @@ func TestGitHubHandlerTellsTheMergeStateRequesterOfEachPublishedDelivery(t *test
 		if code := post(t, observer, pub, "push", "d-merge-1", push); code != 200 {
 			t.Fatalf("status = %d, want 200", code)
 		}
-		if len(pub.published) != 1 || len(observer.events) != 1 || observer.events[0] != "push" || observer.refs[0] != "refs/heads/main" {
+		if len(pub.published) != 2 || pub.published[0].Topic != "notifications.github.sjawhar.legion.push.branch.main" ||
+			len(observer.events) != 1 || observer.events[0] != "push" || observer.refs[0] != "refs/heads/main" {
 			t.Fatalf("published %d, told %v %v", len(pub.published), observer.events, observer.refs)
 		}
 	})

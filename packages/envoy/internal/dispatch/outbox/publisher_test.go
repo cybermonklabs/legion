@@ -16,21 +16,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -506,16 +505,9 @@ func TestRunSkipsAnUnfollowedSession(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Ship it?")
 	seedFollower(t, database, askID, "session-replier")
-	unfollow, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the unfollow: %v", err)
-	}
-	if unfollowed, err := asks.Unfollow(context.Background(), unfollow, askID, "session-asker", model.Actor{Kind: "session", ID: "session-asker"}, time.Now()); err != nil || !unfollowed.Removed {
-		t.Fatalf("unfollow: removed=%t err=%v", unfollowed.Removed, err)
-	}
-	if err := unfollow.Commit(context.Background()); err != nil {
-		t.Fatalf("commit the unfollow: %v", err)
-	}
+	changeFollower(t, database, askID, func(ctx context.Context, unsent *asks.Unsent, lock store.OwnerLock) (asks.Following, error) {
+		return asks.Unfollow(ctx, unsent, lock, askID, "session-asker", model.Actor{Kind: "session", ID: "session-asker"}, time.Now())
+	})
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"),
 		Type:     "comment.created",
@@ -2142,38 +2134,48 @@ func seedAsk(t *testing.T, database *store.Store, issueKey string, author model.
 	`, issueKey, authorJSON, question).Scan(&id); err != nil {
 		t.Fatalf("create ask: %v", err)
 	}
-	if author.Kind != "session" || author.ID == "" {
-		return id
+	if author.Kind == "session" && author.ID != "" {
+		seedFollower(t, database, id, author.ID)
 	}
-	inFollowTransaction(t, database, func(tx pgx.Tx) error {
-		_, err := asks.Follow(context.Background(), tx, id, author.ID, author, fixtureTime, graphstore.NoEvent)
-		return err
-	})
 	return id
 }
 
 func seedFollower(t *testing.T, database *store.Store, askID, sessionID string) {
 	t.Helper()
-	inFollowTransaction(t, database, func(tx pgx.Tx) error {
-		_, err := asks.Follow(context.Background(), tx, askID, sessionID,
-			model.Actor{Kind: "session", ID: sessionID}, fixtureTime, graphstore.NoEvent)
-		return err
+	changeFollower(t, database, askID, func(ctx context.Context, unsent *asks.Unsent, lock store.OwnerLock) (asks.Following, error) {
+		return asks.Follow(ctx, unsent, lock, askID, sessionID, model.Actor{Kind: "session", ID: sessionID}, fixtureTime)
 	})
 }
 
-func inFollowTransaction(t *testing.T, database *store.Store, follow func(pgx.Tx) error) {
+func changeFollower(t *testing.T, database *store.Store, askID string, change func(context.Context, *asks.Unsent, store.OwnerLock) (asks.Following, error)) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the follow: %v", err)
+		t.Fatalf("begin the follower's change: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := follow(tx); err != nil {
-		t.Fatalf("follow ask: %v", err)
+	var issueKey, artifactID *string
+	if err := tx.QueryRow(ctx, `select issue_key, artifact_id::text from asks where id = $1`, askID).Scan(&issueKey, &artifactID); err != nil {
+		t.Fatalf("read the ask's owner: %v", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the follow: %v", err)
+	lock, err := store.HoldOwner(ctx, tx, *store.OwnerOf(issueKey, artifactID))
+	if err != nil {
+		t.Fatalf("lock the ask's owner: %v", err)
+	}
+	writes := writequeue.New(tx, writequeue.Hooks{})
+	following, err := change(ctx, asks.NewUnsent(writes, text.Origins{}), lock)
+	if err != nil || !following.Changed {
+		t.Fatalf("change the ask's follower: changed=%t err=%v", following.Changed, err)
+	}
+	if err := writes.Queue(func(b *store.WriteBatch) error {
+		following.QueueCaused(b, graphstore.NoEvent)
+		return nil
+	}); err != nil {
+		t.Fatalf("queue the follower's cause: %v", err)
+	}
+	if err := writes.Commit(ctx); err != nil {
+		t.Fatalf("commit the follower's change: %v", err)
 	}
 }
 
@@ -2219,7 +2221,6 @@ func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time 
 const outboxTestParallelism = 8
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
