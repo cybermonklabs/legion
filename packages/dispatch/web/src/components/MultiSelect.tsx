@@ -54,6 +54,21 @@ function letGo(opening: { current: Opening | null }): void {
   opening.current = null;
 }
 
+function dropRepeats(key: string): void {
+  const heard = (event: globalThis.KeyboardEvent) => {
+    if (event.key === key && event.repeat) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (event.type === "keyup" && event.key !== key) return;
+    window.removeEventListener("keydown", heard, true);
+    window.removeEventListener("keyup", heard, true);
+  };
+  window.addEventListener("keydown", heard, true);
+  window.addEventListener("keyup", heard, true);
+}
+
 type Awaiting =
   | { readonly query: string }
   | { readonly picked: boolean; readonly pointer: boolean; readonly value: string }
@@ -382,7 +397,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
     const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
     if (open || (!arrow && !typed)) return;
-    if (typed && event.repeat && optionShortcut !== undefined) return;
     if (menuKeys && typed && appKeymap.effectOf(event.nativeEvent) !== undefined) return;
     event.preventDefault();
     const keyed = typed ? optionOfKey(event.key) : undefined;
@@ -519,7 +533,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     const keyed = modified ? undefined : optionOfKey(event.key);
     if (keyed !== undefined) {
       event.preventDefault();
-      if (!event.repeat) chooseByKey(keyed);
+      if (event.repeat) return;
+      dropRepeats(event.key);
+      chooseByKey(keyed);
       return;
     }
     const toEnd = event.key === "End";
@@ -543,6 +559,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
     if (event.key === "Enter" && activeRow !== undefined) {
       event.preventDefault();
+      if (menuKeys) dropRepeats(event.key);
       if (activeRow === createValue) {
         create(activeRow);
       } else {

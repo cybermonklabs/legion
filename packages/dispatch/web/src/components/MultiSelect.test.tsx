@@ -2028,27 +2028,42 @@ test("an option's key picks it at once as a click does, and stands at the row's 
   expect(picks).toEqual(["top", "low"]);
 });
 
-test("a held key picks once, and its repeats over the closed control open nothing", async () => {
+test("a held key picks once, and neither the control nor the page hears its repeats", async () => {
   const { picks, trigger, user } = keyedMenu();
+  const heard: string[] = [];
+  const onPage = ({ key }: KeyboardEvent) => heard.push(key);
   const repeats = (key: string) => {
-    // user-event does not mark the repeats of a held key, so they are fired.
     for (let at = 0; at < 4; at += 1) {
+      // user-event does not mark the repeats of a held key, so they are fired.
       fireEvent.keyDown(document.activeElement as Element, { key, repeat: true });
     }
   };
   await user.click(trigger);
-  await user.keyboard("{0>}");
-  repeats("0");
-  expect(picks).toEqual(["top"]);
-  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-  expect(trigger).toHaveFocus();
-  await user.keyboard("{/0}{2>}");
-  repeats("2");
-  expect(markedLevel()).toBe(screen.getByRole("option", { name: "low" }));
-  expect(levelBox()).toHaveValue("");
-  expect(picks).toEqual(["top"]);
-  await user.keyboard("{/2}{Enter}");
-  expect(picks).toEqual(["top", "low"]);
+  window.addEventListener("keydown", onPage);
+  try {
+    await user.keyboard("{0>}");
+    repeats("0");
+    expect(picks).toEqual(["top"]);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    await user.keyboard("{/0}{2>}");
+    repeats("2");
+    expect(markedLevel()).toBe(screen.getByRole("option", { name: "low" }));
+    expect(levelBox()).toHaveValue("");
+    expect(picks).toEqual(["top"]);
+    await user.keyboard("{/2}");
+    heard.length = 0;
+    await user.keyboard("{Enter>}");
+    repeats("Enter");
+    await user.keyboard("{/Enter}");
+    expect(picks).toEqual(["top", "low"]);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(heard).toEqual(["Enter"]);
+    await user.keyboard("j");
+    expect(levelBox()).toHaveValue("j");
+  } finally {
+    window.removeEventListener("keydown", onPage);
+  }
 });
 
 test.each([COMPOSING, KEY_CODE_229])(
@@ -2093,6 +2108,18 @@ test.each([
   expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   expect(card).toHaveFocus();
 });
+
+test.each(["outside", "on the control"])(
+  "a press %s closes the list and gives the focus back to what restoreFocusTo names",
+  async (where) => {
+    const { card, picks, trigger, user } = keyedMenu({ restore: (named) => named });
+    await user.click(screen.getByRole("button", { name: "Open by key" }));
+    await user.click(where === "outside" ? document.body : trigger);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(card).toHaveFocus();
+    expect(picks).toEqual([]);
+  }
+);
 
 test("the control takes the focus when restoreFocusTo names nothing that can take it", async () => {
   const gone = document.createElement("button");
