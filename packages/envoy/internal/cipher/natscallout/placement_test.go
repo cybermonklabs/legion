@@ -572,7 +572,7 @@ func TestTheGuardAdmitsOnlyTheHoldCensusException(t *testing.T) {
 		{"ping-wildcard", "$SYS", pingWildcard, false},
 		{"without-jsz", "$SYS", withoutJsz, false},
 		{"ping-in-another-kind", "$SYS", with(natsgrant.JSRead(), []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz}, nil), false},
-		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub"), []string{natsgrant.HoldCensusKick}, nil), false},
+		{"kick-in-another-kind", "$SYS", with(natsgrant.Listener("example-hub", natslayout.StoreAccountWords()), []string{natsgrant.HoldCensusKick}, nil), false},
 		{"another-kind-in-sys", "$SYS", natsgrant.Daemon(), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
