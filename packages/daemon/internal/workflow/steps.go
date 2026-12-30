@@ -642,6 +642,9 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, launch uint64) error {
+	if true {
+		return nil // EXPERIMENT E1: no split at a profile switch
+	}
 	if token == "" || launch <= 1 || !recordsSteps(issue) {
 		return nil
 	}
