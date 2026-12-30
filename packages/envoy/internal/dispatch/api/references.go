@@ -620,71 +620,47 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
 		return err
 	})
-	if err != nil || !core.ViewerHidesRows(ctx) {
+	if err != nil || query.Kind != graphstore.KindAsk || !core.ViewerHidesRows(ctx) {
 		return list, err
 	}
-	list.edges, err = s.shownFollowerEdges(ctx, query, list.edges)
+	list.edges, err = s.shownFollowerEdges(ctx, query.ID, list.edges)
 	return list, err
 }
 
-func (s *server) shownFollowerEdges(ctx context.Context, query refs.Query, edges []refs.Edge) ([]refs.Edge, error) {
-	type follow struct{ ask, session string }
-	followOf := func(edge refs.Edge) follow {
-		if query.Direction == "in" {
-			return follow{ask: edge.Node.ID, session: query.ID}
-		}
-		return follow{ask: query.ID, session: edge.Node.ID}
-	}
-	var ids []string
-	for _, edge := range edges {
-		if edge.Kind == "followed_by" {
-			ids = append(ids, followOf(edge).ask)
-		}
-	}
-	if len(ids) == 0 {
+func (s *server) shownFollowerEdges(ctx context.Context, ask string, edges []refs.Edge) ([]refs.Edge, error) {
+	if !slices.ContainsFunc(edges, func(edge refs.Edge) bool { return edge.Kind == "followed_by" }) {
 		return edges, nil
 	}
-	slices.Sort(ids)
-	ids = slices.Compact(ids)
-	followers, err := asks.FollowersOfEachUnchecked(ctx, s.Deps.Store.Pool, ids)
+	stored, err := asks.FollowersOfEachUnchecked(ctx, s.Deps.Store.Pool, []string{ask})
 	if err != nil {
 		return nil, err
 	}
-	stored, shown := map[follow]time.Time{}, map[follow]time.Time{}
-	lists := make([]core.AskFollowerList, len(ids))
-	for index, id := range ids {
-		listed := followers[id]
-		for _, follower := range listed {
-			stored[follow{ask: id, session: follower.SessionID}] = follower.Since
-		}
-		lists[index] = core.AskFollowerList{Ask: id, Followers: &listed}
-	}
-	if err := s.ProjectAskFollowers(ctx, core.ViewerFrom(ctx), lists); err != nil {
+	listed := stored[ask]
+	if err := s.ProjectAskFollowers(ctx, core.ViewerFrom(ctx), []core.AskFollowerList{{Ask: ask, Followers: &listed}}); err != nil {
 		return nil, err
 	}
-	for _, list := range lists {
-		for _, follower := range *list.Followers {
-			shown[follow{ask: list.Ask, session: follower.SessionID}] = follower.Since
-		}
+	since := make(map[string]time.Time, len(listed))
+	for _, follower := range listed {
+		since[follower.SessionID] = follower.Since
 	}
 	moved := false
-	kept := edges[:0]
+	shown := edges[:0]
 	for _, edge := range edges {
 		if edge.Kind == "followed_by" {
-			since, found := shown[followOf(edge)]
+			at, found := since[edge.Node.ID]
 			if !found {
 				continue
 			}
-			if !since.Equal(stored[followOf(edge)]) {
-				edge.CreatedAt, moved = since, true
+			if at.After(edge.CreatedAt) {
+				edge.CreatedAt, moved = at, true
 			}
 		}
-		kept = append(kept, edge)
+		shown = append(shown, edge)
 	}
 	if moved {
-		slices.SortStableFunc(kept, func(a, b refs.Edge) int { return b.CreatedAt.Compare(a.CreatedAt) })
+		slices.SortStableFunc(shown, func(a, b refs.Edge) int { return b.CreatedAt.Compare(a.CreatedAt) })
 	}
-	return kept, nil
+	return shown, nil
 }
 
 type oneTripTx struct {
