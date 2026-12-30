@@ -221,6 +221,12 @@ func TestTheHistoricalApprovalReadReadsOnlyMatchingAsks(t *testing.T) {
 	}
 	after, afterPlan := apitest.SharedBlocks(t, database, statement, ids)
 	afterEvents := eventReads(afterPlan)
+	t.Logf("PROBE before %s", beforePlan)
+	t.Logf("PROBE after %s", afterPlan)
+	for range 3 {
+		again, plan := apitest.SharedBlocks(t, database, statement, ids)
+		t.Logf("PROBE again %.0f %s", again, plan)
+	}
 	t.Logf("historical approval blocks/call: before=%.0f after=%.0f; event rows/call: before=%.0f after=%.0f; matching asks=1 unrelated asks=256 unrelated events=8192",
 		before, after, beforeEvents, afterEvents)
 	if got := historicalApprovalRequests(t, database, statement, ids); !reflect.DeepEqual(got, want) {
