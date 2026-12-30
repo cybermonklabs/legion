@@ -219,6 +219,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/envoybus",
