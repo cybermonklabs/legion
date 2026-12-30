@@ -92,12 +92,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
 
 - The production daemon release checks new `.up.sql` files in `packages/daemon/internal/store/migrations` against SQL it can recover from the latest published `legion-v*` tag in the candidate's history.
-  A matching column drop or rename stops publication of the versioned daemon release and distribution image.
+  A matching column drop or rename stops publication of the versioned daemon release and distribution image unless the release pair and migration have an accepted decision.
   The check reports the migration, column and previous read.
   It reads SQL string literals and Go constant expressions it can resolve within each package.
   SQL assembled at runtime, SQL in other files, write-only column references and other schema changes fall outside this check.
   Unqualified columns in queries that read several tables can match any of those tables.
   To compare a different rollback image, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
+  `.github/daemon-rollback-allowances.json` records accepted one-way releases.
+  Each entry names the exact `previous` and `candidate` tags, the `migration` filename, and a `decision` link in the form `dispatch://ISSUE/ask/UUID` or `dispatch://ISSUE/comment/UUID` that records the acceptance.
+  Review the linked Dispatch record for acceptance when reviewing an entry.
+  The release check binds the reserved candidate tag to the candidate commit and reports any decision it uses.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 

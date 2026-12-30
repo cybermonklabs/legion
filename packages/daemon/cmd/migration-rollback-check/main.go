@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -17,11 +18,17 @@ const daemon = "packages/daemon"
 const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql"
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check PREVIOUS_RELEASE CANDIDATE")
+	candidateTag := flag.String("candidate-release", "", "reserved Legion release tag at the candidate commit")
+	flag.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--candidate-release TAG] PREVIOUS_RELEASE CANDIDATE")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+	if flag.NArg() != 2 {
+		flag.Usage()
 		os.Exit(2)
 	}
-	if err := check(os.Stdout, os.Args[1], os.Args[2]); err != nil {
+	if err := check(os.Stdout, flag.Arg(0), flag.Arg(1), *candidateTag); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -40,11 +47,18 @@ func git(args ...string) ([]byte, error) {
 }
 
 func commit(ref string) (string, error) {
+	if strings.HasPrefix(ref, "refs/tags/") {
+		tag, err := git("show-ref", "--verify", "--hash", "--", ref)
+		if err != nil {
+			return "", err
+		}
+		ref = string(bytes.TrimSpace(tag))
+	}
 	output, err := git("rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	return string(bytes.TrimSpace(output)), err
 }
 
-func check(out io.Writer, previousRef, candidateRef string) error {
+func check(out io.Writer, previousRef, candidateRef, candidateTag string) error {
 	previous, err := commit(previousRef)
 	if err != nil {
 		return fmt.Errorf("resolve previous daemon release %q: %w", previousRef, err)
@@ -52,6 +66,22 @@ func check(out io.Writer, previousRef, candidateRef string) error {
 	candidate, err := commit(candidateRef)
 	if err != nil {
 		return fmt.Errorf("resolve daemon release candidate %q: %w", candidateRef, err)
+	}
+	if candidateTag != "" {
+		if !releaseTag.MatchString(candidateTag) {
+			return fmt.Errorf("invalid candidate release tag %q", candidateTag)
+		}
+		tagged, err := commit("refs/tags/" + candidateTag)
+		if err != nil {
+			return fmt.Errorf("resolve reserved candidate release %q: %w", candidateTag, err)
+		}
+		if tagged != candidate {
+			return fmt.Errorf("candidate release tag %s points to %s, not candidate %s", candidateTag, tagged, candidate)
+		}
+	}
+	accepted, err := candidateAllowances(candidate)
+	if err != nil {
+		return fmt.Errorf("read %s from %s: %w", allowancesFile, candidate, err)
 	}
 	if _, err := git("merge-base", "--is-ancestor", previous, candidate); err != nil {
 		return fmt.Errorf("previous release %s must be an ancestor of candidate %s: %w", previous, candidate, err)
@@ -95,10 +125,17 @@ func check(out io.Writer, previousRef, candidateRef string) error {
 	}
 	var problems []error
 	for _, m := range migrations {
+		decision := accepted.decisionFor(m.path, previousRef, candidateTag)
 		for _, change := range m.changes {
-			if source := reads[change.column]; source != "" {
-				problems = append(problems, fmt.Errorf("%s: %s (previous release reads it at %s)", m.path, change.description(), source))
+			source := reads[change.column]
+			if source == "" {
+				continue
 			}
+			if decision != "" {
+				fmt.Fprintf(out, "%s: %s (previous release reads it at %s; accepted by %s)\n", m.path, change.description(), source, decision)
+				continue
+			}
+			problems = append(problems, fmt.Errorf("%s: %s (previous release reads it at %s)", m.path, change.description(), source))
 		}
 	}
 	return errors.Join(problems...)

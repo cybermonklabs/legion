@@ -76,3 +76,54 @@ func TestMalformedMigrationIsAnError(t *testing.T) {
 		t.Fatalf("expected a PostgreSQL syntax error, got %v", err)
 	}
 }
+
+func TestReleaseAllowances(t *testing.T) {
+	t.Parallel()
+	const migration = "20261225235301_claim_suspension_removed.up.sql"
+	const decision = "dispatch://TEST-1/ask/01234567-89ab-cdef-0123-456789abcdef"
+	const entry = `{"migration":"20261225235301_claim_suspension_removed.up.sql","previous":"legion-v35.5.0","candidate":"legion-v36.0.0","decision":"dispatch://TEST-1/ask/01234567-89ab-cdef-0123-456789abcdef"}`
+	for _, tc := range []struct {
+		name        string
+		content     string
+		migration   string
+		previousRef string
+		candidate   string
+		want        string
+		wantError   bool
+	}{
+		{"unlisted", `[]`, migration, "refs/tags/legion-v35.5.0", "legion-v36.0.0", "", false},
+		{"accepted decision", "[" + entry + "]", migration, "refs/tags/legion-v35.5.0", "legion-v36.0.0", decision, false},
+		{"other migration", "[" + entry + "]", "20261225235258_idle_release_removed.up.sql", "refs/tags/legion-v35.5.0", "legion-v36.0.0", "", false},
+		{"other previous release", "[" + entry + "]", migration, "refs/tags/legion-v35.4.3", "legion-v36.0.0", "", false},
+		{"other candidate release", "[" + entry + "]", migration, "refs/tags/legion-v35.5.0", "legion-v36.0.1", "", false},
+		{"missing decision", "[" + strings.Replace(entry, decision, "", 1) + "]", migration, "refs/tags/legion-v35.5.0", "legion-v36.0.0", "", true},
+		{"issue link is not a decision", "[" + strings.Replace(entry, decision, "dispatch://TEST-1", 1) + "]", migration, "refs/tags/legion-v35.5.0", "legion-v36.0.0", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accepted, err := parseAllowances([]byte(tc.content))
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "Dispatch decision URL") {
+					t.Fatalf("want invalid decision URL error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := accepted.decisionFor(tc.migration, tc.previousRef, tc.candidate); got != tc.want {
+				t.Errorf("decision = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAllowanceFieldNamesMustBeExactAndUnique(t *testing.T) {
+	t.Parallel()
+	const entry = `{"migration":"20261225235301_claim_suspension_removed.up.sql","previous":"legion-v35.5.0","candidate":"legion-v36.0.0","decision":"dispatch://TEST-1/ask/01234567-89ab-cdef-0123-456789abcdef"`
+	for _, member := range []string{`"decision":null`, `"Decision":null`, `"migration":null`} {
+		if _, err := parseAllowances([]byte("[" + entry + "," + member + "}]")); err == nil ||
+			!strings.Contains(err.Error(), "unknown or repeated allowance field") {
+			t.Errorf("%s: wanted an unknown or repeated member error, got %v", member, err)
+		}
+	}
+}

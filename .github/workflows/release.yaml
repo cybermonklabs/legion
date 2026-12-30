@@ -108,6 +108,7 @@ jobs:
         if: matrix.target == 'linux/amd64'
         env:
           PREVIOUS_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.previous }}
+          CANDIDATE_TAG: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.tag }}
           CGO_ENABLED: "1"
         run: |
           if [[ "$PREVIOUS_VERSION" = 0.0.0 ]]; then
@@ -115,11 +116,12 @@ jobs:
             exit 0
           fi
           previous="refs/tags/legion-v${PREVIOUS_VERSION:?}"
-          if git diff --quiet --no-renames --diff-filter=A "$previous" HEAD -- packages/daemon/internal/store/migrations/; then
+          if cmp -s .github/daemon-rollback-allowances.json <(printf '[]\n') &&
+            git diff --quiet --no-renames --diff-filter=A "$previous" HEAD -- packages/daemon/internal/store/migrations/; then
             echo "No new daemon migrations since $previous."
             exit 0
           fi
-          go run ./packages/daemon/cmd/migration-rollback-check "$previous" HEAD
+          go run ./packages/daemon/cmd/migration-rollback-check --candidate-release "${CANDIDATE_TAG:?}" "$previous" HEAD
       - name: Build legion
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
