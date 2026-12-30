@@ -24,7 +24,9 @@ func TestAPullRequestIsFoundThroughTheSearchKeyIndexesByEachKeyThatItsRowNames(t
 			keys: []string{"item_claim_issue_keys", "commit_keys", "commit_trailer_keys"},
 		},
 		{
-			name: "delivery_pull_requests", index: "delivery_pull_requests_search_keys", required: "title, url, author", values: "'', '', ''",
+			name: "delivery_pull_requests", index: "delivery_pull_requests_search_keys",
+			required: "title, url, author, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys",
+			values:   "'', '', '', '{}', '{}', '{}', '{}'",
 			keys: []string{
 				"item_claim_issue_keys", "attribution_title_keys", "attribution_branch_keys", "attribution_commit_keys",
 				"attribution_body_trailer_keys", "attribution_commit_trailer_keys", "attribution_title_only_keys",
@@ -40,8 +42,9 @@ func TestAPullRequestIsFoundThroughTheSearchKeyIndexesByEachKeyThatItsRowNames(t
 			}
 			for at, column := range table.keys {
 				key := fmt.Sprintf("'CORE-%d'", at+1)
-				changeRow(t, database, fmt.Sprintf(`insert into %s (repo, number, %s, %s) values ('acme/widgets', %d, %s, array[%s, %s])`,
-					table.name, table.required, column, at+2, table.values, key, longIssueKey))
+				changeRow(t, database, fmt.Sprintf(`insert into %s (repo, number, %s) values ('acme/widgets', %d, %s)`,
+					table.name, table.required, at+2, table.values))
+				changeRow(t, database, fmt.Sprintf(`update %s set %s = array[%s, %s] where number = %d`, table.name, column, key, longIssueKey, at+2))
 				for asked, want := range map[string][]int32{key: {int32(at + 2)}, longIssueKey: numbersFrom(2, at+2)} {
 					tx, err := database.Pool.Begin(t.Context())
 					if err != nil {
