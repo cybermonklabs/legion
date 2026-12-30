@@ -182,8 +182,8 @@ that reads the variable then takes the replies to its outbox's sends under Dispa
 prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
 let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
 hub's static user for `dispatchMachineId`, must run a release whose `natsgrant.Dispatch` holds it.
-Without the grant, the hub refuses the subscription, no new Dispatch pod becomes ready, and the
-outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
+Without the grant, the hub refuses the subscription, no new Dispatch pod that runs `worker`, as each
+does without `roles`, becomes ready, and its outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
 under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
 Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
 runs no Dispatch.
@@ -648,8 +648,8 @@ Reserve the sender even when a run sends no room notification.
 The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 61, within the same 74 bound.
 The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
 For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 74 }`; keep the same bound when using `--dry-run`.
-`keyword-versions-restore` can open only the shared pool, the lanes and the migration-phase connections, so declare it with `connections: 61`.
-It starts no document service or permanent listener.
+`keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 61`.
+Neither starts a document service or a permanent listener.
 `lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 59`, though each holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 

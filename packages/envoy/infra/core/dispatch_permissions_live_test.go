@@ -244,6 +244,7 @@ func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL s
 		"DISPATCH_SERVER_URL=" + dispatchURL(held.Port, ""),
 		"NATS_URLS=" + natsURL,
 		core.EnvNATSSeed + "=" + seed,
+		"ENVOY_MACHINE_ID=" + dispatchMachineID,
 		"DISPATCH_APP_CLIENT_ID=Iv1.e2efake",
 		"DISPATCH_APP_PEM_B64=" + base64.StdEncoding.EncodeToString([]byte(pemText)),
 		"DISPATCH_GITHUB_API_BASE=" + githubURL,
