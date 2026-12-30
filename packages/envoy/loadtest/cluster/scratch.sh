@@ -665,7 +665,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -706,6 +706,7 @@ cmd_prepare() {
     dump_check_opts prepare
   fi
   copy_check_opts prepare true
+  [ -n "$SEED_MANIFEST" ] || public_projects_check prepare "${OPT[public-projects]:-}"
   scratch_free prepare
   OPT[db-empty]=1
   HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI HUB_CLAIM_WHY="; prepare replays no load, so each hub claim is the floor"
@@ -775,7 +776,7 @@ prepare_run() {
   prepare_largest_graph
   prepare_databases
   [ -z "${OPT[neighbour-profile]:-}" ] || neighbour_seed "$name" dispatch "$COPY_DIR"
-  copy_visibility_check prepare public "nothing was frozen"
+  copy_visibility_check prepare public "nothing was frozen" ""
   scratch_freeze
   prepare_ready
   prepare_ship
@@ -1777,7 +1778,7 @@ cmd_derive() {
   scratch_shape_split "$@"
   flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   local up_flags=" $UP_VALUE_FLAGS "
-  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes prepare-record search-index-fix production-flags" "$UP_BOOLEAN_FLAGS print-requests" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes prepare-record search-index-fix public-projects production-flags" "$UP_BOOLEAN_FLAGS print-requests" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   if [ -n "${OPT[print-requests]:-}" ]; then
     HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI SQL_PROXY=null
@@ -1793,6 +1794,7 @@ cmd_derive() {
     die "derive: --shapes NAME[,NAME...] is required: the shapes the derived copy serves, each of lower-case letters, digits and '-', which derive.json records for the campaign's move route"
   [ -z "$(tr , '\n' <<<"${OPT[shapes]}" | sort | uniq -d)" ] || die "derive: --shapes '${OPT[shapes]}' names a shape twice"
   search_index_rule derive
+  jq -e '.seed != null' "${OPT[prepare-record]:-/dev/null}" >/dev/null 2>&1 || public_projects_check derive "${OPT[public-projects]:-}"
   scratch_free derive
   HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI HUB_CLAIM_WHY="; derive replays no load, so each hub claim is the floor"
   scratch_up_check
@@ -1817,7 +1819,8 @@ derive_run() {
   started=$(utc_ms)
   scratch_up "$name"
   scratch_step up "$started"
-  derive_snapshot
+  derive_snapshot "$prepared"
+  reuse_check_complete "$DERIVE_COPY_ID" derive
   [ -z "$PRODUCTION_FLAGS_FILE" ] || scratch_settings
   scratch_freeze
   derive_ship "$prepared"
@@ -1829,9 +1832,11 @@ derive_snapshot() {
   local log=$RUN_DIR/logs/derive-snapshot.log rc=0
   sql_pod_up "derive: the dump's snapshot"
   DERIVE_SNAPSHOT=$(sql_pod_psql 600 dispatch -c "select record->>'snapshot_time' from loadtest_restore.source" 2>>"$log") || rc=$?
+  ((rc != 0)) || DERIVE_COPY_ID=$(sql_pod_psql 600 dispatch -c "select copy_id from public.loadtest_copy_progress where step = 'census'" 2>>"$log") || rc=$?
   restore_delete
   ((rc == 0)) && [[ $DERIVE_SNAPSHOT =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] ||
     die "derive: reading the dump's snapshot from the clone's loadtest_restore.source ended with $rc ('$DERIVE_SNAPSHOT'); $log says why"
+  [ -n "$DERIVE_COPY_ID" ] || die "derive: the clone's public.loadtest_copy_progress holds no census, so $1 is no copy that a shape run could start"
 }
 
 derive_ship() {
