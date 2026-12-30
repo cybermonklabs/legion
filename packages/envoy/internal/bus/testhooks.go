@@ -77,6 +77,23 @@ func (c *Client) lifeEndGateForTest() {
 	}
 }
 
+type coreSubscriptionHooks struct {
+	before atomic.Pointer[func()]
+	after  atomic.Pointer[func(*nats.Subscription)]
+}
+
+func (c *Client) beforeCoreSubscriptionForTest() {
+	if before := c.coreSubscriptionHooks.before.Load(); before != nil {
+		(*before)()
+	}
+}
+
+func (c *Client) afterCoreSubscriptionForTest(sub *nats.Subscription) {
+	if after := c.coreSubscriptionHooks.after.Load(); after != nil {
+		(*after)(sub)
+	}
+}
+
 type requeueHooks struct {
 	fault func() bool
 	hold  func(ctx context.Context) error
@@ -107,4 +124,16 @@ func (h requeueHooks) held(ctx context.Context) (held bool, err error) {
 		return false, nil
 	}
 	return true, h.hold(ctx)
+}
+
+// BeforeCoreSubscriptionForTest holds a core subscription before registration replaces its predecessor.
+func (c *Client) BeforeCoreSubscriptionForTest(before func()) (restore func()) {
+	previous := c.coreSubscriptionHooks.before.Swap(&before)
+	return func() { c.coreSubscriptionHooks.before.Store(previous) }
+}
+
+// AfterCoreSubscriptionForTest holds a core subscription after binding and before SubscribeCore returns.
+func (c *Client) AfterCoreSubscriptionForTest(after func(*nats.Subscription)) (restore func()) {
+	previous := c.coreSubscriptionHooks.after.Swap(&after)
+	return func() { c.coreSubscriptionHooks.after.Store(previous) }
 }
