@@ -59,6 +59,11 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	head, merge := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
+	var waitClock *heldClock
+	if cut == "native_no_room" {
+		waitClock = &heldClock{}
+		r.sup.deps.Clock = waitClock
+	}
 	r.sup.store, r.sup.deps.Store = st, st
 	pods := &productionPodRuntime{Runtime: r.rt, nativeSlot: nativeSlot, startPod: wantPod}
 	r.sup.deps.Runtime = pods
@@ -280,6 +285,18 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	if first.State != supervise.StateQueued || first.Locator != nil || first.Budgets.LaunchFailures != 0 ||
 		(fault == nil && (first.AwaitsPod == nil || first.AwaitsPod.Sandbox == nil || first.AwaitsPod.Sandbox.PodUID != oldProductionPod)) {
 		t.Fatalf("the held task did not wait for its exact Pod without charging a start: %+v", first)
+	}
+	if waitClock != nil {
+		waitClock.advance(time.Second)
+		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatalf("retry the same native task while its Pod still lacks the slot: %v", err)
+		}
+		again := m.View().Claim
+		if first.AwaitsPodSince.IsZero() || !again.AwaitsPodSince.Equal(first.AwaitsPodSince) ||
+			again.AwaitsPod == nil || again.AwaitsPod.Sandbox == nil || again.AwaitsPod.Sandbox.PodUID != oldProductionPod ||
+			len(r.rt.CallsOf("Spawn")) != 1 {
+			t.Fatalf("retry changed the wait for the same Pod: initial %+v, retried %+v", first, again)
+		}
 	}
 
 	if !w.taskIssues.owesRetry() {

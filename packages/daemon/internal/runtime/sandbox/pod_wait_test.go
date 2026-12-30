@@ -10,6 +10,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -120,6 +122,40 @@ func TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotWaits(t *testing.T) {
 	}
 	if uid, lack := g.r.PodLacks(testTree, claim.Agent(claim.RoleImplementer), claim.RoleImplementer); lack.Role {
 		t.Errorf("PodLacks(implementer).Role = %q, true; want false: the pod holds the role implementer", uid)
+	}
+}
+
+func TestNativeTaskWaitsForItsMissingSlotAfterTheWorkerStreamMoves(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(brokered))
+	original := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	r := secondRuntime(t, g, moveStream)()
+	if got := readopt(t, g.ctx, r, original)[0]; got.Kind != runtime.StaleAddress || got.Locator != original {
+		t.Fatalf("the original live Pod must be kept with a moved stream: %+v", got)
+	}
+	g.clearActions()
+	displacement := errors.New("the native task tried to replace its original Pod before an update round ended")
+	g.dyn.PrependReactor("patch", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return true, nil, displacement
+	})
+
+	spec := testSpec(t, secondImplementer, claim.RoleImplementer, testTree)
+	var prepared bool
+	spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+		prepared = true
+		return nil
+	}
+	got, err := r.Spawn(refusalContext(t, g), spec)
+	if errors.Is(err, displacement) {
+		t.Fatalf("the moved stream reached unauthorized Pod replacement before task preparation: %v", err)
+	}
+	var wait *runtime.AwaitingPodRound
+	if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != original.Sandbox.PodUID ||
+		wait.Pod.Claim != secondImplementer || got.Sandbox != nil || prepared {
+		t.Fatalf("the native task must wait on its original Pod before preparation: locator=%+v wait=%+v err=%v prepared=%t", got, wait, err, prepared)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Fatalf("the native task must wait for the update round without changing the Pod: %v", writes)
 	}
 }
 
