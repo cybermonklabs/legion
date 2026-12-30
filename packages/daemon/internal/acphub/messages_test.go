@@ -1,0 +1,149 @@
+package acphub_test
+
+import (
+	"encoding/json"
+	"testing"
+	"testing/synctest"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/acphub"
+)
+
+const ana, ben = "person:ana@example.com", "person:ben@example.com"
+
+func (r *rig) joinAs(person, access string) *client {
+	r.t.Helper()
+	meta := map[string]any{legionacp.KeyAccess: access}
+	if person != "" {
+		meta[legionacp.KeyActingFor] = person
+	}
+	c := r.connect()
+	call[joined](c, legionacp.MethodAttach, map[string]any{"_meta": meta})
+	return c
+}
+
+func written(message, writer string) map[string]any {
+	meta := map[string]any{}
+	if message != "" {
+		meta[legionacp.KeyDeliveryID] = message
+	}
+	if writer != "" {
+		meta[legionacp.KeyActingFor] = writer
+	}
+	return map[string]any{"sessionId": session, "prompt": []acp.ContentBlock{acp.TextBlock("Use main.")}, "_meta": meta}
+}
+
+func TestWhoMayWriteAMessage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		person, access  string
+		message, writer string
+		code            int
+		by              string
+	}{
+		"a person":                                         {ana, "write", "m-81", "", 0, ana},
+		"a person who names himself":                       {ana, "write", "m-81", ana, 0, ana},
+		"a person in the name of another":                  {ana, "write", "m-81", ben, -32602, ""},
+		"a person in the name of Legion":                   {ana, "write", "m-81", legionacp.ActorLegion, -32602, ""},
+		"a person who only watches":                        {ana, "watch", "m-81", "", legionacp.CodeNotAuthorized, ""},
+		"without a delivery ID":                            {ana, "write", "", "", -32602, ""},
+		"a connection for many, by one of them":            {"", "write", "m-81", ben, 0, ben},
+		"a connection for many, by Legion":                 {"", "write", "m-81", legionacp.ActorLegion, 0, legionacp.ActorLegion},
+		"a connection for many, by nobody that it can say": {"", "write", "m-81", "", 0, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, method := range []string{legionacp.MethodSteering, acp.AgentMethodSessionPrompt} {
+				synctest.Test(t, func(t *testing.T) {
+					r := opened(t)
+					r.agent.end = make(chan struct{})
+					close(r.agent.end)
+					c := r.joinAs(tc.person, tc.access)
+					answer := c.answer(c.ask(method, written(tc.message, tc.writer)))
+					if tc.code != 0 {
+						if answer.Error == nil || answer.Error.Code != tc.code || len(r.agent.messages) != 0 {
+							t.Fatalf("%s answered %s and the error %v, with %d messages at the agent; want the error %d", method, answer.Result, answer.Error, len(r.agent.messages), tc.code)
+						}
+						return
+					}
+					want := map[string]string{legionacp.MethodSteering: `{"outcome":"injected"}`, acp.AgentMethodSessionPrompt: `{"stopReason":"cancelled"}`}[method]
+					if string(answer.Result) != want {
+						t.Fatalf("%s answered %s and the error %v, want %s", method, answer.Result, answer.Error, want)
+					}
+					if got := r.agent.messages; len(got) != 1 || got[0].ID != "m-81" || got[0].Actor != tc.by || len(got[0].Blocks) != 1 || got[0].Blocks[0].Text.Text != "Use main." {
+						t.Fatalf("the agent got %+v, want m-81 by %q", got, tc.by)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestNobodyJoinsAsLegion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refusal := opened(t).connect().refused(legionacp.MethodAttach, joiningAs(legionacp.ActorLegion))
+		if refusal.Code != -32602 {
+			t.Fatalf("a join in Legion's name got the error %v, want -32602", refusal)
+		}
+	})
+}
+
+func joiningAs(person string) map[string]any {
+	return map[string]any{"_meta": map[string]any{legionacp.KeyActingFor: person, legionacp.KeyAccess: "write"}}
+}
+
+func TestAPromptThatRunsLeavesTheConnectionFree(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.agent.end = make(chan struct{})
+		c := r.joinAs(ana, "write")
+		r.hub.TurnStarted("t-1", "m-81")
+		c.line()
+		prompt := c.ask(acp.AgentMethodSessionPrompt, written("m-81", ""))
+		synctest.Wait()
+		c.answer(c.ask(legionacp.MethodSteering, written("m-82", "")))
+		c.send(map[string]any{"method": acp.AgentMethodSessionCancel, "params": map[string]any{"sessionId": session, "_meta": map[string]any{legionacp.KeyTurn: "t-1"}}})
+		synctest.Wait()
+		if got := r.agent.stopped(); len(got) != 1 || got[0] != "t-1" {
+			t.Fatalf("the stops %q came during the prompt, want t-1", got)
+		}
+		close(r.agent.end)
+		c.answer(prompt)
+	})
+}
+
+func updateOf(t *testing.T, params json.RawMessage) string {
+	t.Helper()
+	var sent struct {
+		Update map[string]any `json:"update"`
+	}
+	if err := json.Unmarshal(params, &sent); err != nil {
+		t.Fatal(err)
+	}
+	update, err := json.Marshal(sent.Update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(update)
+}
+
+func TestTheLineOfAMessageNamesItsWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		c, _ := r.join("watch")
+		for _, writer := range []string{ana, ""} {
+			r.hub.Message(acphub.Message{ID: "m-81", Actor: writer, Blocks: []acp.ContentBlock{acp.TextBlock("Use main.")}})
+		}
+		r.hub.MessageState("m-81", legionacp.MessageSaved)
+		r.hub.Refused(acphub.Message{ID: "m-82", Actor: ana, Blocks: []acp.ContentBlock{acp.TextBlock("/plan do this")}}, legionacp.ReasonPlanMode)
+		for _, want := range []string{
+			`{"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"},"content":{"text":"Use main.","type":"text"},"messageId":"m-81","sessionUpdate":"user_message_chunk"}`,
+			`{"content":{"text":"Use main.","type":"text"},"messageId":"m-81","sessionUpdate":"user_message_chunk"}`,
+			`{"messageId":"m-81","sessionUpdate":"_message_state","state":"saved"}`,
+			`{"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"},"messageId":"m-82","prompt":[{"text":"/plan do this","type":"text"}],"reason":"plan_mode","sessionUpdate":"_message_state","state":"refused"}`,
+		} {
+			if got := updateOf(t, c.next().Params); got != want {
+				t.Fatalf("got the update %s, want %s", got, want)
+			}
+		}
+	})
+}

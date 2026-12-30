@@ -1,0 +1,250 @@
+package agentrun
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/acphub"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
+)
+
+const (
+	lateLooks   = 5
+	slowestLate = time.Minute
+)
+
+type message struct {
+	actor   string
+	turn    string
+	done    <-chan struct{}
+	going   bool
+	dropped bool
+}
+
+func (m *message) in() bool { return m != nil && !m.dropped }
+
+func (a asked) Steer(ctx context.Context, m acphub.Message) (string, *acp.RequestError) {
+	if refusal := a.refuses(m); refusal != nil {
+		return "", refusal
+	}
+	m.Blocks = a.taken(m.Blocks)
+	for passed := (*turn)(nil); ; {
+		in, refusal := a.wentIn(ctx, m)
+		switch {
+		case refusal != nil:
+			return "", refusal
+		case in:
+			return legionacp.OutcomeInjected, nil
+		}
+		a.mu.Lock()
+		changed, t := a.changed, a.turn
+		switch {
+		case a.messages[m.ID].in():
+			a.mu.Unlock()
+			continue
+		case a.free():
+			if a.messages[m.ID] != nil {
+				a.hub.MessageState(m.ID, legionacp.MessageDropped)
+			}
+			a.mu.Unlock()
+			return legionacp.OutcomePromptRequired, nil
+		case t == nil || t == passed || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
+			a.mu.Unlock()
+			if refusal := await(ctx, changed); refusal != nil {
+				return "", refusal
+			}
+			continue
+		}
+		if err := a.failure(a.journal.Steer(m.ID)); err != nil {
+			a.mu.Unlock()
+			return "", internal(err)
+		}
+		a.messages[m.ID] = &message{actor: m.Actor, turn: t.id, done: t.done, going: true}
+		session := a.session
+		a.mu.Unlock()
+
+		err := session.Steer(a.life, m.Blocks, nil)
+		took := err == nil || errors.Is(err, acpclient.ErrSteerStartedTurn)
+		a.mu.Lock()
+		if took {
+			a.messages[m.ID].going = false
+			a.hub.Message(m)
+			a.watchers.Go(func() { a.watchMessage(t, m) })
+		} else {
+			delete(a.messages, m.ID)
+		}
+		a.notify()
+		a.mu.Unlock()
+		switch {
+		case took:
+			return legionacp.OutcomeInjected, nil
+		case errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrNoSteering), errors.Is(err, acpclient.ErrSteerRefused):
+			passed = t
+		default:
+			return "", internal(err)
+		}
+	}
+}
+
+func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {
+	if refusal := a.refuses(m); refusal != nil {
+		return "", refusal
+	}
+	m.Blocks = a.taken(m.Blocks)
+	for {
+		in, refusal := a.wentIn(ctx, m)
+		if refusal != nil {
+			return "", refusal
+		}
+		a.mu.Lock()
+		changed, t, held := a.changed, a.turn, a.messages[m.ID]
+		switch {
+		case held.in():
+		case in:
+			a.mu.Unlock()
+			return a.stopReason(a.journal.Message(m.ID).Turn), nil
+		case a.free() && !a.owes():
+			if err := a.begin(m.ID, m.Blocks); err != nil {
+				a.mu.Unlock()
+				return "", internal(err)
+			}
+			held = &message{actor: m.Actor, turn: a.turn.id, done: a.turn.done}
+			a.messages[m.ID] = held
+		case t != nil:
+			a.mu.Unlock()
+			return "", acp.NewInvalidRequest(map[string]string{"reason": "session_busy", "turn": t.id})
+		default:
+			a.mu.Unlock()
+			if refusal := await(ctx, changed); refusal != nil {
+				return "", refusal
+			}
+			continue
+		}
+		a.mu.Unlock()
+		if refusal := await(ctx, held.done); refusal != nil {
+			return "", refusal
+		}
+		return a.stopReason(held.turn), nil
+	}
+}
+
+func (r *runner) stopReason(turn string) acp.StopReason {
+	if end, known := r.journal.End(turn); known {
+		return stopReason(end.Reason)
+	}
+	return acp.StopReasonEndTurn
+}
+
+func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.RequestError) {
+	for looked := false; ; {
+		a.mu.Lock()
+		changed, held, saved := a.changed, a.messages[m.ID], a.journal.Message(m.ID)
+		runs := a.turn != nil && a.turn.id == saved.Turn
+		switch {
+		case a.closing || a.session == nil:
+			a.mu.Unlock()
+			return false, acp.NewInternalError(map[string]string{"reason": legionacp.ErrSessionEnded})
+		case saved.State == journal.MessageStarted:
+			a.hub.MessageState(m.ID, legionacp.MessageSaved)
+			a.mu.Unlock()
+			return true, nil
+		case held != nil && !held.going:
+			a.mu.Unlock()
+			return !held.dropped, nil
+		case held == nil && saved.State == journal.MessageUnknown:
+			a.mu.Unlock()
+			return false, nil
+		}
+		a.mu.Unlock()
+		switch {
+		case held != nil || runs:
+			if refusal := await(ctx, changed); refusal != nil {
+				return false, refusal
+			}
+		case looked:
+			return false, internal(errors.New("the conversation cannot be read"))
+		case a.absent(launcherwire.TurnRequest{Message: m.ID, Blocks: m.Blocks}, saved):
+			return false, nil
+		default:
+			looked = true
+		}
+	}
+}
+
+func (r *runner) watchMessage(t *turn, m acphub.Message) {
+	sought := Sought{Blocks: m.Blocks, Since: r.journal.Message(m.ID).Window.Since}
+	late := 0
+	for wait := firstLook; ; {
+		over := !t.runs()
+		if shown, _ := r.shows(t.conversation, sought); shown && r.prove(t.id, m.ID) {
+			return
+		}
+		most := slowestLook
+		if over {
+			if late++; late == 1 {
+				wait = firstLook
+			}
+			if late >= lateLooks && (r.drop(t, m.ID) || r.turnFor(t, m)) {
+				return
+			}
+			most = slowestLate
+		}
+		if backoff.Sleep(r.life, wait) != nil {
+			return
+		}
+		wait = min(2*wait, most)
+	}
+}
+
+func (r *runner) drop(t *turn, id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.messages[id]
+	if m == nil || m.turn != t.id || !t.stopped {
+		return false
+	}
+	m.dropped = true
+	r.hub.MessageState(id, legionacp.MessageDropped)
+	r.notify()
+	return true
+}
+
+func (r *runner) turnFor(t *turn, m acphub.Message) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.free() || r.owes() {
+		return false
+	}
+	if err := r.begin(m.ID, m.Blocks); err != nil {
+		r.log.Error("the turn for a message that the last one did not read did not start", "message", m.ID, "turn", t.id, "error", err)
+		return false
+	}
+	r.messages[m.ID] = &message{actor: m.Actor, turn: r.turn.id, done: r.turn.done}
+	return true
+}
+
+func (r *runner) writer(id string) string {
+	if m := r.messages[id]; m != nil {
+		return m.actor
+	}
+	return legionacp.ActorLegion
+}
+
+func await(ctx context.Context, ready <-chan struct{}) *acp.RequestError {
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return internal(ctx.Err())
+	}
+}
+
+func internal(err error) *acp.RequestError {
+	return acp.NewInternalError(map[string]string{"error": err.Error()})
+}

@@ -29,16 +29,25 @@ type viewer struct {
 	last int64
 	held []string
 
+	commands []string
+
 	mu      sync.Mutex
 	asked   int
 	answers map[string]json.RawMessage
+	refused map[string]*acp.RequestError
 	lines   []string
+	states  []string
 	closed  bool
 }
 
 func (r *rig) view(access string) *viewer {
 	r.t.Helper()
-	v := &viewer{r: r, conn: r.clients.dial(), answers: make(map[string]json.RawMessage)}
+	return r.viewAs("", access)
+}
+
+func (r *rig) viewAs(person, access string) *viewer {
+	r.t.Helper()
+	v := &viewer{r: r, conn: r.clients.dial(), answers: make(map[string]json.RawMessage), refused: make(map[string]*acp.RequestError)}
 	go v.listen()
 	var joined struct {
 		Meta struct {
@@ -49,15 +58,25 @@ func (r *rig) view(access string) *viewer {
 					Options []struct {
 						Value string `json:"currentValue"`
 					} `json:"configOptions"`
+					Commands []struct {
+						Name string `json:"name"`
+					} `json:"availableCommands"`
 				} `json:"update"`
 			} `json:"dev.theorem.legion/state"`
 		} `json:"_meta"`
 	}
-	v.call(&joined, legionacp.MethodAttach, map[string]any{"_meta": map[string]any{legionacp.KeyAccess: access}})
+	meta := map[string]any{legionacp.KeyAccess: access}
+	if person != "" {
+		meta[legionacp.KeyActingFor] = person
+	}
+	v.call(&joined, legionacp.MethodAttach, map[string]any{"_meta": meta})
 	v.log, v.last = joined.Meta.Log, joined.Meta.Last
 	for _, line := range joined.Meta.Held {
 		for _, option := range line.Update.Options {
 			v.held = append(v.held, option.Value)
+		}
+		for _, command := range line.Update.Commands {
+			v.commands = append(v.commands, command.Name)
 		}
 	}
 	return v
@@ -73,15 +92,24 @@ func (v *viewer) listen() {
 			Result json.RawMessage   `json:"result"`
 			Error  *acp.RequestError `json:"error"`
 		}
-		if err := json.Unmarshal(lines.Bytes(), &message); err != nil || message.Error != nil {
+		if err := json.Unmarshal(lines.Bytes(), &message); err != nil {
 			v.r.t.Errorf("the hub sent %s (%v)", lines.Text(), err)
 			continue
 		}
 		v.mu.Lock()
-		if message.ID != nil {
+		switch {
+		case message.Error != nil:
+			v.refused[string(message.ID)] = message.Error
+		case message.ID != nil:
 			v.answers[string(message.ID)] = message.Result
-		} else if text := told(v.r.t, message.Params); text != "" {
-			v.lines = append(v.lines, text)
+			v.states = append(v.states, "answer "+string(message.ID))
+		default:
+			if text := told(v.r.t, message.Params); text != "" {
+				v.lines = append(v.lines, text)
+			}
+			if text := stateOf(v.r.t, message.Params); text != "" {
+				v.states = append(v.states, text)
+			}
 		}
 		v.mu.Unlock()
 	}
@@ -132,6 +160,12 @@ func told(t *testing.T, params json.RawMessage) string {
 
 func (v *viewer) send(request map[string]any) {
 	v.r.t.Helper()
+	v.write(request)
+	synctest.Wait()
+}
+
+func (v *viewer) write(request map[string]any) {
+	v.r.t.Helper()
 	request["jsonrpc"] = "2.0"
 	data, err := json.Marshal(request)
 	if err != nil {
@@ -140,7 +174,6 @@ func (v *viewer) send(request map[string]any) {
 	if _, err := v.conn.Write(append(data, '\n')); err != nil {
 		v.r.t.Fatal(err)
 	}
-	synctest.Wait()
 }
 
 func (v *viewer) call(result any, method string, params map[string]any) {
@@ -151,7 +184,7 @@ func (v *viewer) call(result any, method string, params map[string]any) {
 	answer, given := v.answers[fmt.Sprint(v.asked)]
 	v.mu.Unlock()
 	if !given {
-		v.r.t.Fatalf("%s got no answer", method)
+		v.r.t.Fatalf("%s got no answer, or the error %v", method, v.refused[fmt.Sprint(v.asked)])
 	}
 	if err := json.Unmarshal(answer, result); err != nil {
 		v.r.t.Fatal(err)

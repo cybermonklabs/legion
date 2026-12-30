@@ -66,6 +66,7 @@ const (
 	UpdateTurnComplete = "turn_complete"
 	UpdateSessionEnded = "_session_ended"
 	UpdateProgramState = "_program_state"
+	UpdateMessageState = "_message_state"
 )
 
 // The states of UpdateProgramState: the program does not answer the launcher's own question, and it
@@ -74,6 +75,19 @@ const (
 	ProgramSilent  = "silent"
 	ProgramAnswers = "answers"
 )
+
+// The states of a message in UpdateMessageState. MessageSaved: the conversation shows it, and it never
+// goes in again. MessageDropped: a stop ended the turn before the model read it, and nothing has it.
+// MessageRefused: it never goes in.
+const (
+	MessageSaved   = "saved"
+	MessageDropped = "dropped"
+	MessageRefused = "refused"
+)
+
+// ReasonPlanMode is why a message or a setting is refused that would bring the program into plan mode:
+// no tool of an agent of Legion leaves it.
+const ReasonPlanMode = "plan_mode"
 
 // The stop reasons of UpdateTurnComplete that ACP does not have: an error of the model, and the end
 // of the program.
@@ -149,6 +163,17 @@ type ProgramState struct {
 	SessionUpdate string    `json:"sessionUpdate"`
 	State         string    `json:"state"`
 	Since         time.Time `json:"since"`
+}
+
+// MessageState is the update UpdateMessageState. Message is the KeyDeliveryID of the message. A refused
+// one also has the reason, the message itself and, in _meta, its KeyActingFor.
+type MessageState struct {
+	SessionUpdate string             `json:"sessionUpdate"`
+	Message       string             `json:"messageId"`
+	State         string             `json:"state"`
+	Reason        string             `json:"reason,omitempty"`
+	Prompt        []acp.ContentBlock `json:"prompt,omitempty"`
+	Meta          acp.Meta           `json:"_meta,omitempty"`
 }
 
 // SessionEnded is the update UpdateSessionEnded, the last line of a log.

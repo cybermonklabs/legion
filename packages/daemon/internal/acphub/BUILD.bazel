@@ -23,6 +23,7 @@ go_test(
     srcs = [
         "export_test.go",
         "hub_test.go",
+        "messages_test.go",
     ],
     embed = [":acphub"],
     deps = [

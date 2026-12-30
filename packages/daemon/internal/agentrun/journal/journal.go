@@ -441,6 +441,21 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 	return begun, err
 }
 
+// Steer saves that the message goes into the turn that runs, before the program gets it.
+func (j *Journal) Steer(message string) error {
+	return j.change(func(s *state, now time.Time) error {
+		m := s.Messages[message]
+		switch {
+		case m.Proof != "":
+			return ErrStarted
+		case s.Open == nil:
+			return ErrNotOpen
+		}
+		s.Messages[message] = entry{Turn: s.Open.ID, Since: cmp.Or(m.Since, now), Window: Window{Conversation: s.Open.Conversation, Since: now.Add(-time.Millisecond)}, At: now}
+		return nil
+	})
+}
+
 // Shown records that the conversation shows the message that turn was started for. Together with the
 // turn, that is the proof that the message has started. The turn can have ended before: after a
 // restart, the launcher can find the message in the conversation. Shown refuses each other message
@@ -648,6 +663,17 @@ func (j *Journal) LastEnd() (End, bool) {
 	defer j.mu.Unlock()
 	end, known := j.state.lastEnd()
 	return copied([]End{end})[0], known
+}
+
+// End is the end of that turn, while the journal keeps it.
+func (j *Journal) End(turn string) (End, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	i := slices.IndexFunc(j.state.Ends, func(end End) bool { return end.Turn == turn })
+	if i < 0 {
+		return End{}, false
+	}
+	return copied(j.state.Ends[i : i+1])[0], true
 }
 
 // EndsAfter gives the ends of the present conversation after the end of turn, oldest first. known is

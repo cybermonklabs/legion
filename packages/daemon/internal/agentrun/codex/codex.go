@@ -18,6 +18,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
@@ -128,6 +129,11 @@ func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acp
 func (c *Codex) Ask(ctx context.Context, conn *acpclient.Conn, _ *acpclient.Session) error {
 	_, err := conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &c.settings.Directory})
 	return err
+}
+
+// Withholds names /plan, which turns Codex's plan mode on.
+func (c *Codex) Withholds() map[string]string {
+	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
 
 // Takes leaves out a sound, which the adapter drops without a word, and a file that is neither a text nor

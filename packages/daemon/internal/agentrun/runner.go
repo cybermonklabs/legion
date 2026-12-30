@@ -121,6 +121,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
+		messages: make(map[string]*message),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
@@ -168,6 +169,7 @@ type runner struct {
 	untaken      map[string]bool
 	items        []*item
 	inserted     map[string]bool
+	messages     map[string]*message
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {

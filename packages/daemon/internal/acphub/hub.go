@@ -44,8 +44,22 @@ const (
 // Agent is the agent as the clients can change it. A call comes from a client that may write.
 //
 // Stop stops the turn, and no other. It returns at once.
+//
+// Steer puts a message into the turn that runs, and returns the outcome of legionacp.SteeringResult.
+// Prompt starts a turn for a message, and returns when that turn ends. A message whose ID went in
+// before does not go in again. A line that Hub got before one of them returns reaches the client before
+// the answer.
 type Agent interface {
 	Stop(turn string)
+	Steer(ctx context.Context, message Message) (string, *acp.RequestError)
+	Prompt(ctx context.Context, message Message) (acp.StopReason, *acp.RequestError)
+}
+
+// Message is a message of a client. Actor is who wrote it, and is empty when the client does not say.
+type Message struct {
+	ID     string
+	Actor  string
+	Blocks []acp.ContentBlock
 }
 
 // Hub is the hub of one run of an agent program.
@@ -129,21 +143,47 @@ func (h *Hub) TurnStarted(turn, message string) {
 	h.say(legionacp.TurnStarted{SessionUpdate: legionacp.UpdateTurnStarted, Turn: turn, Message: message})
 }
 
-// Message adds a message that went into the conversation, and who wrote it. The program does not send
-// it itself before the next start. A message that goes in again, for a new try, is added once.
-func (h *Hub) Message(message, actor string, blocks []acp.ContentBlock) {
+// Message adds a message that went into the conversation. The program does not send it itself before the
+// next start. A message that goes in again, for a new try, is added once.
+func (h *Hub) Message(message Message) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.told[message] {
+	if h.told[message.ID] {
 		return
 	}
-	h.told[message] = true
-	for _, block := range blocks {
+	h.told[message.ID] = true
+	for _, block := range message.Blocks {
 		h.say(acp.SessionUpdateUserMessageChunk{
-			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message)), Content: block,
-			Meta: metaOf(legionacp.KeyActingFor, actor),
+			SessionUpdate: updateUserMessage, MessageId: new(acp.MessageId(message.ID)), Content: block, Meta: writtenBy(message.Actor),
 		})
 	}
+}
+
+func writtenBy(actor string) acp.Meta {
+	if actor == "" {
+		return nil
+	}
+	return metaOf(legionacp.KeyActingFor, actor)
+}
+
+// Refused adds that the message never goes in, and why.
+func (h *Hub) Refused(message Message, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.say(legionacp.MessageState{
+		SessionUpdate: legionacp.UpdateMessageState, Message: message.ID, State: legionacp.MessageRefused,
+		Reason: reason, Prompt: message.Blocks, Meta: writtenBy(message.Actor),
+	})
+}
+
+// MessageState adds a state of a message, such as legionacp.MessageSaved.
+func (h *Hub) MessageState(message, state string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if state == legionacp.MessageDropped {
+		delete(h.told, message)
+	}
+	h.say(legionacp.MessageState{SessionUpdate: legionacp.UpdateMessageState, Message: message, State: state})
 }
 
 // TurnEnded adds the end of the turn that runs. When the program is gone, a compaction whose end it did

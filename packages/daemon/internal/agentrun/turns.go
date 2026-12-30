@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
@@ -64,7 +65,7 @@ func (r *runner) prompt(t *turn) {
 	t.sent = !t.stopped
 	session := r.session
 	if t.sent {
-		r.hub.Message(t.messageID(), legionacp.ActorLegion, t.blocks)
+		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
 	} else {
 		t.ending = &journal.Ending{Reason: launcherwire.EndReasonStopped}
@@ -392,6 +393,7 @@ func (r *runner) prove(id, message string) bool {
 			t.shown = true
 		}
 	}
+	r.hub.MessageState(message, legionacp.MessageSaved)
 	r.notify()
 	return true
 }
@@ -414,6 +416,7 @@ func (r *runner) watchPrompt(t *turn) {
 		named := len(t.took) > 0
 		r.mu.Unlock()
 		if over && !named {
+			r.drop(t, t.message)
 			return
 		}
 		if over {
@@ -453,7 +456,7 @@ func (t *turn) lasts(ctx context.Context, wait time.Duration) bool {
 type handler struct{ *runner }
 
 func (h handler) Update(update acpclient.Update) {
-	h.hub.Update(update.Raw)
+	h.hub.Update(h.offered(update))
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.mu.Lock()

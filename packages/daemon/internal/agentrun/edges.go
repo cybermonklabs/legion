@@ -163,6 +163,9 @@ type Daemon interface {
 // An adapter that stands before the program cannot answer it alone, so Ask of a program that hangs does
 // not return.
 //
+// Withholds names the program's commands that no client may use, each with the reason that the client
+// gets. A message that begins with one never goes in, and the clients do not see the command.
+//
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
 //
@@ -186,6 +189,7 @@ type Program interface {
 	Capabilities() acp.ClientCapabilities
 	Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error)
 	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
+	Withholds() map[string]string
 	Takes(block acp.ContentBlock) bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool

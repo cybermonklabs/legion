@@ -58,14 +58,34 @@ type line struct {
 }
 
 type stops struct {
-	mu    sync.Mutex
-	turns []string
+	end chan struct{}
+
+	mu       sync.Mutex
+	turns    []string
+	messages []acphub.Message
 }
 
 func (s *stops) Stop(turn string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.turns = append(s.turns, turn)
+}
+
+func (s *stops) Steer(_ context.Context, m acphub.Message) (string, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.messages = append(s.messages, m)
+	return legionacp.OutcomeInjected, nil
+}
+
+func (s *stops) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {
+	_, _ = s.Steer(ctx, m)
+	select {
+	case <-s.end:
+		return acp.StopReasonCancelled, nil
+	case <-ctx.Done():
+		return "", acp.NewInternalError(nil)
+	}
 }
 
 func (s *stops) stopped() []string {

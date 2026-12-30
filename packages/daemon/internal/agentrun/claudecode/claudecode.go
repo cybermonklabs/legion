@@ -172,6 +172,9 @@ func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.
 	return session.SetOption(ctx, modeOption, modeAllowed)
 }
 
+// Withholds names nothing: Claude Code has no command that turns its plan mode on.
+func (c *Claude) Withholds() map[string]string { return nil }
+
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.
 func (c *Claude) Takes(block acp.ContentBlock) bool {

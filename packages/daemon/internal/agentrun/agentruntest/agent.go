@@ -35,6 +35,8 @@ type Agent struct {
 	Refuse    func(prompt string) *acp.RequestError
 	Hang      func() <-chan struct{}
 	Steering  bool
+	Unshown   bool
+	Commands  []string
 
 	mu       sync.Mutex
 	requests []Request
@@ -239,6 +241,13 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		l.reply(id, initialized)
 	case acp.AgentMethodSessionNew:
 		l.store = store{directory: l.agent.ConfigDir, conversation: uuid.NewString()}
+		if len(l.agent.Commands) > 0 {
+			commands := make([]map[string]any, len(l.agent.Commands))
+			for i, name := range l.agent.Commands {
+				commands[i] = map[string]any{"name": name, "description": "does " + name}
+			}
+			l.update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": commands})
+		}
 		l.reply(id, map[string]any{"sessionId": l.store.conversation, "configOptions": l.options()})
 	case acp.AgentMethodSessionLoad, acp.AgentMethodSessionResume:
 		kept := store{directory: l.agent.ConfigDir, conversation: asked.Session}
@@ -334,10 +343,12 @@ func (l *live) steer(id json.RawMessage, prompt []acp.ContentBlock) {
 		l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired})
 		return
 	}
-	l.store.write(map[string]any{
-		"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
-		"message": map[string]any{"role": "user", "content": written(prompt)},
-	})
+	if !l.agent.Unshown {
+		l.store.write(map[string]any{
+			"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+			"message": map[string]any{"role": "user", "content": written(prompt)},
+		})
+	}
 	l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected})
 	t.steers <- textOf(prompt)
 }
@@ -406,6 +417,18 @@ type Turn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	steers chan string
+}
+
+// ShowSteered writes a message that came with _session/steering into the conversation, as Claude Code
+// does when the model reads it.
+func (t *Turn) ShowSteered(text string) {
+	t.live.store.write(map[string]any{
+		"type": "attachment", "uuid": uuid.NewString(),
+		"attachment": map[string]any{
+			"type": "queued_command", "source_uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+			"prompt": written([]acp.ContentBlock{acp.TextBlock(text)}),
+		},
+	})
 }
 
 // Steers gives the text of each message that the client put into this turn with _session/steering.

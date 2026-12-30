@@ -10,6 +10,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
@@ -161,6 +162,6 @@ func (r *runner) went(it *item, steered bool) {
 		r.log.Error("the journal still holds the job's ID, so a restart says that its result may be lost", "job", it.held, "error", err)
 	}
 	if steered {
-		r.hub.Message(it.id, legionacp.ActorLegion, it.blocks)
+		r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	}
 }
