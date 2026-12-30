@@ -829,8 +829,9 @@ test("a held q moves on through the open questions, one at each repeat of the ke
     await pick(user, row(POST));
     fireEvent.keyDown(row(POST), { code: "KeyQ", key: "q" });
     await waitFor(() => expect(document.activeElement).toBe(row(`ask/${HELD_QUESTION}`)));
+    // The press runs inside `act`, so the row it shows has the focus when the press returns.
     fireEvent.keyDown(row(`ask/${HELD_QUESTION}`), { code: "KeyQ", key: "q", repeat: true });
-    await waitFor(() => expect(document.activeElement).toBe(row(Q2)));
+    expect(document.activeElement).toBe(row(Q2));
   });
 });
 
