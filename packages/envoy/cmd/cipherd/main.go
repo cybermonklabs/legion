@@ -744,7 +744,7 @@ func main() {
 	stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
+		WaitKept: projectClient.AwaitKept, EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
 }

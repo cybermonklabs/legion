@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/internal/login/people/rights",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
+        "@org_golang_x_sync//semaphore",
     ],
 )
 
@@ -30,6 +31,7 @@ go_test(
     size = "small",
     srcs = [
         "export_test.go",
+        "hand_out_test.go",
         "kept_project_test.go",
         "kept_test.go",
         "list_test.go",

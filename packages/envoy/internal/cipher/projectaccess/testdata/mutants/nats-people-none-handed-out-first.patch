@@ -1,0 +1,14 @@
+# nats-people-none-handed-out-first: an answer that a person is no member is used before it is stored.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/no_member/shared
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -223,7 +223,7 @@
+ }
+ 
+ func (c *Client) takesNothingAway(answer cachedPerson) bool {
+-	if answer.kind != MemberFull || answer.held == nil || *answer.held {
++	if answer.kind != MemberFull && answer.kind != MemberNone || answer.held == nil || *answer.held {
+ 		return false
+ 	}
+ 	return answer.until.IsZero() || answer.until.After(answer.asOf) && answer.until.After(c.now())
