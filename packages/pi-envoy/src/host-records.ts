@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   attemptKey,
@@ -21,8 +20,7 @@ import {
   type FoundRow,
   type HostRead,
   type HostRecord,
-  type HostRecordKind,
-  type HostRecordPayloads,
+  hostRecord,
   type RecordProjection,
   type RecordView,
   type RowReference,
@@ -53,6 +51,10 @@ import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 export type HandledOutcome = ConfirmedOutcome;
 
 export type RecordHost = Pick<PiApi, "appendEntry">;
+
+export type CardIdentity = HandledIdentity & {
+  readonly endedSubagentMessages?: readonly HandledIdentity[];
+};
 
 type SessionManager = SessionContext["sessionManager"];
 
@@ -173,23 +175,6 @@ function storedCardKeys(card: object): readonly string[] {
   ];
 }
 
-export function hostRecord<Kind extends HostRecordKind>(
-  binding: Binding,
-  kind: Kind,
-  payload: HostRecordPayloads[Kind],
-  recordedAt: number
-): HostRecord<Kind> {
-  return {
-    format: 1,
-    required: kind !== "hand-over",
-    ...binding,
-    id: randomUUID(),
-    recordedAt,
-    kind,
-    payload,
-  } as HostRecord<Kind>;
-}
-
 function isForeign(binding: Binding, record: unknown): boolean {
   const sessionId = stringField(record, "sessionId");
   const journalId = stringField(record, "journalId");
@@ -280,6 +265,9 @@ interface WrittenBatch {
 export function createEntryRecords(host: RecordHost, manager: SessionManager): EntryRecords {
   const sessionId = manager.getSessionId();
   const binding: Binding = { sessionId, journalId: sessionId };
+  const header = manager.getHeader?.();
+  const forkedAt =
+    header?.parentSession === undefined ? Number.NaN : Date.parse(header.timestamp ?? "");
   const saving = new Set<string>();
   const written = new Map<string, WrittenBatch>();
   const taken = new Set<string>();
@@ -362,7 +350,10 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       ) {
         into.olderEntries += 1;
         const writer = stringField(field(entry, "data"), "session_id");
-        if (writer !== undefined && writer !== binding.sessionId) into.olderCopiedThrough = ordinal;
+        const isCopied =
+          (writer !== undefined && writer !== binding.sessionId) ||
+          Date.parse(stringField(entry, "timestamp") ?? "") < forkedAt;
+        if (isCopied) into.olderCopiedThrough = ordinal;
       }
       return;
     }
