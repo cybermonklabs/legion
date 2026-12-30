@@ -291,17 +291,21 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
     const range = document.createRange();
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       const words = node.textContent ?? "";
+      const said = words.trim().slice(0, 24);
       const parent = node.parentElement;
       if (words.trim() === "" || parent === null) continue;
       if (parent.closest("button, a[href], label, svg, option") !== null) continue;
       if (!drawn(parent)) continue;
       range.selectNodeContents(node);
-      const said = words.trim().slice(0, 24);
       for (const rect of range.getClientRects()) {
         if (rect.width <= 0 || rect.height <= 0) continue;
         for (const one of areas) {
           if (one.control.contains(node)) continue;
           if (!over(one, rect)) continue;
+          if (over(one.face, rect)) {
+            found.push(`${one.name}: it lies over the words "${said}"`);
+            continue;
+          }
           if (!one.own.some((element) => element.contains(node))) {
             found.push(`${one.name}: its press area lies over the words "${said}"`);
             continue;
