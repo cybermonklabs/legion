@@ -182,7 +182,7 @@ for (const width of [1440, 390]) {
     const corners = await page.evaluate(() =>
       [
         ...document.querySelectorAll(
-          'main [data-row] > button, main [data-row="disclosure"] button'
+          'main [data-row]:not([data-row="small"]) > button, main [data-row="disclosure"] button'
         ),
       ].map((button) => ({
         name: button.getAttribute("aria-label") ?? (button.textContent ?? "").trim(),
@@ -265,6 +265,29 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
+  for (const width of [1280, 390]) {
+    test(`at ${width} px no press area lies over a neighbour, the words beside it or a scroll box's side`, async ({
+      page,
+    }) => {
+      await open(page, width);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      expect(await targetsKeepOff(page)).toEqual([]);
+    });
+  }
+
+  test("two compact buttons on lines 8 px apart are named as pressed over each other", async ({
+    page,
+  }) => {
+    await open(page, 1280);
+    await page.locator('[data-case="wrapped"]').evaluate((row: HTMLElement) => {
+      row.style.rowGap = "8px";
+    });
+    expect(await targetsKeepOff(page)).toEqual([
+      "Retry and Throw away: their press areas lie over each other",
+    ]);
+  });
+
   test("under an app's 44 px floor on every button, a checkbox, radio and switch keep their own size in a 44 px label", async ({
     page,
   }) => {
@@ -288,13 +311,35 @@ test.describe("with a touch screen", () => {
     }
   });
 
-  test("at 1280 px no press area lies over a neighbour, the words beside it or a scroll box's side", async ({
+  test("a compact and a small button keep their faces and take a press from 44 px", async ({
     page,
   }) => {
     await open(page, 1280);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    expect(await targetsKeepOff(page)).toEqual([]);
+    const row = page.locator('[data-row="small"]');
+    for (const [name, height] of [
+      ["+3", 28],
+      ["Details", 24],
+    ] as const) {
+      const button = row.getByRole("button", { exact: true, name });
+      const read = await button.evaluate((face) => {
+        face.scrollIntoView({ block: "center" });
+        const box = face.getBoundingClientRect();
+        const target = getComputedStyle(face, "::before");
+        const x = box.left + box.width / 2;
+        const above = box.top + box.height / 2 - Number.parseFloat(target.height) / 2 + 1;
+        return {
+          height: box.height,
+          hits: document.elementFromPoint(x, above) === face,
+          width: Math.max(box.width, Number.parseFloat(target.width)),
+        };
+      });
+      expect(read.height, `${name}'s face`).toBe(height);
+      expect(await targetHeight(button), `${name}'s target height`).toBe(44);
+      expect(read.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
+      expect(read.hits, `${name} takes no press above its face`).toBe(true);
+    }
   });
 
   for (const [font, target] of TARGET_AT_ROOT_FONT) {
@@ -712,18 +757,27 @@ test("the tooltip has its role and description link on hover and on keyboard foc
 
 function renderedContrast(target: Locator, paint: "text" | "border"): Promise<number> {
   return target.evaluate((node, kind) => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 1;
-    canvas.height = 1;
-    const pixel = canvas.getContext("2d");
-    if (pixel === null) throw new Error("No sRGB canvas for contrast measurement");
+    const pixel = new OffscreenCanvas(1, 1).getContext("2d");
+    const layer = new OffscreenCanvas(1, 1).getContext("2d");
+    if (pixel === null || layer === null) {
+      throw new Error("No sRGB canvas for contrast measurement");
+    }
 
-    const luminance = (colours: readonly string[]) => {
-      pixel.clearRect(0, 0, 1, 1);
-      for (const colour of colours) {
-        pixel.fillStyle = colour;
-        pixel.fillRect(0, 0, 1, 1);
+    const style = getComputedStyle(node);
+    const luminance = (behind: readonly string[], own: readonly string[] = []) => {
+      for (const [context, colours] of [
+        [pixel, behind],
+        [layer, own],
+      ] as const) {
+        context.clearRect(0, 0, 1, 1);
+        for (const colour of colours) {
+          context.fillStyle = colour;
+          context.fillRect(0, 0, 1, 1);
+        }
       }
+      pixel.globalAlpha = Number(style.opacity);
+      pixel.drawImage(layer.canvas, 0, 0);
+      pixel.globalAlpha = 1;
       const [r = 0, g = 0, b = 0, alpha] = pixel.getImageData(0, 0, 1, 1).data;
       if (alpha !== 255) throw new Error("Contrast measurement needs an opaque backdrop");
       const linear = (channel: number) => {
@@ -739,10 +793,9 @@ function renderedContrast(target: Locator, paint: "text" | "border"): Promise<nu
       backgrounds.push(getComputedStyle(parent).backgroundColor);
     }
     backgrounds.reverse();
-    const style = getComputedStyle(node);
-    const fill = [...backgrounds, style.backgroundColor];
-    const inside = luminance(fill);
-    if (kind === "text") return contrast(luminance([...fill, style.color]), inside);
+    const fill = style.backgroundColor;
+    const inside = luminance(backgrounds, [fill]);
+    if (kind === "text") return contrast(luminance(backgrounds, [fill, style.color]), inside);
 
     const outside = luminance(backgrounds);
     return Math.min(
@@ -754,7 +807,7 @@ function renderedContrast(target: Locator, paint: "text" | "border"): Promise<nu
         ) {
           return 1;
         }
-        const border = luminance([...fill, style.getPropertyValue(`${property}-color`)]);
+        const border = luminance(backgrounds, [fill, style.getPropertyValue(`${property}-color`)]);
         return Math.min(contrast(border, inside), contrast(border, outside));
       })
     );
@@ -782,6 +835,13 @@ for (const scheme of SCHEMES) {
     expect(sheet.swatch).not.toBe("rgba(0, 0, 0, 0)");
     expect(sheet.swatch).toBe(sheet.background);
     expect(await renderedContrast(page.locator("html"), "text")).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test(`text contrast of a held compact button in ${scheme}`, async ({ page }) => {
+    await open(page, 1440, scheme);
+    const held = page.getByRole("button", { exact: true, name: "Unfollowing" });
+    await expect(held).toHaveAttribute("aria-busy", "true");
+    expect(await renderedContrast(held, "text")).toBeGreaterThanOrEqual(3);
   });
 
   test(`attention Count text contrast in ${scheme}`, async ({ page }) => {

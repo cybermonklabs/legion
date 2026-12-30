@@ -4,7 +4,12 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { borderStrongHover, focusWithinBorder } from "../../theme/classes";
-import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import {
+  borderTransparent,
+  focusVisibleRing,
+  pageInkText,
+  pressClearanceAboveAnyWidth,
+} from "../../theme/shell-classes";
 import { takeNormalized } from "../conversation/textarea-edit";
 import { useTextareaHistory } from "../conversation/textarea-history";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
@@ -127,8 +132,8 @@ export function IssueTitleRow({
 
   return (
     <div
-      // biome-ignore lint/plugin: the 1 px offsets make up for the border of the title's box, so its words line up with the rows around it
-      className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0 any-pointer-coarse:max-[760px]:-mb-1"
+      // biome-ignore lint/plugin/literal-style: the side margins cancel the title box's padding and 1 px border, so its words line up with the rows around it
+      className={`-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0 any-pointer-coarse:max-[760px]:-mb-1 ${pressClearanceAboveAnyWidth}`}
     >
       <h1
         aria-hidden={editing ? true : undefined}

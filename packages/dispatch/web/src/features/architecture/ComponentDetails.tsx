@@ -19,6 +19,7 @@ import {
   dangerText,
   linkHoverText,
   linkText,
+  pressClearance,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -259,7 +260,9 @@ function WorkRow({
 }): ReactNode {
   return (
     <li className={`rounded-lg border ${borderDefault}`} data-testid={`work-${issue.key}`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 xl:any-pointer-coarse:py-2">
+      <div
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 xl:any-pointer-coarse:py-2 ${pressClearance}`}
+      >
         <IconButton
           aria-expanded={expanded}
           icon={expanded ? "chevron-down" : "chevron-right"}
