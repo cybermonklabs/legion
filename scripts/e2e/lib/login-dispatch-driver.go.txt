@@ -196,12 +196,11 @@ func newFollowerSide(t *testing.T, name, binary, mode string, count int) *follow
 		far = append(far, "BROKER_DATABASE_URL="+followerDelayed(t, databaseURL, rtt))
 		if candidate {
 			far = append(far, "BROKER_NATS_LOGIN_DATABASE_URL="+followerDelayed(t, s.loginURL, rtt))
-			pathPool, holdPool = 64, 64
-			if name == "pool8" {
-				pathPool, holdPool = 8, 2
-			}
-			far = append(far, fmt.Sprintf("BROKER_NATS_PATH_POOL_SIZE=%d", pathPool), fmt.Sprintf("BROKER_NATS_HOLD_POOL_SIZE=%d", holdPool))
 		}
+		if name != "pool8" {
+			pathPool, holdPool = 64, 64
+		}
+		far = append(far, fmt.Sprintf("BROKER_NATS_PATH_POOL_SIZE=%d", pathPool), fmt.Sprintf("BROKER_NATS_HOLD_POOL_SIZE=%d", holdPool))
 	}
 	if name == "pool1" {
 		pathPool = 1

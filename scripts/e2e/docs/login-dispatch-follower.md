@@ -184,8 +184,8 @@ The relay delays both directions and preserves stream order.
 The driver records connection-open and open-connection `select 1` measurements separately.
 It also measures `select 1` latency beside each wave.
 
-The candidate uses path and hold pools of 64 on the distant process.
-The capacity control uses pools of eight and two there.
+The baseline and the candidate use path and hold pools of 64 on the distant process, so no difference between them comes from the number of connections.
+The capacity control is the candidate with pools of eight and two there.
 The near process keeps pools of eight and two.
 The driver records these values.
 
@@ -195,8 +195,9 @@ A candidate control removes preparation at connection-open and at startup.
 At least one new session must then miss both tries.
 This control changes no admission budget.
 
-Distance keeps the wave ratio and capacity conditions.
-The distant candidate must also admit at least half the baseline's count.
+Distance keeps the candidate's ratio and the shortage that the control must show.
+The distant candidate must also admit at least half the baseline's count, and the control must admit less than half of it.
+The control has no condition on its last-in time, because the near process carries most of the wave.
 The five-round, full-size comparison is required for qualification.
 
 ## Evidence and verdict

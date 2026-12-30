@@ -208,7 +208,7 @@ def judge(rows):
             measured = [row for row in rows if row.get("kind") == "network" and row.get("operation") == operation]
             if len(measured) != 1 or any(not positive(measured[0].get(field)) for field in ("count", "average_ns", "p99_ns", "max_ns")):
                 failures.append("missing network measurement for " + operation)
-        for side in ("candidate", "pool8", "unprepared"):
+        for side in ("baseline", "candidate", "pool8", "unprepared"):
             pools = [row for row in rows if row.get("kind") == "pools" and row.get("side") == side]
             want = (8, 2) if side == "pool8" else (64, 64)
             if len(pools) != 1 or (pools[0].get("far_path"), pools[0].get("far_hold")) != want or pools[0].get("near_path") != 8 or pools[0].get("near_hold") != 2:
@@ -247,13 +247,14 @@ def judge(rows):
         waited, allowed = (sum(row["causes"].get("waiting_bound", 0) for row in arms[side]) for side in (control, "candidate"))
         if not any(row.get("path_no_answer", 0) > 0 for row in arms[control]) and waited <= allowed:
             failures.append(control + " did not fail for path capacity in " + phase)
-        if statistics.median(row["last_ns"] for row in arms[control]) <= baseline * 1.2:
-            failures.append(control + " did not fail the last-in ratio in " + phase)
         if mode == "distance":
-            far = statistics.median(row.get("far_admitted", 0) for row in arms["candidate"])
-            base_far = statistics.median(row.get("far_admitted", 0) for row in arms["baseline"])
+            far, control_far, base_far = (statistics.median(row.get("far_admitted", 0) for row in arms[side]) for side in ("candidate", control, "baseline"))
             if base_far <= 0 or far < base_far / 2:
                 failures.append("distant process admitted fewer than half the baseline count")
+            if control_far >= base_far / 2:
+                failures.append(control + " admitted at least half the baseline count at the distant process in " + phase)
+        elif statistics.median(row["last_ns"] for row in arms[control]) <= baseline * 1.2:
+            failures.append(control + " did not fail the last-in ratio in " + phase)
     passed = not failures and not not_measured
     return dict(passed=passed, qualifying=passed and binding == "production" and count == 21700 and rounds == 5,
                 binding=binding, case=mode, sessions=count, rounds=rounds, ratios=ratios,

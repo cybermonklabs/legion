@@ -158,11 +158,11 @@ class FollowerEvidenceTests(unittest.TestCase):
         rows[0].update(case="distance", rtt_ms=50)
         for row in rows:
             if row.get("side") == "pool1":
-                row["side"] = "pool8"
+                row.update(side="pool8", far_admitted=19)
         for operation in ("open", "select"):
             rows.append(dict(kind="network", operation=operation, count=20,
                              average_ns=50_000_000, p99_ns=60_000_000, max_ns=60_000_000))
-        for side in ("candidate", "pool8", "unprepared"):
+        for side in ("baseline", "candidate", "pool8", "unprepared"):
             rows.append(dict(kind="pools", side=side, near_path=8, near_hold=2,
                              far_path=8 if side == "pool8" else 64,
                              far_hold=2 if side == "pool8" else 64))
@@ -175,6 +175,27 @@ class FollowerEvidenceTests(unittest.TestCase):
 
     def test_complete_distance_controls_pass(self):
         self.assertTrue(self.judge.judge(self.distance())["passed"])
+
+    def test_a_baseline_with_the_controls_pools_is_no_comparison(self):
+        rows = self.distance()
+        for row in rows:
+            if row.get("kind") == "pools" and row.get("side") == "baseline":
+                row.update(far_path=8, far_hold=2)
+        self.assertEqual(self.judge.judge(rows)["failures"], ["missing distance pool settings for baseline"])
+
+    def test_the_distance_control_fails_by_its_share_and_not_by_its_time(self):
+        rows = self.distance()
+        for row in rows:
+            if row.get("kind") == "round" and row.get("side") == "pool8":
+                row["last_ns"] = 100
+        self.assertTrue(self.judge.judge(rows)["passed"])
+
+    def test_a_distance_control_that_admits_half_the_baselines_share_is_rejected(self):
+        rows = self.distance()
+        for row in rows:
+            if row.get("kind") == "round" and row.get("side") == "pool8" and row.get("phase") == "stored":
+                row["far_admitted"] = 20
+        self.assertEqual(self.judge.judge(rows)["failures"], ["pool8 admitted at least half the baseline count at the distant process in stored"])
 
     def test_missing_distance_connection_fails(self):
         self.assertFalse(self.judge.judge(self.distance()[:-1])["passed"])
