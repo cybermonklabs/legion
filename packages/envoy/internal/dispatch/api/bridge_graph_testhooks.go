@@ -129,8 +129,6 @@ var ServerActingReaderForTest = (*server).ActingReader
 
 var ServerDocumentVersionAtForTest = (*server).DocumentVersionAt
 
-var ServerGraphReaderForTest = (*server).GraphReader
-
 var ServerInSettingsReadForTest = (*server).InSettingsRead
 
 var ServerListReferenceReadsForTest = (*server).listReferenceReads

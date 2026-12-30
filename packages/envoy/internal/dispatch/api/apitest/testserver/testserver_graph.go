@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-type GraphTestOptions struct {
-	ReferencesBound     time.Duration
-	QuestionMapETagKeys [][]byte
-	QuestionBlocksCache *refs.QuestionBlocksCache
-	QuestionMapHooks    *core.QuestionMapReadHooksForTest
-	ReferenceReadHooks  *core.ReferenceReadHooks
-	GraphExcerptLogs    *slog.Logger
-}
-
 func graphTestInput(options GraphTestOptions) api.GraphDepsInput {
 	questionMapKeys := options.QuestionMapETagKeys
 	if questionMapKeys == nil {
@@ -41,4 +32,13 @@ func graphTestQuestionMaps(options GraphTestOptions, served *api.ServerForTest, 
 	}
 	(*api.ServerQuestionMapHooksForTest(served)) = options.QuestionMapHooks
 	(*api.ServerGraphExcerptLogsForTest(served)) = cmp.Or(options.GraphExcerptLogs, logs)
+}
+
+type GraphTestOptions struct {
+	ReferencesBound     time.Duration
+	QuestionMapETagKeys [][]byte
+	QuestionBlocksCache *refs.QuestionBlocksCache
+	QuestionMapHooks    *refs.QuestionHooks
+	ReferenceReadHooks  *core.ReferenceReadHooks
+	GraphExcerptLogs    *slog.Logger
 }

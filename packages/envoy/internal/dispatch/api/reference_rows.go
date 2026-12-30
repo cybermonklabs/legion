@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var referencedByRowsList = core.ListBoundsForAPI{Default: 20, Max: 200}
@@ -56,7 +57,7 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	var page refs.ReferencedByPage
 	list := graphEdgeList{}
 	footnoted := []refs.Edge(nil)

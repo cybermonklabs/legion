@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type referenceRowsReader struct {
@@ -50,7 +51,7 @@ func referenceRowsSession(t *testing.T, rig *testserver.BrokerTokenRig, name str
 	return referenceRowsReader{name: name, readsPrivate: slices.Contains(projects, "PRIV"), get: func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := caller.Presenting(t, http.MethodGet, target, token, nil)
-		request.Header.Set(core.DisplayTreesHeader, "1")
+		request.Header.Set(texttrees.Header, "1")
 		return rig.Serve(request)
 	}}
 }
