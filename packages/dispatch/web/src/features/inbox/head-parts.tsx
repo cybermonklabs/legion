@@ -283,7 +283,7 @@ const SNOOZE_ROOM_LINES = ["Until you", "59 minutes"] as const;
 function SnoozeRoom({ until }: { until: string | null }): ReactNode {
   return (
     <span
-      className={`relative mr-1 grid shrink-0 text-xs @max-[30rem]/askhead:pointer-coarse:-mr-2 md:hidden ${textMutedOnCanvas}`}
+      className={`relative mr-1 grid shrink-0 text-xs @max-[30rem]/askhead:pointer-coarse:-mr-1 md:hidden ${textMutedOnCanvas}`}
       data-head-snooze-room=""
     >
       <span
