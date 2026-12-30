@@ -261,7 +261,7 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
-  test("at 1280 px no press area lies over a neighbour, the words beside it or a scroll box's side", async ({
+  test("at 1280 px no press area lies over a neighbour or a scroll box, and reaches over its own note, error or group heading by no more than the sheet's 8 px", async ({
     page,
   }) => {
     await open(page, 1280);
