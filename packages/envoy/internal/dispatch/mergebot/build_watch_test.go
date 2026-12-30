@@ -611,7 +611,7 @@ func TestBuildWatchWaitsForEachWorkersFirstListAfterARestart(t *testing.T) {
 			}
 			if !listed {
 				r.now = limit
-				wantNoResult(t, r.readStill(), "recorded no end of a pod")
+				wantNoResult(t, r.readStill(), "which Dispatch did not see on the worker")
 				return
 			}
 			wakes := r.wakes.Load()
