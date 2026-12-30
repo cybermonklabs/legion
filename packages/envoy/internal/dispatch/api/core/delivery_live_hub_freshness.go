@@ -83,25 +83,68 @@ func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {
 	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable}
 }
 
+func (a deliveryFreshnessVerdict) same(b deliveryFreshnessVerdict) bool {
+	return a.unfetchable == b.unfetchable && slices.Equal(a.stale, b.stale) && EqualStringPointers(a.lastError, b.lastError)
+}
+
 func (h *DeliveryHub) judgeLocked(g *hubGeneration, now time.Time) {
 	if !g.known {
 		return
 	}
-	verdict := g.verdictLocked(now)
-	if verdict.unfetchable == g.sent.unfetchable && slices.Equal(verdict.stale, g.sent.stale) &&
-		EqualStringPointers(verdict.lastError, g.sent.lastError) {
-		return
+	before := g.sent
+	g.sent = g.verdictLocked(now)
+	for conn := range g.conns {
+		told, heard := g.told[conn]
+		if !heard {
+			told = &before
+		}
+		h.tellVerdictLocked(g, conn, told)
 	}
-	g.sent = verdict
-	frame := g.freshnessFrameLocked(verdict)
-	for _, subs := range g.conns {
-		for _, sub := range subs {
-			if !isLimited(sub.caller) {
-				sub.conn.Send(frame)
-			}
-			break
+}
+
+func (h *DeliveryHub) tellVerdictLocked(g *hubGeneration, conn deliveryLiveConn, told *deliveryFreshnessVerdict) {
+	queued, present := queuedDeliveryFrame{hub: h}, true
+	var counted *deliveryView
+	for _, sub := range g.conns[conn] {
+		if isLimited(sub.caller) {
+			return
+		}
+		present = present && !epochEnded(sub.readerEpoch)
+		view := sub.view
+		if view.spec.reader == nil {
+			queued.epoch = sub.readerEpoch
+			continue
+		}
+		queued.scoped, queued.viewer = true, view.spec.readerKey()
+		if view.spec.isScopedDelivery() && view.body != nil && !view.staleEpoch() && (counted == nil || view.readOrder > counted.readOrder) {
+			counted = view
 		}
 	}
+	if queued.scoped && counted == nil {
+		if _, heard := g.told[conn]; !heard {
+			g.told[conn] = nil
+		}
+		return
+	}
+	frame := g.freshnessFrameLocked(g.sent)
+	if counted != nil {
+		queued.epoch = counted.bodyEpoch
+		frame.Freshness.UnfetchableCount = counted.population().unfetchable
+		if !counted.spec.reader.Viewer.EveryProject {
+			hideDeliveryFreshness(&frame.Freshness)
+		}
+	}
+	verdict := deliveryFreshnessVerdict{lastError: frame.Freshness.LastError, stale: frame.Stale, unfetchable: frame.Freshness.UnfetchableCount}
+	if told != nil && told.same(verdict) {
+		return
+	}
+	if !present {
+		g.told[conn] = nil
+		return
+	}
+	g.told[conn] = &verdict
+	queued.wire = frame
+	queued.sendTo(conn)
 }
 
 func (g *hubGeneration) freshnessFrameLocked(verdict deliveryFreshnessVerdict) DeliveryLiveFreshness {

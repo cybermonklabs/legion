@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The freshness line of a Delivery page counts only the pull requests that its reader sees, and a reader who misses a project gets a fixed text in place of a reconcile error.
+time: 2026-12-30T15:53:00Z
+custom:
+  Issue: INFRA-10021
