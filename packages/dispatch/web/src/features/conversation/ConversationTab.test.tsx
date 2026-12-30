@@ -532,7 +532,7 @@ function QuoteFromSpec(): ReactNode {
           if (dom === null) throw new Error("The Spec is missing");
           const selection = dom.ownerDocument.createRange();
           selection.selectNodeContents(dom);
-          quote({ dom } as Parameters<typeof quote>[0], selection);
+          quote({ dom } as unknown as Parameters<typeof quote>[0], selection);
         }}
         type="button"
       >
@@ -586,7 +586,7 @@ test.each([
     </MemoryRouter>
   );
   try {
-    const reply = await screen.findByRole("button", { name: "Reply", exact: true });
+    const reply = await screen.findByRole("button", { name: /^Reply$/ });
     const composer = () => within(screen.getByRole("form", { name: "Comment composer" }));
     const field = () => composer().getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(reply);

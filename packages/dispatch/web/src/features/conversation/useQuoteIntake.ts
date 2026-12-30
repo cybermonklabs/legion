@@ -1,5 +1,5 @@
 import type { MutationKey } from "@tanstack/react-query";
-import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useSending } from "../../hooks/useSending";
 import { quoteWaiting, useQuoteWake } from "../threads/quote-reply";
@@ -30,13 +30,10 @@ export function useIssueDocumentQuote(
   const active = composing === name;
   const { sending, sendingNow } = useSending(sendKey);
   useQuoteWake(name);
-  const start = useEffectEvent(() => {
+  useEffect(() => {
     if (active || !quoteWaiting(name) || sending || sendingNow() || store.sendingNow(sendKey))
       return;
     if (open?.() !== false) setComposing(name);
-  });
-  useEffect(() => {
-    start();
   });
   const end = useCallback(() => setComposing(undefined), []);
   return useMemo(() => ({ active, end, key }), [active, end, key]);
