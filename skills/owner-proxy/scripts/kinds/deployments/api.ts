@@ -127,6 +127,7 @@ export function runOf(value: unknown): Run {
   const head = sha(field(value, "head_sha"));
   const status = stringField(value, "status");
   const created = instant(field(value, "created_at"));
+  const started = instant(field(value, "run_started_at"));
   if (!id || !attempt || !number || !workflowId || !workflowFile || !head || !status || !created) {
     throw new Error("GitHub returned incomplete workflow run metadata");
   }
@@ -140,7 +141,7 @@ export function runOf(value: unknown): Run {
     status,
     created,
     event: stringField(value, "event"),
-    started: instant(field(value, "run_started_at")),
+    ...(started && { started }),
   };
 }
 

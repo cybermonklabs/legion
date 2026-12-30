@@ -1,12 +1,18 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as githubActs from "../../../skills/owner-proxy/scripts/kinds/github/acts.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
+import { transitionAct } from "../../../skills/owner-proxy/scripts/lib/act-state.ts";
 import type {
   ActContext,
   ActWrite,
   PreparedAct,
 } from "../../../skills/owner-proxy/scripts/lib/act-types.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const { prepareGitHubAct, verifyGitHubAct, verifyGitHubUndo } = githubActs;
 
@@ -486,6 +492,22 @@ test("attributes the approval to a different attempt when matching pre-POST and 
     },
   });
   expect(checked).not.toHaveProperty("undo");
+  if (checked.status !== "confirmed") throw new Error("Expected a confirmed deployment decision");
+  const directory = await mkdtemp(join(tmpdir(), "deployment-act-receipt-"));
+  try {
+    const ledgerPath = join(directory, "ledger.md");
+    const ledger = openLedger(ledgerPath);
+    const sent = await ledger.append(
+      newEntry({ ...observed.entry, id: undefined, type: "sent", state: "sent", mode: "decide" })
+    );
+    await transitionAct(ledger, sent, sent.session, "confirmed", { ...checked.receipt });
+    expect((await openLedger(ledgerPath).readDays()).at(-1)).toMatchObject({
+      type: "confirmed",
+      read_back: { approved_attempt: 2, attempt_condition: "unsupported" },
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test.each(["environment ID", "head SHA", "workflow path"] as const)(
