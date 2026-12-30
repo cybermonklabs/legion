@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -31,6 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -462,6 +466,77 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 	}
 }
 
+// Each small read around a search's own statement reports the server's end of it as that statement
+// does: 503 SEARCH_TIMEOUT, naming the time that the whole search has. Two run before the
+// statement and touch no table, so functions of the test's own stand before Postgres's on the
+// server's search_path and end them as a statement timeout does: ts_debug, which the read of a
+// query with operators calls, and numnode, in the count of a query's words at a past time. The read
+// of the asks' states runs after the statement, and a hook of the server ends it.
+func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
+	t.Parallel()
+	base := storetest.Open(t)
+	apitest.SeedExec(t, base, "end the reads of a search's words", `
+		create schema ended_words;
+		create function ended_words.end_statement() returns void language plpgsql as $$
+		begin
+			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+		end $$;
+		create function ended_words.ts_debug(config regconfig, document text, out alias text, out description text, out token text,
+			out dictionaries regdictionary[], out dictionary regdictionary, out lexemes text[]) returns setof record language plpgsql as $$
+		begin
+			if current_query() like 'select case when not q.operators%' then
+				perform ended_words.end_statement();
+			end if;
+			return query select * from pg_catalog.ts_debug(config, document);
+		end $$;
+		create function ended_words.numnode(query tsquery) returns integer language plpgsql as $$
+		begin
+			if current_query() like '%unnest($2::text[]) w where numnode%' then
+				perform ended_words.end_statement();
+			end if;
+			return pg_catalog.numnode(query);
+		end $$`)
+	ended := storetest.Reopened(t, base, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "ended_words, pg_catalog, public"
+	})
+	base.TextVersionsReachMargin, ended.TextVersionsReachMargin = apitest.AsOfReachMargin, apitest.AsOfReachMargin
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: ended})
+	issue := apitest.CreateInteractionIssue(t, handler, "WORDS", "Quillmotor gearbox maintenance", "Routine upkeep notes.")
+	testserver.AwaitBackgroundWrites(t, served)
+	testserver.SafeHorizon(t, served)
+	cut := apitest.DatabaseCut(t, base)
+	apitest.FillTextVersionsPast(t, base, cut)
+	requireEnded := func(ctx context.Context, target string) {
+		t.Helper()
+		path, query, _ := strings.Cut(target, "?")
+		apitest.RequireSearchTimedOut(t, apitest.SearchBeforeTheBinaryDeadline(t, handler, apitest.AliceSearch(context.Background(), path, query)), served.SearchSpan(ctx), issue.Key)
+	}
+	plain, phrase := url.Values{"q": {"quillmotor gearbox"}}.Encode(), url.Values{"q": {`"quillmotor gearbox"`}}.Encode()
+	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
+		requireEnded(t.Context(), path+phrase)
+		requireEnded(asof.WithCut(t.Context(), cut), testserver.WithAsOf(t, path+plain, cut))
+		(*api.ServerBeforeSearchAskStatesForTest(served)) = func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.QueryCanceled} }
+		requireEnded(t.Context(), path+plain)
+		(*api.ServerBeforeSearchAskStatesForTest(served)) = nil
+	}
+	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
+	if _, err := api.ServerGoingSearchForTest(served, searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{}, model.BrowserActor("alice"))(t.Context(), `"quillmotor gearbox"`); !errors.Is(err, core.ErrSearchTimedOutForTest) {
+		t.Errorf("the answerer's search whose small read the server ended: %v, want it to say that the search timed out", err)
+	}
+	apitest.SeedExec(t, base, "end the read of how far the keyword table is filled", `
+		create function ended_words.ended_reach(event_id bigint) returns bigint language plpgsql as $$
+		begin
+			perform ended_words.end_statement();
+			return event_id;
+		end $$;
+		alter table public.search_text_versions_fill rename to search_text_versions_fill_held;
+		create view public.search_text_versions_fill as
+			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
+	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
+		requireEnded(asof.WithCut(t.Context(), cut), testserver.WithAsOf(t, path+plain, cut))
+	}
+}
+
 // A search whose client has left is not a timeout of the server's, whatever Postgres answered its
 // statement with: the route answers it as a request its client closed, never 503
 // SEARCH_TIMEOUT. Postgres ends a statement with SQLSTATE 57014 for its bound and for the
@@ -717,19 +792,23 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		t.Fatalf("the %d sets of kinds build %d distinct bm25 reads, want %d: every set's on each path but searchNoKind's, which are set 0's",
 			sets, len(reads), want)
 	}
-	counts, countOf := map[string]string{}, map[string]string{}
+	counts, countOf, countsFirst := map[string]string{}, map[string]string{}, map[string]bool{}
 	for set := range core.SearchKindsForTest(sets) {
 		own := core.SearchKindsStatementsForTest(set)
+		count := core.SearchStatementsBm25CountForTest(own)
+		authors := core.SearchBM25AuthorCountForTest(count)
 		for path := range core.SearchBM25PathsForTest {
-			countOf[core.SearchStatementsBm25ReadForTest(own)[path]] = core.SearchStatementsBm25CountForTest(own)
+			countOf[core.SearchStatementsBm25ReadForTest(own)[path]] = count
 		}
-		if counts[core.SearchStatementsBm25CountForTest(own)] == "" {
-			counts[core.SearchStatementsBm25CountForTest(own)] = searchSetStatementName(set, "bm25Count")
+		authorRead := core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25AuthorForTest]
+		countOf[authorRead], countsFirst[authorRead] = authors, true
+		if counts[count] == "" {
+			counts[count], counts[authors] = searchSetStatementName(set, "bm25Count"), searchSetStatementName(set, "an author's bm25Count")
 		}
 	}
-	if len(counts) != sets-1 || counts[""] != "" {
-		t.Fatalf("the %d sets of kinds build %d distinct counts (%v), want %d: every set's but searchNoKind's, which is set 0's, none empty",
-			sets, len(counts), slices.Collect(maps.Values(counts)), sets-1)
+	if len(counts) != 2*(sets-1) || counts[""] != "" {
+		t.Fatalf("the %d sets of kinds build %d distinct counts (%v), want %d: every set's own and its author's but searchNoKind's, which are set 0's, none empty",
+			sets, len(counts), slices.Collect(maps.Values(counts)), 2*(sets-1))
 	}
 
 	type searchServer struct {
@@ -771,7 +850,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		degraded  bool
 	}
 	every := core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))
-	wide, narrow := core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25WideForTest], core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25NarrowForTest]
+	wide, narrow, author := core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25WideForTest], core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25NarrowForTest], core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25AuthorForTest]
 	shapes := []searchShape{
 		{"keyword, keywords only", over("/api/v1/search/results",
 			url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), core.SearchStatementsKeywordForTest(every), wide, false},
@@ -782,7 +861,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		{"meaning, one project", over("/api/v1/search",
 			url.Values{"q": {"lighthouse"}, "project": {"BOUND"}}), core.SearchStatementsMeaningScopedForTest(every), narrow, false},
 		{"meaning, joined for a filtered search", over("/api/v1/search/results",
-			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), core.SearchStatementsMeaningJoinedForTest(every), narrow, false},
+			url.Values{"q": {"lighthouse"}, "author": {"alice"}}), core.SearchStatementsMeaningJoinedForTest(every), author, false},
 		{"keyword, any word", over("/api/v1/search/results",
 			url.Values{"q": {anyWordQuery}, "keywords_only": {"true"}}), core.SearchStatementsKeywordForTest(every), wide, false},
 		{"meaning, any word", over("/api/v1/search",
@@ -790,7 +869,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	for set := range core.SearchKindsForTest(sets) {
 		own := core.SearchKindsStatementsForTest(set)
-		wide, narrow := core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25WideForTest], core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25NarrowForTest]
+		wide, narrow, author := core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25WideForTest], core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25NarrowForTest], core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25AuthorForTest]
 		if set == core.SearchNoKindForTest {
 			every := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lighthouse", Kinds: set, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
 			keywords, scoped, joined := every, every, every
@@ -800,7 +879,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				searchShape{name + ", keyword, keywords only", direct(keywords), core.SearchStatementsKeywordForTest(own), wide, false},
 				searchShape{name + ", meaning, every project", direct(every), core.SearchStatementsMeaningEveryForTest(own), wide, false},
 				searchShape{name + ", meaning, one project", direct(scoped), core.SearchStatementsMeaningScopedForTest(own), narrow, false},
-				searchShape{name + ", meaning, joined for a filtered search", direct(joined), core.SearchStatementsMeaningJoinedForTest(own), narrow, false},
+				searchShape{name + ", meaning, joined for a filtered search", direct(joined), core.SearchStatementsMeaningJoinedForTest(own), author, false},
 			)
 			continue
 		}
@@ -818,7 +897,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			searchShape{name + ", meaning, one project",
 				over("/api/v1/search", query(url.Values{"project": {"BOUND"}})), core.SearchStatementsMeaningScopedForTest(own), narrow, false},
 			searchShape{name + ", meaning, joined for a filtered search",
-				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), core.SearchStatementsMeaningJoinedForTest(own), narrow, false},
+				over("/api/v1/search/results", query(url.Values{"author": {"alice"}})), core.SearchStatementsMeaningJoinedForTest(own), author, false},
 		)
 	}
 
@@ -860,12 +939,18 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					covered[name] = true
 					coveredMu.Unlock()
 				}
+				firstAt, first, thenAt, then := readAt, searchReadName, countAt, searchCountName
+				second := counts[seen[at].Sql] != ""
+				if countsFirst[shape.read] {
+					firstAt, first, thenAt, then = countAt, searchCountName, readAt, searchReadName
+					second = reads[seen[at].Sql] != ""
+				}
 				var why string
 				switch {
-				case counts[seen[at].Sql] != "":
-					why = boundLeftBetween(seen, readAt, at, searchReadName)
+				case second:
+					why = boundLeftBetween(seen, firstAt, at, first)
 				case seen[at].Sql == shape.statement:
-					why = boundLeftBetween(seen, countAt, at, searchCountName)
+					why = boundLeftBetween(seen, thenAt, at, then)
 				}
 				if why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)

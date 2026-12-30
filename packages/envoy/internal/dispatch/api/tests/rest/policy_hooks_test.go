@@ -31,7 +31,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
 		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "RequiresRequestKey": true, "NoWriteRecipients": true, "NoSession": true,
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
-		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
+		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true, "OwnerRules": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
 		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
@@ -73,7 +73,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		t.Fatalf("apiRoute fields neither compared nor excluded by name: %s", strings.Join(undecided, ", "))
 	}
 
-	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	walked := 0
 	hold := func(mounted core.ApiRouteForTest, policy core.Policy, query any, body core.RequestBodyForTest, response any) {
 		walked++

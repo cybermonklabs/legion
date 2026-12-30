@@ -433,10 +433,13 @@ func readNode(name string, d document) (Node, []Problem) {
 	if err != nil {
 		return nil, []Problem{readerProblem(pos, "", noJSONForm)}
 	}
-	object, _ := inst.(map[string]any)
-	id, _ := object["id"].(string)
-	typ, _ := object["type"].(string)
-	node, keptKind, droppedLimit := nodeOf(d.data, typ, pos)
+	var head struct {
+		ID   string `json:"id,case:strict"`
+		Type string `json:"type,case:strict"`
+	}
+	_ = json.Unmarshal(d.data, &head)
+	id := head.ID
+	node, keptKind, droppedLimit := nodeOf(d.data, head.Type, pos)
 	var problems []Problem
 	for _, r := range schemaRefusals(inst) {
 		problems = append(problems, readerProblem(pos, id, r.problemKind(node != nil, keptKind), r.detail))

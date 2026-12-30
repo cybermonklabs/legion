@@ -382,7 +382,7 @@ func (s *server) markInboxReadUnder(
 //
 // Six writers write a node only because a run asked them to name what they changed: an issue's
 // own field write made for a run (writeIssue, the write core the PATCH and each step of a status
-// change run), an edit of an ask's or a comment's words made for one (editAsk, editComment), and
+// change run), an edit of an ask's or a comment's words made for one (asks.Reword, editComment), and
 // an edit or a delete of an issue message or a delete of a comment made for one (editMessage,
 // deleteMessage, deleteComment). Each takes its owner's lock first - for writeIssue the issue's
 // owner lock, which it takes itself before it reads the issue (lockPatchOwners, or
@@ -433,8 +433,8 @@ func (s *server) markInboxReadThreads(
 		}
 		marked += projects.marked
 		for _, project := range projects.keys {
-			events = append(events, core.ProjectOwner(project).Event(
-				"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login},
+			events = append(events, model.UserThreadStateUpdated.New(
+				model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},
 			))
 		}
 	}

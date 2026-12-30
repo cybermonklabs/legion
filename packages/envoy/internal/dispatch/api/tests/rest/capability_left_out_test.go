@@ -346,6 +346,8 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 			defers: []string{"status"}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"advances_revision"}, refused: "ADVANCES_INPUT",
 			body: map[string]any{"advances": []any{capabilityMissingID, apitest.CapabilityPrivateComment}, "advances_revision": 0}},
+		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"expected_sequence"}, refused: "STATUS_WRITE_NOT_PERMITTED",
+			body: map[string]any{"check_admission": true, "expected_sequence": json.Number(read(`select last_seq::text from issues where key = '` + apitest.CapabilityTitled + `'`))}},
 		{route: "POST /api/v2/issues", defers: []string{"components.reason"},
 			body: map[string]any{"project": apitest.BrokerTestProject, "title": "Left out", "force": true,
 				"components": map[string]any{"mode": "none", "reason": "A chore."}}},
