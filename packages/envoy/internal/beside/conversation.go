@@ -61,6 +61,7 @@ type Conversation struct {
 	current  *handler
 	turnEnds int
 	unwell   bool // the last turn that ended did not end well, so what the launcher dropped stays back
+	deaf     bool // the agent takes no message during a turn
 	session  string
 	sources  json.RawMessage
 	ended    bool
@@ -298,6 +299,9 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
 	never := errors.Is(err, acpclient.ErrNoSteering)
+	c.mu.Lock()
+	c.deaf = never
+	c.mu.Unlock()
 	if (never || errors.Is(err, acpclient.ErrIdle)) && c.starts(e) {
 		err = c.prompt(ctx, session, e, blocks, meta, ends)
 		if never && errors.Is(err, acpclient.ErrBusy) {
@@ -437,7 +441,7 @@ func (h *handler) Update(u acpclient.Update) {
 			switch {
 			case e.ID == line.Update.Message:
 				e.state = sent
-			case e.state == held, e.state == sending && e.Quiet:
+			case e.state == held && !h.c.deaf, e.state == sending && e.Quiet:
 				e.state = toSend
 			}
 		}
