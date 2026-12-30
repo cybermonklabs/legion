@@ -489,6 +489,7 @@ export function IssueTree({
   >(undefined);
   const targetId = target?.id;
   const following = useFollowing();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: `arrive` clears `taken`, so each arrival on the page lands on the target's row again, and the landing reads `taken` from its ref
   useEffect(() => {
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
@@ -596,6 +597,7 @@ export function IssueTree({
     );
     return () => listening.abort();
   }, [arrive]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts a watch of the reader's acts of its own, and the watch reads nothing of it
   useEffect(() => {
     const settle = abortOnReaderAct(() => {
       opening.current.done = true;
@@ -604,6 +606,7 @@ export function IssueTree({
     });
     return () => settle.abort();
   }, [arrival]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: each arrival on the page (`arrive`) starts the opening again from the state it put in `opening`, which the effect reads from its ref
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;

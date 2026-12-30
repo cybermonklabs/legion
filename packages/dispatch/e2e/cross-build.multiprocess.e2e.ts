@@ -1749,15 +1749,23 @@ async function expectReadOnlyUpdateRefused(
 }
 
 async function closeStoreProbes(gate: StoreGate | undefined, opened: readonly RoomProbe[]) {
+  let gateFailure: { error: unknown } | undefined;
   try {
     await gate?.close();
-  } finally {
-    const closes = await Promise.allSettled(opened.map((probe) => probe.close()));
-    const failures = closes.flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : []
-    );
-    if (failures.length > 0) throw new AggregateError(failures, "closing the raw store probes");
+  } catch (error) {
+    gateFailure = { error };
   }
+  const closes = await Promise.allSettled(opened.map((probe) => probe.close()));
+  const failures = closes.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : []
+  );
+  if (failures.length > 0) {
+    throw new AggregateError(
+      gateFailure === undefined ? failures : [gateFailure.error, ...failures],
+      "closing the raw store probes"
+    );
+  }
+  if (gateFailure !== undefined) throw gateFailure.error;
 }
 
 // SLOW(>=2s): four raw sockets, the document's lock held for crossProcessHeldMs, then the wait

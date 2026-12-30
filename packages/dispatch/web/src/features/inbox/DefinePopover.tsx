@@ -10,6 +10,7 @@ import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
+import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -229,6 +230,7 @@ export function DefinePopover({
   const answer = answered?.press === rect ? answered : undefined;
   const draft = useRunningDefineDraft(pending?.press === rect ? pending.run : undefined);
   const shownDraft = draft?.filter(({ meaning }) => meaning.trim() !== "");
+  const draftKeys = occurrenceKeys(shownDraft ?? [], ({ words }) => words);
   const first = answer?.definition;
   const later = useQuery({
     enabled: first !== undefined && agentAnswerDue(first, pressedAt),
@@ -343,8 +345,8 @@ export function DefinePopover({
           </p>
         ) : shownDraft?.length ? (
           <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
-            {shownDraft.map(({ meaning: text, words: selection }, index) => (
-              <p className={prose} data-definition-meaning="" key={`${index}:${selection}`}>
+            {shownDraft.map(({ meaning: text }, index) => (
+              <p className={prose} data-definition-meaning="" key={draftKeys[index]}>
                 {text}
               </p>
             ))}
