@@ -466,8 +466,11 @@ It holds `answer` (`open` while nothing in Dispatch is private and `restricted` 
 Every listener reads `answer` from the stream leader every two seconds, edge, static-user and webhook listeners among them, and no Dispatch of this release writes it.
 While no answer was ever stored, or it is `open`, a listener delivers Dispatch's items without asking Dispatch.
 A missing bucket counts as no stored answer, except with `ENVOY_STREAMS_OPERATOR_MADE=1`: there the listener cannot tell the answer until the topology Job has made the bucket.
-While it is `restricted`, Dispatch authorizes each item, and an item waits while no Dispatch answers: up to the notification stream's 72 hours for a session, and one hour by default for a comment or message that is kept for a role.
-A listener holds Dispatch's items and answers `503 private_projects_unknown` to a request that needs the answer while the hub refuses the read, while the stored value is no valid answer, once an answer it has read is gone, and once its last read is 30 seconds old.
+While it is `restricted`, Dispatch authorizes each item, and an item waits while no Dispatch answers.
+Such an item does not run out where a listener can move it into the [waiting-items store](#waiting-items-store).
+Elsewhere it ends at its limit: the notification stream's 72 hours for a session, and one hour by default for a comment or message that is kept for a role.
+A listener holds Dispatch's items and answers `503` to a request that needs the answer while the hub refuses the read, while the stored value is no valid answer, once an answer it has read is gone, and once its last read is 30 seconds old.
+The `503`'s code is `private_projects_unknown` where it is not known what the request may do, and `authorization_answer_missing` where it is not known who may receive the request's message.
 `envoy_privacy_answer_unknown` then reads 1, and the log line `listener holds no privacy answer it may act on` gives the reason, with the name of a bucket that is missing and the step that makes it.
 So give every hub the bucket and the grants before you deploy a listener of this release:
 
@@ -499,7 +502,10 @@ No codec, reader, writer or recovery of the floor runs yet.
 ### Waiting-items store
 
 `envoy-infra topology apply` also creates `envoy_waiting_items`, which keeps the items whose receivers a listener cannot judge while Dispatch's session-access answer is missing.
-No listener of this release uses it, so deploying the store changes no delivery.
+A cluster listener with a NATS user of its own moves such an item there before the item's limit, and also stores it for an edge listener that asks.
+The one that holds its machine id's delivery lease gives the item back within about 30 seconds of the answer's return.
+Where the bucket or a listener's grant is missing, such an item ends at its limit: 72 hours for a session, and one hour by default for a comment or message that is kept for a role.
+A listener that runs as its host's NATS user (`ENVOY_LISTENER_ROLE=host`) stores none, and logs one ERROR once the stored privacy answer is `restricted`.
 It has three file-backed replicas and no expiry, and at its limit of 4 GiB it refuses new items and drops none.
 At 16,823 bytes a second, the rate measured on the notification stream, 4 GiB is about three days of that stream's whole traffic.
 The limit bounds disk use, not how long an item may wait.
@@ -508,8 +514,10 @@ The limit bounds disk use, not how long an item may wait.
 A full store is a delivery incident, since a listener cannot acknowledge the source of an item that the store refused.
 Restore the session-access answers and let the listener drain the store.
 Never purge or delete the store to end an alert ([Waiting-items monitoring](../infra/docs/nats-hub.md#waiting-items-monitoring)).
+Alert also when a listener's `envoy_waiting_items_unreachable` stays at 1: it then could not read every item of the store, so an item can wait on after its answer returned.
+The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT=true`) does not use the store, since Dispatch's user has no grant on it, and its gauge stays at 0.
 
-Before you deploy a listener that uses the store:
+Before you deploy a listener of this release:
 
 1. Update every hub configuration and the NATS auth service to a build with the waiting-items grants.
    Give each cluster listener a user of its own, since a listener that connects as its host's or Dispatch's user gets none of them.

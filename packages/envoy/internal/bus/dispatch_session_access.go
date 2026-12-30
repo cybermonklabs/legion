@@ -53,6 +53,17 @@ func EdgeSessionAccessReplyPrefix(machineID string) string {
 
 const dispatchSessionAccessTimeout = 5 * time.Second
 
+const dispatchSessionAccessServeTimeout = 4 * time.Second
+
+// ErrAuthorizationAnswerMissing marks the error of a listener that cannot learn whether a receiver may have an item: it
+// cannot read whether anything is restricted, Dispatch does not answer, or Dispatch answers ErrItemUndecided. Neither a
+// refusal nor any other error that Dispatch answers is one.
+var ErrAuthorizationAnswerMissing = errors.New("no answer says whether the receiver may have the item")
+
+// ErrItemUndecided is the ErrAuthorizationAnswerMissing of one item, which Dispatch cannot judge yet while it judges others.
+// So an item that waits for it holds back no other item of its receiver.
+var ErrItemUndecided = fmt.Errorf("%w: Dispatch cannot judge it yet", ErrAuthorizationAnswerMissing)
+
 const dispatchSessionAccessConcurrent = 16
 
 // SessionCredential is the credential facts a session receives under.
@@ -98,9 +109,10 @@ type DispatchSessionAccessRequest struct {
 // InReplyTo names what its receiver may not read; without a Payload the listener takes that reference
 // out of the item's own. SeesAll is true where the receiver may read every row, so that nothing in the
 // item's envelope is hidden from it either: Dispatch judges the event alone, and an item without a
-// Payload can still name a hidden session beside it. An edge listener gets no content and no SeesAll:
-// PartHidden is true where its item is refused because a Payload or a PayloadSummary would have changed
-// it. A new field stays in the cluster until verdict names it.
+// Payload can still name a hidden session beside it. Undecided is true where Dispatch cannot judge the
+// item yet, and Error is set beside it for a listener that does not read it. An edge listener gets no
+// content and no SeesAll: PartHidden is true where its item is refused because a Payload or a
+// PayloadSummary would have changed it. A new field stays in the cluster until verdict names it.
 type DispatchSessionAccessAnswer struct {
 	Allowed        bool   `json:"allowed"`
 	Settled        bool   `json:"settled"`
@@ -109,6 +121,7 @@ type DispatchSessionAccessAnswer struct {
 	OmitInReplyTo  bool   `json:"omit_in_reply_to,omitempty"`
 	PartHidden     bool   `json:"part_hidden,omitempty"`
 	SeesAll        bool   `json:"sees_all,omitempty"`
+	Undecided      bool   `json:"undecided,omitempty"`
 	Error          string `json:"error,omitempty"`
 }
 
@@ -117,7 +130,7 @@ func (answer DispatchSessionAccessAnswer) verdict() DispatchSessionAccessAnswer 
 	allowed := answer.Allowed && !changes
 	return DispatchSessionAccessAnswer{
 		Allowed: allowed, Settled: answer.Settled, PartHidden: answer.Allowed && changes, OmitInReplyTo: allowed && answer.OmitInReplyTo,
-		Error: answer.Error,
+		Undecided: answer.Undecided, Error: answer.Error,
 	}
 }
 
@@ -137,21 +150,29 @@ func NewEdgeDispatchSessionAccess(client *Client, machineID string) *DispatchSes
 	return &DispatchSessionAccess{client: client, subject: EdgeSessionAccessSubject(machineID), replies: EdgeSessionAccessReplyPrefix(machineID)}
 }
 
-// Request answers once Dispatch does, and by the end of ctx or of its own limit. An error authorizes nothing.
+// Request answers once Dispatch does, and by the end of ctx or of its own limit. An error authorizes nothing. It is
+// ErrAuthorizationAnswerMissing where Dispatch did not answer, but not where ctx ended first, which says nothing of
+// Dispatch, and ErrItemUndecided where Dispatch answered that it cannot judge the item yet.
 func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error) {
-	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), ctx, dispatchSessionAccessTimeout)
-	defer cancel()
 	data, err := json.Marshal(request)
 	if err != nil {
 		return DispatchSessionAccessAnswer{}, err
 	}
-	message, err := askOnOwnReply(ctx, s.client, repliesUnder(s.replies), &nats.Msg{Subject: s.subject, Data: data})
-	if err != nil {
+	asking, cancel := clock.WithShownTimeout(s.client.ownClock(), ctx, dispatchSessionAccessTimeout)
+	defer cancel()
+	message, err := askOnOwnReply(asking, s.client, repliesUnder(s.replies), &nats.Msg{Subject: s.subject, Data: data})
+	switch {
+	case err != nil && ctx.Err() != nil:
 		return DispatchSessionAccessAnswer{}, err
+	case err != nil:
+		return DispatchSessionAccessAnswer{}, fmt.Errorf("%w: %w", ErrAuthorizationAnswerMissing, err)
 	}
 	var answer DispatchSessionAccessAnswer
 	if err := json.Unmarshal(message.Data, &answer); err != nil {
 		return DispatchSessionAccessAnswer{}, fmt.Errorf("session access answer: %w", err)
+	}
+	if answer.Undecided {
+		return DispatchSessionAccessAnswer{}, ErrItemUndecided
 	}
 	if answer.Error != "" {
 		return DispatchSessionAccessAnswer{}, errors.New(answer.Error)
@@ -180,7 +201,10 @@ type sessionAccessPool struct{ atEdge, item bool }
 // reply address is not that asker's own, is neither judged nor answered. Both are read from the
 // message: a push consumer has the server deliver a stored message on any subject, under its stream
 // subject and with an acknowledgement for a reply. The edges have slots of their own, so a
-// broken-in one keeps no listener of the cluster from an answer.
+// broken-in one keeps no listener of the cluster from an answer. The asker learns an ErrItemUndecided
+// of handle, and of any other error only that there was one. The context of handle ends before the
+// asker's own wait does, so an item that Dispatch cannot judge in time gets Dispatch's error, and its
+// listener does not take it for one that nobody answered.
 func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func(context.Context, DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error)) (func(), error) {
 	serviceCtx, cancel := context.WithCancel(ctx)
 	slots := map[sessionAccessPool]chan struct{}{}
@@ -199,10 +223,13 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		}
 	}
 	serve := func(msg *nats.Msg, request DispatchSessionAccessRequest) {
-		call, done := context.WithTimeout(serviceCtx, dispatchSessionAccessTimeout)
+		call, done := context.WithTimeout(serviceCtx, dispatchSessionAccessServeTimeout)
 		defer done()
 		answer, err := handle(call, request)
-		if err != nil {
+		switch {
+		case errors.Is(err, ErrItemUndecided):
+			answer = DispatchSessionAccessAnswer{Undecided: true, Error: "session access undecided"}
+		case err != nil:
 			slog.Warn("session access request failed", slog.String("session_id", request.Session), slog.String("error", err.Error()))
 			answer = DispatchSessionAccessAnswer{Error: "session access unavailable"}
 		}

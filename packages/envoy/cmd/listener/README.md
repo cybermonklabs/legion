@@ -36,10 +36,11 @@ Every pod of a machine id, active or standby:
   each report says that this pod can report wakes, not that it holds the delivery lease.
 
 Only the pod holding the machine's **delivery lease** receives the durable consumer, writes its policy, and runs the loops one deliverer runs (`holderLoops`, `holder_loops.go`):
-the interest reaper, the role-claim reaper, the session reaper, the interest marker collector, the sweep of the kept role lanes with the takeover passes it runs (`startKeptRoleSweep`), the session consumer sweep and, on a listener with the GitHub webhook route, the CI summary and merge-state loops.
+the interest reaper, the role-claim reaper, the session reaper, the interest marker collector, the sweep of the kept role lanes with the takeover passes it runs (`startKeptRoleSweep`), the session consumer sweep, on a cluster listener with a NATS user of its own the hand-out of the items that wait for a missing answer (`startWaitingHandOut`) and, on a listener with the GitHub webhook route, the CI summary and merge-state loops.
 A listener without a lease, including an edge listener or one whose NATS user lacks the grant for `envoy_listener`, runs as its machine id's only pod.
 It receives while no other subscriber holds the durable and runs those loops, plus the edge repository loop on an edge listener.
 A standby runs none of them, never creates or updates the durable, and registers no JetStream subscription, so a NATS restart leaves it nothing to re-subscribe.
+It does answer an edge listener that asks the cluster to store a waiting item (`bus.ServeEdgeWaiting`), as every cluster listener does.
 
 ### The delivery lease
 
@@ -758,7 +759,7 @@ Each fact has its own proof and ownership.
 | NATS, caches, missing buckets and the role lane remain visible | Every pod runs its process-local health monitor and repairs its copies, apart from delivery-term ownership. | `TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound`, `TestAMissingBucketDoesNotHideAnotherFailureFromHealthz`, `TestHealthzAnswersUnhealthyWithoutTheRoleLane` |
 | A durable with immutable refused settings stops the listener | The durable's existing setting refusal remains fatal. | `TestARefusedDurableStopsTheListenerAtOnce`, `TestADurableRefusedInTheMiddleOfATermStopsTheListener` |
 | Failure to deliver or use the lease cannot stay silent | Affected pods time failures, report their reason and duration, and emit the bounded ERROR alarm. | `TestALeaseNoPodCanUseIsReportedAndAlarmed`, `TestAPreLeaseBindingIsWaitedOutAndAlarmedOn` |
-| Reapers, interest-marker collection, kept-role sweep and session-consumer sweep have one owner | Holder loops start for the accepted receive term and stop when it ends; no-lease mode has one pod. | `TestATermHandlesOnlyItsOwnMessages` |
+| Reapers, interest-marker collection, kept-role sweep, session-consumer sweep and the hand-out of waiting items have one owner | Holder loops start for the accepted receive term and stop when it ends; no-lease mode has one pod. The hand-out looks at the term again after its question about an item and before the item goes out. | `TestATermHandlesOnlyItsOwnMessages`, `TestOnlyTheLeasesHolderHandsWaitingItemsOut`, `TestATermThatEndsDuringTheQuestionHandsNothingOut` |
 | Failed consumer deletes observed from a standby get a retry | The term installs record hooks before relay ownership starts its consumer list. Retries and full sweeps remain holder-owned. | `TestTheHolderRetriesAStandbysFailedDeleteAfterItsEmptyTermListBeforeItsLoopsStart`, `TestAFailedConsumerDeleteIsTriedAgainByNameWithNoList` |
 | A registration through any pod restarts or resumes its relay correctly | Shared entry changes carry registration/epoch evidence; a late create writes the entry again. | `TestARegistrationThroughTheStandbyRestartsTheActivePodsRelay` |
 | Accepted GitHub deliveries survive a late merge-state open | Each pod that missed deliveries refreshes once after opening; only the holder runs the ongoing loop. | `TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened` |

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -77,6 +78,8 @@ type sendOutcome struct {
 	reached     string
 	roleNotKept bool
 	notSent     bool
+	unanswered  bool
+	undecided   bool
 	sendMade    bool
 	destination string
 	answer      *rolesend.Answer
@@ -174,7 +177,9 @@ func sendAnswer(d resolvedDelivery, send dispatchenvoy.SendResult, err error) se
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
 	if err != nil {
-		return sendOutcome{failure: listenerFailureText(err), roleNotKept: errors.Is(err, dispatchenvoy.ErrRoleNotKept)}
+		outcome := unsentOutcome(err)
+		outcome.roleNotKept = errors.Is(err, dispatchenvoy.ErrRoleNotKept)
+		return outcome
 	}
 	queued := send.State == dispatchenvoy.SendStateStopped
 	destination := "session"
@@ -192,6 +197,14 @@ func sendAnswer(d resolvedDelivery, send dispatchenvoy.SendResult, err error) se
 		return sendOutcome{duplicate: true, queued: queued, destination: destination}
 	}
 	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept, destination: destination}
+}
+
+func unsentOutcome(err error) sendOutcome {
+	return sendOutcome{
+		failure:    listenerFailureText(err),
+		unanswered: errors.Is(err, envoybus.ErrAuthorizationAnswerMissing),
+		undecided:  errors.Is(err, envoybus.ErrItemUndecided),
+	}
 }
 
 func keptForIssueRole(target ResolvedMention, issueKey *string) (kept ResolvedMention, ok bool) {
@@ -271,7 +284,9 @@ func (s *server) publishForRole(ctx context.Context, d preparedDelivery) sendOut
 		return sendOutcome{notSent: true}
 	}
 	if err != nil {
-		return sendOutcome{failure: listenerFailureText(err), sendMade: true}
+		outcome := unsentOutcome(err)
+		outcome.sendMade = true
+		return outcome
 	}
 	destination := "role_forward"
 	if published.Kept {

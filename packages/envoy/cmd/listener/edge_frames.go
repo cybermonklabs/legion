@@ -67,6 +67,7 @@ type frameVerdict struct {
 	projected     *json.RawMessage
 	judgedBy      string
 	failure       *frameprojects.Failure
+	unanswered    bool
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
@@ -103,6 +104,7 @@ func frameAnswerUnknownVerdict() frameVerdict {
 	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
 }
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
+func frameWaits() frameVerdict     { return frameVerdict{action: frameGiveBack, unanswered: true} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
 	canonical := func(subject string) string { return subject }

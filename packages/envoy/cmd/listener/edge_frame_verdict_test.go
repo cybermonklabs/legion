@@ -282,7 +282,7 @@ func TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing(t *testing.T)
 				session           string
 				rewritten, stands frameVerdict
 			}{
-				{"no list read", unread, reader, frameGivesBack(), framePasses()},
+				{"no list read", unread, reader, frameWaits(), framePasses()},
 				{"PUB private", listed, reader, framePasses(), framePasses()},
 				{"PUB private, to a session whose projects nothing recorded", listed, unrecorded, frameGivesBack(), framePasses()},
 				{"nothing private, to a session whose projects nothing recorded", public, unrecorded, framePasses(), framePasses()},

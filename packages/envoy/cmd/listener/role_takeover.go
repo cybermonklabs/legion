@@ -117,6 +117,7 @@ func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
 }
 
 func markedKeptMsgID(msgID, role, mark string) (key string, seq uint64, ok bool) {
+	msgID = bus.OriginalKeptMsgID(msgID)
 	marked := bus.KeptMsgID("", role) + mark
 	at := strings.LastIndex(msgID, marked)
 	if at < 0 {

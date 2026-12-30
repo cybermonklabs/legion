@@ -56,6 +56,33 @@ func TestAnIntentsRetryDeadlineIsItsWindowOrItsDayWhereThatComesFirst(t *testing
 	}
 }
 
+func TestAWaitForAMissingAnswerMovesAnIntentsBoundByItsLength(t *testing.T) {
+	t.Parallel()
+	commit := time.Date(2026, time.December, 18, 6, 0, 0, 0, time.UTC)
+	at := func(hours int) *time.Time { return new(commit.Add(time.Duration(hours) * time.Hour)) }
+	for _, row := range []struct {
+		name       string
+		intent     DeliveryIntent
+		want       *time.Time
+		pausesLane bool
+	}{
+		{"never waited", DeliveryIntent{FirstTriedAt: at(1)}, at(24), false},
+		{"waits since hour 2", DeliveryIntent{FirstTriedAt: at(2), UnansweredSince: at(2)}, at(122), true},
+		{"waited 90 hours", DeliveryIntent{FirstTriedAt: at(1), RetryFrom: at(90)}, at(114), false},
+		{"waited 90 hours and waits again since hour 95", DeliveryIntent{FirstTriedAt: at(1), RetryFrom: at(90), UnansweredSince: at(95)}, at(119), true},
+		{"undecided since hour 2", DeliveryIntent{FirstTriedAt: at(2), UnansweredSince: at(2), Undecided: true}, at(122), false},
+		{"waited 10 hours, first tried after its first day", DeliveryIntent{FirstTriedAt: at(30), RetryFrom: at(10)}, at(82), false},
+	} {
+		row.intent.CreatedAt = commit
+		if got := row.intent.RetryDeadline(commit, *at(100)); !got.Equal(*row.want) {
+			t.Errorf("%s: RetryDeadline() 100 hours after the commit = %s, want %s", row.name, got, row.want)
+		}
+		if got := row.intent.PausesLane(); got != row.pausesLane {
+			t.Errorf("%s: PausesLane() = %v, want %v", row.name, got, row.pausesLane)
+		}
+	}
+}
+
 func TestATurnAnEarlierReleaseStoppedSaysItsRelayMadeNoSend(t *testing.T) {
 	t.Parallel()
 	first := NewSendTurn(nil)

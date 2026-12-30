@@ -131,6 +131,7 @@ go_test(
         "delivery_intents_rig_test.go",
         "delivery_intents_side_by_side_hooks_test.go",
         "delivery_intents_side_by_side_test.go",
+        "delivery_intents_unanswered_test.go",
         "delivery_intents_unpublished_order_test.go",
         "delivery_point_facts_test.go",
         "dispatch_form_test.go",

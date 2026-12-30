@@ -71,10 +71,19 @@ type DeliveryIntent struct {
 	// CreatedAt is when the write committed the intent, and SettledAt when the relay settled it.
 	CreatedAt time.Time
 	SettledAt *time.Time
+	// UnansweredSince is when the listener's present wait for a missing answer began, for this
+	// intent or for one before it in its lane, and nil while there is none. RetryFrom is CreatedAt
+	// moved on by the length of every such wait that has ended, and nil before the first one ends.
+	UnansweredSince *time.Time
+	RetryFrom       *time.Time
+	// Undecided is whether nobody can say yet if this post's addressee may have it
+	// (envoybus.ErrItemUndecided), so that its wait is its own and holds back no intent of its lane.
+	Undecided bool
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
 	// when it selects an intent. The relay decides expiry from the first-try time its claim returns,
 	// since an unsent try may have cleared the time the selection read. The relay also sets it when
-	// it cannot decode the intent's post, attempt or event IntentMaxRetryAge after its commit.
+	// it cannot decode the intent's post, attempt or event IntentMaxRetryAge after its commit, less
+	// what it waited (Waited).
 	PastBound bool
 }
 
@@ -83,9 +92,28 @@ func (intent DeliveryIntent) GivesUp() bool {
 	return intent.PastBound
 }
 
+// Waited is how long the intent has waited for a missing answer by now. Nobody could have judged the
+// post in that time, so each of the intent's bounds ends that much later.
+func (intent DeliveryIntent) Waited(now time.Time) time.Duration {
+	var waited time.Duration
+	if intent.RetryFrom != nil {
+		waited = intent.RetryFrom.Sub(intent.CreatedAt)
+	}
+	if intent.UnansweredSince != nil {
+		waited += max(now.Sub(*intent.UnansweredSince), 0)
+	}
+	return waited
+}
+
+// PausesLane is whether the intents behind this one wait with it for a missing answer.
+func (intent DeliveryIntent) PausesLane() bool {
+	return intent.UnansweredSince != nil && !intent.Undecided
+}
+
 // WindowBound is the end of the window in which intent may be sent at all, with attemptCreatedAt
 // its attempt row's creation: IntentSendWindow after the earlier of its commit and its attempt's
-// creation. An adopted intent's commit is its adoption, so its window runs from its attempt's.
+// creation. An adopted intent's commit is its adoption, so its window runs from its attempt's. What
+// the intent waited (Waited) is not in it.
 func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
 	from := intent.CreatedAt
 	if !attemptCreatedAt.IsZero() && attemptCreatedAt.Before(from) {
@@ -96,7 +124,7 @@ func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
 
 // DayEnd is the end of intent's first day, which bounds an intent first tried inside it
 // (RetryDeadline), one of a message meant only for a session running now, and one whose rows this
-// build cannot decode.
+// build cannot decode. What the intent waited (Waited) is not in it.
 func (intent DeliveryIntent) DayEnd() time.Time {
 	return intent.CreatedAt.Add(IntentMaxRetryAge)
 }
@@ -110,7 +138,8 @@ func (intent DeliveryIntent) DayEnd() time.Time {
 // window would send it to a session it no longer concerns. Pending at its bound, an intent settles
 // failed without another send, tried or not. The intent pass's read of a past-bound intent spells
 // this rule in SQL (intentPastBoundOf in internal/dispatch/outbox), without the earlier end of a
-// message for a running session, which the relay alone knows.
+// message for a running session, which the relay alone knows. Either bound ends later by what the
+// intent waited for a missing answer (Waited), and a wait does not change which of the two it is.
 func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
 	window := intent.WindowBound(attemptCreatedAt)
 	firstTried := now
@@ -119,9 +148,9 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 	}
 	day := intent.DayEnd()
 	if firstTried.Before(day) && day.Before(window) {
-		return day
+		return day.Add(intent.Waited(now))
 	}
-	return window
+	return window.Add(intent.Waited(now))
 }
 
 // IntentMaxRetryAge is the bound, from its commit, of an intent a relay first tried inside it
@@ -129,11 +158,11 @@ func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time
 const IntentMaxRetryAge = 24 * time.Hour
 
 // IntentSendWindow is how long after the earlier of an intent's commit and its attempt's creation
-// the relay may send it at all (WindowBound): the stream's duplicate window, inside which the
-// listener drops a repeat of the key. An intent a relay did not try within its first
-// IntentMaxRetryAge stays in the ordinary due read until then, because a send of a later release
-// can wait untried for longer than that, while a process of this build relays or after a rollback
-// to it, and that release bounds its own sends by this rule.
+// the relay may send it (WindowBound), what the intent waited (Waited) aside: the stream's
+// duplicate window, inside which the listener drops a repeat of the key. An intent a relay did not
+// try within its first IntentMaxRetryAge stays in the ordinary due read until then, because a send
+// of a later release can wait untried for longer than that, while a process of this build relays or
+// after a rollback to it, and that release bounds its own sends by this rule.
 const IntentSendWindow = contracts.DeliveryDuplicateWindow
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
@@ -196,6 +225,9 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 //
 // AwaitsRoleService says of a retry that no message left: the role service did not take it, or the
 // send window passed before publication. The carrying event backs off and counts another attempt.
+//
+// Undecided is true beside Retry where nobody can say yet whether the addressee may have the post
+// (envoybus.ErrItemUndecided): that intent holds back none behind it.
 type IntentOutcome struct {
 	LeftToLaterRelease bool
 
@@ -206,6 +238,7 @@ type IntentOutcome struct {
 	Retry             bool
 	Error             string
 	AwaitsRoleService bool
+	Undecided         bool
 }
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the

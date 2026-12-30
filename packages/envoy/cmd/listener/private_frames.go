@@ -82,7 +82,7 @@ func privateProjectsVerdict(private []string, readable bool, scope sessionScope,
 		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(scope.projects, project) })
 		switch {
 		case !readable:
-			return frameGivesBack()
+			return frameWaits()
 		case !unnamed:
 			return framePasses()
 		case !scope.known:
@@ -94,7 +94,7 @@ func privateProjectsVerdict(private []string, readable bool, scope sessionScope,
 		switch {
 		case scope.known && slices.Contains(scope.projects, project):
 		case !readable:
-			return frameGivesBack()
+			return frameWaits()
 		case !slices.Contains(private, project):
 		case !scope.known:
 			return frameGivesBack()
@@ -151,19 +151,26 @@ func (r *privateReader) seesUnknownQuote() bool {
 	return r.held.known && !slices.ContainsFunc(r.private, func(project string) bool { return !slices.Contains(r.held.projects, project) })
 }
 
+func (r *privateReader) givesBack() frameVerdict {
+	if !r.readable {
+		return frameWaits()
+	}
+	return frameGivesBack()
+}
+
 func (r *privateReader) undeliveredVerdict(projects []string) frameVerdict {
 	switch {
 	case !slices.ContainsFunc(projects, func(project string) bool { return !r.seesResult(project) }):
 		return framePasses()
 	case r.pending:
-		return frameGivesBack()
+		return r.givesBack()
 	}
 	return frameDrops(withheldDispatchProjectUnread)
 }
 
 func (r *privateReader) settled(verdict frameVerdict) frameVerdict {
 	if r.pending && verdict.action == framePass {
-		return frameGivesBack()
+		return r.givesBack()
 	}
 	return verdict
 }

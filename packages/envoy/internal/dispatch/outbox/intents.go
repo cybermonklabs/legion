@@ -91,7 +91,8 @@ func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 const intentSelectColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,
 	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
 	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error,
-	created_at, settled_at, (select e.created_at from events e where e.id = d.event_id) as event_created_at`
+	created_at, settled_at, unanswered_since, retry_from, coalesce(undecided, false),
+	(select e.created_at from events e where e.id = d.event_id) as event_created_at`
 
 // scanIntent reads one delivery_intents row selected by intentSelectColumns, and after it the
 // columns extra points at, which a reader that selects more of its own hands in (loadEventIntents).
@@ -102,7 +103,8 @@ func scanIntent(row pgx.Row, extra ...any) (model.DeliveryIntent, error) {
 		&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery,
 		&intent.ConnectedOnly, &intent.DedupeID, &intent.State, &intent.AttemptCount,
 		&intent.NextAttemptAt, &intent.ClaimedAt, &intent.FirstTriedAt, &intent.LastError,
-		&intent.CreatedAt, &intent.SettledAt, &intent.EventCreatedAt,
+		&intent.CreatedAt, &intent.SettledAt, &intent.UnansweredSince, &intent.RetryFrom, &intent.Undecided,
+		&intent.EventCreatedAt,
 	}
 	return intent, row.Scan(append(into, extra...)...)
 }
@@ -170,7 +172,8 @@ func overtakenIntentOf(row string) string {
 // own delivery (newerPendingIntentOf) holds back nothing either: it waits for that attempt, not
 // for its back-off or its event, and a person's Retry, which comes after it in that order, is
 // sent at once beside it. Nor does one whose mention a later attempt delivered (overtakenIntentOf),
-// which stays pending until its back-off ends.
+// which stays pending until its back-off ends. Nor does one whose post nobody can judge yet
+// (undecided): the posts behind it can be judged, and its own wait has no end that is known.
 //
 // It compares targets, not the destination keys the pass splits its lanes by (intentKey): a role
 // target's key is its holder's, which the pass resolves after this read. So each target keeps its
@@ -201,6 +204,7 @@ func earlierUnreadIntentSQL(relayOnly, readsOn bool) string {
 		        and coalesce(earlier.event_owner, '') = coalesce(d.event_owner, '')
 		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
 		          < (coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id)
+		        and earlier.undecided is not true
 		        and not ` + newerPendingIntentOf("earlier") + `
 		        and not ` + overtakenIntentOf("earlier") + `
 		  )`
@@ -224,12 +228,13 @@ const intentPassCursorSQL = `($2, $3, coalesce($4::bigint, 0), $5, $6::uuid)`
 // model.IntentMaxRetryAge of its commit, the end of that span where it comes before the window's
 // end. The second arm needs no test of that order: where the span ends after the window, the
 // window has ended first and the first arm holds. An intent no relay tried inside that span stays
-// inside its bound until its window ends.
+// inside its bound until its window ends. Each end comes later by what the intent waited for a
+// missing answer (model.DeliveryIntent.Waited), and an intent that waits for one now is inside it.
 func intentPastBoundOf(row string) string {
 	retried := intervalOf(model.IntentMaxRetryAge)
-	return `(` + intentPastWindowOf(row) + `
+	return `(` + row + `.unanswered_since is null and (` + intentPastWindowOf(row) + `
 		or (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)
-			and ` + row + `.created_at <= now() - ` + retried + `))`
+			and coalesce(` + row + `.retry_from, ` + row + `.created_at) <= now() - ` + retried + `)))`
 }
 
 func intentPastWindowOf(row string) string {
@@ -238,7 +243,8 @@ func intentPastWindowOf(row string) string {
 			where a.comment_id = ` + row + `.post_id and a.target = ` + row + `.target and a.attempt = ` + row + `.attempt)
 		else (select a.created_at from message_deliveries a
 			where a.message_id = ` + row + `.post_id and a.attempt = ` + row + `.attempt) end`
-	return `(least(` + row + `.created_at, ` + attemptCreated + `) <= now() - ` + intervalOf(model.IntentSendWindow) + `)`
+	waited := `(coalesce(` + row + `.retry_from, ` + row + `.created_at) - ` + row + `.created_at)`
+	return `(least(` + row + `.created_at, ` + attemptCreated + `) + ` + waited + ` <= now() - ` + intervalOf(model.IntentSendWindow) + `)`
 }
 
 func intervalOf(bound time.Duration) string {
@@ -464,7 +470,8 @@ func (o *Outbox) relayPassIntents(
 // lane's owner and target, is one the pass cannot read - waiting out a back-off, or an attempt-1
 // intent whose event is not published yet (loadDuePassIntents, earlierUnreadIntentSQL), unless
 // that intent is past its selected bound. It is launched without the copy rule's read and the relay
-// confirms expiry from its claim. A settled failure lets the lane continue; a stale bound leaves the
+// confirms expiry from its claim. A settled failure lets the lane continue, and so does an intent
+// whose post nobody can judge yet (model.IntentOutcome.Undecided); a stale bound leaves the
 // intent pending and stops the lane.
 // An intent already relaying behind one that did not settle is stopped by its turn before its send
 // and leaves its intent pending, with no try counted. The answers are
@@ -537,6 +544,7 @@ func (o *Outbox) relayIntentLane(
 			failed, stopped = true, true
 		case answer.outcome.Settled:
 			settledAny = true
+		case answer.outcome.Undecided:
 		default:
 			stopped = true
 		}

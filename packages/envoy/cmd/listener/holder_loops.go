@@ -15,6 +15,7 @@ import (
 type holderLoops struct {
 	deps                         *listenerDeps
 	sweep                        *sessionConsumerSweep
+	relays                       *sessionRelays
 	logger                       *logging.Logger
 	machineID                    string
 	sessionLive                  time.Duration
@@ -58,6 +59,9 @@ func (h *holderLoops) start(ctx context.Context) []<-chan struct{} {
 			sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)),
 		startSessionConsumerSweep(ctx, clock.Real(), d.consumers, d, h.sweep,
 			h.sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), h.sessionConsumerSweepInterval)),
+	}
+	if d.delivery.waiting.stores() {
+		done = append(done, startWaitingHandOut(ctx, *d.delivery, h.relays))
 	}
 	if d.repositories != nil {
 		edgeDone := make(chan struct{})

@@ -619,6 +619,7 @@ const (
 	// answersOutage is 503 "service starting", a listener that is not up: a transport failure.
 	answersOutage      = "outage"
 	answersMaybeStored = "maybe stored"
+	answersUnanswered  = "unanswered"
 )
 
 // standInLastSeen is the last registration the stand-in listener names for every session.
@@ -663,6 +664,7 @@ const (
 	sendModeRefused = "refused"
 	sendOutage      = "outage"
 	sendMaybeStored = "maybe stored"
+	sendUnanswered  = "unanswered"
 	sendKeptPrefix  = "kept for "
 	// sendHeld is a send that arrived under a key the test holds (hold) and is not answered yet.
 	sendHeld = "held"
@@ -823,6 +825,14 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"error": "the stream did not acknowledge the publish", "code": listenerwire.CodeMaybeStored,
+		})
+		return
+	case answer == answersUnanswered:
+		taken.answered = sendUnanswered
+		record(taken)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(listenerwire.APIError{
+			Code: listenerwire.CodeAuthorizationAnswerMissing, Error: "no answer says whether the receiver may have the item",
 		})
 		return
 	case send.Role != "" && held && holder != send.TargetSession:

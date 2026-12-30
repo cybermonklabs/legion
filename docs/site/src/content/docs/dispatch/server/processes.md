@@ -50,7 +50,12 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
   Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
   An intent that a process first tried within `model.IntentMaxRetryAge` of its commit ends then; one that nobody tried by then, unless it is a message meant only for a running session, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`), because a send of a later build can wait that long beside this build or after a rollback to it.
-  Neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
+  A wait for a missing answer is in neither bound: both end later by its length (`model.DeliveryIntent.Waited`).
+  An answer is missing where the listener answers a 503 coded `authorization_answer_missing`, for which it stored nothing because nobody could say whether the session may have the post.
+  The relay then tries the intent again on its back-off for as long as that lasts, and the later deliveries to the same addressee wait with it.
+  They pass it where the answer is missing for this post alone (`delivery_intents.unanswered_since`, `retry_from` and `undecided`, migration `20261229093000_delivery_intents_unanswered`).
+  Without such a wait, neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
+  A try that gets this answer stored nothing, so only a post with an earlier try that may have been stored can arrive twice after a long wait.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
@@ -189,6 +194,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The background refresh revisits previously checked merged pull requests to collect the IDs.
   Verified close may return `CLOSE_DELIVERY_MISSING` until that refresh reaches the pull request.
   A report from a build that checks identity at acceptance uses the IDs recorded at acceptance.
+
+- **Items that wait for a missing answer.**
+  Apply the bucket `envoy_waiting_items` and its grants before a listener of this build starts ([Waiting-items store](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#waiting-items-store)).
+  A listener moves an item whose answer is missing into that bucket before the item's limit, and gives it back once it can be judged.
+  Without the bucket such an item ends at its limit, 72 hours for an item to a session and one hour by default for a comment or message kept for a role, and is undelivered.
+  A build N that holds the outbox counts a wait for a missing answer toward an intent's 24 or 72 hours, since it reads none of the columns that leave it out.
+  It also takes the listener's 503 coded `authorization_answer_missing` for an outage and tries the post again, with the later ones to that addressee behind it.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.

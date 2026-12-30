@@ -48,7 +48,7 @@ func (s *server) relayIntent(
 	outcome, err := s.tryIntent(ctx, intent, turn, fence, false, &sendMade)
 	if isUndecodable(err) && !intent.GivesUp() {
 		now, clockErr := s.relayNow(ctx)
-		if clockErr != nil || now.Before(intent.DayEnd()) {
+		if clockErr != nil || now.Before(intent.DayEnd().Add(intent.Waited(now))) {
 			return outcome, errors.Join(err, clockErr)
 		}
 		intent.PastBound = true
@@ -326,7 +326,7 @@ type relayAttemptState struct {
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
 	intent.FirstTriedAt = s.firstTried
 	bound := intent.RetryDeadline(attemptCreatedAt, now)
-	if day := intent.DayEnd(); s.connectedOnly && day.Before(bound) {
+	if day := intent.DayEnd().Add(intent.Waited(now)); s.connectedOnly && day.Before(bound) {
 		return day
 	}
 	return bound
@@ -499,6 +499,9 @@ func commitSettledIntent(
 	attemptEnded bool, fence model.Fence, comment model.CommitComment,
 ) error {
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		if intent.PausesLane() {
+			b.Queue("resume the intents behind the delivery intent", resumeIntentLaneSQL, intent.ID, intent.Target, intent.EventOwner)
+		}
 		b.Queue("settle delivery intent", settleIntentSQL, intent.ID, state, lastError, receiptID)
 		b.Queue("notify delivery intent settled", `select pg_notify($1, $2)`,
 			model.DeliverySettledChannel, intent.ID)
@@ -610,6 +613,9 @@ func (s *server) intentShouldRetry(
 	if !intentMayRetry(outcome) {
 		return false
 	}
+	if outcome.unanswered {
+		return true
+	}
 	if outcome.roleNotKept {
 		return now.Sub(attemptCreatedAt) < roleHolderWait
 	}
@@ -675,7 +681,7 @@ func (s *server) settlePastBoundIntent(
 	} else {
 		created := attempt.createdAt()
 		bound := model.IntentSendWindow
-		if state.deadline(intent, created, now).Before(intent.WindowBound(created)) {
+		if state.deadline(intent, created, now).Before(intent.WindowBound(created).Add(intent.Waited(now))) {
 			bound = model.IntentMaxRetryAge
 		}
 		triedBefore := state.firstTried != nil
@@ -709,6 +715,27 @@ func (s *server) settlePastBoundIntent(
 	}, fence)
 }
 
+const (
+	pauseIntentLaneSQL = `
+		update delivery_intents d
+		set unanswered_since = greatest(coalesce(d.retry_from, d.created_at),
+			(select head.unanswered_since from delivery_intents head where head.id = $1))
+		where d.id in (
+			select behind.id from delivery_intents behind
+			where behind.id <> $1 and behind.state = 'pending' and behind.unanswered_since is null
+			  and behind.target = $2 and coalesce(behind.event_owner, '') = $3
+			for update skip locked)`
+	resumeIntentLaneSQL = `
+		update delivery_intents d
+		set retry_from = coalesce(d.retry_from, d.created_at) + (now() - d.unanswered_since), unanswered_since = null
+		where d.id in (
+			select behind.id from delivery_intents behind
+			where behind.id <> $1 and behind.state = 'pending' and behind.unanswered_since is not null
+			  and behind.undecided is not true
+			  and behind.target = $2 and coalesce(behind.event_owner, '') = $3
+			for update skip locked)`
+)
+
 func (s *server) recordIntentRetry(
 	ctx context.Context, intent model.DeliveryIntent, outcome sendOutcome, fence model.Fence,
 ) (model.IntentOutcome, error) {
@@ -722,10 +749,26 @@ func (s *server) recordIntentRetry(
 		update delivery_intents
 		set attempt_count = attempt_count + 1,
 		    last_error = $2,
-		    next_attempt_at = now() + make_interval(secs => $3)
+		    next_attempt_at = now() + make_interval(secs => $3),
+		    retry_from = case when $4 or unanswered_since is null then retry_from
+		        else coalesce(retry_from, created_at) + (now() - unanswered_since) end,
+		    unanswered_since = case when $4 then coalesce(unanswered_since, now()) end,
+		    undecided = $5
 		where id = $1 and state = 'pending'
-	`, intent.ID, intentFailure(intent, outcome), delay.Seconds()); err != nil {
+	`, intent.ID, intentFailure(intent, outcome), delay.Seconds(), outcome.unanswered, outcome.undecided); err != nil {
 		return model.IntentOutcome{}, err
+	}
+	lane := ""
+	switch {
+	case outcome.unanswered && !outcome.undecided:
+		lane = pauseIntentLaneSQL
+	case intent.PausesLane():
+		lane = resumeIntentLaneSQL
+	}
+	if lane != "" {
+		if _, err := tx.Exec(ctx, lane, intent.ID, intent.Target, intent.EventOwner); err != nil {
+			return model.IntentOutcome{}, err
+		}
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
 		return model.IntentOutcome{}, err
@@ -733,7 +776,9 @@ func (s *server) recordIntentRetry(
 	if err := tx.Commit(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
-	return model.IntentOutcome{Retry: true, Error: outcome.failure, AwaitsRoleService: outcome.answer != nil}, nil
+	return model.IntentOutcome{
+		Retry: true, Error: outcome.failure, AwaitsRoleService: outcome.answer != nil, Undecided: outcome.undecided,
+	}, nil
 }
 
 func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {

@@ -504,7 +504,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
 - The topology declares `envoy_waiting_items` for items whose receivers a listener cannot judge while an access answer is missing.
-  No listener in this build uses it.
+  A cluster listener with a NATS user of its own stores such an item there before the item's limit, and the one that holds its machine id's delivery lease gives it back once its receiver can be judged.
   It keeps one immutable message per opaque item key, without expiry, on three file-backed replicas.
   A listener derives the key from the item and its receiver, so a repeated store is refused and replaces nothing.
   The key names no person, project or text, since a user who may read only the stream's metadata can list the keys.
@@ -517,6 +517,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge listener has no waiting-store grant and hands stream references to cluster listeners over `CLIENTS`-local core subjects scoped to its machine id, with no account import or export.
   The account containment split prevents an untrusted client's server reply from inserting text through the key import.
   The metadata collector reads no body and exposes counts, bytes and oldest age for deployment-owned alerts.
+
+- An item that waits only because nobody can say whether its receiver may have it does not run out.
+  The listener moves it into the hub's store of waiting items before its limit, and gives it back once it can be judged (`docs/architecture.md`, "Dispatch receiving credentials").
+  The listener does this, and not Dispatch, because it alone sees each such item, whoever sent it, and knows why it waits.
+  It uses a store, and does not renew the item in place, because a renewal needs the memory of one listener and leaves operators no place to watch.
+  A refusal, and an error that Dispatch answers about one item, are answers: such an item ends as it would otherwise, since the store must not keep what may never be delivered.
+  An item leaves its old place only once the store is known to hold it, and the store only once the stream is, so a failure in between can show it twice and never loses it.
+  The hand-out runs only inside a term of the delivery lease, and it looks at the term again between its question about an item and the item's send, since a term can end while Dispatch is asked.
+  Dispatch's relay counts no time of such a wait toward an intent's bounds of 24 and 72 hours (`model.DeliveryIntent.Waited`).
+  Where no post can be judged, the later posts to that addressee wait with the first one, in their order; where one post alone is undecided, they pass it, because they can be judged.
+  A judge answers a refusal before it answers that an item is undecided (`envoybus.ErrItemUndecided`): a wait would show the writer the session that the refusal hides.
 
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as the stream holds it, and keeps atomic batches off.
   It does so through the client's own JetStream context, whose every wrapper forwards the writer's capability.

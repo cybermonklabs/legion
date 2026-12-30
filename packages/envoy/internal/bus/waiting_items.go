@@ -3,7 +3,7 @@ package bus
 import "github.com/sjawhar/envoy/topology"
 
 // WaitingItemsBucket is the bucket of the items that wait because a listener cannot learn whether their receiver may have
-// them. No listener of this release opens it.
+// them. WaitingItems reaches it.
 //
 // A key names no project, no person and no text of the item, since every reader of the stream's info can list the keys.
 const WaitingItemsBucket = topology.WaitingItemsBucket

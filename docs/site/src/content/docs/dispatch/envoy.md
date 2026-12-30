@@ -732,6 +732,12 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
+A message from Dispatch that waits only because nobody can say whether its receiver may have it does not run out.
+That happens only while a project is private, a person is limited, or the listener cannot read whether one is.
+Before the hour of a kept message or the 72 hours of a session's inbox end, the listener moves such a message into a store with no age limit.
+It gives the message back once the receiver can be judged, and a role's message then has a new hour.
+A message that is refused ends as any other.
+A send or a role publish that the listener cannot judge is answered `503` with code `authorization_answer_missing`, and nothing of it is stored.
 A failed keep is not a `404` in these cases. A keep that is too large is the `413`, also for a
 message that the stream already knows and whose copy was handed over or has ended: the answer says both. A keep of a
 message that the stream already knows, when the listener cannot read the copy or how far the role has read, or, for a reason other
