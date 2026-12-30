@@ -402,6 +402,48 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 	}
 }
 
+// TestTheGateWaivesNoCheckWhoseNewestResultFailed: while no check of the issue names a branch
+// (the INFRA-7964 interim), a check with no result at the head keeps no pull request out
+// (NoBranchNoResult). A merge of main leaves a manual check with no result at the new head, and
+// Dispatch no longer counts an earlier head's result there by itself (INFRA-4843, R41). So a
+// check whose newest result, at an earlier head, is a failure stays failing: the merge of main
+// does not clear it. A retracted failure counts for nothing, and a newer pass waives the check as
+// before. It fails where the gate waives every check with no result at the head.
+func TestTheGateWaivesNoCheckWhoseNewestResultFailed(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	result := func(id, verdict string, minutes int, retracted bool) displaymodel.CheckResult {
+		r := displaymodel.CheckResult{ID: id, CheckBlockID: "m1", Verdict: verdict, CommitSHA: strings.Repeat("a", 40),
+			CreatedAt: at.Add(time.Duration(minutes) * time.Minute)}
+		if retracted {
+			r.Retracted = &model.CheckResultRetracted{}
+		}
+		return r
+	}
+	for _, row := range []struct {
+		name    string
+		results []displaymodel.CheckResult
+		waived  bool
+	}{
+		{"no result anywhere", nil, true},
+		{"newest is a failure", []displaymodel.CheckResult{result("p", "pass", 1, false), result("f", "fail", 2, false)}, false},
+		{"newest is a pass", []displaymodel.CheckResult{result("f", "fail", 1, false), result("p", "pass", 2, false)}, true},
+		{"newest failure is retracted", []displaymodel.CheckResult{result("p", "pass", 1, false), result("f", "fail", 2, true)}, true},
+	} {
+		check := displaymodel.CheckBlock{
+			BlockID: "m1", When: docs.CheckWhenBeforeMerge, Results: row.results,
+			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult},
+		}
+		results, _ := api.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"m1"}, true, nil)
+		if !slices.Equal(results.Failing, []string{"m1"}) {
+			t.Fatalf("%s: failing = %v, want [m1]", row.name, results.Failing)
+		}
+		if got := slices.Contains(results.NoBranchNoResult, "m1"); got != row.waived {
+			t.Errorf("%s: waived=%t, want %t", row.name, got, row.waived)
+		}
+	}
+}
+
 // TestTheGateAnswerAtASHA256Head: the merge bot asks the gate (ResultsAt) at the head GitHub reports
 // for an open pull request, 64 lowercase hex digits in a SHA-256 repository, and the gate answers
 // it as it answers a 40-digit head: a passing check and acceptance at that head make the pull
