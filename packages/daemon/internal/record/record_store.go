@@ -600,7 +600,7 @@ type Store interface {
 	AssignmentsFor(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]Assignment, error)
 
 	Assignments(ctx context.Context, tx pgx.Tx, project string) (map[string][]Assignment, error)
-	AssignmentsOfIssues(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]Assignment, error)
+	AssignmentsOfIssues(ctx context.Context, tx pgx.Tx, project string, issues []string) (map[string][]Assignment, error)
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
@@ -732,7 +732,7 @@ type Store interface {
 	HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error)
 	PutHandedOverRoot(ctx context.Context, tx pgx.Tx, root HandedOverRoot) error
 	WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error)
-	WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, issue string, now time.Time) ([]OutboxRow, error)
+	WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]OutboxRow, error)
 
 	ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error)
 

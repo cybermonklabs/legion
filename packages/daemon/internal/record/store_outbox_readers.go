@@ -385,17 +385,17 @@ func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	return waitingNotices(ctx, tx, "project = $2", now, project)
+	return waitingNotices(ctx, tx, "", now, project)
 }
 
-// WaitingNoticesOfIssue reads the notices of one issue that are due after now.
-func (s *Postgres) WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, issue string, now time.Time) ([]OutboxRow, error) {
-	return waitingNotices(ctx, tx, "issue = $2", now, issue)
+// WaitingNoticesOfIssue reads of one issue what WaitingNotices reads of its project.
+func (s *Postgres) WaitingNoticesOfIssue(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]OutboxRow, error) {
+	return waitingNotices(ctx, tx, " and issue = $3", now, project, issue)
 }
 
-func waitingNotices(ctx context.Context, tx pgx.Tx, of string, now time.Time, arg string) ([]OutboxRow, error) {
+func waitingNotices(ctx context.Context, tx pgx.Tx, of string, args ...any) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and `+of+` order by id`, now, arg)
+		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and project = $2`+of+` order by id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list waiting notices: %w", err)
 	}

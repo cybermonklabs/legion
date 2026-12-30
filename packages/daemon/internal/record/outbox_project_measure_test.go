@@ -502,7 +502,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			return e
 		}, []outboxStatementPlan{dueProject}},
 		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
-		{"WaitingNoticesOfIssue", func(tx pgx.Tx) error { _, e := s.WaitingNoticesOfIssue(ctx, tx, issue, now); return e }, []outboxStatementPlan{ofIssue}},
+		{"WaitingNoticesOfIssue", func(tx pgx.Tx) error { _, e := s.WaitingNoticesOfIssue(ctx, tx, projectKey, issue, now); return e }, []outboxStatementPlan{ofIssue}},
 		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"countIntakeGiveUp", func(tx pgx.Tx) error {
 			_, e := s.countIntakeGiveUp(ctx, tx, projectKey, NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)

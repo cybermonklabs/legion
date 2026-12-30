@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,11 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
@@ -29,6 +26,9 @@ const (
 	parkedChild    = "LEGION-401"
 	lingeringRoot  = "LEGION-410"
 	lingeringChild = "LEGION-411"
+	borrowingRoot  = "LEGION-420"
+	foreignPaced   = "OTHER-5"
+	foreignUnread  = "OTHER-6"
 )
 
 func (r *observedRig) seedRecordFields(t *testing.T) {
@@ -46,6 +46,7 @@ func (r *observedRig) seedRecordFields(t *testing.T) {
 			observedIssue(parkedChild, parkedRoot, parkedRoot, "in_progress", phase.Accepting),
 			lingering,
 			observedIssue(lingeringChild, lingeringRoot, lingeringRoot, "in_progress", phase.Accepting),
+			observedIssue(borrowingRoot, borrowingRoot, "", "in_progress", phase.Accepting),
 		} {
 			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
@@ -90,25 +91,36 @@ func (r *observedRig) seedRecordFields(t *testing.T) {
 				return err
 			}
 		}
-		catchUp, err := record.NewOutboxRow("LEGION-300", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect,
-			PacedAt: observedAt.Add(time.Minute), PacedFrom: opened, CatchUp: &record.CatchUp{Generation: 1, Launch: 1}}, observedAt.Add(time.Minute))
-		if err != nil {
-			return err
+		for _, issue := range []string{"LEGION-300", foreignPaced} {
+			catchUp, err := record.NewOutboxRow(issue, record.Notice{Kind: "catch-up", Role: claim.RoleArchitect,
+				PacedAt: observedAt.Add(time.Minute), PacedFrom: opened, CatchUp: &record.CatchUp{Generation: 1, Launch: 1}}, observedAt.Add(time.Minute))
+			if err != nil {
+				return err
+			}
+			if _, err := records.EnqueueID(ctx, tx, catchUp); err != nil {
+				return err
+			}
 		}
-		_, err = records.EnqueueID(ctx, tx, catchUp)
-		return err
+		return nil
 	})
 	for _, owned := range []struct {
-		root, child string
-		state       supervise.ClaimState
-	}{{parkedRoot, parkedChild, supervise.StateIdle}, {lingeringRoot, lingeringChild, supervise.StateQueued}} {
+		root  string
+		steps []string
+		state supervise.ClaimState
+	}{
+		{parkedRoot, []string{parkedChild}, supervise.StateIdle},
+		{lingeringRoot, []string{lingeringChild, borrowingRoot}, supervise.StateQueued},
+		{foreignPaced, nil, supervise.StateIdle},
+		{foreignUnread, nil, supervise.StateIdle},
+	} {
 		owner := observedClaim(t, owned.root, owned.root, claim.RoleArchitect, owned.state)
 		owner.GivenEntry = 3
 		if _, err := r.claims.PutClaim(ctx, owner); err != nil {
 			t.Fatalf("write the claim %s: %v", owner.Token, err)
 		}
-		if _, err := r.pool.Exec(ctx, `update step_starts set claim = $1 where issue = $2 and run = 'open'`, owner.Token, owned.child); err != nil {
-			t.Fatalf("give the step of %s to its root's architect: %v", owned.child, err)
+		given, err := r.pool.Exec(ctx, `update step_starts set claim = $1 where issue = any($2) and run = 'open'`, owner.Token, owned.steps)
+		if err != nil || given.RowsAffected() != int64(len(owned.steps)) {
+			t.Fatalf("gave %d open steps of %v to the architect of %s: %v", given.RowsAffected(), owned.steps, owned.root, err)
 		}
 	}
 	if _, err := r.pool.Exec(ctx, `update claims set step_at = now() + interval '1 hour' where issue = $1`, waiting); err != nil {
@@ -119,52 +131,10 @@ func (r *observedRig) seedRecordFields(t *testing.T) {
 		observedAt.Add(time.Hour), opened); err != nil {
 		t.Fatalf("queue a start that waits for its pod: %v", err)
 	}
-}
-
-type routeStatement struct {
-	sql       string
-	args      []any
-	admission bool
-}
-
-type routeTrace struct {
-	mu   sync.Mutex
-	sent []routeStatement
-}
-
-func (r *routeTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	r.keep(data.SQL, data.Args)
-	return ctx
-}
-
-func (*routeTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (r *routeTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	for _, query := range data.Batch.QueuedQueries {
-		r.keep(query.SQL, query.Arguments)
+	if _, err := r.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('notice', $1, '{"kind": "of-a-later-release", "keyOfALaterRelease": 1}', 0, $2, '')`, foreignUnread, observedAt.Add(time.Hour)); err != nil {
+		t.Fatalf("queue another project's notice that this release cannot decode: %v", err)
 	}
-	return ctx
-}
-
-func (*routeTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (*routeTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func (r *routeTrace) keep(sql string, args []any) {
-	admission := slices.ContainsFunc(claimsCallers(), func(frame string) bool {
-		return strings.HasSuffix(frame, "/blockers.JudgeAdmissionUnder")
-	})
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sent = append(r.sent, routeStatement{sql: sql, args: slices.Clone(args), admission: admission})
-}
-
-func (r *routeTrace) take() []routeStatement {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	sent := r.sent
-	r.sent = nil
-	return sent
 }
 
 func rowsScanned(t *testing.T, plan json.RawMessage) float64 {
@@ -185,19 +155,14 @@ type routeReads struct {
 func (r *observedRig) recordReads(t *testing.T, keys ...string) routeReads {
 	t.Helper()
 	ctx := context.Background()
-	trace := &routeTrace{}
-	traced, err := store.OpenGated(ctx, r.pool.Config().ConnString(), pg.Gate{}, trace)
-	if err != nil {
-		t.Fatalf("open the traced store: %v", err)
-	}
-	defer traced.Close()
-	testpg.ForProject(traced.Pool())
+	trace := &claimsTrace{}
+	traced := tracedStore(t, r.pool.Config().ConnString(), trace)
 	src := *r.src
 	src.store = traced
 	snapshot := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	reads := routeReads{issue: map[string]float64{}, admission: map[string]float64{}}
 	for _, key := range keys {
-		trace.take()
+		mark := trace.mark()
 		if err := store.TransactWith(ctx, traced.Pool(), snapshot, func(ctx context.Context, tx pgx.Tx) error {
 			state, err := src.Record(ctx, tx, key)
 			if _, answered := state.Issues[key]; err == nil && !answered {
@@ -207,24 +172,24 @@ func (r *observedRig) recordReads(t *testing.T, keys ...string) routeReads {
 		}); err != nil {
 			t.Fatalf("read the record of %s: %v", key, err)
 		}
-		sent := trace.take()
+		sent := trace.since(mark)
 		if err := store.TransactWith(ctx, r.pool, snapshot, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
 				return fmt.Errorf("plan the small tables as large ones: %w", err)
 			}
 			for _, statement := range sent {
-				if text := strings.TrimSpace(statement.sql); !strings.HasPrefix(text, "select") && !strings.HasPrefix(text, "with") {
+				if text := strings.TrimSpace(statement.SQL); !strings.HasPrefix(text, "select") && !strings.HasPrefix(text, "with") {
 					continue
 				}
 				var raw []byte
-				if err := tx.QueryRow(ctx, "explain (analyze, timing off, format json) "+statement.sql, statement.args...).Scan(&raw); err != nil {
-					return fmt.Errorf("explain %s: %w", statement.sql, err)
+				if err := tx.QueryRow(ctx, "explain (analyze, timing off, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
+					return fmt.Errorf("explain %s: %w", statement.SQL, err)
 				}
 				of := reads.issue
-				if statement.admission {
+				if slices.ContainsFunc(statement.Callers, func(frame string) bool { return strings.HasSuffix(frame, "/blockers.JudgeAdmissionUnder") }) {
 					of = reads.admission
 				}
-				of[key+": "+strings.Join(strings.Fields(statement.sql), " ")] += rowsScanned(t, pgplan.OnePlan(t, raw))
+				of[key+": "+strings.Join(strings.Fields(statement.SQL), " ")] += rowsScanned(t, pgplan.OnePlan(t, raw))
 			}
 			return nil
 		}); err != nil {

@@ -306,7 +306,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 		return api.State{}, err
 	}
 	records := projectRecords{Store: s.records, project: s.project}
-	notices, err := records.WaitingNoticesOfIssue(ctx, tx, key, now)
+	notices, err := records.WaitingNoticesOfIssue(ctx, tx, s.project, key, now)
 	if err != nil {
 		return api.State{}, err
 	}

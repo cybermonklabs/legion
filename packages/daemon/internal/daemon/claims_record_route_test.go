@@ -143,14 +143,13 @@ func TestTheRecordRouteAnswersWhatTheWholeStateAnswers(t *testing.T) {
 	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "delivery_waiting" {
 		t.Fatalf("the whole state's standing hold = %+v, want the newest id at the tied time", hold)
 	}
-	keys := append(slices.Clone(r.keys), parkedRoot, parkedChild, lingeringRoot, lingeringChild, "LEGION-7", "LEGION-8")
-	var answers strings.Builder
-	for _, key := range keys {
+	keys := append(slices.Clone(r.keys), parkedRoot, parkedChild, lingeringRoot, lingeringChild, borrowingRoot, foreignPaced, foreignUnread, "LEGION-7", "LEGION-8")
+	recordAsIn := func(whole api.State, key string) string {
+		t.Helper()
 		inState, recorded := whole.Issues[key]
 		if !recorded {
 			t.Fatalf("the whole state does not list fixture issue %s", key)
 		}
-		mark := trace.mark()
 		record := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
 			return src.Record(ctx, tx, key)
 		})
@@ -168,7 +167,12 @@ func TestTheRecordRouteAnswersWhatTheWholeStateAnswers(t *testing.T) {
 		if string(got) != string(want) {
 			t.Errorf("the record of %s = %s,\nwant its entry in the whole state %s", key, got, want)
 		}
-		answers.Write(got)
+		return string(got)
+	}
+	var answers strings.Builder
+	for _, key := range keys {
+		mark := trace.mark()
+		answers.WriteString(recordAsIn(whole, key))
 		sent := trace.since(mark)
 		var holdReads int
 		for _, statement := range sent {
@@ -230,10 +234,14 @@ func TestTheRecordRouteAnswersWhatTheWholeStateAnswers(t *testing.T) {
 	}
 	const withGoal = "LEGION-300"
 	paused := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-		return src.Record(ctx, tx, withGoal)
+		state, _, err := src.State(ctx, tx)
+		return state, err
 	})
+	for _, key := range keys {
+		recordAsIn(paused, key)
+	}
 	if goal := paused.Issues[withGoal].Goal; whole.Issues[withGoal].Goal == nil || goal != nil {
-		t.Errorf("the record of %s shows the goal %+v while the project is paused and %+v before, want none and one", withGoal, goal, whole.Issues[withGoal].Goal)
+		t.Errorf("%s shows the goal %+v while the project is paused and %+v before, want none and one", withGoal, goal, whole.Issues[withGoal].Goal)
 	}
 	const root = "LEGION-170"
 	if got := whole.Issues[withRecords].RootRank; got != root {

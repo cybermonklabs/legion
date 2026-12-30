@@ -37,11 +37,7 @@ type tracedStatement struct {
 func (c *claimsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var callers []string
-	if claimsRelation.MatchString(data.SQL) {
-		callers = claimsCallers()
-	}
-	c.record(conn, data.SQL, data.Args, conn.PgConn().TxStatus() == 'I', callers)
+	c.record(conn, data.SQL, data.Args, conn.PgConn().TxStatus() == 'I', claimsCallers())
 	return ctx
 }
 
@@ -50,12 +46,8 @@ func (*claimsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndD
 func (c *claimsTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	idle := conn.PgConn().TxStatus() == 'I'
+	idle, callers := conn.PgConn().TxStatus() == 'I', claimsCallers()
 	for i, query := range data.Batch.QueuedQueries {
-		var callers []string
-		if claimsRelation.MatchString(query.SQL) {
-			callers = claimsCallers()
-		}
 		c.record(conn, query.SQL, query.Arguments, idle && i == 0, callers)
 	}
 	return ctx

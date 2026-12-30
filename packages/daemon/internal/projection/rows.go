@@ -69,7 +69,10 @@ func projectRows(ctx context.Context, in Inputs) (stateRows, error) {
 	if err := rows.readRuns(ctx, in, keys); err != nil {
 		return stateRows{}, err
 	}
-	return rows, rows.judge(ctx, in)
+	if err := rows.judge(ctx, in); err != nil {
+		return stateRows{}, err
+	}
+	return rows, nil
 }
 
 func issueRows(ctx context.Context, in Inputs, key string, claimsOf IssueClaims) (stateRows, error) {
@@ -90,7 +93,7 @@ func issueRows(ctx context.Context, in Inputs, key string, claimsOf IssueClaims)
 	if rows.issues, err = treeOf(ctx, in, issue, rows.judged.Issues); err != nil {
 		return stateRows{}, err
 	}
-	if rows.assignments, err = in.Store.AssignmentsOfIssues(ctx, in.Tx, []string{key, issue.Tree}); err != nil {
+	if rows.assignments, err = in.Store.AssignmentsOfIssues(ctx, in.Tx, in.Project, []string{key, issue.Tree}); err != nil {
 		return stateRows{}, err
 	}
 	if !in.Paused && claim.IsTreeRoot(key, issue.Tree) {

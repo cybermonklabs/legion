@@ -137,13 +137,13 @@ func (s *Postgres) Assignments(ctx context.Context, tx pgx.Tx, project string) (
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, selectedAssignmentsSQL("issues.project = $1"), project)
+	rows, err := tx.Query(ctx, selectedAssignmentsSQL(""), project)
 	return assignmentsByIssue(rows, err, "every issue of "+project, 0)
 }
 
 // AssignmentsOfIssues reads of the named issues what Assignments reads of a project: AssignmentsFor leaves out whether the owner's plan was selected.
-func (s *Postgres) AssignmentsOfIssues(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]Assignment, error) {
-	rows, err := tx.Query(ctx, selectedAssignmentsSQL("issues.key = any($1)"), issues)
+func (s *Postgres) AssignmentsOfIssues(ctx context.Context, tx pgx.Tx, project string, issues []string) (map[string][]Assignment, error) {
+	rows, err := tx.Query(ctx, selectedAssignmentsSQL(" and issues.key = any($2)"), project, issues)
 	return assignmentsByIssue(rows, err, fmt.Sprintf("%d issues", len(issues)), len(issues))
 }
 
@@ -153,7 +153,7 @@ func selectedAssignmentsSQL(of string) string {
 		join issues on issues.key = experiment_assignments.issue_key
 		left join experiment_owner_plan_selections selected
 			on selected.issue_key = experiment_assignments.issue_key and experiment_assignments.plan = 'default'
-		where ` + of + `
+		where issues.project = $1` + of + `
 		order by experiment_assignments.issue_key, experiment`
 }
 

@@ -765,6 +765,9 @@ func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 
 // RecordClaimsTx reads the claims that the whole state shows at an instant of the named issues and of the named workers.
 func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time, issues []string, workers []claim.Token) ([]supervise.Claim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return queryClaims(ctx, tx, `with roots as materialized (
 			select distinct shown.key from (
 				select tree from issues where key = any($4)
