@@ -393,11 +393,7 @@ export function createCodexRecordRows(options: {
     const missing = recorded.filter((row) => !keys.has(rolloutRowKey(row)))
     if (missing.length === 0) return shown
     const present = await presentRollouts(options.codexHome, new Set(missing.map(rolloutFile)))
-    const isOnlyThread = options.thread === binding.sessionId
-    const lost = missing.find((row) => {
-      const file = rolloutFile(row)
-      return isRolloutOf(file, options.thread) || (!isCut && (isOnlyThread || present.has(file)))
-    })
+    const lost = missing[0]
     if (lost === undefined) return shown
     const path = present.get(rolloutFile(lost))
     if (path !== undefined) refuseCompressed(path)
