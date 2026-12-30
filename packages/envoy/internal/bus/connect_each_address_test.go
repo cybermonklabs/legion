@@ -340,9 +340,9 @@ func relayWhile(t *testing.T, server string, admit func() bool) (address string)
 	return "nats://" + listener.Addr().String()
 }
 
-type dialerFunc func(ctx context.Context, network, address string) (net.Conn, error)
+type dialContextFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
-func (dial dialerFunc) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+func (dial dialContextFunc) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	return dial(ctx, network, address)
 }
 
@@ -350,7 +350,7 @@ func TestATryOfTheFirstRoundLastsTheConnectTimeoutAndASlowServerConnectsInTheBac
 	t.Parallel()
 	const slow = 4 * time.Second
 	synctest.Test(t, func(t *testing.T) {
-		slowly := dialerFunc(func(context.Context, string, string) (net.Conn, error) {
+		slowly := dialContextFunc(func(context.Context, string, string) (net.Conn, error) {
 			time.Sleep(slow)
 			client, server := net.Pipe()
 			go func() {
