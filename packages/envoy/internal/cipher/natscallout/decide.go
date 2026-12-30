@@ -84,7 +84,6 @@ type Request struct {
 	Nonce              string
 	Token, Sig         string
 	User, Password     string
-	ClientName         string
 	Host               string
 	ServerTags         []string
 }

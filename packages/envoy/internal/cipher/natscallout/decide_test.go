@@ -356,7 +356,6 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 	require.NoError(t, err)
 	request := serviceRequest("daemon-token")
 	const generation = "0123456789abcdefghijkl"
-	request.ClientName = "legion-go-ACME-wake/" + generation
 	got, err := Decide(t.Context(), deps, services, request)
 	require.NoError(t, err)
 	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake")
@@ -369,7 +368,6 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 	} {
 		require.True(t, natsgrant.PassesFamily(got.Grant, subject), "the grant permits %s", subject)
 	}
-	request.ClientName = ""
 	for _, test := range []struct {
 		name    string
 		resolve func(account, issuer string) ([]string, bool)

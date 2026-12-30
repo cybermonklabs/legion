@@ -397,7 +397,6 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
-		ClientName: claims.ConnectOptions.Name,
 		ServerTags: claims.Server.Tags,
 		Received:   received.now,
 	}
