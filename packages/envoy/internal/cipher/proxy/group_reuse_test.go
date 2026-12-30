@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -206,10 +207,14 @@ func (r *reuseRig) requireLive(t *testing.T, grantID, when string) {
 
 // reuseAnswer is what one call of the bound host through the proxy came back with.
 type reuseAnswer struct {
-	status              int
-	code, removed, body string
+	status                    int
+	code, removed, said, body string
 	// carried is whether the call reached the service once with REUSE_TOKEN's real value.
 	carried bool
+	// forwarded is how many requests the call sent the service, and leaked whether any of them
+	// carried REUSE_TOKEN's real value.
+	forwarded int
+	leaked    bool
 }
 
 func (a reuseAnswer) String() string {
@@ -220,7 +225,31 @@ func (a reuseAnswer) String() string {
 	if len(body) > 300 {
 		body = body[:300] + "..."
 	}
-	return fmt.Sprintf("%d %s, %s %q (%s)", a.status, a.code, valuesRemovedHeader, a.removed, strings.TrimSpace(body))
+	return fmt.Sprintf("%d %s, %s %q, %s %q, %d sent to the service, the stored value among them %t (%s)",
+		a.status, a.code, valuesRemovedHeader, a.removed, forwardedHeader, a.said, a.forwarded, a.leaked, strings.TrimSpace(body))
+}
+
+// refusalFault says what keeps answer from being the proxy's own refusal with status and code,
+// made before anything reached the service: "" where it is that refusal. A call the service
+// received, whatever it answered, is no refusal: the stored value left the proxy.
+func refusalFault(answer reuseAnswer, status int, code string) string {
+	var faults []string
+	if answer.forwarded != 0 || answer.leaked || answer.said != "false" {
+		faults = append(faults, fmt.Sprintf("the service was sent %d request(s), the stored value among them %t, and %s says %q", answer.forwarded, answer.leaked, forwardedHeader, answer.said))
+	}
+	if answer.status != status || answer.code != code {
+		faults = append(faults, fmt.Sprintf("the answer is %d %s", answer.status, answer.code))
+	}
+	return strings.Join(faults, "; ")
+}
+
+// refusedAtOnce fails t unless answer is the proxy's own refusal with status and code, made before
+// anything reached the service (refusalFault).
+func refusedAtOnce(t *testing.T, what string, answer reuseAnswer, status int, code string) {
+	t.Helper()
+	if fault := refusalFault(answer, status, code); fault != "" {
+		t.Errorf("%s: %s (%s); want %d %s, with nothing sent to the service", what, fault, answer, status, code)
+	}
 }
 
 // call is one GET of the bound host on client, carrying held in Authorization.
@@ -228,11 +257,31 @@ func (r *reuseRig) call(client *http.Client, held string) reuseAnswer {
 	r.t.Helper()
 	seen := len(r.requests())
 	answer, body := r.get(client, "https://"+boundHost+"/v1/things", "Authorization", "Bearer "+held)
-	got := r.requests()[seen:]
-	return reuseAnswer{
-		status: answer.StatusCode, code: answer.Header.Get(codeHeader), removed: answer.Header.Get(valuesRemovedHeader), body: body,
+	return reuseAnswerOf(answer, body, r.requests()[seen:])
+}
+
+// onOpenConnection is call made on client's open connection (onConnection), and whether the
+// connection was reused.
+func (r *reuseRig) onOpenConnection(t *testing.T, client *http.Client, held string) (reuseAnswer, bool) {
+	t.Helper()
+	seen := len(r.requests())
+	answer, body, reused := onConnection(t, client, "/v1/things", held)
+	return reuseAnswerOf(answer, body, r.requests()[seen:]), reused
+}
+
+// reuseAnswerOf is what a call came back with, got being the requests the service received during it.
+func reuseAnswerOf(answer *http.Response, body string, got []seenRequest) reuseAnswer {
+	a := reuseAnswer{
+		status: answer.StatusCode, code: answer.Header.Get(codeHeader), removed: answer.Header.Get(valuesRemovedHeader),
+		said: answer.Header.Get(forwardedHeader), body: body, forwarded: len(got),
 		carried: answer.StatusCode == http.StatusOK && len(got) == 1 && got[0].Header.Get("Authorization") == "Bearer "+reuseValue,
 	}
+	for _, seen := range got {
+		if strings.Contains(fmt.Sprint(seen.Header), reuseValue) || strings.Contains(seen.Body, reuseValue) || strings.Contains(seen.Query, reuseValue) {
+			a.leaked = true
+		}
+	}
+	return a
 }
 
 // reuseCall is one call of a walk: how long after the event it was made, and what it got.
@@ -399,10 +448,8 @@ func TestAPersonWhoLeavesARequestersGroupIsRefusedTheStoredValueAtTheNextCall(t 
 
 			tl := r.walk(t, client, grantID, held, event, leftReuseGroup)
 			t.Logf("membership arm (%s): event +%s after the read; %s", c.name, event.Sub(r.start), tl)
-			if tl.calls[0].answer.carried {
-				t.Errorf("membership arm (%s): the call right after %s left %s (new request denied %s, grant row live) was carried with the stored value; want it refused. Timeline after the leave: %s",
-					c.name, reuseMember, reuseGroup, policy.ReasonRequesterNotListed, tl)
-			}
+			refusedAtOnce(t, fmt.Sprintf("membership arm (%s): the call right after %s left %s (new request denied %s, grant row live; timeline %s)",
+				c.name, reuseMember, reuseGroup, policy.ReasonRequesterNotListed, tl), tl.calls[0].answer, http.StatusProxyAuthRequired, codeGrantNotLive)
 		})
 	}
 }
@@ -437,10 +484,8 @@ func TestAStoredValueIsRefusedOnceItsRequestersGroupGoesUntold(t *testing.T) {
 
 			tl := r.walk(t, client, grantID, held, event, nil)
 			t.Logf("stale arm (%s): event +%s after the read; %s", c.name, event.Sub(r.start), tl)
-			if tl.calls[0].answer.carried {
-				t.Errorf("stale arm (%s): the use right after the set went stale past StaleAfter (new request denied %s) was carried with the stored value; want it refused. Timeline after the set went stale: %s",
-					c.name, policy.ReasonRequesterGroupUnread, tl)
-			}
+			refusedAtOnce(t, fmt.Sprintf("stale arm (%s): the use right after the set went stale past StaleAfter (new request denied %s; timeline %s)",
+				c.name, policy.ReasonRequesterGroupUnread, tl), tl.calls[0].answer, http.StatusProxyAuthRequired, codeGrantNotLive)
 			if !strings.Contains(tl.calls[0].answer.body, "read at "+r.start.Format(time.RFC3339)) {
 				t.Errorf("stale arm (%s): the refusal %s does not name when the held set was read, %s", c.name, tl.calls[0].answer, r.start.Format(time.RFC3339))
 			}
@@ -462,9 +507,7 @@ func TestAGroupLeftOutOfTheSetIsRefusedAtTheNextCall(t *testing.T) {
 	event := r.start.Add(time.Minute)
 	r.clock.Set(event)
 	r.tell(t, event, map[string][]string{reuseOther: {reuseMember}})
-	if got := r.call(client, held); got.carried {
-		t.Fatalf("the call after a set leaving %s out was carried; want it refused", reuseGroup)
-	}
+	refusedAtOnce(t, "the call after a set leaving "+reuseGroup+" out", r.call(client, held), http.StatusProxyAuthRequired, codeGrantNotLive)
 	r.requireLive(t, grantID, "after a set left the group out")
 	r.tell(t, event.Add(time.Second), reuseStart)
 	if got := r.call(client, held); !got.carried {
@@ -479,13 +522,11 @@ func TestAMembershipChangeRefusesTheNextCallOnAnOpenConnection(t *testing.T) {
 	r := newReuseRig(t, reuseOptions{})
 	_, held, client := r.firstCall(t)
 	r.tell(t, r.start.Add(time.Minute), leftReuseGroup)
-	answer, body, reused := onConnection(t, client, "/v1/things", held)
+	answer, reused := r.onOpenConnection(t, client, held)
 	if !reused {
 		t.Fatal("the request after the change opened a new connection; want it on the connection of the first call")
 	}
-	if answer.StatusCode == http.StatusOK {
-		t.Fatalf("the request on the open connection after the change = 200 %s; want it refused", body)
-	}
+	refusedAtOnce(t, "the request on the open connection after the change", answer, http.StatusProxyAuthRequired, codeGrantNotLive)
 }
 
 // TestAnotherGroupOrADirectEntryKeepsThePersonsAccess: a person who leaves reuseGroup but whom the
@@ -531,9 +572,7 @@ func TestATeammatesCallsAreCarriedAfterAnotherMemberLeaves(t *testing.T) {
 		t.Fatalf("the teammate's first call answered %s; want it carried", got)
 	}
 	r.tell(t, r.start.Add(time.Minute), leftReuseGroup)
-	if got := r.call(client, held); got.carried {
-		t.Fatal("the call of the member who left was carried; want it refused")
-	}
+	refusedAtOnce(t, "the call of the member who left", r.call(client, held), http.StatusProxyAuthRequired, codeGrantNotLive)
 	for i := range 3 {
 		if got := r.call(mate, mateHeld); !got.carried {
 			t.Fatalf("the teammate's call %d after the other member left answered %s; want it carried", i+1, got)
@@ -561,9 +600,7 @@ func TestAChangeToldOnOneProcessIsRefusedOnAnotherAtTheNextCall(t *testing.T) {
 			if listed, _ := b.groups.Membership(reuseGroup, reuseMember); !listed {
 				t.Fatal("process B's group members followed the write before any call: the control of this row cannot fail")
 			}
-			if got := b.call(client, held); got.carried {
-				t.Fatal("the call on process B after the change told on process A was carried; want it refused")
-			}
+			refusedAtOnce(t, "the call on process B after the change told on process A", b.call(client, held), http.StatusProxyAuthRequired, codeGrantNotLive)
 		})
 	}
 }
@@ -623,9 +660,7 @@ func TestASetTheBrokerRefusesChangesNoOnesAccess(t *testing.T) {
 		if _, err := r.groups.Replace(t.Context(), row.at, row.told, "group-sync"); err == nil {
 			t.Fatalf("%s: Replace accepted it; want it refused", row.name)
 		}
-		if got := r.call(client, held); got.carried {
-			t.Errorf("%s: the removed member's next call was carried; want it refused", row.name)
-		}
+		refusedAtOnce(t, row.name+": the removed member's next call", r.call(client, held), http.StatusProxyAuthRequired, codeGrantNotLive)
 		if got := r.call(mate, mateHeld); !got.carried {
 			t.Errorf("%s: the teammate's next call answered %s; want it carried", row.name, got)
 		}
@@ -685,7 +720,46 @@ func TestASetToldDuringAStaleReadIsNotSpentInTheNextStalePeriod(t *testing.T) {
 		t.Fatalf("the set was told %d times inside the read; want once: this test's control cannot fail", told.Load())
 	}
 	r.clock.Set(stale.Add(groups.StaleAfter + time.Second))
-	if got := r.call(client, held); got.carried {
-		t.Fatalf("a call once the set went stale again was carried with the value read in the earlier stale period (%d AirlockValues reads in all); want it refused", r.grants.releases.Load())
+	refusedAtOnce(t, fmt.Sprintf("a call once the set went stale again, which must not spend the value read in the earlier stale period (%d AirlockValues reads in all)", r.grants.releases.Load()),
+		r.call(client, held), http.StatusProxyAuthRequired, codeGrantNotLive)
+}
+
+// TestTheRefusalCheckCatchesACallThatReachedTheService is the control of refusalFault: a call the
+// proxy sends the service with REUSE_TOKEN's value, which the service then answers with an error,
+// is not carried, so a check that asks only whether a call was carried takes it for a refusal.
+// refusalFault names the request the service received, also where the service's error is the
+// proxy's own refusal, status and code.
+func TestTheRefusalCheckCatchesACallThatReachedTheService(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"a 502", http.StatusBadGateway, ""},
+		{"the refusal's own 407 and code", http.StatusProxyAuthRequired, codeGrantNotLive},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newReuseRig(t, reuseOptions{})
+			_, held, client := r.firstCall(t)
+			r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
+				if row.code != "" {
+					w.Header().Set(codeHeader, row.code)
+				}
+				w.WriteHeader(row.status)
+				return true
+			})
+			got := r.call(client, held)
+			if got.carried {
+				t.Fatalf("a call the service answered %d counts as carried (%s); want the check that asks only that to take it for a refusal", row.status, got)
+			}
+			if got.forwarded != 1 || !got.leaked {
+				t.Fatalf("the call sent the service %d request(s), the stored value among them %t; want one, with the value: this control did not reach the service", got.forwarded, got.leaked)
+			}
+			if fault := refusalFault(got, http.StatusProxyAuthRequired, codeGrantNotLive); !strings.Contains(fault, "the service was sent 1 request(s)") {
+				t.Fatalf("refusalFault on %s, a call that reached the service with the stored value, says %q; want it to name the request the service received", got, fault)
+			}
+		})
 	}
 }
