@@ -3145,8 +3145,8 @@ func (a *Admission) HoldBarrier() (uint64, intake.RecoveryBarrier) {
 }
 
 // Retarget makes all held work wait for next, a barrier read after its listings. It does nothing
-// where the held work has changed since HoldBarrier answered version and barrier, and a position
-// read before it releases nothing.
+// where the held work has changed since HoldBarrier answered version and barrier. Of a position read
+// before it, only the ack floor can still release the work, where next is of the same source.
 func (a *Admission) Retarget(version uint64, barrier, next intake.RecoveryBarrier) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -3246,7 +3246,10 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[string]heldSummary {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.pending) == 0 || position.HoldVersion != a.holds || !position.Reached(a.barrier) {
+	if position.HoldVersion != a.holds {
+		position.CoveredThrough, position.Idle = 0, false
+	}
+	if len(a.pending) == 0 || !position.Reached(a.barrier) {
 		return nil
 	}
 	return maps.Clone(a.pending)

@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestHeldWorkIsReleasedOnlyByAPositionReadForIt(t *testing.T) {
+func TestHeldWorkIsReleasedOnlyByAPositionOfItsConsumer(t *testing.T) {
 	t.Parallel()
 	const earlier, current = intake.DispatchSource("the consumer of the earlier stream"), intake.DispatchSource("the consumer that runs")
 	hold := func(admission *Admission, key string, target intake.RecoveryBarrier) {
@@ -62,18 +62,36 @@ func TestHeldWorkIsReleasedOnlyByAPositionReadForIt(t *testing.T) {
 			late.HoldVersion, _ = a.HoldBarrier()
 			release(t, a, late, 0)
 		}},
-		{"a position read before the hold", func(t *testing.T, a *Admission) {
+		{"an acknowledgement read before the hold", func(t *testing.T, a *Admission) {
 			hold(a, "LEGION-1", intake.BarrierAt(current, 5))
-			early := at(a, current, 9)
+			short, enough := at(a, current, 6), at(a, current, 7)
 			hold(a, "LEGION-2", intake.BarrierAt(current, 7))
-			release(t, a, early, 0)
-			release(t, a, at(a, current, 9), 2)
+			release(t, a, short, 0)
+			release(t, a, enough, 2)
 		}},
-		{"a position read before the new target", func(t *testing.T, a *Admission) {
+		{"an acknowledgement read before the new target", func(t *testing.T, a *Admission) {
 			hold(a, "LEGION-1", intake.BarrierAt(current, 5))
-			early := at(a, current, 9)
+			short, enough := at(a, current, 6), at(a, current, 7)
+			retarget(t, a, intake.BarrierAt(current, 7))
+			release(t, a, short, 0)
+			release(t, a, enough, 1)
+		}},
+		{"an acknowledgement of the consumer before the new target's", func(t *testing.T, a *Admission) {
+			hold(a, "LEGION-1", intake.BarrierAt(earlier, 5))
+			early := at(a, earlier, 9)
 			retarget(t, a, intake.BarrierAt(current, 7))
 			release(t, a, early, 0)
+			release(t, a, at(a, current, 7), 1)
+		}},
+		{"what was inferred before the new target", func(t *testing.T, a *Admission) {
+			hold(a, "LEGION-1", intake.BarrierAt(current, 5))
+			covered, idle := at(a, current, 4), at(a, current, 4)
+			covered.CoveredThrough, idle.Idle = 9, true
+			retarget(t, a, intake.BarrierAt(current, 7))
+			release(t, a, covered, 0)
+			release(t, a, idle, 0)
+			covered.HoldVersion, _ = a.HoldBarrier()
+			release(t, a, covered, 1)
 		}},
 		{"a hold that comes while the new target is read", func(t *testing.T, a *Admission) {
 			hold(a, "LEGION-1", intake.BarrierAt(earlier, 100))

@@ -538,7 +538,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		}
 		markdown, blocks = stored, nil
 	case markdown != stored:
-		if err := pmdoc.AdmitDeclared(declared); err != nil {
+		if err := pmdoc.AdmitDeclared(declared, stored); err != nil {
 			return false, newerContent(err)
 		}
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
@@ -928,7 +928,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	return true, false, nil
 }
 
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.Event, error) {
+func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) (model.Event, error) {
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
 	if err != nil {
 		return model.Event{}, err

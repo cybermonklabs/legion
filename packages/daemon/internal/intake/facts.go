@@ -667,8 +667,11 @@ func (f DispatchResultChanged) RecordsOwnCheck() bool {
 	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
 }
 
-// DispatchConsumerPosition is how far the Dispatch consumers had handled their stream when they were
-// read. It releases held work only under the hold version and the source that it was read for.
+// DispatchConsumerPosition is how far the Dispatch consumers of Source have read. AckFloorStream
+// stays true after the read. Idle is true only of the moment of the read, and a CoveredThrough past
+// the ack floor only of the hold it was read for, so HoldVersion is that hold's version from before
+// the read: neither says anything of a hold that began later. A consumer that was made again starts
+// its own count, so none of them says anything of a barrier of another source.
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	CoveredThrough int64
