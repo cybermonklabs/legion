@@ -439,8 +439,8 @@ func LockMeaningVectorIndexBuild() Take {
 	return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)
 }
 
-// TryMeaningVectorPartition tries the key of a meaning vector partition's attach, for its
-// transaction.
+// TryMeaningVectorPartition tries the key of a step that moves a project's vectors into or out of
+// its meaning vector partition, for its transaction.
 func TryMeaningVectorPartition() Take {
 	return take(&MeaningVectorPartition, Tried, Transaction, "", MeaningVectorsPartitionKey)
 }

@@ -25,7 +25,7 @@ func TestTheSharedPoolAndADirectConnectionTimeAnAdvisoryLock(t *testing.T) {
 	}
 	t.Cleanup(func() { direct.Close(context.Background()) })
 	serverTLS, _ := abortTestCertificates(t)
-	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, serverTLS, AbortedStatementBound)
+	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, serverTLS, AbortedStatementBound)
 	secured := abortPool(t, database, func(config *pgxpool.Config) {
 		proxy.Carries(1)(config)
 		config.ConnConfig.TLSConfig = &tls.Config{InsecureSkipVerify: true}
