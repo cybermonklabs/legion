@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -24,14 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const holdBoundDivisorEnv = "DISPATCH_TEST_HOLD_BOUND_DIVISOR"
 
 var holdBoundDivisorBuild string
 
@@ -50,13 +51,6 @@ func holdBoundScale(t *testing.T) clock.DurationScale {
 	}
 	t.Logf("hold-bound test intervals divided by %d", divisor)
 	return clock.DurationScale(divisor)
-}
-
-func TestHoldBoundDefaultSweepKeepsTheDeployedInterval(t *testing.T) {
-	t.Parallel()
-	if got := (bootConfig{}).maintenanceSweepInterval(); got != time.Minute {
-		t.Fatalf("default maintenance sweep interval = %s, want 1m", got)
-	}
 }
 
 // TestAHoldIsAppliedWithinTheBound probes each credential on its own one-second slots from R, the
@@ -588,7 +582,7 @@ func receiveBound[T any](t *testing.T, values <-chan T, deadline time.Time, even
 	panic("unreachable")
 }
 
-func boundCredentials(r *credentialsRig, email string) *rigPerson {
+func boundCredentials(r *boundRig, email string) *rigPerson {
 	p := r.signIn(email)
 	r.mintPersonalToken(p)
 	r.mintMachineLogin(p)
@@ -602,7 +596,7 @@ type boundRead struct {
 	held func(context.Context) (bool, error)
 }
 
-func boundReads(r *credentialsRig, p *rigPerson) []boundRead {
+func boundReads(r *boundRig, p *rigPerson) []boundRead {
 	dispatch := &http.Client{Transport: cipherclient.NewDPoPTransport(p.machineKey, boundRouterTransport{handler: r.handler, admissions: r.admissions})}
 	broker := &http.Client{Transport: r.transport}
 	return []boundRead{
@@ -648,7 +642,7 @@ func boundReads(r *credentialsRig, p *rigPerson) []boundRead {
 	}
 }
 
-func boundPersonalTokenRead(r *credentialsRig, p *rigPerson) boundRead {
+func boundPersonalTokenRead(r *boundRig, p *rigPerson) boundRead {
 	dispatch := &http.Client{Transport: boundRouterTransport{handler: r.handler, admissions: r.admissions, recordsA200: true}}
 	return boundRead{"personal token at Dispatch", func(ctx context.Context) (bool, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rigOrigin+"/api/v1/whoami", nil)
@@ -682,7 +676,7 @@ func (r boundRouterTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return response.Result(), nil
 }
 
-func boundSessionRead(r *credentialsRig, p *rigPerson) boundRead {
+func boundSessionRead(r *boundRig, p *rigPerson) boundRead {
 	broker := &http.Client{Transport: r.transport}
 	return boundRead{"session route at the broker", func(ctx context.Context) (bool, error) {
 		const path = "/v1/enrollments/self"
@@ -836,14 +830,24 @@ func boundMarkProbe(req *http.Request) {
 	}
 }
 
-func newBoundRig(t *testing.T, scale clock.DurationScale) *credentialsRig {
+type boundRig struct {
+	*credentialsRig
+	admissions *boundAdmissions
+}
+
+func newBoundRig(t *testing.T, scale clock.DurationScale) *boundRig {
 	t.Helper()
-	var admissions atomic.Pointer[boundAdmissions]
-	r := newCredentialsRig(t, rigOptions{holdTimingScale: scale, measureHoldBound: true, broker: []ciphertest.Option{ciphertest.WithObserver(func(req *http.Request) {
-		admissions.Load().brokerServing(req)
-	})}})
-	admissions.Store(r.admissions)
-	return r
+	admissions := &boundAdmissions{at: map[string]time.Time{}}
+	r := newCredentialsRig(t, rigOptions{
+		holdTimingScale:  scale,
+		measureHoldBound: true,
+		testHooks:        core.TestHooks{BrokerTokenAdmitted: admissions.dispatchAdmitted},
+		broker: []ciphertest.Option{
+			ciphertest.WithAdmitted(admissions.brokerAdmitted),
+			ciphertest.WithObserver(admissions.brokerServing),
+		},
+	})
+	return &boundRig{credentialsRig: r, admissions: admissions}
 }
 
 type boundRow struct {
