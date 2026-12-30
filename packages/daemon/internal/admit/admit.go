@@ -763,12 +763,12 @@ func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record
 	return err
 }
 
-func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, observedSeq int64, observedStatus, source string) error {
+func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, seq int64, observedStatus, source string) error {
 	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
 	if err != nil || pending {
 		return err
 	}
-	written, err := a.ownWriteSince(ctx, tx, key, observedSeq)
+	written, err := a.ownTodoWriteSince(ctx, tx, key, seq, source)
 	if err != nil || written {
 		return err
 	}
@@ -777,18 +777,6 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key stri
 	}
 	pg.OnCommit(ctx, func() { a.log.Info("admission: queued a person's handover", "issue", key, "source", source) })
 	return nil
-}
-
-// ownWriteSince answers whether the daemon wrote a status of key after it read the issue at observedSeq
-// or later, and has not yet taken that write's event. A delivered handover finishes its outbox row
-// before its todo event arrives, and a listing or an event read before the write still shows the
-// person's label on triage: it must not queue the handover a second time.
-func (a *Admission) ownWriteSince(ctx context.Context, tx pgx.Tx, key string, observedSeq int64) (bool, error) {
-	askers, err := a.store.OwnWriteAskersBelow(ctx, tx, key, math.MaxInt64)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(askers, func(asker record.OwnWriteAsker) bool { return asker.ReadingSeq >= observedSeq }), nil
 }
 
 type tickReading struct {
@@ -1442,6 +1430,22 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 		return false, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", summary.Key, err)
 	}
 	return a.summaryOutdated(summary, applied), nil
+}
+
+func (a *Admission) ownTodoWriteSince(ctx context.Context, tx pgx.Tx, key string, seq int64, source string) (bool, error) {
+	writes, err := a.store.OwnWriteAskersBelow(ctx, tx, key, math.MaxInt64)
+	if err != nil {
+		return false, fmt.Errorf("read the daemon's own status writes of %s: %w", key, err)
+	}
+	covered := slices.ContainsFunc(writes, func(write record.OwnWriteAsker) bool {
+		return write.Status == "todo" && write.LandedSeq > 0 && write.ReadingSeq >= seq
+	})
+	if !covered {
+		return false, nil
+	}
+	a.log.Debug("admission: the daemon's own todo write of the issue read it at or after this reading; it queues no handover",
+		"issue", key, "source", source, "seq", seq)
+	return true, nil
 }
 
 func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64) bool {

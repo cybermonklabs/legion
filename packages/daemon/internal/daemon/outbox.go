@@ -1238,7 +1238,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if payload.Kind == record.CloseStatusRow {
 		return r.requestVerifiedClose(ctx, row, payload)
 	}
-	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
+	issue, err := r.readIssueForStatus(ctx, row, payload.Status)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
 	}
@@ -1264,7 +1264,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			}
 			refused = err
 		}
-		if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
+		if issue, err = r.readIssueForStatus(ctx, row, payload.Status); err != nil {
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
@@ -1405,7 +1405,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if err != nil || !changed {
 			return err
 		}
-		if read, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
+		if read, err = r.readIssueForStatus(ctx, row, payload.Status); err != nil {
 			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
 		}
 		if read.Status == payload.Status {
@@ -1477,7 +1477,10 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	}
 	err := r.ownWrite(ctx, row, read, payload.Status, person, dispatch.Unlanded, func(asker record.OwnWriteAsker) error {
 		if person == "" {
-			_, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
+			written, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
+			if err == nil {
+				r.landUnkeyedWrite(ctx, row, asker, payload.Status, written)
+			}
 			return err
 		}
 		written, err := r.dispatch.SetStatusAtKeyed(ctx, read, payload.Status, asker.Operation)
@@ -1496,6 +1499,56 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 	}
 	return true, nil
+}
+
+func (r *outbox) landUnkeyedWrite(ctx context.Context, row record.OutboxRow, asker record.OwnWriteAsker, status string, written dispatch.Issue) {
+	if r.pool == nil || asker.ReadingSeq < 1 || (written.Status != "" && written.Status != status) {
+		return
+	}
+	landed := max(written.LastSeq, asker.ReadingSeq+1)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
+	defer cancel()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.LandOwnWriteAsker(ctx, tx, asker, landed)
+	}); err != nil {
+		r.log.Warn("outbox could not record that Dispatch took its status write; a listing read before it may queue the write again",
+			"row", row.ID, "issue", row.Issue, "sequence", asker.ReadingSeq, "landed", landed, "error", err)
+	}
+}
+
+func (r *outbox) readIssueForStatus(ctx context.Context, row record.OutboxRow, status string) (dispatch.Issue, error) {
+	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
+	if err == nil && issue.Status == status {
+		r.landEarlierReadings(ctx, row, status, issue)
+	}
+	return issue, err
+}
+
+func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) {
+	if r.pool == nil || read.LastSeq < 1 {
+		return
+	}
+	operation := fmt.Sprintf("legion:outbox:%d", row.ID)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
+	defer cancel()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		earlier, err := r.records.OwnWriteAskersBelow(ctx, tx, row.Issue, read.LastSeq)
+		if err != nil {
+			return err
+		}
+		for _, asker := range earlier {
+			if asker.Operation != operation || asker.Requester != "" || asker.Status != status || asker.LandedSeq > 0 {
+				continue
+			}
+			if err := r.records.LandOwnWriteAsker(ctx, tx, asker, read.LastSeq); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		r.log.Warn("outbox could not record that Dispatch shows the issue at the status of its earlier attempts; a listing read before them may queue the write again",
+			"row", row.ID, "issue", row.Issue, "status", status, "sequence", read.LastSeq, "error", err)
+	}
 }
 
 func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq int64, read dispatch.Issue) (string, error) {
