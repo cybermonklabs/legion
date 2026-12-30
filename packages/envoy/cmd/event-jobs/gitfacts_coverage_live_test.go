@@ -892,56 +892,62 @@ func TestMergeCoverageResultsLive(t *testing.T) {
 	})
 }
 
-func TestMergeCoverageMovesLive(t *testing.T) {
+func TestMergeCoverageMovesOlderLive(t *testing.T) {
+	coverageMovesLive(t, "older", false)
+}
+
+func TestMergeCoverageMovesTiedLive(t *testing.T) {
+	coverageMovesLive(t, "tied", true)
+}
+
+func coverageMovesLive(t *testing.T, name string, tied bool) {
 	const moved = "MOVED"
-	for name, tied := range map[string]bool{"older": false, "tied": true} {
-		for _, stays := range []bool{false, true} {
-			repository := fmt.Sprintf("example-org/moves-%s-%t", name, stays)
-			t.Run(repository, func(t *testing.T) {
-				l := startLiveCoverage(t, repository)
-				w := l.world(t, repository)
+	for _, stays := range []bool{false, true} {
+		repository := fmt.Sprintf("example-org/moves-%s-%t", name, stays)
+		t.Run(repository, func(t *testing.T) {
+			l := startLiveCoverage(t, repository)
+			w := l.world(t, repository)
+			if tied {
+				l.stopMerges()
+			}
+			w.losesTheNewestResult(t, tied, func(sha string) {
 				if tied {
-					l.stopMerges()
-				}
-				w.losesTheNewestResult(t, tied, func(sha string) {
-					if tied {
-						l.compactProofs(t, repository, sha, 0, 0)
-						return
-					}
-					l.exec(0, "ALTER TABLE events.git_merge_proofs DELETE WHERE repo = "+quote(repository)+" AND sha = "+quote(sha)+" SETTINGS mutations_sync = 2")
-				})
-				if stays {
-					wantRefusal(t, w.run(180), "proofs_conflict")
-					if tied {
-						w.want("0..10+1ms complete | 10+1ms..165 proofs_conflict", "#1 ref_update no_lean_or_rocq_file | #2 ref_update incomplete")
-					} else {
-						w.want("0..105 proofs_conflict | 105..165 complete", "#1 ref_update no_lean_or_rocq_file | #2 ref_update incomplete?")
-					}
+					l.compactProofs(t, repository, sha, 0, 0)
 					return
 				}
-				before := l.served(t, repository)
-				if !strings.HasSuffix(before[0], "\t1\t") {
-					t.Fatalf("control: the publication before the move is %q, want it served", before[0])
-				}
-				l.exec(0, "INSERT INTO events.code_repositories (version, project, repository, former_names, start_at) VALUES (2, "+quote(moved)+", "+
-					quote(repository)+", [], "+quote(minute(0).Format(millisLayout))+")")
-				l.sync("code_repositories")
-				for _, at := range []int{180, 240} {
-					err := w.run(at)
-					w.project = moved
-					w.want("0.."+strconv.Itoa(at-15)+" published_elsewhere", "")
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-				for n, replica := range l.store().replicas {
-					got, err := replica.client.Query(t.Context(), "SELECT project, fault, served FROM events.git_merge_newest ORDER BY project FORMAT TabSeparatedRaw")
-					if want := coverageProject + "\tpublished_elsewhere\t0\n" + moved + "\tpublished_elsewhere\t0\n"; err != nil || got != want {
-						t.Errorf("events.git_merge_newest on replica %d answers %q, %v; want %q", n+1, got, err, want)
-					}
-				}
+				l.exec(0, "ALTER TABLE events.git_merge_proofs DELETE WHERE repo = "+quote(repository)+" AND sha = "+quote(sha)+" SETTINGS mutations_sync = 2")
 			})
-		}
+			if stays {
+				wantRefusal(t, w.run(180), "proofs_conflict")
+				if tied {
+					w.want("0..10+1ms complete | 10+1ms..165 proofs_conflict", "#1 ref_update no_lean_or_rocq_file | #2 ref_update incomplete")
+				} else {
+					w.want("0..105 proofs_conflict | 105..165 complete", "#1 ref_update no_lean_or_rocq_file | #2 ref_update incomplete?")
+				}
+				return
+			}
+			before := l.served(t, repository)
+			if !strings.HasSuffix(before[0], "\t1\t") {
+				t.Fatalf("control: the publication before the move is %q, want it served", before[0])
+			}
+			l.exec(0, "INSERT INTO events.code_repositories (version, project, repository, former_names, start_at) VALUES (2, "+quote(moved)+", "+
+				quote(repository)+", [], "+quote(minute(0).Format(millisLayout))+")")
+			l.sync("code_repositories")
+			for _, at := range []int{180, 240} {
+				err := w.run(at)
+				w.project = moved
+				w.want("0.."+strconv.Itoa(at-15)+" published_elsewhere", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for n, replica := range l.store().replicas {
+				got, err := replica.client.Query(t.Context(), "SELECT project, fault, served FROM events.git_merge_newest ORDER BY project FORMAT TabSeparatedRaw")
+				if want := coverageProject + "\tpublished_elsewhere\t0\n" + moved + "\tpublished_elsewhere\t0\n"; err != nil || got != want {
+					t.Errorf("events.git_merge_newest on replica %d answers %q, %v; want %q", n+1, got, err, want)
+				}
+			}
+		})
 	}
 }
 
