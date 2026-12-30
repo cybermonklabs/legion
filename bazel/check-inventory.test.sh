@@ -501,6 +501,27 @@ if [[ $group == all || $group == replays ]]; then
   check "unavailable history stops the comparison" "$(is "$status:$copies" '1:')"
   check "the error names the unavailable history" "$(contains "$output" 'could not check the ancestry')"
 
+  echo "case: the passed inventory predates the checker for a newly added shard"
+  checkpoint_replay() {
+    sed -e "s/^inventory_start=.*/inventory_start=$old_base/" -e "s/^inventory_checked=.*/inventory_checked=$base/" \
+      -e "s/^    shard_change=.*/    shard_change=$1/" -e "s/^    shard_blob=.*/    shard_blob=$2/" \
+      "$script_dir/check-inventory.sh" > "$root/bazel/check-inventory.sh"
+    : > "$RULE_LOG.checker"
+    status=0
+    output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$old_base" \
+      GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main LEGION_BASE_KIND=merged-range \
+      bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+    copies=$(LC_ALL=C sort "$RULE_LOG.checker")
+  }
+  checkpoint_replay "$reviewed" "$reviewed_blob"
+  check "the passed inventory uses only the reviewed added-shard checker on both replay trees" \
+    "$(is "$status:$copies" $'0:base-tree:reviewed\ncandidate:candidate\nhead-tree:reviewed')"
+  checkpoint_replay "$unrelated" "$reviewed_blob"
+  check "an unrelated added-shard checker cannot replace the passed inventory's checker" \
+    "$(is "$status:$copies" $'0:base-tree:original\ncandidate:candidate\nhead-tree:original')"
+  checkpoint_replay "$reviewed" "$(git -C "$root" rev-parse HEAD:bazel/slow_tests.py)"
+  check "a different added-shard checker stops both replays" "$(is "$status:$copies" '1:')"
+
   echo "case: a passed main inventory separates two moves of the same test budget"
   inventory_base() {
     sed -e "s/^inventory_start=.*/inventory_start=${5:-$base}/" -e "s/^inventory_checked=.*/inventory_checked=$1/" \
