@@ -75,14 +75,15 @@ type PullStack struct {
 }
 
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
-// its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
-// latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
-// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). MoreReviewPages leaves
-// the reviews incomplete by answering no pull request for their next page. Body and Commits, the
-// messages of its commits in order, are what the REST reads of it answer (ServePullReads): the
-// commit list names Head as its last commit's SHA, as GitHub's list of the pull request's current
-// head does, and answers CommitsStatus instead where that is not zero. HeadRepoDeleted answers its
-// head repository as null, as GitHub answers a pull request whose fork was deleted.
+// its head branch is a fork's, Draft whether it is a draft, Stack its GitHub stack (nil for none),
+// Approvals its reviewers' latest opinions, one per reviewer, and Mergeable GitHub's mergeable
+// answer (MERGEABLE, CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one).
+// MoreReviewPages leaves the reviews incomplete by answering no pull request for their next page.
+// Body and Commits, the messages of its commits in order, are what the REST reads of it answer
+// (ServePullReads): the commit list names Head as its last commit's SHA, as GitHub's list of the
+// pull request's current head does, and answers CommitsStatus instead where that is not zero.
+// HeadRepoDeleted answers its head repository as null, as GitHub answers a pull request whose fork
+// was deleted.
 // UpdatedAt and LastEditedAt are GitHub's updatedAt, its last change of any kind, and
 // lastEditedAt, the last edit of its body, which the list read answers where they are not zero;
 // the REST read answers UpdatedAt as updated_at, and 2026-01-01T00:00:00Z where it is zero.
@@ -91,7 +92,7 @@ type Pull struct {
 	Head, HeadRef, BaseRef, Title, Body string
 	Commits                             []string
 	Labels                              []string
-	Cross, Queued                       bool
+	Cross, Queued, Draft                bool
 	Stack                               *PullStack
 	Approvals                           []Review
 	MoreReviewPages                     bool
@@ -639,6 +640,7 @@ type headRow struct {
 	head, headRef, baseRef, issue string
 	headRepo                      string
 	reviewID                      int
+	draft                         bool
 }
 
 // Harness is the merge window end to end over a test database: the intake's record of events
@@ -912,7 +914,7 @@ func (h *Harness) pr(n int, action string) map[string]any {
 		h.t.Fatalf("pull request #%d was never opened", n)
 	}
 	payload := map[string]any{"kind": "pr", "action": action, "number": strconv.Itoa(n), "head_sha": row.head, "head_ref": row.headRef,
-		"base_ref": row.baseRef, "draft": "false", "issue_key": row.issue, "title": fmt.Sprintf("feat: pull request %d", n), "head_repo": row.headRepo}
+		"base_ref": row.baseRef, "draft": strconv.FormatBool(row.draft), "issue_key": row.issue, "title": fmt.Sprintf("feat: pull request %d", n), "head_repo": row.headRepo}
 	return payload
 }
 
@@ -1041,6 +1043,22 @@ func (h *Harness) Retitle(n int, title string, labels ...string) {
 	payload["title"], payload["labels"] = title, labels
 	h.Deliver(payload)
 	h.GitHub.update(n, func(p *Pull) { p.Title, p.Labels = title, slices.Clone(labels) })
+	h.ReadGitHub(n)
+}
+
+// Draft delivers pull request n's conversion to a draft (draft) or back to ready for review, as
+// GitHub sends it, then reads the fake GitHub, which answers the same from then on.
+func (h *Harness) Draft(n int, draft bool) {
+	h.t.Helper()
+	h.mu.Lock()
+	h.heads[n].draft = draft
+	h.mu.Unlock()
+	h.GitHub.update(n, func(p *Pull) { p.Draft = draft })
+	action := "ready_for_review"
+	if draft {
+		action = "converted_to_draft"
+	}
+	h.Deliver(h.pr(n, action))
 	h.ReadGitHub(n)
 }
 
@@ -1702,7 +1720,7 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		stack = map[string]any{"number": p.Stack.Number, "baseRefName": p.Stack.Trunk}
 	}
 	node := map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
-		"isCrossRepository": p.Cross, "isDraft": false, "isInMergeQueue": p.Queued, "stack": stack,
+		"isCrossRepository": p.Cross, "isDraft": p.Draft, "isInMergeQueue": p.Queued, "stack": stack,
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
 	if p.Mergeable != "" {
 		node["mergeable"] = p.Mergeable
