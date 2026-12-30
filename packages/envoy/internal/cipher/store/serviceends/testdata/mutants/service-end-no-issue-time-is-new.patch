@@ -1,0 +1,14 @@
+# service-end-no-issue-time-is-new: a stored token without an issue time is newer than each end of its account.
+# package: ./internal/cipher/store/serviceends/
+# must fail: TestAStoredTokenThatLacksItsIssueTimeIsOlderThanEveryEnd
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -72,7 +72,7 @@
+ 			and service_end.record = ` + pod + ` and service_end.record <> '')
+ 		or exists (select from service_ends service_end where service_end.kind = '` + KindAccount + `'
+ 			and service_end.record = ` + account + ` and service_end.record <> ''
+-			and service_end.ended_at >= coalesce(` + issued + `, '-infinity')))`
++			and service_end.ended_at >= ` + issued + `))`
+ }
+ 
+ // Ended says of each origin, in their order, whether it has ended. It asks for all of them in one statement.

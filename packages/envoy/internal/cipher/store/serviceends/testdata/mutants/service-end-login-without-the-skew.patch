@@ -1,0 +1,15 @@
+# service-end-login-without-the-skew: a machine login counts as made an hour before it runs out, without the skew of its verifier's clock.
+# package: ./internal/cipher/store/serviceends/
+# must fail: TestAMachineLoginIsJudgedByWhenItRunsOut/with_a_token_of_a_second_after_the_end
+# must fail: TestAMachineLoginIsJudgedByWhenItRunsOut/with_a_token_of_the_skew_after_the_end
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -62,7 +62,7 @@
+ // approved. A Google token lives for an hour at most, and skew more by its verifier's clock, so its login
+ // counts as made that long before expires: never later than its token was.
+ func LoginOrigin(account, podUID string, expires time.Time, skew time.Duration) Origin {
+-	return Origin{Pod: podUID, Account: account, Issued: expires.Add(-googleTokenLife - skew)}
++	return Origin{Pod: podUID, Account: account, Issued: expires.Add(-googleTokenLife)}
+ }
+ 
+ // EndedSQL is the SQL condition that an authority has ended. pod, account and issued are the SQL expressions
