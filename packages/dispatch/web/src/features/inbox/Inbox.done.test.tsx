@@ -1004,12 +1004,63 @@ test("a refused read of the Agree marks holds each Agree and says the read faile
       if (found === null) throw new Error("no line for the refused marks read");
       return found;
     });
-    expect(failed).toHaveAttribute("role", "alert");
-    expect(failed.textContent).toBe("Could not load your Agree marks: Dispatch is down");
+    expect(within(failed).getByRole("alert").querySelector("p")?.textContent).toBe(
+      "Could not load your Agree marks: Dispatch is down"
+    );
     const agree = within(row("ask-1")).getByRole("button", { name: "Agree" });
     expect(agree).toHaveAttribute("aria-disabled", "true");
     await user.click(agree);
     expect(agreements).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+  }
+});
+
+test("a refused read of the Agree marks offers Retry, which reads the marks again", async () => {
+  const user = userEvent.setup();
+  let refuse = true;
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+  restores.push(mockIssueReads());
+  restores.push(
+    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([answerEntry({ event_id: 101 })]))
+  );
+  const marks = spyOn(api, "listMyAgreements").mockImplementation(async () => {
+    if (refuse) throw new Error("Dispatch is down");
+    return NO_MARKS;
+  });
+  restores.push(marks);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-done-marks-failed]");
+      if (found === null) throw new Error("no line for the refused marks read");
+      return found;
+    });
+    const reads = marks.mock.calls.length;
+    refuse = false;
+    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelector("[data-done-marks-failed]")).toBeNull());
+    expect(marks.mock.calls.length).toBeGreaterThan(reads);
+  } finally {
+    unmount();
+  }
+});
+
+test("Done narrowed to another person waits for the answers read before it says that nothing matches", async () => {
+  const answers = Promise.withResolvers<MyAnswersResponse>();
+  const listMyAnswers = doneReads({ answers: () => answers.promise });
+  const { unmount } = renderInbox("/?show=done&assignee=bob");
+  try {
+    await waitFor(() => expect(listMyAnswers).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
+    await act(async () =>
+      answers.resolve(answersPage([answerEntry({ waiting_on_person: "bob" })]))
+    );
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    expect(screen.queryByText("Nothing matches these filters")).toBeNull();
   } finally {
     unmount();
   }

@@ -2,7 +2,6 @@ package cievents
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -232,35 +230,16 @@ func incomingStatusOf(msg Message) (incomingStatus, error) {
 	if r := msg.Repair; r != nil {
 		return in.ofAnswer(r)
 	}
-	var event githubbody.StatusEvent
-	marker, err := decodeCopy(msg.Envelope.Payload, &event)
+	event, err := contracts.DecodeGithubStatusEvent([]byte(msg.Envelope.Payload))
 	if err != nil {
 		return incomingStatus{}, err
 	}
-	if marker {
-		var marker struct {
-			Repository string `json:"repository"`
-			ObjectName string `json:"object_name"`
-			HeadSHA    string `json:"head_sha"`
-		}
-		if err := json.Unmarshal([]byte(msg.Envelope.Payload), &marker); err != nil {
-			return incomingStatus{}, fmt.Errorf("decode the marker: %w", err)
-		}
-		if marker.ObjectName == "" || marker.HeadSHA == "" || !strings.Contains(marker.Repository, "/") {
-			return incomingStatus{}, fmt.Errorf("the marker names context %q at %q of %q", marker.ObjectName, marker.HeadSHA, marker.Repository)
-		}
+	if marker := event.Marker; marker != nil {
 		in.repo, in.sha, in.context, in.marker = clean(marker.Repository), clean(marker.HeadSHA), clean(marker.ObjectName), true
 		return in, nil
 	}
-	observation, ok := statusObservationOf(event)
-	if !ok {
-		return incomingStatus{}, errors.New("the delivery names no context or no commit")
-	}
-	if repository := valueOf(event.Repository); repository != nil {
-		if id, ok := anyOf(repository.ID).(float64); ok {
-			in.repoID = int64(id)
-		}
-	}
+	observation := event.Observation
+	in.repoID = event.RepositoryID
 	in.repo, in.sha, in.context = clean(observation.Owner+"/"+observation.Repo), clean(observation.SHA), clean(observation.Context)
 	state, err := statusStateOf(observation)
 	if err != nil {
@@ -268,32 +247,6 @@ func incomingStatusOf(msg Message) (incomingStatus, error) {
 	}
 	in.states = []statusState{state}
 	return in, nil
-}
-
-// statusObservationOf maps a status delivery's copy as contracts.GithubStatusEventObservation maps
-// its body: a member that is absent, null or no string reads as "".
-func statusObservationOf(event githubbody.StatusEvent) (contracts.StatusObservation, bool) {
-	text := func(m githubbody.Member[string]) string {
-		if v := valueOf(m); v != nil {
-			return *v
-		}
-		return ""
-	}
-	repository := event.Repository.Value
-	return contracts.GithubStatusFieldsObservation(text(repository.FullName), text(repository.Owner.Value.Login), text(repository.Name),
-		anyOf(event.ID), contracts.StatusObservation{
-			SHA: text(event.SHA), Context: text(event.Context), State: text(event.State),
-			CreatedAt: text(event.CreatedAt), URL: text(event.TargetURL), Description: text(event.Description),
-		})
-}
-
-// anyOf is m's value as JSON decodes it into an any, and nil where m is absent or null.
-func anyOf(m githubbody.Member[json.RawMessage]) any {
-	var v any
-	if raw := valueOf(m); raw != nil {
-		_ = json.Unmarshal(*raw, &v)
-	}
-	return v
 }
 
 func (in incomingStatus) ofAnswer(r *contracts.CIRepair) (incomingStatus, error) {

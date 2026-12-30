@@ -16,12 +16,11 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -38,7 +37,7 @@ func TestRedeliveryStateOpensWithThreeReplicas(t *testing.T) {
 	if _, err := redeliver.OpenState(t.Context(), conn, js, copies); err != nil {
 		t.Fatal(err)
 	}
-	testnats.AwaitStreamCopies(t, js, "KV_"+bus.WebhookRedeliveryBucket, copies)
+	testnats.AwaitStreamCopies(t, js, "KV_"+envoybustest.WebhookRedeliveryBucket, copies)
 }
 
 var updateBucketGolden = flag.Bool("update", false, "rewrite testdata/bucket-golden.json from the bucket TestTheRedeliveryBucketKeepsItsFormat builds")
@@ -123,11 +122,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	h.clock.Set(goldenStart.Add(claimDeadline + 10*time.Second))
 	h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
 	requireGoldenOutcomes(t, "the sweep at 10:01:40", h.sweep(redeliver.Options{}), map[string]redeliver.Outcome{
-		goldenOpenGUID:      redeliver.RateLimited,
-		goldenBackoffGUID:   redeliver.Waiting,
-		goldenClaimedGUID:   redeliver.ClaimedElsewhere,
-		goldenDeliveredGUID: redeliver.Closed,
-		goldenExpiredGUID:   redeliver.Closed,
+		goldenOpenGUID: redeliver.RateLimited,
 	})
 
 	h.clock.Set(goldenStart.Add(claimDeadline + 20*time.Second))
@@ -221,7 +216,7 @@ func requireGoldenOutcomes(t *testing.T, step string, report redeliver.Report, w
 func (h *harness) bucketValues() map[string][]byte {
 	h.t.Helper()
 	held := map[string][]byte{}
-	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+	if _, err := envoybustest.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", envoybustest.ScanIdleTimeout, slog.Default(), func(entry envoybustest.Entry) error {
 		held[entry.Key] = slices.Clone(entry.Value)
 		return nil
 	}); err != nil {

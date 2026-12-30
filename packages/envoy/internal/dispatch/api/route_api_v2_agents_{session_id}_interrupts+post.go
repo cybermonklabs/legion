@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: callerRule{Kind: callerPerson},
-		Sight: sightUntilPrivate,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Sight: core.SightUntilPrivateForAPI,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
 			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
@@ -26,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"\n\n" +
 			"The route requires a session UUID and the turn_id from the live view. Dispatch sends the stop " +
 			"request for that turn on the session's core NATS control subject. It waits up to " +
-			countInWords(wholeDurationUnits(time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
+			core.CountInWords(core.WholeDurationUnits(time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
 			" for a reply on a subject scoped to that session, even if an unkeyed client disconnects. A stop " +
 			"that Dispatch admitted keeps that reply window during a graceful shutdown. Stop and replay do not " +
 			"wait for the NATS connection lock or for the cleanup of the reply subscription past their own " +
@@ -39,7 +40,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that " +
 			"read. When a stopped answer names a withdrawal and that read fails or does not end by the Stop's " +
 			"answer deadline of " +
-			countInWords(wholeDurationUnits(time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
+			core.CountInWords(core.WholeDurationUnits(time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond, time.Second), "second") +
 			", Dispatch answers 500 and records no withdrawal; for a late reply it records nothing and logs " +
 			"record_error. Dispatch commits these writes before it answers " +
 			"200, also during a graceful shutdown. The receipt reaches the browser feed, and Dispatch does not " +
@@ -49,17 +50,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"started. Shutdown cancels the late wait, a late withdrawal write and the registry lookup for a late " +
 			"reply. Blocked stop transport calls do not count toward the shutdown drain. The withdrawal write " +
 			"has its own deadline, and Dispatch logs late replies apart from the HTTP result.",
-		Handler:     s.createAgentInterrupt,
+		Handler:     (&server{Server: s}).createAgentInterrupt,
 		GoingExempt: "the stop belongs to the live view, not the command bar's graph operations",
-		Resource:    "interrupts", Kind: kindCollection,
-		Body: requestBody{Kind: bodyJSON, Type: agentInterruptInput{}},
-		Shape: routeShape{
+		Resource:    "interrupts", Kind: core.KindCollectionForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: agentInterruptInput{}},
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: agentInterruptResponse{},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},
 		},
-		Scope: scopeSession, SessionPath: "session_id",
+		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal,
 			{Condition: apicode.InterruptSessionNotUUID, Code: apicode.SessionIDInput},
 			{Condition: apicode.InterruptTurnInvalid, Code: apicode.InterruptInput},
 			{Condition: apicode.InterruptUnanswered, Code: apicode.AgentNoAnswer},

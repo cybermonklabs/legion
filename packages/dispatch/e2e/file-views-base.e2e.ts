@@ -125,7 +125,8 @@ test("an SVG file draws as a picture and its script does not run @firefox @webki
     await expect.poll(() => naturalWidth(picture)).toBeGreaterThan(0);
     expect(await page.evaluate(() => Reflect.get(window, "svgProbe"))).toBeUndefined();
 
-    await page.evaluate((markup) => {
+    const withoutPolicy = await page.context().newPage();
+    await withoutPolicy.evaluate((markup) => {
       const fragment = document.createRange().createContextualFragment(markup);
       for (const parsed of fragment.querySelectorAll("script")) {
         const script = document.createElementNS(parsed.namespaceURI, "script");
@@ -136,7 +137,7 @@ test("an SVG file draws as a picture and its script does not run @firefox @webki
       scratch.append(fragment);
       document.body.append(scratch);
     }, fixtureText("chart.svg"));
-    await expect.poll(() => page.evaluate(() => Reflect.get(window, "svgProbe"))).toBe(1);
+    await expect.poll(() => withoutPolicy.evaluate(() => Reflect.get(window, "svgProbe"))).toBe(1);
   });
 });
 

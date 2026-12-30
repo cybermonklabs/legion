@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/prtext"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
@@ -55,6 +56,46 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 		Payload:        githubPayload(input.Event, input.Body),
 		TraceID:        input.TraceID,
 	}
+}
+
+// GithubRepositoryCacheEnvelope carries the identity and exact branch a daemon must recheck.
+func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
+	owner, repo := githubRepo(input.Body)
+	if owner == "unknown" || repo == "unknown" {
+		return Envelope{}, false
+	}
+	change := listenerwire.GitHubRepositoryCacheChange{Repository: owner + "/" + repo}
+	switch input.Event {
+	case "push":
+		branch, ok := strings.CutPrefix(stringValue(input.Body["ref"]), "refs/heads/")
+		if !ok || branch == "" {
+			return Envelope{}, false
+		}
+		change.Branch = branch
+	case GitHubAuthorityKindRepository:
+		action := stringValue(input.Body["action"])
+		if action != "renamed" && action != "transferred" && (action != "edited" || nested(input.Body, "changes", "default_branch") == nil) {
+			return Envelope{}, false
+		}
+		change.RepositoryID = githubAuthorityID(nested(input.Body, "repository", "id"))
+		if change.RepositoryID == "" {
+			return Envelope{}, false
+		}
+	default:
+		return Envelope{}, false
+	}
+	payload, _ := json.Marshal(change)
+	return Envelope{
+		EventID:        input.EventID,
+		Source:         "github",
+		SourceEventID:  input.Delivery,
+		Topic:          listenerwire.GitHubRepositoryCacheSubject,
+		DedupeKey:      "github." + input.Delivery,
+		IssuedAt:       NowMillis(),
+		PayloadSummary: "GitHub repository cache invalidation",
+		Payload:        string(payload),
+		TraceID:        input.TraceID,
+	}, true
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
@@ -640,18 +681,6 @@ func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool)
 	return observation, true
 }
 
-// GithubStatusFieldsObservation maps the fields of a status delivery that a reader decoded itself
-// as GithubStatusEventObservation maps its body: obs holds the status's own text fields, id is its
-// id as JSON decodes into an any (nil where the body has none), and the repository is named by
-// fullName, or by ownerLogin and name where fullName names none. It reads no branch, sender or
-// repository id, so those facts are left empty.
-func GithubStatusFieldsObservation(fullName, ownerLogin, name string, id any, obs StatusObservation) (StatusObservation, bool) {
-	obs.Owner, obs.Repo = githubRepoNamed(fullName, ownerLogin, name)
-	obs.ID = numberString(id)
-	obs.Webhook = true
-	return normalizeStatus(obs)
-}
-
 const githubStatusBranchesMax = 10
 
 func atNoBranchHead(body map[string]any, sha string) bool {
@@ -729,16 +758,10 @@ func GithubIsBotSender(body map[string]any) bool {
 }
 
 func githubRepo(body map[string]any) (string, string) {
-	return githubRepoNamed(nestedString(body, "repository", "full_name"), nestedString(body, "repository", "owner", "login"),
-		nestedString(body, "repository", "name"))
-}
-
-// githubRepoNamed is the owner and name of a repository a body names by fullName, or by its
-// owner's login and its name where fullName names none.
-func githubRepoNamed(fullName, ownerLogin, name string) (string, string) {
-	owner, repo, _ := strings.Cut(fullName, "/")
+	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
 	if owner == "" || repo == "" {
-		owner, repo = ownerLogin, name
+		owner = nestedString(body, "repository", "owner", "login")
+		repo = nestedString(body, "repository", "name")
 	}
 	if owner == "" {
 		owner = "unknown"
@@ -877,10 +900,7 @@ func githubWorkflowFilename(body map[string]any) string {
 }
 
 func nestedNumberString(body map[string]any, keys ...string) string {
-	return numberString(nested(body, keys...))
-}
-
-func numberString(v any) string {
+	v := nested(body, keys...)
 	if v == nil {
 		return ""
 	}
@@ -1686,23 +1706,42 @@ func slackPayload(body map[string]any, text string) string {
 	files := slackEventSlice(event, message, "files")
 	if len(files) > 0 {
 		data["file_count"] = strconv.Itoa(len(files))
-		var filePairs []string
-		for _, file := range files {
-			if len(filePairs) == 10 {
-				break
-			}
-			fileData := mapValue(file)
-			if fileData == nil {
-				continue
-			}
-			filePairs = append(filePairs, stringValue(fileData["name"])+"|"+stringValue(fileData["filetype"]))
-		}
-		data["files"] = strings.Join(filePairs, ",")
 	}
 	if attachments := slackEventSlice(event, message, "attachments"); len(attachments) > 0 {
 		data["attachment_count"] = strconv.Itoa(len(attachments))
 	}
-	return payloadJSON(data)
+	payload := make(map[string]any, len(data)+1)
+	for key, value := range payloadStrings(data) {
+		payload[key] = value
+	}
+	if listed := slackFiles(files); len(listed) > 0 {
+		payload["files"] = listed
+	}
+	out, _ := json.Marshal(payload)
+	return string(out)
+}
+
+func slackFiles(files []any) []map[string]string {
+	var listed []map[string]string
+	for _, file := range files {
+		if len(listed) == 10 {
+			break
+		}
+		fileData := mapValue(file)
+		if fileData == nil {
+			continue
+		}
+		entry := payloadStrings(map[string]string{
+			"id":          stringValue(fileData["id"]),
+			"name":        stringValue(fileData["name"]),
+			"mimetype":    stringValue(fileData["mimetype"]),
+			"url_private": stringValue(fileData["url_private"]),
+		})
+		if len(entry) > 0 {
+			listed = append(listed, entry)
+		}
+	}
+	return listed
 }
 
 func slackMessage(event map[string]any) map[string]any {
@@ -1914,6 +1953,11 @@ func slackFilesSuffix(files []any) string {
 }
 
 func payloadJSON(data map[string]string) string {
+	out, _ := json.Marshal(payloadStrings(data))
+	return string(out)
+}
+
+func payloadStrings(data map[string]string) map[string]string {
 	for key, value := range data {
 		if value == "" {
 			delete(data, key)
@@ -1928,8 +1972,7 @@ func payloadJSON(data map[string]string) string {
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
-	out, _ := json.Marshal(data)
-	return string(out)
+	return data
 }
 
 func nested(body map[string]any, keys ...string) any {

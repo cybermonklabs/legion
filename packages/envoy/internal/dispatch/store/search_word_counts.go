@@ -25,11 +25,9 @@ const SearchWordCountsFillBatch = 1000
 // SearchWordCountsFillBatchTarget is how long one batch of the walk may hold the search items lock
 // before the next batch reads fewer rows, for the reason BM25CountsFillBatchTarget is that fill's.
 // A batch's size is set from the batch before it, so a batch runs past the target by as much as
-// its rows cost more than the last batch's, and on a seeded database of 390,486 rows walked under
-// writes at thirteen times production's mean rate, a walk sized against 250 ms held the lock
-// 288.6 ms at p95 over 6,722 batches, 1.15 times the target. At 150 ms the same overrun lands
-// near 175 ms, inside 250 ms, the bound a hold of the lock has at p95, at the cost of more
-// batches, each paying the fixed costs above.
+// its rows cost more than the last batch's. The target leaves that overrun its room below 250 ms,
+// the bound a hold of the lock has at p95, at the cost of more batches, each paying the fixed
+// costs above.
 const SearchWordCountsFillBatchTarget = 150 * time.Millisecond
 
 const searchWordCountsWalkProgressEvery = 30 * time.Second

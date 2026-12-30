@@ -14,7 +14,10 @@ go_library(
 go_test(
     name = "kvask_test",
     size = "small",
-    srcs = ["kvask_test.go"],
+    srcs = [
+        "kvask_test.go",
+        "wrong_last_sequence_zero_test.go",
+    ],
     deps = [
         ":kvask",
         "//packages/envoy/cievidence",

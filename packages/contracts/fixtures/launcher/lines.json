@@ -460,7 +460,7 @@
         "key": "9d2f6b1a-7c3e-4d58-a1b2-c3d4e5f60718",
         "kind": "report",
         "method": "PUT",
-        "path": "/api/v2/issues/LEGION-311/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/report",
+        "path": "/api/v2/issues/LEGION-311/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/reports",
         "body": "{\"launch\": 2, \"summary\": \"Built <the> API & its tests\",\n  \"body\": \"\"}",
         "issue": "LEGION-311",
         "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",

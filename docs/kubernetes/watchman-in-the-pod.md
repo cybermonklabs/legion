@@ -77,6 +77,7 @@ A virtual-mode pod runs none: its workspace is a vwsd mount, whose `vws` working
 
 - **A watchman that hangs.**
   The launcher starts watchman again only when it ends; a watchman that stays up but does not answer is not detected, and a role's jj that asks it waits.
+  The `legion` tool stops a jj command of its own that has not ended after 120 seconds, and its error names the command.
   A watchman that still answers its socket ends with `watchman … shutdown-server` (with the paths above); one that does not ends with a `kill` of its pid as the container sees it (above).
   Either way the launcher starts it again; a role can also run one jj command without it, `jj --config fsmonitor.backend=none <command>`.
 

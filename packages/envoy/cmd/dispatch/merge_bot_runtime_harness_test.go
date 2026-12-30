@@ -110,6 +110,7 @@ type runtimeRun struct {
 	SHA, Branch, Event, Title, Status, Conclusion string
 	Attempt                                       int
 	Push                                          int
+	Base                                          string
 }
 type runtimeCheck struct {
 	ID         int64         `json:"id"`

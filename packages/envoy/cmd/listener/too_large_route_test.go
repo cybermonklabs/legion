@@ -463,7 +463,7 @@ func inventoryWebhooks(t *testing.T) {
 	}
 	rows := map[string]inventoryWebhook{
 		"/webhook/github": {
-			filter: "notifications.github.>",
+			filter: "notifications.github.acme.widgets.>",
 			body: func(_ string, pads [inventoryWebhookPads]string) string {
 				return `{"ref":"refs/heads/main","after":"abcdef1234567890","before":"` + pads[0] + `","repository":{"name":"widgets","owner":{"login":"acme"},"full_name":"acme/widgets"},"head_commit":{"message":"inventory"},"pusher":{"name":"tester"},"sender":{"login":"` + pads[1] + `"},"compare":"https://example.com/` + pads[2] + `"}`
 			},
