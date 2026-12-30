@@ -187,6 +187,7 @@ func (h *hostRecord) save(news News) {
 		l := *news.List
 		h.List = &l
 	}
+	h.follows = slices.DeleteFunc(slices.Clone(h.follows), func(topic string) bool { return slices.Contains(gone, topic) })
 	if h.List != nil && len(gone) > 0 {
 		l := *h.List
 		l.Topics = slices.DeleteFunc(slices.Clone(l.Topics), func(topic string) bool { return slices.Contains(gone, topic) })

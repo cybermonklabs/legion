@@ -138,6 +138,7 @@ const (
 	refusesTheOldNumber        = "refuses under the number of the mailbox before"
 	repeatsTheGoodbye          = "ends its presence again after the answer"
 	savesARemovedTopic         = "saves an older list with a topic that it told as taken off"
+	leavesItsOwnTopicOut       = "leaves out of its list a topic that this very list added"
 	dropsPagesForASignIn       = "drops a page for a sign-in that no_list did not ask for"
 	neverTellsOfAStandstill    = "never tells of a standstill"
 	countsOnEachConnection     = "counts a standstill anew on each connection"
@@ -289,6 +290,7 @@ var flaws = []flaw{
 	{name: refusesTheOldNumber, statement: "refusal", says: "refuses a copy that nobody has to refuse", script: "the mailbox comes back while a refusal has no answer", call: "give 2", fault: "host_waits"},
 	{name: repeatsTheGoodbye, statement: "stop", says: "has answered that it ended", script: "the program stops"},
 	{name: savesARemovedTopic, statement: "save", says: "with [T1 T3], and it has [T3]", script: "an older list comes after the word on a removal", call: "list 3", fault: "answer_slow"},
+	{name: leavesItsOwnTopicOut, statement: "save", says: "with [], and it has [T1]", script: "a whole list adds a removed topic under another log", call: "save 1", fault: "save_waits"},
 	{name: dropsPagesForASignIn, statement: "read", says: "while the host has not got gap", script: "a call hears first of another log", call: "list 2", fault: "connection_breaks"},
 	{name: neverTellsOfAStandstill, statement: "standstill", says: "the host does not hear that the mail stands still:", script: "the service is away"},
 	{name: countsOnEachConnection, statement: "standstill", says: "the host does not hear that the mail stands still:", script: "the service is away"},

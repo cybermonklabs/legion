@@ -328,7 +328,7 @@
     },
     "told": {
       "must_not": "The host hears twice of the same refused, taken-off or added topic, or of one that nothing happened to.",
-      "has_to": "The same topic never stands in `takenOff` and `takenOn` of one save. It hears of each one once: refused with the service's word, what a topic leaves out, taken off, and what another program changed. A topic followed before and added back comes as `takenOn`, unless the answer names it as taken off. A removal stays told until an answer with `taken_off`, to a call that went out after the notice was saved, no longer names it. After that a removal is a new one, and a newer list that holds the topic brings it in `takenOn`. From the removal on, the saved list has the topic no more: a list is compared with what will be saved once the waiting saves are through, and an older list that comes later is saved without the topic. The write of the notice ends each waiting follow with `wasFollowed`, and no `list` follows the topic before that write. A heartbeat's removal counts for nothing while a call that asks for the topic is open, or where it went out before the newest `list` answer."
+      "has_to": "The same topic never stands in `takenOff` and `takenOn` of one save. It hears of each one once: refused with the service's word, what a topic leaves out, taken off, and what another program changed. A topic followed before and added back comes as `takenOn`, unless the answer names it as taken off. A removal stays told until an answer with `taken_off`, to a call that went out after the notice was saved, no longer names it. After that a removal is a new one, and a newer list that holds the topic brings it in `takenOn`. From the removal on, the saved list has the topic no more: a list is compared with what will be saved once the waiting saves are through, and an older list that comes later is saved without the topic. A `stored` answer to a try that added the topic itself always ends the removal, also under another log or with a lower number. The write of the notice ends each waiting follow with `wasFollowed`, and no `list` follows the topic before that write. A heartbeat's removal counts for nothing while a call that asks for the topic is open, or where it went out before the newest `list` answer."
     },
     "add back": {
       "must_not": "A topic is added back that rule 7 does not add back. The sign-in waits for another save than the one that tells of the topic.",
@@ -1011,6 +1011,41 @@
         { "at": 20, "do": "taken_off", "topic": "T1" },
         { "at": 90.12, "do": "other_program", "follow": ["T1"] },
         { "at": 120, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "a whole list adds a removed topic under another log",
+      "why": "FO12: stored ends the removal, and the topic stays followed, also where the word on it is still being saved",
+      "steps": [
+        { "at": -3, "do": "other_program", "follow": ["T1"] },
+        { "at": -2, "do": "taken_off", "topic": "T1" },
+        { "at": -1, "do": "host_has", "no_list": true, "mark": true },
+        { "at": -0.1, "do": "list_waits", "for": 0.5 },
+        { "at": 0, "do": "start" },
+        { "at": 10, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 10, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 12, "do": "follow", "topic": "T1" },
+        { "at": 100, "do": "store", "kinds": ["plain"], "topic": "T1" },
+        { "at": 120, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 300, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "a whole list adds a removed topic under a lower number",
+      "why": "FO12: the same in the same log, which came back older",
+      "steps": [
+        { "at": -4, "do": "moment", "name": "a" },
+        { "at": -3, "do": "other_program", "follow": ["T1"] },
+        { "at": -2, "do": "taken_off", "topic": "T1" },
+        { "at": -1, "do": "host_has", "no_list": true, "mark": true },
+        { "at": -0.1, "do": "list_waits", "for": 0.5 },
+        { "at": 0, "do": "start" },
+        { "at": 10, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 10, "do": "restore", "store": "log", "to": "a", "identity": "same" },
+        { "at": 12, "do": "follow", "topic": "T1" },
+        { "at": 100, "do": "store", "kinds": ["plain"], "topic": "T1" },
+        { "at": 120, "do": "restore", "store": "lists", "to": "none" },
+        { "at": 300, "do": "store", "kinds": ["plain"], "topic": "T1" }
       ]
     },
     {

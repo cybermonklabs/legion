@@ -1300,12 +1300,12 @@ func (c *sample) takeMail(m native.HeartbeatMail, sent time.Time) {
 	for why, topics := range m.TakenOff {
 		off[why] = slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return c.askedIn[topic] == c.listCall+1 && !c.is(takesARemovalAskedFor) })
 	}
-	c.forgetsWords(m.TakenOff, nil, sent)
+	c.forgetsWords(m.TakenOff, nil, sent, nil)
 	seq := uint64(0)
 	if m.ListSeq != nil {
 		seq = *m.ListSeq
 	}
-	c.hearOff(off, seq)
+	c.hearOff(off, m.LogID, seq)
 }
 
 func (c *sample) anyGap() (native.SessionMailGap, bool) {
@@ -1341,6 +1341,7 @@ func (c *sample) endFollows(topic string) []string {
 }
 
 type removal struct {
+	log     string
 	over    bool
 	seq     uint64
 	savedAt time.Time
@@ -1360,9 +1361,10 @@ func namedOff(off map[string][]string, topic string) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(off)), func(topics []string) bool { return slices.Contains(topics, topic) })
 }
 
-func (c *sample) forgetsWords(off map[string][]string, l *native.SessionList, sent time.Time) {
+func (c *sample) forgetsWords(off map[string][]string, l *native.SessionList, sent time.Time, added []string) {
 	for topic, r := range c.heardOff {
-		newer := l != nil && l.ListSeq > r.seq && slices.Contains(l.Topics, topic)
+		own := slices.Contains(added, topic) && !c.is(leavesItsOwnTopicOut)
+		newer := l != nil && slices.Contains(l.Topics, topic) && (own || l.LogID == r.log && l.ListSeq > r.seq)
 		told := !r.savedAt.IsZero() && (!sent.Before(r.savedAt) || c.is(takesAnOlderAnswer))
 		if !newer && (!told || namedOff(off, topic)) {
 			continue
@@ -1372,14 +1374,14 @@ func (c *sample) forgetsWords(off map[string][]string, l *native.SessionList, se
 			continue
 		}
 		if r.savedAt.IsZero() {
-			r.seq, r.over = l.ListSeq, true
+			r.log, r.seq, r.over = l.LogID, l.ListSeq, true
 		} else {
 			delete(c.heardOff, topic)
 		}
 	}
 }
 
-func (c *sample) hearOff(off map[string][]string, seq uint64) {
+func (c *sample) hearOff(off map[string][]string, log string, seq uint64) {
 	var news runs.News
 	for _, why := range slices.Sorted(maps.Keys(off)) {
 		for _, topic := range off[why] {
@@ -1387,7 +1389,7 @@ func (c *sample) hearOff(off map[string][]string, seq uint64) {
 				continue
 			}
 			if c.heardOff[topic] == nil || c.is(tellsAtEachHeartbeat) {
-				c.heardOff[topic] = &removal{seq: seq}
+				c.heardOff[topic] = &removal{log: log, seq: seq}
 				if !c.is(comparesWithTheOldList) {
 					c.topics = slices.DeleteFunc(slices.Clone(c.topics), func(x string) bool { return x == topic })
 				}
@@ -1642,7 +1644,8 @@ func (c *sample) answer(ids map[string][]string, news runs.News) {
 func (c *sample) hearsNoList() {
 	c.noList, c.recovers, c.owesStart, c.wholeReady, c.reconciles, c.pastGaps = true, true, true, false, false, false
 	c.saves = slices.DeleteFunc(c.saves, func(s *saving) bool { return s.news.ListAskIsOver && !(c.saveOpen && s == c.saves[0]) })
-	if !c.newSession {
+	ends := c.saveOpen && c.saves[0].news.ListAskIsOver
+	if !c.newSession && (!c.marked || ends) {
 		c.marked = false
 		c.queue(runs.News{ListWasAsked: true}, func() { c.marked = true })
 		if c.is(asksBeforeTheMark) {
@@ -1681,7 +1684,7 @@ func (c *sample) elsewhere(topics []string, explained func(topic string) bool) [
 
 func (c *sample) takeStored(t try, result *native.SessionListResult) {
 	l := result.List
-	c.takeOffWords(l, t.at)
+	c.takeOffWords(l, t.at, t.request.Add)
 	l = c.withoutTold(l)
 	gone, come := c.adopt(l)
 	news := runs.News{List: saved(l), PathChangeSaved: result.PathChangeSaved}
@@ -1791,15 +1794,15 @@ func (c *sample) hearsRights(t try, context string) (retries bool) {
 	return before == c.listRights && !t.request.Start && len(t.ids) == 0
 }
 
-func (c *sample) takeOffWords(l *native.SessionList, sent time.Time) {
-	c.forgetsWords(l.TakenOff, l, sent)
-	c.hearOff(l.TakenOff, l.ListSeq)
+func (c *sample) takeOffWords(l *native.SessionList, sent time.Time, added []string) {
+	c.forgetsWords(l.TakenOff, l, sent, added)
+	c.hearOff(l.TakenOff, l.LogID, l.ListSeq)
 }
 
 func (c *sample) takeChanged(t try, result *native.SessionListResult) (retries bool) {
 	l, base := result.List, t.request.Base
 	c.listID = l.ListID
-	c.takeOffWords(l, t.at)
+	c.takeOffWords(l, t.at, nil)
 	l = c.withoutTold(l)
 	c.hearsLosses(result.Lacks)
 	retries = c.hearsRights(t, result.ContextID)

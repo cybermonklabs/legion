@@ -48,6 +48,7 @@ type listKnown struct {
 	wordsHeard    map[string]string
 	toldAt        map[string]time.Time
 	offSeq        map[string]uint64
+	offLog        map[string]string
 	strikes       map[string][]string
 	followedAgain map[string]bool
 	addsBack      *adoption
@@ -90,7 +91,7 @@ func newListKnown() listKnown {
 	return listKnown{
 		owesStart: true, owesRights: true, tries: map[string]carried{}, settled: map[string]bool{}, made: map[string]Change{}, laterFrom: map[string]time.Time{},
 		restated: map[string]time.Time{}, lost: map[string]time.Time{},
-		laterUntil: map[string]time.Time{}, words: map[string]string{}, wordsHeard: map[string]string{}, toldAt: map[string]time.Time{}, offSeq: map[string]uint64{}, strikes: map[string][]string{}, followedAgain: map[string]bool{}, givenAs: map[string]*native.SessionMailCopy{},
+		laterUntil: map[string]time.Time{}, words: map[string]string{}, wordsHeard: map[string]string{}, toldAt: map[string]time.Time{}, offSeq: map[string]uint64{}, offLog: map[string]string{}, strikes: map[string][]string{}, followedAgain: map[string]bool{}, givenAs: map[string]*native.SessionMailCopy{},
 	}
 }
 
@@ -312,25 +313,25 @@ func (w *world) settle(ids []string) {
 	}
 }
 
-func (w *world) takesIn(l *native.SessionList, sentAt time.Time) *adoption {
+func (w *world) takesIn(l *native.SessionList, t carried, stored bool) *adoption {
 	a := &adoption{at: l.SessionListBase, topics: slices.Clone(l.Topics), leavesOut: map[string][]string{}, off: map[string]string{}, on: map[string]string{}}
 	for _, g := range l.LeavesOut {
 		a.leavesOut[g.Topic] = g.What
 	}
 	for topic := range w.wordsHeard {
-		newer := l.ListSeq > w.offSeq[topic] && slices.Contains(l.Topics, topic)
+		newer := slices.Contains(l.Topics, topic) && (l.LogID == w.offLog[topic] && l.ListSeq > w.offSeq[topic] || stored && slices.Contains(t.request.Add, topic))
 		told := !w.toldAt[topic].IsZero()
 		switch {
 		case newer && !told:
-			w.offSeq[topic], w.followedAgain[topic] = l.ListSeq, true
-		case newer, told && !sentAt.Before(w.toldAt[topic]) && !names(l.TakenOff, topic):
+			w.offLog[topic], w.offSeq[topic], w.followedAgain[topic] = l.LogID, l.ListSeq, true
+		case newer, told && !t.at.Before(w.toldAt[topic]) && !names(l.TakenOff, topic):
 			w.forgetsWord(topic)
 		}
 	}
 	gone := func(topic string) bool { return w.wordsHeard[topic] != "" && !w.followedAgain[topic] }
 	a.topics = slices.DeleteFunc(a.topics, gone)
 	maps.DeleteFunc(a.leavesOut, func(topic string, _ []string) bool { return gone(topic) })
-	w.hearsWords(l.TakenOff, l.ListSeq)
+	w.hearsWords(l.TakenOff, l.LogID, l.ListSeq)
 	if w.remembered {
 		for _, topic := range w.topics {
 			if !slices.Contains(l.Topics, topic) && len(w.waiting(topic)) == 0 && w.wordsHeard[topic] == "" {
@@ -368,14 +369,15 @@ func (w *world) forgetsWord(topic string) {
 	delete(w.wordsHeard, topic)
 	delete(w.toldAt, topic)
 	delete(w.offSeq, topic)
+	delete(w.offLog, topic)
 	delete(w.followedAgain, topic)
 }
 
-func (w *world) hearsWords(off map[string][]string, seq uint64) {
+func (w *world) hearsWords(off map[string][]string, log string, seq uint64) {
 	for reason, topics := range off {
 		for _, topic := range topics {
 			if w.wordsHeard[topic] == "" {
-				w.wordsHeard[topic], w.offSeq[topic], w.strikes[topic] = reason, seq, w.followsAgain(topic)
+				w.wordsHeard[topic], w.offLog[topic], w.offSeq[topic], w.strikes[topic] = reason, log, seq, w.followsAgain(topic)
 				w.topics = slices.DeleteFunc(slices.Clone(w.topics), func(x string) bool { return x == topic })
 			}
 		}
@@ -410,7 +412,7 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 			w.laterFrom[topic], w.laterUntil[topic] = time.Now().Add(wait), time.Now().Add(aQuarterMore(wait))
 		}
 	}
-	a := w.takesIn(result.List, t.at)
+	a := w.takesIn(result.List, t, true)
 	for topic, ids := range t.ids {
 		delete(a.on, topic)
 		delete(a.off, topic)
@@ -486,7 +488,7 @@ func (w *world) hearsChanged(t carried, result *native.SessionListResult) {
 	w.noList = false
 	w.owesStart = w.owesStart || base != nil && base.LogID != l.LogID
 	w.opensLosses(result.Lacks)
-	a := w.takesIn(l, t.at)
+	a := w.takesIn(l, t, false)
 	before := w.context
 	if w.context = w.rightsOf(result.ContextID); w.context != w.rights {
 		last, now := w.restated[w.context+" "+w.rights], time.Now()
@@ -566,7 +568,7 @@ func (w *world) hearsListNumber(c call, m *native.HeartbeatMail) {
 	if m.ListSeq != nil {
 		seq = *m.ListSeq
 	}
-	w.hearsWords(off, seq)
+	w.hearsWords(off, m.LogID, seq)
 }
 
 func (w *world) judgeStatus(s Status) {
