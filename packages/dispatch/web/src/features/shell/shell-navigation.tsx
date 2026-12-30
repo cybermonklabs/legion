@@ -1,5 +1,5 @@
 import { IconButton, type IconButtonProps } from "@legion/design/ui";
-import { createContext, type ReactNode, useContext, useLayoutEffect, useRef } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 
 export interface ShellNavigation {
   readonly open: boolean;
@@ -11,9 +11,6 @@ export const ShellNavigationContext = createContext<ShellNavigation | undefined>
 
 export function ShellNavigationButton({ variant }: Pick<IconButtonProps, "variant">): ReactNode {
   const navigation = useContext(ShellNavigationContext);
-  const button = useRef<HTMLButtonElement>(null);
-  const hold = navigation?.hold;
-  useLayoutEffect(() => (button.current === null ? undefined : hold?.(button.current)), [hold]);
   if (navigation === undefined) return null;
   return (
     <IconButton
@@ -22,7 +19,7 @@ export function ShellNavigationButton({ variant }: Pick<IconButtonProps, "varian
       icon="menu"
       label="Open navigation"
       onClick={navigation.onOpen}
-      ref={button}
+      ref={navigation.hold}
       variant={variant}
     />
   );
