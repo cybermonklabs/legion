@@ -335,16 +335,20 @@ func windowFileKeyOf(h PullRequestHead) windowFileKey {
 	return windowFileKey{h.Number, h.HeadSHA, h.BaseRef}
 }
 
-// windowFileReadOrder orders the pull requests of one file-read group: a head with no failed read
-// first, then the oldest failure, so a list that keeps failing does not hold back the others. Among
-// equal failures it takes the list read longest ago first, and a head with no list before all, so a
-// branch that is rewritten before every pass does not keep the lists of another branch unread.
 func windowFileReadOrder(failed, read map[windowFileKey]time.Time) func(a, b PullRequestHead) int {
+	outstandingFailure := func(key windowFileKey) time.Time {
+		at := failed[key]
+		if read[key].After(at) {
+			return time.Time{}
+		}
+		return at
+	}
 	return func(a, b PullRequestHead) int {
-		if order := failed[windowFileKeyOf(a)].Compare(failed[windowFileKeyOf(b)]); order != 0 {
+		aKey, bKey := windowFileKeyOf(a), windowFileKeyOf(b)
+		if order := outstandingFailure(aKey).Compare(outstandingFailure(bKey)); order != 0 {
 			return order
 		}
-		return read[windowFileKeyOf(a)].Compare(read[windowFileKeyOf(b)])
+		return read[aKey].Compare(read[bKey])
 	}
 }
 

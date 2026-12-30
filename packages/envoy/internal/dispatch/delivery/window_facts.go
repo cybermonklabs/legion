@@ -551,8 +551,6 @@ func windowPushMovesBase(p map[string]string) (string, bool) {
 	return branch, isBranch && branch != "" && moved
 }
 
-// windowPushMoveUncertain reports whether a push that moves the base is a move the window cannot
-// judge: its event names no force flag, and it neither creates nor deletes the branch.
 func windowPushMoveUncertain(p map[string]string) bool {
 	return p[contracts.GithubPushForcedField] == "" && !commitid.Zero(p["before"]) && !commitid.Zero(p["after"])
 }
@@ -569,6 +567,7 @@ func markWindowBaseForcePush(ctx context.Context, db windowDB, repo, branch stri
 	if err := lockWindowBase(ctx, db, repo); err != nil {
 		return false, err
 	}
+	const fresh = `($3::timestamptz is null or excluded.pushed_at >= kept.pushed_at)`
 	var wrote bool
 	err := appliedOnce(ctx, db, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
@@ -577,11 +576,13 @@ func markWindowBaseForcePush(ctx context.Context, db windowDB, repo, branch stri
 			select $1, $2, coalesce($3::timestamptz, '-infinity'), marked_at, $4, case when not $4 then marked_at end from clock
 			on conflict (repo, base_ref) do update
 			set pushed_at = greatest(kept.pushed_at, excluded.pushed_at),
-				invalidated_at = greatest(kept.invalidated_at, excluded.invalidated_at), uncertain = excluded.uncertain,
-				rewritten_at = case when not excluded.uncertain then greatest(kept.invalidated_at, excluded.invalidated_at)
+				invalidated_at = case when `+fresh+` then greatest(kept.invalidated_at, excluded.invalidated_at) else kept.invalidated_at end,
+				uncertain = case when `+fresh+` then excluded.uncertain else kept.uncertain end,
+				rewritten_at = case when not `+fresh+` then kept.invalidated_at
+					when not excluded.uncertain then greatest(kept.invalidated_at, excluded.invalidated_at)
 					when kept.uncertain or kept.invalidated_at <= kept.bootstrap_at then kept.rewritten_at
 					else kept.invalidated_at end
-			where $3::timestamptz is null or excluded.pushed_at >= kept.pushed_at
+			where `+fresh+` or not excluded.uncertain
 			returning repo, base_ref
 		)
 		select true, case when exists (
