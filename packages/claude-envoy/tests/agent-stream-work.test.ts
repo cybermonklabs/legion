@@ -758,6 +758,53 @@ test("a Codex session sends the work its rollout records, and both frames again 
   }
 })
 
+test("a subagent that a Codex script started is named by the result of its own call, with the state it is in", async () => {
+  const started = "exec-25f44c0e-9c64-4a36-8943-e4cd02c99e3a"
+  const lines = fixture("codex/work-0.174.0-code-mode.jsonl")
+  const { inboxDirectory, path } = await codexRollout(lines)
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+    connection: nats,
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+    warn: () => {},
+  })
+  const follower = followRollout({ inboxDirectory, path, pollMs: 20, stream, warn: () => {} })
+  try {
+    nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(watchRequest))
+    await follower.read()
+    nats.emit(
+      agentStreamControlSubject(CODEX_SESSION),
+      JSON.stringify(replayRequest),
+      "_INBOX.script",
+    )
+    const answer = await until("the replay", () =>
+      nats.published
+        .filter(({ subject }) => subject === "_INBOX.script")
+        .map(({ data }) => JSON.parse(decoder.decode(data)) as AgentStreamReplay)
+        .at(-1),
+    )
+    const views = answer.frames.flatMap((frame) =>
+      frame.kind === "tool-result" && frame.result.toolCallId === started
+        ? [frame.result.view]
+        : [],
+    )
+    expect(views).toEqual([
+      {
+        children: [
+          { id: "01a2be8e-d4f9-78c3-b3e0-0cbf095a7ef2", state: "running", title: "code_child" },
+        ],
+        kind: "subagent",
+      },
+    ])
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
+
 test("a Codex session drops its work when it follows another rollout, one not yet written, or binds another session", async () => {
   const first = await codexRollout(fixture("codex/work-0.174.0-collaboration.jsonl"))
   const second = await codexRollout(["{}"])

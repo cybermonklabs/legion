@@ -15,6 +15,7 @@ import {
   type CodexSubagentItem,
   type CodexTranscriptEvent,
   codexAgentStatus,
+  codexPathName,
   UNDATED_LINE_AT,
 } from "./codex-transcript"
 
@@ -66,15 +67,6 @@ export function planOf(argumentsText: string): AgentStreamPlanEntry[] | undefine
     entries.push({ content, status })
   }
   return entries
-}
-
-function pathName(path: string | undefined): string | undefined {
-  return text(
-    path
-      ?.split("/")
-      .filter((part) => part !== "")
-      .at(-1),
-  )
 }
 
 function dated(at: number): number | undefined {
@@ -226,7 +218,7 @@ export class CodexWork {
     const { id, path } = item
     if (path !== undefined) rememberBoundedEntry(this.#paths, path, id, WORK_ROWS_MAX)
     if (item.activity === "started" || this.#followedUp(item.activity, item.call)) {
-      const title = pathName(path) ?? id
+      const title = codexPathName(path) ?? id
       const fresh = item.activity === "started"
       const toolCallId = fresh ? item.call : undefined
       this.#mark(
