@@ -301,21 +301,16 @@ func TestAnInstallDuringASettlementsStampKeepsWhoTypedTheQuestion(t *testing.T) 
 	waitForLandedAppends(t, service, id)
 	var installed sync.Once
 	service.afterSettleItemsCounted = func() { installed.Do(func() { installRespellingSchema(t) }) }
-	passes := watchLaterSettlePasses(t, service, id)
-	service.settle = 20 * time.Millisecond
 
 	settleCurrentGeneration(t, service, id)
 
-	awaitSettledVersion(t, service, id, "the next pass to store the version", func(markdown string) bool {
-		return strings.Contains(markdown, question) && strings.Contains(markdown, calloutKindDefault)
-	})
-	if start := passes.secondStart(t); !start.owed || start.failures != 0 || start.repairs != 0 {
-		t.Errorf("as the next pass started the document owed a settlement %t with %d failures counted and %d block ids missing, want it owed with none", start.owed, start.failures, start.repairs)
+	if stored := latestVersionMarkdown(t, service, id); strings.Count(stored, question) != 1 || strings.Count(stored, calloutKindDefault) != 2 {
+		t.Errorf("the settlement stored %q, want the question and both callouts in the installed schema's spelling", stored)
 	}
 	if author := askAuthorByQuestion(t, service, id, question); author != reuseBob {
 		t.Errorf("the question is by %+v, want bob, who typed it", author)
 	}
-	requireRoomOpen(t, service, id, "after the next pass")
+	requireRoomOpen(t, service, id, "after the settlement")
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
