@@ -234,10 +234,12 @@ func (s *changingSource) Read(context.Context) (Evidence, error) {
 
 func completeEvidence(at time.Time) Evidence {
 	store := hubcompare.Store{Account: "$G", Name: "KV_store"}
-	group := hubcompare.Group{Leader: "n0", Replicas: []hubcompare.Replica{{Name: "n1", Current: true}}}
+	metadata := hubcompare.Group{Leader: "n0", Replicas: []hubcompare.Replica{{Name: "n1", Current: true}}}
+	group := metadata
+	group.RaftGroup = "S-1"
 	return Evidence{Lacking: map[string]string{}, Peers: []hubcompare.Snapshot{
-		{Reading: hubcompare.Reading{Server: "n0", Start: at, Stores: map[hubcompare.Store]hubcompare.State{store: {First: 1, Last: 10, Messages: 8}}}, Healthy: true, Groups: map[string]hubcompare.Group{"metadata": group, "stream/$G/KV_store": group}},
-		{Reading: hubcompare.Reading{Server: "n1", Start: at, Stores: map[hubcompare.Store]hubcompare.State{store: {First: 1, Last: 10, Messages: 8}}}, Healthy: true, Groups: map[string]hubcompare.Group{"metadata": group, "stream/$G/KV_store": group}},
+		{Reading: hubcompare.Reading{Server: "n0", Start: at, Stores: map[hubcompare.Store]hubcompare.State{store: {First: 1, Last: 10, Messages: 8}}}, Healthy: true, Groups: map[string]hubcompare.Group{"metadata": metadata, "stream/$G/KV_store": group}},
+		{Reading: hubcompare.Reading{Server: "n1", Start: at, Stores: map[hubcompare.Store]hubcompare.State{store: {First: 1, Last: 10, Messages: 8}}}, Healthy: true, Groups: map[string]hubcompare.Group{"metadata": metadata, "stream/$G/KV_store": group}},
 	}}
 }
 
@@ -580,7 +582,7 @@ func TestAdmissionAsksAgainOnceAGroupHasNoLeader(t *testing.T) {
 				evidence.Peers[1].Reading.Stores[hubcompare.Store{Account: "$G", Name: "KV_store"}] = hubcompare.State{First: 1, Last: 9, Messages: 7}
 			}
 			for peer := range evidence.Peers {
-				evidence.Peers[peer].Groups[reader] = hubcompare.Group{Leader: "n0", Replicas: []hubcompare.Replica{{Name: "n1", Current: step.current}, {Name: "n2", Offline: true}}}
+				evidence.Peers[peer].Groups[reader] = hubcompare.Group{RaftGroup: "C-1", Leader: "n0", Replicas: []hubcompare.Replica{{Name: "n1", Current: step.current}, {Name: "n2", Offline: true}}}
 			}
 			if !step.led {
 				withoutLeader(evidence, reader)

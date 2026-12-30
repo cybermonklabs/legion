@@ -56,10 +56,27 @@ func TestWhatIsKeptNeedsTheNextReading(t *testing.T) {
 	led, led2 := &Group{RaftGroup: "C-1", Leader: "n0", Replicas: replicas(false)}, &Group{RaftGroup: "C-2", Leader: "n0", Replicas: replicas(false)}
 	ledByOther := &Group{RaftGroup: "C-1", Leader: "n1", Replicas: []Replica{{Name: "n0"}, {Name: "n2", Offline: true}}}
 	unled, unread := &Group{RaftGroup: "C-1", Replicas: replicas(false)}, &Group{}
+	unmarked := &Group{Leader: "n0", Replicas: replicas(true)}
+	restarted := func(both *[2]Snapshot) { both[1].Reading.Start = start.Add(time.Second) }
+	readerMadeAgain := func(both *[2]Snapshot) {
+		for i := range both {
+			group := both[i].Groups[reader]
+			group.RaftGroup = "C-2"
+			both[i].Groups[reader] = group
+		}
+	}
+	madeAgain := stores(func(_ int, state *State) { state.Group = "S-2" })
+	withoutGroup := func(servers ...int) change {
+		return stores(func(server int, state *State) {
+			if slices.Contains(servers, server) {
+				state.Group, state.Unreadable = "", "stream_raft_group is missing"
+			}
+		})
+	}
 
 	type result struct {
-		store, group, named bool
-		unmet               []string
+		store, group, named, wrong bool
+		unmet                      []string
 	}
 	type kept struct{ pass, hole, equal, seen, group, name bool }
 	onlyGroupEnds := kept{true, true, false, true, false, true}
@@ -67,53 +84,50 @@ func TestWhatIsKeptNeedsTheNextReading(t *testing.T) {
 		name   string
 		second int
 		change change
-		stays  bool
+		stays  change
 		kept   kept
 	}{
-		{"complete", 5, none, false, kept{true, true, false, true, true, true}},
-		{"a minute later", 60, none, false, kept{true, true, false, true, true, true}},
-		{"more than a minute later", 61, none, false, kept{false, true, false, true, false, false}},
-		{"the clock was set back", -5, none, false, kept{false, true, true, true, false, false}},
-		{"a server started again", 5, func(both *[2]Snapshot) { both[1].Reading.Start = start.Add(time.Second) }, true, kept{false, false, false, true, false, false}},
-		{"a server cannot be read", 5, func(both *[2]Snapshot) { both[1] = Snapshot{} }, false, kept{false, true, true, false, false, false}},
+		{"complete", 5, none, none, kept{true, true, false, true, true, true}},
+		{"a minute later", 60, none, none, kept{true, true, false, true, true, true}},
+		{"more than a minute later", 61, none, none, kept{false, true, false, true, false, false}},
+		{"the clock was set back", -5, none, none, kept{false, true, true, true, false, false}},
+		{"a server started again", 5, restarted, restarted, kept{false, false, false, true, false, false}},
+		{"a server cannot be read", 5, func(both *[2]Snapshot) { both[1] = Snapshot{} }, none, kept{false, true, true, false, false, false}},
 
-		{"the settings differ", 5, stores(func(server int, state *State) { state.MaxAge = time.Duration(server+1) * time.Hour }), false, kept{false, true, true, true, true, false}},
+		{"the settings differ", 5, stores(func(server int, state *State) { state.MaxAge = time.Duration(server+1) * time.Hour }), none, kept{false, true, true, true, true, false}},
 		{"a server gives no figures", 5, stores(func(server int, state *State) {
 			if server == 1 {
 				*state = State{Group: "S-1", Unreadable: "local stream state is missing"}
 			}
-		}), false, kept{false, true, true, false, true, false}},
-		{"a server gives no group for the store", 5, stores(func(server int, state *State) {
-			if server == 1 {
-				state.Group, state.Unreadable = "", "stream_raft_group is missing"
-			}
-		}), false, kept{false, true, true, true, true, false}},
-		{"one server does not list the store", 5, func(both *[2]Snapshot) { delete(both[1].Reading.Stores, store) }, false, kept{false, true, true, false, true, false}},
+		}), none, kept{false, true, true, false, true, false}},
+		{"a server gives no group for the store", 5, withoutGroup(1), none, kept{false, true, true, true, true, false}},
+		{"one server does not list the store", 5, func(both *[2]Snapshot) { delete(both[1].Reading.Stores, store) }, none, kept{false, true, true, false, true, false}},
 		{"neither server lists the store", 5, func(both *[2]Snapshot) {
 			delete(both[0].Reading.Stores, store)
 			delete(both[1].Reading.Stores, store)
-		}, false, kept{false, true, true, false, true, false}},
-		{"the store was made again", 5, stores(func(_ int, state *State) { state.Group = "S-2" }), true, kept{false, false, false, true, true, false}},
-		{"the store was made again on one server", 5, stores(func(server int, state *State) { state.Group = []string{"S-1", "S-2"}[server] }), false, kept{false, true, true, false, true, false}},
+		}, none, kept{false, true, true, false, true, false}},
+		{"the store was made again", 5, madeAgain, madeAgain, kept{false, false, false, true, true, false}},
+		{"the store was made again and one server gives no group", 5, func(both *[2]Snapshot) {
+			madeAgain(both)
+			withoutGroup(1)(both)
+		}, madeAgain, kept{false, false, false, true, true, false}},
+		{"one server gives no group before the store was made again", 5, withoutGroup(1), madeAgain, kept{false, false, false, false, true, false}},
+		{"neither server gives a group before the store was made again", 5, withoutGroup(0, 1), madeAgain, kept{false, false, false, true, true, false}},
+		{"the store was made again on one server", 5, stores(func(server int, state *State) { state.Group = []string{"S-1", "S-2"}[server] }), none, kept{false, true, true, false, true, false}},
 
-		{"both name another leader", 5, readers(ledByOther, ledByOther), false, kept{true, true, false, true, true, true}},
-		{"neither names a leader", 5, readers(unled, unled), false, onlyGroupEnds},
-		{"neither gives the reader's status", 5, readers(unread, unread), false, onlyGroupEnds},
-		{"the leader gives no status", 5, readers(unread, led), false, onlyGroupEnds},
-		{"the follower gives no status", 5, readers(led, unread), false, onlyGroupEnds},
-		{"the leader does not list the reader", 5, readers(nil, led), false, onlyGroupEnds},
-		{"the follower does not list the reader", 5, readers(led, nil), false, onlyGroupEnds},
-		{"neither lists the reader", 5, readers(nil, nil), false, onlyGroupEnds},
-		{"only the leader names itself", 5, readers(led, unled), false, onlyGroupEnds},
-		{"each names itself", 5, readers(led, ledByOther), false, onlyGroupEnds},
-		{"the reader was made again", 5, func(both *[2]Snapshot) {
-			for i := range both {
-				group := both[i].Groups[reader]
-				group.RaftGroup = "C-2"
-				both[i].Groups[reader] = group
-			}
-		}, true, onlyGroupEnds},
-		{"the reader was made again on one server", 5, readers(led, led2), false, onlyGroupEnds},
+		{"both name another leader", 5, readers(ledByOther, ledByOther), none, kept{true, true, false, true, true, true}},
+		{"neither names a leader", 5, readers(unled, unled), none, onlyGroupEnds},
+		{"neither gives the reader's status", 5, readers(unread, unread), none, onlyGroupEnds},
+		{"neither gives the reader's group", 5, readers(unmarked, unmarked), none, onlyGroupEnds},
+		{"the leader gives no status", 5, readers(unread, led), none, onlyGroupEnds},
+		{"the follower gives no status", 5, readers(led, unread), none, onlyGroupEnds},
+		{"the leader does not list the reader", 5, readers(nil, led), none, onlyGroupEnds},
+		{"the follower does not list the reader", 5, readers(led, nil), none, onlyGroupEnds},
+		{"neither lists the reader", 5, readers(nil, nil), none, onlyGroupEnds},
+		{"only the leader names itself", 5, readers(led, unled), none, onlyGroupEnds},
+		{"each names itself", 5, readers(led, ledByOther), none, onlyGroupEnds},
+		{"the reader was made again", 5, readerMadeAgain, readerMadeAgain, onlyGroupEnds},
+		{"the reader was made again on one server", 5, readers(led, led2), none, onlyGroupEnds},
 	} {
 		for _, value := range []struct {
 			name                string
@@ -148,28 +162,25 @@ func TestWhatIsKeptNeedsTheNextReading(t *testing.T) {
 					_, reader0 := both[0].Groups[reader]
 					_, reader1 := both[1].Groups[reader]
 					return result{
-						store: store0 && store1 && !reason("$G/MAIN: "),
-						group: reader0 && reader1 && !reason(reader+": "),
+						store: (store0 || store1) && !reason("$G/MAIN: ") && !reason(": two distinct server identities"),
+						group: (reader0 || reader1) && !reason(reader+": "),
 						named: reason("metadata: no leader although n0 and n1 run; n0 still fills"),
+						wrong: reason("metadata: no leader although n0 and n1 run; n1 still fills"),
 						unmet: unmet,
 					}
-				}
-				stays := none
-				if next.stays {
-					stays = next.change
 				}
 				read(0, value.before, true, value.change)
 				results := []result{
 					read(next.second, value.next, false, value.change, next.change),
-					read(next.second+5, value.after, false, value.change, stays),
-					read(next.second+65, [4]uint64{13, 12, 14, 12}, false, value.change, stays),
+					read(next.second+5, value.after, false, value.change, next.stays),
+					read(next.second+65, [4]uint64{13, 12, 14, 12}, false, value.change, next.stays),
 				}
 				for _, i := range value.shown {
-					if got := value.speaks(results[i]); got != value.kept {
-						t.Errorf("in reading %d from the next one on, kept=%v, want %v: %q", i, got, value.kept, results[i].unmet)
+					if got := value.speaks(results[i]); got != value.kept || results[i].wrong {
+						t.Errorf("in reading %d from the next one on, kept=%v, want %v, and n1 is never the one that fills: %q", i, got, value.kept, results[i].unmet)
 					}
 				}
-				if whole := read(next.second+70, [4]uint64{20, 20, 20, 20}, true, stays); len(whole.unmet) != 0 {
+				if whole := read(next.second+70, [4]uint64{20, 20, 20, 20}, true, next.stays); len(whole.unmet) != 0 {
 					t.Errorf("two whole servers are held: %q", whole.unmet)
 				}
 			})

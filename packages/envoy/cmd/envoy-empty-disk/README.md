@@ -209,13 +209,15 @@ A monitoring read that fails as a whole admits nobody, but keeps the readings be
 A store is the same one only while both servers give the same `stream_raft_group` for it as before, since NATS gives a new one each time a store is made.
 Nothing that was seen of the old store counts for a new one, a hole included, and the same holds for a reader and its `raft_group`.
 A store for which a server gives no `stream_raft_group` is not known: it holds the gate, and no server is named.
+A hole in such a reading belongs to the store that the other server names, or to the next one that is named where neither names one.
+The group of a store or of a reader without a `raft_group` holds the gate as well; the metadata group never has one.
 The time at which a store was created is no such mark, since after a restore it can differ between whole servers.
 
 `Pair.Observe` is the reusable two-server, one-store rule for a recovery that supplies its own monitoring evidence.
 `Comparison.ObserveAtLeast(at, candidate, reference)` is directional for one-disk recovery, by the same readings.
 Once they span a minute, the candidate's highest count must reach the reference's lowest and its lowest first sequence must not exceed the reference's highest.
 Equal figures pass immediately; a damaged reference may have fewer messages or a shorter sequence range.
-There a store keeps its pass over a pause: a candidate restart, a store that was made again and a reading that is refused cancel it, and a reference restart clears unfinished ranges only.
+There a store keeps its pass over a pause: a candidate restart, a store that was made again, a last sequence that went back and a reading that is refused cancel it, and a reference restart clears unfinished ranges only.
 The recovery resets every related comparison when either required surviving server restarts.
 Unreadable or unclassified stores are named and do not pass.
 

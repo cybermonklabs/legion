@@ -37,6 +37,7 @@ type Replica struct {
 
 // Group holds one replicated group's status, authoritative only on its leader's server.
 // NATS names a new RaftGroup each time a stream or consumer is made, and gives none for the metadata group.
+// Any other group without one is not known, since two servers can give none for different groups.
 type Group struct {
 	RaftGroup string    `json:"raft_group"`
 	Leader    string    `json:"leader"`
@@ -376,7 +377,7 @@ func ledGroup(name string, read []Snapshot) (led Group, agreed bool) {
 			led = group
 		}
 	}
-	return led, led.Leader != "" && !slices.ContainsFunc(read, func(s Snapshot) bool {
+	return led, led.Leader != "" && (led.RaftGroup != "" || name == "metadata") && !slices.ContainsFunc(read, func(s Snapshot) bool {
 		group := s.Groups[name]
 		return group.Leader != led.Leader || group.RaftGroup != led.RaftGroup
 	})

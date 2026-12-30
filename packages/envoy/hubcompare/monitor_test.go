@@ -93,6 +93,25 @@ func TestCurrentRequiresLeaderHealthAndZeroLag(t *testing.T) {
 	}
 }
 
+func TestCurrentNeedsTheRaftGroupOfAStoreAndOfAReader(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, name := range []string{"stream/$G/MAIN", "consumer/$G/MAIN/reader"} {
+		for _, mark := range []string{"", "R-1"} {
+			replicas := []Replica{{Name: "n1", Current: true}}
+			groups := map[string]Group{"metadata": {Leader: "n0", Replicas: replicas}, name: {RaftGroup: mark, Leader: "n0", Replicas: replicas}}
+			var snapshots []Snapshot
+			for _, server := range []string{"n0", "n1"} {
+				snapshots = append(snapshots, Snapshot{Reading: Reading{Server: server, Start: at}, Healthy: true, Groups: groups})
+			}
+			var current Current
+			if unmet := current.Observe(at, snapshots, []string{"n0", "n1"}); (len(unmet) == 0) != (mark != "") {
+				t.Errorf("%s with raft_group %q on both servers: unmet=%q", name, mark, unmet)
+			}
+		}
+	}
+}
+
 func TestMonitorNamesAStoreItCannotRead(t *testing.T) {
 	t.Parallel()
 	const config, state, mark = `"config":{"num_replicas":3,"max_age":0}`, `"state":{"first_seq":1,"last_seq":1,"messages":1}`, `"stream_raft_group":"S-1"`
@@ -203,8 +222,8 @@ func TestCurrentRequiresBothReadingsToAgreeOnLeader(t *testing.T) {
 func TestCurrentNamesGroupWithoutLeaderAndServerThatStillFills(t *testing.T) {
 	t.Parallel()
 	const (
-		leaderless = `{"replicas":[{"name":"n0","current":true},{"name":"n1","offline":true},{"name":"n2"}]}`
-		behind     = `{"leader":"n2","replicas":[{"name":"n0"},{"name":"n1","offline":true}]}`
+		leaderless = `{"raft_group":"C-1","replicas":[{"name":"n0","current":true},{"name":"n1","offline":true},{"name":"n2"}]}`
+		behind     = `{"raft_group":"C-1","leader":"n2","replicas":[{"name":"n0"},{"name":"n1","offline":true}]}`
 		longer     = `{"first_seq":1,"last_seq":10,"messages":10}`
 		whole      = `{"first_seq":1,"last_seq":9,"messages":9}`
 		fewer      = `{"first_seq":1,"last_seq":9,"messages":8}`

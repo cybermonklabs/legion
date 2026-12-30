@@ -15,7 +15,7 @@
 //
 // Directional recovery comparisons ask less: a candidate's highest count must reach the
 // reference's lowest, and its lowest first sequence must not exceed the reference's highest.
-// There a store that has passed stays passed.
+// There a store that has passed stays passed, over a pause too, unless something else makes it begin anew.
 // Comparisons fence evidence by process start times, not by server names alone.
 package hubcompare
 
@@ -39,7 +39,8 @@ func (s Store) String() string { return s.Account + "/" + s.Name }
 
 // State is one server's local stream state and the configuration needed to classify it.
 // NATS names a new Group each time a stream is made and gives every server the same one,
-// so states with different groups are of different stores.
+// so states with different groups are of different stores, and the group that one server gives
+// tells which store a reading is of where the other gives none.
 type State struct {
 	First      uint64
 	Last       uint64
@@ -113,14 +114,16 @@ func (e *evidence) take(at time.Time, left, right State) error {
 	b, rightErr := right.figures()
 	oneStore := left.Group == right.Group || left.Group == "" || right.Group == ""
 	if oneStore && leftErr == nil && rightErr == nil && a[0] == b[0] && a[1] == b[1] && a[2] != b[2] {
-		e.hole = true
+		e.group, e.hole = cmp.Or(left.Group, right.Group), true
 	}
 	err := refusal(left, right)
 	if err == nil && len(e.window) != 0 {
 		last := e.window[len(e.window)-1]
 		if at.Before(last.at) {
 			err = errors.New("observation time moved backwards")
-		} else if at.Sub(last.at) > time.Minute || a[1] < last.figures[0][1] || b[1] < last.figures[1][1] {
+		} else if a[1] < last.figures[0][1] || b[1] < last.figures[1][1] {
+			e.forget()
+		} else if at.Sub(last.at) > time.Minute {
 			e.window = nil
 		}
 	}
@@ -264,8 +267,9 @@ func (c *Comparison) Observe(at time.Time, left, right Reading) []Unmet {
 
 // ObserveAtLeast requires the candidate's highest count to reach the reference's lowest and
 // its lowest first sequence not to exceed the reference's highest within the last minute's readings.
-// Equal figures pass immediately, and a store keeps its pass. Candidate restarts cancel passes; reference
-// restarts only clear unfinished ranges. Call Reset when another required surviving server restarts.
+// Equal figures pass immediately. Candidate restarts cancel passes; reference restarts only clear
+// unfinished ranges, since a damaged reference can come back with a shorter store.
+// Call Reset when another required surviving server restarts.
 func (c *Comparison) ObserveAtLeast(at time.Time, candidate, reference Reading) []Unmet {
 	return c.observe(at, candidate, reference, true)
 }
@@ -285,8 +289,8 @@ func (c *Comparison) observe(at time.Time, left, right Reading, atLeast bool) []
 		c.rules = make(map[Store]rule)
 	} else if !c.starts[1].Equal(starts[1]) {
 		for _, judge := range c.rules {
-			if judge, ok := judge.(*reach); ok && !judge.passed {
-				judge.forget()
+			if judge, ok := judge.(*reach); ok {
+				judge.window = nil
 			}
 		}
 		c.starts = starts

@@ -127,6 +127,37 @@ func TestComparisonAtLeastUsesObservedRangesAndRestartFence(t *testing.T) {
 	}
 }
 
+func TestComparisonAtLeastBeginsAnewOnceALastSequenceWentBack(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	store := Store{Account: "$G", Name: "KV_store"}
+	inventory := func(server string, start time.Time, last uint64) Reading {
+		return Reading{Server: server, Start: start, Stores: map[Store]State{store: {First: 1, Last: last, Messages: last}}}
+	}
+	for _, tc := range []struct {
+		name                 string
+		candidate, reference uint64
+		restarted            time.Duration
+		want                 bool
+	}{
+		{"neither", 20, 21, 0, true},
+		{"the candidate's", 19, 21, 0, false},
+		{"the reference's", 21, 19, 0, false},
+		{"the reference's in a restart", 21, 19, time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var comparison Comparison
+			if unmet := comparison.ObserveAtLeast(at, inventory("n0", at, 20), inventory("n2", at, 20)); len(unmet) != 0 {
+				t.Fatalf("equal figures did not pass: %v", unmet)
+			}
+			unmet := comparison.ObserveAtLeast(at.Add(5*time.Second), inventory("n0", at, tc.candidate), inventory("n2", at.Add(tc.restarted), tc.reference))
+			if (len(unmet) == 0) != tc.want {
+				t.Fatalf("unmet = %v, want the pass kept: %v", unmet, tc.want)
+			}
+		})
+	}
+}
+
 func TestPairContradictionInvalidatesRangePass(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -183,6 +214,47 @@ func TestPairKeepsCheckingAgeHoleAfterRangePass(t *testing.T) {
 	right = State{First: 2, Last: 106, Messages: 80, MaxAge: time.Hour}
 	if passed, err := pair.Observe(at.Add(65*time.Second), left, right); err != nil || passed {
 		t.Fatalf("closer ends exposing an age-limited hole retained admission: passed=%v err=%v", passed, err)
+	}
+}
+
+func TestPairKeepsAHoleForTheStoreThatOneServerNames(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name          string
+		hole, between [2]string
+		want          bool
+	}{
+		{"each server names the new store once", [2]string{"S-2", ""}, [2]string{"", "S-2"}, true},
+		{"one names the new store, then the other the old one", [2]string{"S-2", ""}, [2]string{"", "S-1"}, true},
+		{"one names the old store, then the other the new one", [2]string{"", "S-1"}, [2]string{"S-2", ""}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pair Pair
+			var passed bool
+			for _, r := range []struct {
+				second  int
+				groups  [2]string
+				figures [4]uint64
+			}{
+				{0, [2]string{"S-1", "S-1"}, [4]uint64{10, 10, 10, 10}},
+				{5, tc.hole, [4]uint64{10, 10, 10, 9}},
+				{10, tc.between, [4]uint64{11, 11, 12, 11}},
+				{15, [2]string{"S-2", "S-2"}, [4]uint64{11, 11, 12, 11}},
+				{75, [2]string{"S-2", "S-2"}, [4]uint64{13, 12, 14, 12}},
+			} {
+				left := State{First: 1, Last: r.figures[0], Messages: r.figures[1], Group: r.groups[0]}
+				right := State{First: 1, Last: r.figures[2], Messages: r.figures[3], Group: r.groups[1]}
+				var err error
+				passed, err = pair.Observe(at.Add(time.Duration(r.second)*time.Second), left, right)
+				if refused := r.groups[0] != r.groups[1]; (err != nil) != refused || refused && passed {
+					t.Fatalf("at %ds with groups %q: passed=%v err=%v", r.second, r.groups, passed, err)
+				}
+			}
+			if passed == tc.want {
+				t.Fatalf("a minute of the new store gave passed=%v, want its hole kept: %v", passed, tc.want)
+			}
+		})
 	}
 }
 
