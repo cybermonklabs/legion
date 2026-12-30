@@ -711,7 +711,8 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	record["latest_attempt"] = run.Attempt
 	// The checker expects one bazel-bep-<job>-<leg> artifact from each job that ran the configured
 	// work step, and GitHub's own count of the jobs. Each scripted leg runs that step before it
-	// judges itself, as a real split leg does, and uploads the fixture's leg evidence as its own.
+	// judges itself, as a real split leg does, and uploads its own Bazel invocations, built from
+	// the fixture's leg evidence under IDs of its own.
 	actions := record["actions"].(map[string]any)
 	template := runtimeJSON(h.t, record["caches"].(map[string]any)["bazel-bep-test-x86_64-1"])
 	caches := map[string]any{}
@@ -730,6 +731,10 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 		var evidence map[string]any
 		if err := json.Unmarshal(template, &evidence); err != nil {
 			h.t.Fatal(err)
+		}
+		for _, invocation := range evidence["invocations"].([]any) {
+			invocation := invocation.(map[string]any)
+			invocation["id"] = fmt.Sprintf("%s-%s-%s", invocation["id"], leg[1], leg[2])
 		}
 		caches["bazel-bep-"+leg[1]+"-"+leg[2]] = evidence
 	}

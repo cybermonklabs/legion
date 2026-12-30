@@ -513,6 +513,9 @@ func checkStagingCache(out *result, r *stagingRecord, verdict string, nativeCI, 
 	}
 	sort.Strings(names)
 	present, empty := 0, 0
+	// Bazel gives each invocation its own ID. GitHub keeps artifact names apart, not their
+	// contents, so an ID in a second artifact is one leg's evidence standing in for another's.
+	invocationArtifact := map[string]string{}
 	for _, name := range names {
 		jobName, needed := expected[name]
 		evidence, found := r.Caches[name]
@@ -540,6 +543,16 @@ func checkStagingCache(out *result, r *stagingRecord, verdict string, nativeCI, 
 				continue
 			}
 			out.unread("artifact %s records both an empty leg and Bazel invocations", name)
+		}
+		for _, invocation := range evidence.Invocations {
+			if invocation.ID == "" {
+				continue // checkNativeCache reports it unreadable
+			}
+			if first, seen := invocationArtifact[invocation.ID]; seen {
+				out.unread("artifact %s repeats Bazel invocation %s from artifact %s, so one leg's evidence stands in for another's", name, invocation.ID, first)
+				continue
+			}
+			invocationArtifact[invocation.ID] = name
 		}
 		checkNativeCache(name, evidence.Invocations, out)
 	}

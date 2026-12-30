@@ -488,6 +488,48 @@ func TestStagingReplayAcceptsGitHubPostStepNumbers(t *testing.T) {
 	}
 }
 
+// GitHub keeps distinct artifact names apart, not distinct contents: a leg can upload another leg's
+// Bazel event file under its own name. Bazel gives each invocation its own ID, so one ID in two leg
+// artifacts means one leg's evidence stands in for the other's.
+func TestStagingSplitLegNeedsItsOwnInvocation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reuse  bool
+		code   int
+		stdout string
+		stderr string
+	}{
+		{name: "each leg its own invocation", code: 0, stdout: "PASS: staging\n"},
+		{name: "x86 leg holds the arm64 invocation", reuse: true, code: 3,
+			stderr: "UNKNOWN: artifact bazel-bep-test-x86_64-1 repeats Bazel invocation arm64-invocation from artifact bazel-bep-test-arm64-1, so one leg's evidence stands in for another's\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := recordedJSON(t, "testdata/staging/synthetic-pass.json")
+			caches := record["caches"].(map[string]any)
+			arm64, x86 := caches["bazel-bep-test-arm64-1"].(map[string]any), caches["bazel-bep-test-x86_64-1"].(map[string]any)
+			if arm64["invocations"].([]any)[0].(map[string]any)["id"] != "arm64-invocation" || x86["invocations"].([]any)[0].(map[string]any)["id"] != "x86-invocation" {
+				t.Fatal("the control requires the fixture's two leg invocations")
+			}
+			if tc.reuse {
+				x86["invocations"] = arm64["invocations"]
+			}
+			b, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "staging.json")
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+			if code != tc.code || stdout.String() != tc.stdout || stderr.String() != tc.stderr {
+				t.Fatalf("exit %d, stdout %q, stderr %q, want exit %d, stdout %q, stderr %q", code, &stdout, &stderr, tc.code, tc.stdout, tc.stderr)
+			}
+		})
+	}
+}
+
 // A native run's rule depends on which jobs ran beside the configured job: with skipped helpers it
 // must show its build and its test. A record with no job count cannot show that none was dropped.
 func TestStagingNativeReplayNeedsTheJobCount(t *testing.T) {
