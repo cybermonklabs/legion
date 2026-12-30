@@ -37,8 +37,11 @@ func TestAnEmptyGroupIsSaidAndNeverReplacedByTheIssueItHangsOn(t *testing.T) {
 		}
 	}
 	done := func(issue *Issue) { issue.Status = "done" }
+	docs := func(issue *Issue) { issue.Labels = []string{"docs"} }
+	waits := func(issue *Issue) { issue.BlockedBy = []string{"DEMO-4"} }
 	for name, tc := range map[string]struct {
 		words, page string
+		board       []Issue
 		children    []Issue
 		hidden      []string
 		listed      []Issue
@@ -88,8 +91,45 @@ func TestAnEmptyGroupIsSaidAndNeverReplacedByTheIssueItHangsOn(t *testing.T) {
 			notes:   []string{"Left out: DEMO-2 has no sub-issues"},
 		},
 		"the blockers of an issue that has none": {
-			words: "remove DEMO-2's blockers", yes: []string{"op:unblock"},
+			words: "remove DEMO-2's blockers", yes: []string{"op:unblock", "unblocked:DEMO-2"},
 			want: []string{"DEMO-2 has no blockers."},
+		},
+		"the blockers of an issue that has none beside another change": {
+			words: "remove DEMO-2's blockers and close DEMO-3", yes: []string{"op:unblock", "op:status", "unblocked:DEMO-2"},
+			choices: map[string]string{"status:DEMO-3": "done"},
+			want:    []string{`{"issue":"DEMO-3","status":"done"}`},
+			notes:   []string{"Left out: DEMO-2 has no blockers"},
+		},
+		"the blockers of an issue that has none beside an issue that has some": {
+			words: "remove DEMO-2's blockers and close DEMO-3", board: []Issue{demo("DEMO-2", nil), demo("DEMO-3", waits)},
+			yes:     []string{"op:unblock", "op:status", "unblocked:DEMO-2", "unblock:DEMO-3:DEMO-4"},
+			choices: map[string]string{"status:DEMO-3": "done"},
+			want:    []string{`{"issue":"DEMO-3","status":"done"}`},
+			notes:   []string{"Left out: DEMO-2 has no blockers"},
+		},
+		"the blockers of an issue that has some": {
+			words: "remove DEMO-3's blockers", board: []Issue{demo("DEMO-2", nil), demo("DEMO-3", waits)},
+			yes:  []string{"op:unblock", "unblocked:DEMO-3", "unblock:DEMO-3:DEMO-4"},
+			want: []string{`{"blocked_by":["DEMO-4"],"issue":"DEMO-3"}`},
+		},
+		"a sub-issue group beside a described group": {
+			words: "close DEMO-2's sub-issues and all docs issues", yes: []string{"op:status", "children", "others", "children:DEMO-2", "DEMO-4", "DEMO-5"},
+			children: []Issue{demo("DEMO-4", under(nil))}, listed: []Issue{demo("DEMO-5", docs)},
+			choices: map[string]string{"status:" + group: "done"},
+			want:    []string{`{"issue":"DEMO-4","status":"done"}`, `{"issue":"DEMO-5","status":"done"}`},
+		},
+		"a sub-issue group beside a described group with no match": {
+			words: "close DEMO-2's sub-issues and all security issues", yes: []string{"op:status", "children", "others", "children:DEMO-2", "DEMO-4"},
+			children: []Issue{demo("DEMO-4", under(nil))}, listed: []Issue{demo("DEMO-4", under(nil)), demo("DEMO-5", docs)},
+			choices: map[string]string{"status:" + group: "done"},
+			want:    []string{`{"issue":"DEMO-4","status":"done"}`},
+			notes:   []string{"Left out: I found no issue in DEMO that fits the issues you describe"},
+		},
+		"the page's sub-issues beside a described group": {
+			words: "close the sub-issues and all docs issues", page: "DEMO-2", yes: []string{"op:status", "children", "others", "DEMO-4", "DEMO-5"},
+			children: []Issue{demo("DEMO-4", under(nil))}, listed: []Issue{demo("DEMO-5", docs)},
+			choices: map[string]string{"status:" + group: "done"},
+			want:    []string{`{"issue":"DEMO-4","status":"done"}`, `{"issue":"DEMO-5","status":"done"}`},
 		},
 		"a filter with no match beside a change that goes on": {
 			words: "make every security issue P1 and close DEMO-3", yes: []string{"op:priority", "op:status", "described", "others", "DEMO-3"},
@@ -141,8 +181,12 @@ func TestAnEmptyGroupIsSaidAndNeverReplacedByTheIssueItHangsOn(t *testing.T) {
 			for _, key := range tc.hidden {
 				hidden[key] = true
 			}
+			issues := tc.board
+			if issues == nil {
+				issues = []Issue{demo("DEMO-2", nil), demo("DEMO-3", nil)}
+			}
 			source := hiding{scripted: scripted{
-				issues: board(demo("DEMO-2", nil), demo("DEMO-3", nil)), listed: tc.listed, yes: yes, choices: tc.choices, notes: &notes,
+				issues: board(issues...), listed: tc.listed, yes: yes, choices: tc.choices, notes: &notes,
 				under: map[string][]Issue{"DEMO-2": tc.children},
 			}, hidden: hidden}
 			if got := planned(t, source, Request{Words: tc.words, Issue: tc.page, Project: "DEMO"}); !slices.Equal(got, tc.want) {

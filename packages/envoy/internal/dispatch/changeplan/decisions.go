@@ -152,9 +152,13 @@ func (p *planner) target(asked intent) error {
 	if len(asked.fields) == 0 {
 		return nil
 	}
-	settled := (asked.perhapsDescribed || asked.children) && len(p.targets) != 0
+	settling := p.targets
+	if len(settling) == 0 && asked.children && p.issues[p.request.Issue] != nil {
+		settling = []string{p.request.Issue}
+	}
+	settled := (asked.perhapsDescribed || asked.children) && len(settling) != 0
 	if settled {
-		others, parent, err := p.settleTargets()
+		others, parent, err := p.settleTargets(settling)
 		if err != nil {
 			return err
 		}
@@ -204,9 +208,6 @@ func (p *planner) target(asked intent) error {
 			}
 		}
 		p.grouped = !pointed && !asked.mixed
-		if !pointed && len(p.targets) != 0 {
-			return nil
-		}
 	}
 	if !asked.described {
 		return nil
@@ -221,8 +222,10 @@ func (p *planner) target(asked intent) error {
 	}
 	kept := 0
 	if err := p.keepMatching(candidates, func(key string) {
+		if _, child := p.children[key]; !child {
+			kept++
+		}
 		add(key)
-		kept++
 	}); err != nil {
 		return err
 	}
@@ -240,7 +243,7 @@ func (p *planner) target(asked intent) error {
 	return nil
 }
 
-func (p *planner) settleTargets() (others, parent bool, err error) {
+func (p *planner) settleTargets(shown []string) (others, parent bool, err error) {
 	questions := map[string]agentloop.Question{
 		"others": noul("Does `request` ask to change further existing issues, beside those in `issues` and their sub-issues, which it describes in words and not by key, such as every open bug, the triage issues or the login bugs? Words such as this, it or here mean the open page's issue."),
 	}
@@ -248,7 +251,7 @@ func (p *planner) settleTargets() (others, parent bool, err error) {
 		questions[key] = noul("Does `request` ask to change issue `issues.%s` itself? Answer no when it only names it as the parent, the place or the blocker of the issues it asks to change.", key)
 		questions["children:"+key] = noul("Does `request` ask to change the sub-issues or children that issue `issues.%s` has now, as a group or by a description such as the open ones under it? Answer no when it only asks to put issues under it.", key)
 	}
-	found, err := p.decide(map[string]any{"issues": p.shown(p.targets)}, questions)
+	found, err := p.decide(map[string]any{"issues": p.shown(shown)}, questions)
 	if err != nil {
 		return false, false, err
 	}
@@ -677,36 +680,39 @@ func (p *planner) blocks(asked intent) error {
 	questions := map[string]agentloop.Question{}
 	for _, key := range about {
 		if issue := p.issues[key]; issue != nil {
+			questions["unblocked:"+key] = noul("Does `request` ask to unblock issue `issues.%s` or to remove blockers from it, whether or not it has any blockers now? Answer no when it asks only for other changes to that issue, or names it only as an issue that blocks another.", key)
 			for _, other := range issue.BlockedBy {
 				questions["unblock:"+key+":"+other] = noul("Does `request` ask to remove %s from the blockers of %s?", other, key)
 			}
 		}
 	}
 	if len(questions) == 0 {
-		named := p.targets
-		if len(named) == 0 {
-			named = about
-		}
-		switch {
-		case len(named) == 1:
-			p.empty = append(p.empty, named[0]+" has no blockers.")
-		case len(named) > 1:
-			p.empty = append(p.empty, listed(named)+" have no blockers.")
-		}
 		return nil
 	}
 	found, err := p.decide(map[string]any{"issues": p.shown(about)}, questions)
 	if err != nil {
 		return err
 	}
+	var bare []string
 	for _, key := range about {
-		if issue := p.issues[key]; issue != nil {
-			for _, other := range issue.BlockedBy {
-				if found.yes("unblock:" + key + ":" + other) {
-					p.freed[key] = append(p.freed[key], other)
-				}
+		issue := p.issues[key]
+		if issue == nil || !found.yes("unblocked:"+key) {
+			continue
+		}
+		if len(issue.BlockedBy) == 0 {
+			bare = append(bare, key)
+		}
+		for _, other := range issue.BlockedBy {
+			if found.yes("unblock:" + key + ":" + other) {
+				p.freed[key] = append(p.freed[key], other)
 			}
 		}
+	}
+	switch {
+	case len(bare) == 1:
+		p.empty = append(p.empty, bare[0]+" has no blockers.")
+	case len(bare) > 1:
+		p.empty = append(p.empty, listed(bare)+" have no blockers.")
 	}
 	return nil
 }

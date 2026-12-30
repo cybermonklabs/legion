@@ -96,7 +96,7 @@ func TestItsSubIssuesAreThePagesAlsoWhenAPlaceIsNamed(t *testing.T) {
 func TestABlockIsRemovedBeforeItsReverseIsAdded(t *testing.T) {
 	t.Parallel()
 	source := scripted{issues: board(demo("DEMO-1", nil), demo("DEMO-2", func(i *Issue) { i.BlockedBy = []string{"DEMO-1"} })),
-		yes: map[string]bool{"op:block": true, "op:unblock": true, "wait:DEMO-1:DEMO-2": true, "unblock:DEMO-2:DEMO-1": true}}
+		yes: map[string]bool{"op:block": true, "op:unblock": true, "wait:DEMO-1:DEMO-2": true, "unblocked:DEMO-2": true, "unblock:DEMO-2:DEMO-1": true}}
 	got := planned(t, source, Request{Words: "DEMO-1 no longer blocks DEMO-2, DEMO-2 blocks DEMO-1"})
 	if want := []string{`{"blocked_by":["DEMO-1"],"issue":"DEMO-2"}`, `{"blocked_by":["DEMO-2"],"issue":"DEMO-1"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want the removal first: %s", got, want)
@@ -108,7 +108,7 @@ func TestAnIssueIsOpenWhileItsOtherChangesAreWritten(t *testing.T) {
 	source := scripted{
 		issues: board(demo("DEMO-1", nil), demo("DEMO-2", nil), demo("DEMO-3", func(i *Issue) { i.Status, i.BlockedBy = "done", []string{"DEMO-2"} })), labels: []string{"wontfix"},
 		yes: map[string]bool{"op:status": true, "op:label_add": true, "op:block": true, "op:unblock": true, "add:DEMO-1:wontfix": true,
-			"wait:DEMO-1:DEMO-2": true, "unblock:DEMO-3:DEMO-2": true},
+			"wait:DEMO-1:DEMO-2": true, "unblocked:DEMO-3": true, "unblock:DEMO-3:DEMO-2": true},
 		choices: map[string]string{"status:DEMO-1": "done", "status:DEMO-3": "todo"},
 		scores:  map[string]float64{"itself:DEMO-1": 1, "itself:DEMO-2": 0, "itself:DEMO-3": 1},
 	}
