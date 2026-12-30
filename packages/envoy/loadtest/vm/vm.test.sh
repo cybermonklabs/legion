@@ -335,6 +335,8 @@ if [[ $sql == 'select coalesce(json_agg(version order by version)'* ]]; then
   esac
   exit 0
 fi
+if [[ $sql == "select to_regclass('public.search_upkeep_state') is not null" ]]; then echo t; exit 0; fi
+if [[ $sql == *'from public.search_upkeep_state' ]]; then echo "${FAKE_UPKEEP_COUNTED:-t}"; exit 0; fi
 if [[ $sql == 'select count(*) from public.loadtest_loop_ids' ]]; then echo 891; exit 0; fi
 if [[ $sql == 'select count(*) from public.issues where project_key in '* ]]; then echo 1000; exit 0; fi
 if [[ $sql =~ ^select\ 1\ from\ pg_database\ where\ datname\ =\ \'([A-Za-z0-9_]+)\'$ ]]; then
@@ -884,6 +886,12 @@ FAKE_DISPATCH_COMMIT=unknown run_vm reset --config "$config"
 ! grep -qE 'docker.*(rm -f|pull|run)|drop database|create database' "$fake/actions.log" ||
   fail 'unknown image revision changed the deployment'
 : >"$fake/actions.log"
+FAKE_UPKEEP_COUNTED=f run_vm reset --config "$config"
+((RC != 0)) && grep -qF 'owes the first count of the search upkeep' "$tmp/out" ||
+  fail "reset accepted a seed that owes the search upkeep's first count: $(cat "$tmp/out")"
+! grep -qE 'docker.*rm -f|drop database|create database' "$fake/actions.log" ||
+  fail 'reset changed the deployment after the refusal of an uncounted seed'
+: >"$fake/actions.log"
 run_vm reset --config "$config"
 ((RC == 0)) || fail 'reset refused a current baseline seed'
 ledger_at=$(line_at '^psql.*select coalesce(json_agg(version order by version)')
@@ -909,6 +917,8 @@ FAKE_DISPATCH_COMMIT=unknown run_vm seed --config "$config"
 ! grep -qE 'docker.*(rm -f|pull|run)|drop database|create database' "$fake/actions.log" ||
   fail 'unknown image revision changed the deployment during adoption'
 printf '[114,20261101182501,20261206095644,20261225111033]\n' >"$fake/ledger.json"
+FAKE_UPKEEP_COUNTED=f run_vm seed --config "$config"
+((RC != 0)) && [ ! -f "$(run_dir)/seed.json" ] || fail "seed adopted a template that owes the search upkeep's first count"
 run_vm seed --config "$config"
 ((RC == 0)) || fail 'seed refused adoption of a compatible template'
 jq -e '.adopted and .evidence.loop_ids == 891' "$(run_dir)/seed.json" >/dev/null ||

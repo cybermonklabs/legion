@@ -378,7 +378,8 @@
 #       (-write-targets-from, -write-targets-to), as tenfold's copy does, so the replay's upload
 #       routes draw file versions made on that day; a copy with no --mix has no write targets;
 #       (4) scale the copy's Dispatch up (one replica), wait until it serves,
-#       then loadgen copy -probe-projects through it and loadgen seed-finish; (5) loadgen copy
+#       then loadgen copy -probe-projects through it and loadgen seed-finish, whose first wait is
+#       the search upkeep's first count of every window and issue; (5) loadgen copy
 #       -rank -rank-side copy through it, so copy.json is complete: it ends the copy's build and
 #       records the time the copy is ready, once (copy.json's ready_at). The copy's source is the
 #       restored dump, whose snapshot and build start (the restore's start) the copy reads, or, on
@@ -714,7 +715,8 @@
 #       recording the changed-event count; starts both listeners, then Dispatch, which migrates it
 #       (one fail-fast migrate Job for an image that carries envoy-dispatch migrate); waits for /healthz
 #       (its schema_version), the block-index backfill, without the documents that the seed can
-#       never index (common.sh replay_block_index_skip), and the quiet check (Dispatch below 0.05
+#       never index (common.sh replay_block_index_skip), the search upkeep's first count (loadgen
+#       seed-finish -only search_upkeep), and the quiet check (Dispatch below 0.05
 #       cores over 30 s in the sampler's cgroup reads); stops both, runs vacuum analyze and
 #       loadgen replay-checksum, and renames the database to dispatch_replay. Writes
 #       <run>/replay-prepared.json, whose block_index_excluded names those documents, and keeps the
@@ -1034,7 +1036,8 @@
 #       the test-owned databases loadtest_neighbour_* the shared shape runs' neighbour load runs on,
 #       from the runner on the instance's DSN (neighbour-seed). Then prepare refuses to freeze a copy
 #       that holds a private project, naming it, or a limited member (loadgen copy -check-visibility
-#       public), as every replay without --probe would refuse its clones. Then VACUUM (FREEZE, ANALYZE) and
+#       public), as every replay without --probe would refuse its clones, and one on which the search
+#       upkeep's first count has not ended (common.sh upkeep_counted_check). Then VACUUM (FREEZE, ANALYZE) and
 #       CHECKPOINT on dispatch in the SQL pod, which end the copy's build: its ready time is frozen_at,
 #       the copy server's now() read once the checkpoint has ended, which loadgen copy -mark-ready
 #       writes once into copy.json's ready_at (a ready_at already there stops prepare); loadgen
@@ -1043,7 +1046,8 @@
 #       is the prepared copy's; the dump's snapshot, as snapshot; each step's start and end;
 #       frozen_at; the database's size,
 #       the dropped graphs, the run's
-#       --dispatch-env, the restore's start (build_started_at) and --graph-build-timeout, and the records above) and
+#       --dispatch-env, the restore's start (build_started_at) and --graph-build-timeout, the starts
+#       and the end of the search upkeep's first count (search_upkeep_count), and the records above) and
 #       neighbour-seed.json to the Job's log; and down, which keeps the instance
 #       until --delete-after, when the sweeper deletes it: shape and derive clone it before then, and
 #       every shape run starts within 24 hours of the copy's ready time, which the judge holds it to
@@ -5418,6 +5422,18 @@ seed_finish_script() {
   printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f"%s%s -timeout %s\n' "$1" "$COPY_DSN_ENV_PREFIX" "$unindexed" "$image" "$SEED_FINISH_TIMEOUT"
 }
 
+# A prepare bounds each wait of its seed-finishes by --graph-build-timeout; a plain copy has no such flag.
+seed_finish_bound() {
+  [ -z "$PREPARE_GRAPH_BUILD_TIMEOUT" ] ||
+    echo "--graph-build-timeout $PREPARE_GRAPH_BUILD_TIMEOUT bounds each of its waits, the search upkeep's first count among them, so give a longer one if the log says that a wait reached it"
+}
+
+copy_seed_finish() {
+  COPY_SEED_FINISH_STARTED=$(utc_ms)
+  copy_detached copy-seed-finish "$SEED_FINISH_JOB_SECONDS" "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)" "$(seed_finish_bound)"
+  COPY_SEED_FINISH_ENDED=$(utc_ms)
+}
+
 copy_rank_clone_done() {
   # shellcheck disable=SC2016 # expanded by the runner's sh
   kube_read exec "$RUNNER_POD" -c runner -- sh -c 'test -e "$1"' sh "$COPY_DIR/rank-clone.done" >/dev/null 2>&1
@@ -5531,9 +5547,7 @@ copy_run() {
   copy_detached copy-probe 5400 "loadgen copy -probe-projects" "$script"
   copy_step probe "$started"
   note "copy: finishing the seed on the copy (loadgen seed-finish)"
-  COPY_SEED_FINISH_STARTED=$(utc_ms)
-  copy_detached copy-seed-finish "$SEED_FINISH_JOB_SECONDS" "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)"
-  COPY_SEED_FINISH_ENDED=$(utc_ms)
+  copy_seed_finish
   if copy_image_migrated dispatch; then
     sql_pod_up "copy: the image-migrated copy's readiness"
     copy_ready_all "$(duration_seconds "$SEED_FINISH_TIMEOUT")" copy
@@ -5613,13 +5627,20 @@ check_dispatch_identity() {
 
 elapsed_since() { awk -v a="$1" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }'; }
 
-template_guard() {
+seed_guard() {
   local db=$1 commit=$2
   if [ -n "$IN_CLUSTER" ]; then
     note "database $db was not checked for the retired fills it still owes: in-cluster mode has no checkout to read $commit's migrations from"
     return 0
   fi
   seed_template_check psql_at "$db" "$(commit_migration_versions "$REPO_DIR" "$commit")"
+}
+
+template_guard() {
+  local build=""
+  seed_guard "$1" "$2"
+  [ -n "$IN_CLUSTER" ] || build=$(commit_migration_versions "$REPO_DIR" "$2") || exit 1
+  upkeep_counted_check psql_at "$1" "$build"
 }
 
 reset_copy() {
@@ -7302,6 +7323,14 @@ wait_block_index() {
   note "block-index backfill done after $((EPOCHSECONDS - started)) s"
 }
 
+replay_prepare_first_count() {
+  local rc
+  endpoints replay-first-count
+  runner_start -c "$JOB_SECRETS" replay-first-count /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -only search_upkeep -timeout 15m
+  rc=$(runner_wait replay-first-count 1200)
+  [ "$rc" = 0 ] || die "the search upkeep's first count on the seed did not end (loadgen seed-finish -only search_upkeep ended with $rc), so no template was made; see $RUN_DIR/logs/replay-first-count.log"
+}
+
 replay_prepare_start_dispatch() {
   local seconds=$1
   copy_is_ours "deployment ${P}dispatch" ||
@@ -7355,7 +7384,7 @@ replay_prepare_run() {
   fi
   ensure_daemons
 
-  local s_inputs s_stream s_restore s_migrate s_backfill s_vacuum s_checksum bundle_meta_sha seed_parts
+  local s_inputs s_stream s_restore s_migrate s_backfill s_upkeep s_vacuum s_checksum bundle_meta_sha seed_parts
   t0=$EPOCHREALTIME
   replay_get_bundle "$manifest" "$rdir" "$from_dir" loadgen_local
   bundle_meta_sha=$(jq -r '.bundle_meta_sha256 // ""' <<<"$REPLAY_BUNDLE_VERIFIED")
@@ -7395,7 +7424,7 @@ replay_prepare_run() {
   before=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the restored seed's migration failed"
   want_before=$(jq -r .seed.migration "$manifest")
   [ "$before" = "$want_before" ] || die "the restored seed is at migration $before, the manifest says $want_before"
-  template_guard dispatch "$(state .dispatch_commit)"
+  seed_guard dispatch "$(state .dispatch_commit)"
   creator_sql=$(loadgen_local replay-creator-sql -seed-dump-sha256 "$got") ||
     die "replay-prepare: the verified dump is not the permitted immutable fixture"
   fixture_preparation=$(postgres_exec psql -X -U dispatch -d dispatch -v ON_ERROR_STOP=1 -qAt -c "$creator_sql") ||
@@ -7420,6 +7449,10 @@ replay_prepare_run() {
   t0=$EPOCHREALTIME
   wait_block_index dispatch "$dump_sha"
   s_backfill=$(elapsed_since "$t0")
+  t0=$EPOCHREALTIME
+  put_loadgen
+  replay_prepare_first_count
+  s_upkeep=$(elapsed_since "$t0")
   wait_dispatch_quiet
   stop_copy
 
@@ -7429,7 +7462,6 @@ replay_prepare_run() {
   local after checksum
   after=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the migrated seed's migration failed"
   t0=$EPOCHREALTIME
-  put_loadgen
   checksum=$(replay_checksum dispatch) || die "loadgen replay-checksum of the restored template failed"
   s_checksum=$(elapsed_since "$t0")
   psql_write postgres "alter database dispatch rename to $REPLAY_TEMPLATE" >/dev/null || die "renaming dispatch to $REPLAY_TEMPLATE failed"
@@ -7439,7 +7471,7 @@ replay_prepare_run() {
     --argjson before "$before" --argjson after "$after" --argjson schema "$schema" --argjson checksum "$checksum" \
     --arg pg "$(psql_at postgres 'select version()')" --arg at "$(utc_now)" \
     --argjson inputs "$s_inputs" --argjson stream "$s_stream" --argjson restore "$s_restore" \
-    --argjson migrate "$s_migrate" --argjson backfill "$s_backfill" --argjson quiet "$QUIET_SECONDS" \
+    --argjson migrate "$s_migrate" --argjson backfill "$s_backfill" --argjson upkeep "$s_upkeep" --argjson quiet "$QUIET_SECONDS" \
     --argjson vacuum "$s_vacuum" --argjson csum "$s_checksum" --argjson total "$(elapsed_since "$total0")" \
     --argjson fixture "$fixture_preparation" \
     --argjson excluded "$BLOCK_INDEX_EXCLUDED" \
@@ -7447,7 +7479,7 @@ replay_prepare_run() {
       bundle_meta_sha256: $meta, dispatch_commit: $commit, dispatch_image: $image,
       migration_before: $before, migration_after: $after, schema_version: $schema, checksum: $checksum,
       postgres_version: $pg, prepared_at: $at, fixture_preparation: $fixture, block_index_excluded: $excluded,
-      seconds: {inputs: $inputs, stream: $stream, restore: $restore, migrate: $migrate, backfill: $backfill,
+      seconds: {inputs: $inputs, stream: $stream, restore: $restore, migrate: $migrate, backfill: $backfill, search_upkeep: $upkeep,
         quiet: $quiet, vacuum: $vacuum, checksum: $csum, total: $total}}' >"$rec"
   note "replay-prepare done: template $REPLAY_TEMPLATE; $(jq -c '{migration_before, migration_after, schema_version, checksum, fixture_preparation, seconds}' "$rec")"
 }
@@ -10215,7 +10247,7 @@ reuse_copy_run() {
   ensure_daemons
   put_loadgen
   copy_guard "start --reuse-copy" ", so no Dispatch was scaled up; its message is above"
-  reuse_check_complete "$file_copy_id"
+  reuse_check_complete "$file_copy_id" "" "$(jq -r 'if .ready_at == null then "" else "-upkeep-counted " end' "$file")"
   state_set '.copy_image_migrated = $image' --argjson image "$(jq -r '.image_migrated // false' "$file")"
   runner_exec mkdir -p "$COPY_DIR" || die "start --reuse-copy: mkdir $COPY_DIR in the runner failed"
   runner_put "$file" "$COPY_DIR/copy.json"
@@ -10228,12 +10260,12 @@ reuse_copy_run() {
 }
 
 reuse_check_complete() {
-  local copy_id=$1 who=${2:-start --reuse-copy} script private=${OPT[private-projects]:-} flag="" delete_words
+  local copy_id=$1 who=${2:-start --reuse-copy} script private=${OPT[private-projects]:-} flag=${3:-} delete_words
   copy_load_state
   delete_words=$(copy_delete_words) || exit 1
   public_projects_put
   # shellcheck disable=SC2016 # expanded by the runner's sh
-  [ -z "$private" ] || flag='-private-projects "$2" '
+  [ -z "$private" ] || flag+='-private-projects "$2" '
   # shellcheck disable=SC2016 # expanded by the runner's sh
   script=$(copy_script "" dispatch -check-complete "$PUBLIC_PROJECTS_FLAG$flag"'-copy-id "$1"' "")
   runner_check "$who: checking copy $copy_id is complete on the run's database (loadgen copy -check-complete)" \
