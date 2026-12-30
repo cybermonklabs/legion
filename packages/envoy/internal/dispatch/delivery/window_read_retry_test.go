@@ -233,7 +233,7 @@ func TestALegacyCIObservationStaysWhereItsReasonsCannotBeCleared(t *testing.T) {
 	ctx, end := duty.WithFence(t.Context(), fence)
 	t.Cleanup(end)
 	known = true
-	if err := r.readChecks(ctx, repo, 7, "head-7", &windowPassCost{}); err == nil || !strings.Contains(err.Error(), "the reason is held") {
+	if _, err := r.readChecks(ctx, repo, 7, "head-7", &windowPassCost{}); err == nil || !strings.Contains(err.Error(), "the reason is held") {
 		t.Fatalf("the read whose clearing is refused answered %v, want the refusal", err)
 	}
 	if storedUnreadCause(t, r, 7, heldReason) == nil {

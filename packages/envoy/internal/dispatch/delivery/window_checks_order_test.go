@@ -182,7 +182,7 @@ func testWindowChecksFailuresPreserveReason(t *testing.T) {
 			}
 		}
 		ci.set(cievents.Head{}, true, nil)
-		if err := r.readChecks(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"}, 7, "head-7", &windowPassCost{}); err == nil {
+		if _, err := r.readChecks(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"}, 7, "head-7", &windowPassCost{}); err == nil {
 			t.Fatal("the read whose answer the trigger refused succeeded")
 		}
 		assertWindowChecksState(t, r, true, true, failedWindowChecksRead, false)
@@ -529,7 +529,7 @@ func testWindowChecksOrder(t *testing.T, r *WindowReconcile, ci *windowTestCI, w
 	reading = true
 	go func() {
 		defer close(readDone)
-		readErr = reader.readChecks(ctx, windowRepo{"acme/widgets", "acme", "widgets"}, 7, "head-7", &windowPassCost{})
+		_, readErr = reader.readChecks(ctx, windowRepo{"acme/widgets", "acme", "widgets"}, 7, "head-7", &windowPassCost{})
 	}()
 	if !windowChecksFirst(t, "the read to ask CI once it took the row's version", inCI, readDone) {
 		t.Fatalf("the read ended before it asked CI: %v", readErr)
@@ -752,7 +752,7 @@ func precedingChecksCommit(t *testing.T, r *WindowReconcile, write func(context.
 
 func runWindowChecksRead(t *testing.T, r *WindowReconcile) {
 	t.Helper()
-	if err := r.readChecks(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"}, 7, "head-7", &windowPassCost{}); err != nil {
+	if _, err := r.readChecks(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"}, 7, "head-7", &windowPassCost{}); err != nil {
 		t.Fatalf("the failed CI record read: %v", err)
 	}
 }

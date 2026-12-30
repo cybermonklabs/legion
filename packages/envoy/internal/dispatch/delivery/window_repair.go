@@ -131,7 +131,6 @@ func (r *WindowReconcile) keepReadAtWhileCaughtUp(ctx context.Context, full stri
 	_, err := duty.ExecFenced(ctx, r.pool, `
 		update merge_window_repositories w set read_at = $2
 		where w.repo = $1 and w.read_at < $2 and w.complete_read_at is not null
-			and not coalesce(w.base_moved_at >= w.complete_read_at, false)
 			and not exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)`,
 		full, through.at)
 	return errors.Join(readErr, err)
@@ -313,9 +312,8 @@ func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRep
 	if err != nil {
 		return left, err
 	}
-	missing := cost.missingPullAliases
 	readErr := r.readDirect(ctx, repo, due, cost)
-	if err := r.endWindowRepairs(ctx, repo.full, owed); err != nil {
+	if err := r.endWindowRepairs(ctx, repo.full, owed, cost); err != nil {
 		return left, errors.Join(readErr, err)
 	}
 	if readErr != nil {
@@ -324,7 +322,7 @@ func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRep
 		}
 		r.logger.Warn("dispatch: merge window: a repair read failed; the pull request stays owed", "repo", repo.full, "error", readErr)
 	}
-	if readErr != nil || cost.missingPullAliases > missing {
+	if readErr != nil || slices.ContainsFunc(due, func(number int) bool { return !cost.readWholly(repo.full, number) }) {
 		left = append(left, windowLeftFailed)
 	}
 	return left, nil
@@ -379,12 +377,22 @@ func (r *WindowReconcile) owedWindowRepairs(ctx context.Context, repo string, nu
 	return owed, err
 }
 
-func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, owed windowRepairsOwed) error {
+func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, owed windowRepairsOwed, cost *windowPassCost) error {
+	var numbers []int
+	var owedAt []time.Time
+	for i, number := range owed.numbers {
+		if cost.readWholly(repo, number) {
+			numbers, owedAt = append(numbers, number), append(owedAt, owed.owedAt[i])
+		}
+	}
+	if len(numbers) == 0 {
+		return nil
+	}
 	_, err := duty.ExecFenced(ctx, r.pool, `
 		delete from merge_window_repairs d using unnest($2::int[], $3::timestamptz[]) as read(number, owed_at)
 		where d.repo = $1 and d.number = read.number and d.owed_at = read.owed_at
 			and exists (select from pull_request_window_facts f where f.repo = d.repo and f.number = d.number and f.mergeable_read_at >= $4)`,
-		repo, owed.numbers, owed.owedAt, owed.at)
+		repo, numbers, owedAt, owed.at)
 	return err
 }
 
