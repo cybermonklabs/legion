@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -174,7 +175,9 @@ func live(minted secrets.Minted, now time.Time) bool {
 // secrets.ErrMintUpstream, the class of a mint of its own that its bound cut short, and takes the
 // token of a mint that settled first; one whose awaited mint failed answers that
 // mint's error: the mint of the same stored value for the same scope, so what its own mint would
-// have answered. A mint runs to the deadline of the release that started it whatever that
+// have answered. A mint that was not sent because the release that started it has ended, or because
+// nobody could read whether it has, says nothing about the others: each of them begins again with
+// a mint of its own. A mint runs to the deadline of the release that started it whatever that
 // release's caller does (withoutCaller), since other releases may be waiting for it, and a token
 // it mints after every caller has gone is held for the next release. A mint that panics settles
 // its waiters with errScopeMintPanicked and holds nothing, so the next release of the scope mints,
@@ -207,10 +210,12 @@ func (c *scopeTokens) serve(ctx context.Context, key scopeKey, names []string, c
 			// The mint has settled and counted this release as holding its token, which it takes.
 			c.mu.Unlock()
 			<-fill.done
-			return fill.minted, true, true, fill.err
 		case <-fill.done:
-			return fill.minted, true, true, fill.err
 		}
+		if errors.Is(fill.err, serviceends.ErrEnded) || errors.Is(fill.err, serviceends.ErrUnjudged) {
+			return c.serve(ctx, key, names, clock, mint)
+		}
+		return fill.minted, true, true, fill.err
 	}
 	fill := &scopeFill{done: make(chan struct{}), names: withNames(nil, names)}
 	if c.fills == nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -117,6 +118,9 @@ func (s Store) in(ctx context.Context, access pgx.TxAccessMode, fn func(pgx.Tx) 
 func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) error {
 	return logindb.InTx(ctx, s.Pool, options, func(tx pgx.Tx) (bool, error) {
 		err := fn(tx)
+		if err == nil && options.AccessMode == pgx.ReadWrite {
+			err = serviceends.Judge(ctx)
+		}
 		return err == nil, err
 	})
 }

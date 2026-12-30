@@ -1,0 +1,18 @@
+# service-end-review-limit-starts-again: the time for a TokenReview's send starts again at each connection.
+# package: ./internal/cipher/podperson/
+# must fail: TestAReviewLeavesInTimeOrNotAtAll/a_second_send_too_late
+--- a/packages/envoy/internal/cipher/podperson/apiserver.go
++++ b/packages/envoy/internal/cipher/podperson/apiserver.go
+@@ -186,11 +186,10 @@
+ func sendWithin(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+ 	ctx, cancel := context.WithCancelCause(ctx)
+ 	late := func() { cancel(context.DeadlineExceeded) }
+-	end := time.Now().Add(limit)
+ 	timer := time.AfterFunc(limit, late)
+ 	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+ 			GotConn: func(httptrace.GotConnInfo) {
+-				left := time.Until(end)
++				left := limit
+ 				if left <= 0 {
+ 					late()
+ 				}

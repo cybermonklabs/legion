@@ -7,19 +7,25 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 var Scopes = []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 
-const answerLimit = 1 << 20
+const (
+	answerLimit = 1 << 20
+	sendLimit   = 5 * time.Second
+)
 
 const (
 	extraPodName = "authentication.kubernetes.io/pod-name"
@@ -124,6 +130,14 @@ func (a *APIServer) call(ctx context.Context, method, path string, body []byte, 
 	if err != nil || bearer.AccessToken == "" {
 		return fmt.Errorf("%w: the broker's account gave no token for %s", ErrClusterUnavailable, who)
 	}
+	if method != http.MethodGet {
+		sending, stop := sendWithin(ctx, sendLimit)
+		defer stop()
+		if err := serviceends.Judge(sending); err != nil {
+			return err
+		}
+		ctx = sending
+	}
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -164,4 +178,31 @@ func (a *APIServer) call(ctx context.Context, method, path string, body []byte, 
 		return fmt.Errorf("%w: %s answered no JSON object", ErrClusterUnavailable, who)
 	}
 	return nil
+}
+
+// sendWithin ends the context of one request where the request has not left whole within limit, and never while
+// its answer is waited for. The HTTP client can send a request again by itself, so each connection it gets starts
+// the wait anew, to the same end.
+func sendWithin(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	late := func() { cancel(context.DeadlineExceeded) }
+	end := time.Now().Add(limit)
+	timer := time.AfterFunc(limit, late)
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) {
+				left := time.Until(end)
+				if left <= 0 {
+					late()
+				}
+				timer.Reset(left)
+			},
+			WroteRequest: func(sent httptrace.WroteRequestInfo) {
+				if sent.Err == nil {
+					timer.Stop()
+				}
+			},
+		}), func() {
+			timer.Stop()
+			cancel(context.Canceled)
+		}
 }

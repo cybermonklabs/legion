@@ -70,7 +70,7 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 		s.refuseHoldCaller(w, "verify the operator's platform token", err)
 		return caller{}, false
 	}
-	if s.refuseEndedCaller(w, r, verified) {
+	if s.refuseEndedCaller(w, r, verified) || s.refuseServiceEndedAtHold(w, r, verified) {
 		return caller{}, false
 	}
 	return caller{operator: verified.Account.Address}, true
@@ -138,7 +138,7 @@ func holdRowAnswer(row natshold.Row) holdRow {
 type holdRefusal struct {
 	// The refusal's code: bad_request, too_large, bad_signature, bad_transition, not_operator,
 	// no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew, kubernetes_account,
-	// cut_off or issuer_unavailable.
+	// cut_off, service_ended or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`
@@ -407,6 +407,8 @@ func (s *server) moveNATSHold(w http.ResponseWriter, r *http.Request, operator s
 	var conflict *natshold.Conflict
 	switch {
 	case err == nil:
+	case refuseHoldEnded(w, err):
+		return
 	case errors.Is(err, errRowSkewed):
 		writeHoldRefusal(w, http.StatusConflict, "clock_skew", "the move stores nothing: "+err.Error(), nil)
 		return
@@ -512,6 +514,8 @@ func (s *server) putNATSHoldRecord(w http.ResponseWriter, r *http.Request, _ str
 	var conflict *natshold.Conflict
 	switch {
 	case err == nil:
+	case refuseHoldEnded(w, err):
+		return
 	case !errors.As(err, &conflict):
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "write the hold record", err)
 		return
@@ -658,6 +662,8 @@ func (s *server) deleteNATSHoldCohort(w http.ResponseWriter, r *http.Request, _ 
 	var conflict *natshold.Conflict
 	switch {
 	case err == nil:
+	case refuseHoldEnded(w, err):
+		return
 	case errors.Is(err, errJournalUnknown):
 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the cohort is not deleted: "+err.Error(), nil)
 		return
@@ -747,6 +753,8 @@ func (s *server) putNATSHoldCutover(w http.ResponseWriter, r *http.Request, oper
 	var conflict *natshold.Conflict
 	switch {
 	case err == nil:
+	case refuseHoldEnded(w, err):
+		return
 	case isSignatureRefusal(err):
 		writeHoldRefusal(w, http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the row at the hold row's current gen: "+err.Error(), nil)
 		return
