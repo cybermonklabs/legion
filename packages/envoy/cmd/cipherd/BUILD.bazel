@@ -319,6 +319,14 @@ _CIPHERD_JUDGE_SERVING_S1_TESTS = [
     "TestTheServingJudgeClientTakesTheAdmittedGiveUpInPlaceOfItsTenSecondGuard",
 ]
 
+_MANAGED_PERSON_POD_TESTS = [
+    "TestManagedPersonPodNeedsWorkerProtection",
+    "TestManagedPersonPodRechecksCredentialDeliveryAndRenewal",
+    "TestManagedPersonPodOwnerRequiresCurrentVerifiedSignIn",
+    "TestManagedPersonPodAirlockRechecksCachedAndRemintedValues",
+    "TestManagedPersonPodOrdinaryNamespaceEnrollment",
+]
+
 go_test(
     name = "cipherd_test",
     size = "small",  # keep
@@ -460,7 +468,7 @@ go_test(
             _HOLDER_BOUND,
             _PATHS_OUTAGE,
             _WEBSOCKET_BOUND,
-        ] + _LOGIN_SILENCE_TESTS + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS),
+        ] + _LOGIN_SILENCE_TESTS + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS + _MANAGED_PERSON_POD_TESTS),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -918,7 +926,7 @@ go_test_part(
     of = "cipherd_test",
     args = [
         "-test.run",
-        "^TestManagedPersonPod(NeedsWorkerProtection|RechecksCredentialDeliveryAndRenewal|OwnerRequiresCurrentVerifiedSignIn|AirlockRechecksCachedAndRemintedValues)$",
+        anchored(_MANAGED_PERSON_POD_TESTS),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
