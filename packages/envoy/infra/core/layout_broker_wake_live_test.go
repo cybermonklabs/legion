@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"encoding/json"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -41,6 +40,7 @@ func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
 				require.Empty(t, account.StreamImports)
 				require.Empty(t, account.StreamExports)
 				require.Empty(t, account.ServiceExports)
+				require.Equal(t, []natslayout.ServiceImport{{Subject: "notifications.envoy.brokerwake.*", From: "JETSTREAM"}}, account.ServiceImports)
 			}
 			admin := adminIn(row.held)
 			s := startRigServer(t, "layout-broker-wake", "", withStatic(t, h.text(t, layout), admin))
@@ -50,20 +50,7 @@ func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, row.account, s.account(t, broker.Conn))
 
-			t.Run("stored", func(t *testing.T) {
-				msg := requireAPIAnswer(t, broker.Conn, lane, []byte("wake"))
-				var ack pubAck
-				require.NoError(t, json.Unmarshal(msg.Data, &ack))
-				require.Equal(t, bus.Stream, ack.Stream)
-				got, err := stream.GetLastMsgForSubject(rigContext(t), lane)
-				require.NoError(t, err)
-				require.Equal(t, "wake", string(got.Data))
-			})
-			if row.step != natslayout.StepNone {
-				account, ok := layout.Account(row.account)
-				require.True(t, ok)
-				require.Equal(t, []natslayout.ServiceImport{{Subject: "notifications.envoy.brokerwake.*", From: "JETSTREAM"}}, account.ServiceImports)
-			}
+			requireStored(t, broker.Conn, stream, lane)
 			for _, subject := range []string{
 				"notifications.agent.s1", "notifications.envoy.notice._.s1", "notifications.dispatch.agent._.s1",
 				"notifications.envoy.brokerwake.s1.extra",

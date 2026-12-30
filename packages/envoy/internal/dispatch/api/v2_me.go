@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -119,12 +120,18 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: core.WhoamiScopes(actor.Credential),
-		MemberKind: core.MemberKindOf(viewer, resolved), Admin: s.AdminReaches(r, viewer, "")}
+	me := meOf(r, actor, human)
+	me.MemberKind = core.MemberKindOf(viewer, resolved)
+	me.Admin = s.AdminReaches(r, viewer, "")
+	core.WriteJSON(w, http.StatusOK, me)
+}
+
+func meOf(r *http.Request, actor model.Actor, human bool) meV2 {
+	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: core.WhoamiScopes(actor.Credential)}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
-	case actor.Owner != nil:
+	case actor.Owner != nil && (actor.Credential == nil || !actor.Credential.ResultsOnly):
 		me.Person = new(model.CanonicalLogin(*actor.Owner))
 	}
 	if !human && actor.Kind == "session" && actor.ID != "" {
@@ -136,13 +143,9 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	_, required, err := s.SignInRequired(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	me.SignInRequired = required
-	core.WriteJSON(w, http.StatusOK, me)
+	_, broker := ciphertoken.Presented(r)
+	me.SignInRequired = core.SignInRefusal(actor, broker) != nil
+	return me
 }
 
 type agentTokensV2Query struct {
@@ -154,7 +157,7 @@ func (s *server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tokens, err := s.agentTokensOf(r.Context(), actor.ID)
+	tokens, err := s.agentTokensOf(r, actor.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -170,27 +173,30 @@ func (s *server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	s.createAgentTokenFrom(w, r, actor, core.V2Body[createAgentTokenInput](r))
 }
 
-func (s *server) requireAgentTokenV2(w http.ResponseWriter, r *http.Request, owner, id string) bool {
-	return s.RequireHeldV2(w, r, id, "agent token", `select exists (
-		select 1 from agent_tokens where id = $1 and owner = $2
-		union all
-		select 1 from agent_read_tokens where id = $1 and owner = $2
-	)`,
-		core.Errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id), owner)
+func missingAgentTokenV2(id string) error {
+	return core.Errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id)
+}
+
+func (s *server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	return s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
 }
 
 func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
-	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {
+	if !ok {
 		return
 	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID)
+	reach, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
+	if !held {
+		return
+	}
+	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID, reach)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !revoked {
-		core.WriteError(w, r, apicode.AgentTokenNotFound, "you hold no agent token "+r.PathValue("id"))
+		s.WriteHandlerError(w, r, missingAgentTokenV2(r.PathValue("id")))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -198,10 +204,14 @@ func (s *server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
-	if !ok || !s.requireAgentTokenV2(w, r, actor.ID, r.PathValue("id")) {
+	if !ok {
 		return
 	}
-	s.updateAgentTokenScopesFrom(w, r, actor, core.V2Body[updateAgentTokenScopesInput](r))
+	reach, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
+	if !held {
+		return
+	}
+	s.updateAgentTokenScopesFrom(w, r, actor, reach, core.V2Body[updateAgentTokenScopesInput](r))
 }
 
 type markStaleV2 struct {
@@ -456,7 +466,7 @@ func markItemWrite(item markItemV2) (markWrite, error) {
 	}
 	value := reflect.New(reflect.TypeOf(arm))
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
-		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %v", item.Kind, item.ID, err)
+		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}
 	return markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID), arm: value.Elem().Interface()}, nil
 }

@@ -1,0 +1,15 @@
+# nats-session-path-new-link-without-a-path: a session without a path gets a row when the operator asks for a new link.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestARequestThatMayNotBeMadeLeavesTheLink/a-new-link-for-a-session-without-a-path
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -140,6 +140,9 @@
+ 		path, link, err = withoutARow(newest)
+ 	}
+ 	unread := errors.Is(err, ErrUnknownPath)
++	if err == nil && path == "" && r.From == FromAny && !r.restores() {
++		path, link, found = Path(r.To), r.After, true
++	}
+ 	if err != nil && !(unread && r.restores()) {
+ 		return verdict{}, err
+ 	}
