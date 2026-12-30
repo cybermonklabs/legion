@@ -363,33 +363,58 @@ func pastWithinShare(got *alignedUpload, live, next *Node, written map[string]st
 	return ""
 }
 
-func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheFirstFifthOfTheDrawnDocuments(t *testing.T) {
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheFirstTenthOfTheDrawnDocuments(t *testing.T) {
 	t.Parallel()
-	alignGenDrawFifth(t, 0)
+	alignGenDrawTenth(t, 0)
 }
 
-func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheSecondFifthOfTheDrawnDocuments(t *testing.T) {
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheSecondTenthOfTheDrawnDocuments(t *testing.T) {
 	t.Parallel()
-	alignGenDrawFifth(t, 1)
+	alignGenDrawTenth(t, 1)
 }
 
-func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheThirdFifthOfTheDrawnDocuments(t *testing.T) {
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheThirdTenthOfTheDrawnDocuments(t *testing.T) {
 	t.Parallel()
-	alignGenDrawFifth(t, 2)
+	alignGenDrawTenth(t, 2)
 }
 
-func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheFourthFifthOfTheDrawnDocuments(t *testing.T) {
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheFourthTenthOfTheDrawnDocuments(t *testing.T) {
 	t.Parallel()
-	alignGenDrawFifth(t, 3)
+	alignGenDrawTenth(t, 3)
 }
 
-func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheLastFifthOfTheDrawnDocuments(t *testing.T) {
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheFifthTenthOfTheDrawnDocuments(t *testing.T) {
 	t.Parallel()
-	alignGenDrawFifth(t, 4)
+	alignGenDrawTenth(t, 4)
 }
 
-// The floors are over every seed: a fifth of the seeds reaches the moves path within caps too seldom to hold a
-// fifth of each floor. The code's alignment alone decides a reach, so this runs none of the checks of the fifths.
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheSixthTenthOfTheDrawnDocuments(t *testing.T) {
+	t.Parallel()
+	alignGenDrawTenth(t, 5)
+}
+
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheSeventhTenthOfTheDrawnDocuments(t *testing.T) {
+	t.Parallel()
+	alignGenDrawTenth(t, 6)
+}
+
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheEighthTenthOfTheDrawnDocuments(t *testing.T) {
+	t.Parallel()
+	alignGenDrawTenth(t, 7)
+}
+
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheNinthTenthOfTheDrawnDocuments(t *testing.T) {
+	t.Parallel()
+	alignGenDrawTenth(t, 8)
+}
+
+func TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheLastTenthOfTheDrawnDocuments(t *testing.T) {
+	t.Parallel()
+	alignGenDrawTenth(t, 9)
+}
+
+// The floors are over every seed: a tenth of the seeds reaches the moves path within caps too seldom to hold a
+// tenth of each floor. The code's alignment alone decides a reach, so this runs none of the checks of the tenths.
 func TestTheDrawnDocumentsReachTheMovesPathWithinCaps(t *testing.T) {
 	t.Parallel()
 	tally := map[string]int{}
@@ -415,8 +440,8 @@ type alignGenCapped struct {
 
 var alignGenCaps = alignGenCapped{places: 3, rows: 2}
 
-func alignGenDrawFifth(t *testing.T, fifth uint64) {
-	alignGenDrawSeeds(t, alignGenCaps, fifth*alignGenSeeds/5, (fifth+1)*alignGenSeeds/5)
+func alignGenDrawTenth(t *testing.T, tenth uint64) {
+	alignGenDrawSeeds(t, alignGenCaps, tenth*alignGenSeeds/10, (tenth+1)*alignGenSeeds/10)
 }
 
 func alignGenDraws(t *testing.T, capped alignGenCapped) {

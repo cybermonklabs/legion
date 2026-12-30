@@ -599,11 +599,50 @@ func (r *anchorRig) requireClearedWithItsBlock(t *testing.T, id, held, quote str
 	}
 }
 
-func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
+type uploadRow struct {
+	name, seed, upload, quote string
+	occurrence                int
+	markedIn                  string
+	markedOf                  int
+	orphaned                  bool
+}
+
+func requireUploadRows(t *testing.T, rows []uploadRow) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newAnchorRig(t, testServerOptions{}, row.seed)
+			comment := rig.comment(t, "On "+row.quote+".", row.quote, new(row.occurrence))
+			held := *comment.Anchor.BlockID
+
+			rig.upload(t, row.upload)
+			uploaded := rig.blocks(t)
+			for _, block := range *uploaded.Blocks {
+				t.Logf("the upload's %s %s holds %q", block.Type, block.ID, uploaded.Markdown[block.From:block.To])
+			}
+
+			switch {
+			case row.orphaned:
+				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, orphaned: true})
+				rig.requireCleared(t, "after the upload", "comments", comment.ID, held)
+			case row.markedIn == "":
+				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, block: new(held), anchorBlock: held})
+			default:
+				marked := rig.firstBlockID(t, row.markedIn, max(row.markedOf, 1))
+				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, block: new(marked), anchorBlock: marked})
+			}
+		})
+	}
+}
+
+const (
+	seedSplit = "Intro.\n\nAlpha beta gamma.\n\nOutro.\n"
+	seedShort = "Intro.\n\nAlpha beta.\n\nOutro.\n"
+	seedLong  = "Intro.\n\nAlpha beta gamma delta.\n\nOutro.\n"
+)
+
+func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion(t *testing.T) {
 	t.Parallel()
-	const seedSplit = "Intro.\n\nAlpha beta gamma.\n\nOutro.\n"
-	const seedShort = "Intro.\n\nAlpha beta.\n\nOutro.\n"
-	const seedLong = "Intro.\n\nAlpha beta gamma delta.\n\nOutro.\n"
 
 	t.Run("split, mark in the first half, by replace", func(t *testing.T) {
 		rig := newAnchorRig(t, testServerOptions{}, seedSplit)
@@ -927,14 +966,11 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			rig.requireCleared(t, "after the upload", "comments", comment.ID, held)
 		})
 	}
+}
 
-	for _, row := range []struct {
-		name, seed, upload, quote string
-		occurrence                int
-		markedIn                  string
-		markedOf                  int
-		orphaned                  bool
-	}{
+func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadOverRepeatedText(t *testing.T) {
+	t.Parallel()
+	requireUploadRows(t, []uploadRow{
 		{
 			name: "an unchanged paragraph in a changed list item whose sibling item is deleted",
 			seed: "Q\n\n- Q\n\n  red\n- Z\n", upload: "Q\n\n- Q\n\n  red!\n", quote: "Q", occurrence: 1,
@@ -1086,6 +1122,12 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			seed:   "red Q\n\nUnique words.\n\nred Q\n",
 			upload: "red Q\n\nUnique words.\n\nblue Q\n", quote: "Q", occurrence: 1, markedIn: "blue Q",
 		},
+	})
+}
+
+func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOrAPeersSplit(t *testing.T) {
+	t.Parallel()
+	requireUploadRows(t, []uploadRow{
 		{
 			name:   "an item's paragraph whose copy sits deeper in its own changed item, the other item, which holds neither, deleted",
 			seed:   "- Q\n\n  - Q\n\n  red\n- Z\n",
@@ -1168,30 +1210,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			name: "a repeated paragraph between two unique ones that swap",
 			seed: "U\n\nS\n\nV\n\nS\n", upload: "V\n\nS\n\nU\n\nS\n", quote: "S", orphaned: true,
 		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig := newAnchorRig(t, testServerOptions{}, row.seed)
-			comment := rig.comment(t, "On "+row.quote+".", row.quote, new(row.occurrence))
-			held := *comment.Anchor.BlockID
-
-			rig.upload(t, row.upload)
-			uploaded := rig.blocks(t)
-			for _, block := range *uploaded.Blocks {
-				t.Logf("the upload's %s %s holds %q", block.Type, block.ID, uploaded.Markdown[block.From:block.To])
-			}
-
-			switch {
-			case row.orphaned:
-				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, orphaned: true})
-				rig.requireCleared(t, "after the upload", "comments", comment.ID, held)
-			case row.markedIn == "":
-				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, block: new(held), anchorBlock: held})
-			default:
-				marked := rig.firstBlockID(t, row.markedIn, max(row.markedOf, 1))
-				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, block: new(marked), anchorBlock: marked})
-			}
-		})
-	}
+	})
 
 	t.Run("a resolved orphan, then the upload", func(t *testing.T) {
 		rig := newAnchorRig(t, testServerOptions{}, "Q Q\n\nQ\n")
@@ -1444,6 +1463,10 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		rig.requireComment(t, "after the settlement repaired the repeat", created.ID,
 			placement{quote: "beta", block: new(repaired), anchorBlock: repaired})
 	})
+}
+
+func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUpload(t *testing.T) {
+	t.Parallel()
 
 	t.Run("the block-id backfill's repair of a repeat", func(t *testing.T) {
 		rig := newPeerAnchorRig(t, seedShort)
