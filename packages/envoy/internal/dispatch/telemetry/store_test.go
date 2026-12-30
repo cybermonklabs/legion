@@ -129,9 +129,7 @@ var oneRecordParts = [5]map[string][]string{
 		"daemon-state":    {"legion_state_events"},
 		"dispatch-record": {"dispatch_records"},
 	},
-	{
-		"github-rate": {"github_rate"},
-	},
+	{},
 	{
 		"design-gate":   {"legion_state_events"},
 		"worker-events": {"legion_worker_events"},
