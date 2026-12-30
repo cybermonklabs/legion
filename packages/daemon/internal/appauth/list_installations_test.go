@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +46,14 @@ func TestListInstallationsReadsEveryPageAndKeepsASuspendedInstallation(t *testin
 		}
 		fmt.Fprintf(w, "[%s]", strings.Join(entries, ","))
 	}})
-	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", PrivateKey: key}}, Options{BaseURL: server.URL, HTTPClient: server.Client()})
+	counter := githubrate.NewCounter()
+	counter.SetUntaggedLog(slog.New(slog.DiscardHandler))
+	var charged []githubrate.Call
+	counter.SetRecorder(func(call githubrate.Call) { charged = append(charged, call) })
+	client := &http.Client{Transport: counter.Transport(server.URL, server.Client().Transport)}
+	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", PrivateKey: key}}, Options{
+		BaseURL: server.URL, HTTPClient: client, Counter: counter,
+	})
 	defer tokens.Close()
 
 	listed, err := tokens.ListInstallations(context.Background(), Implement)
@@ -65,6 +74,48 @@ func TestListInstallationsReadsEveryPageAndKeepsASuspendedInstallation(t *testin
 	defer mu.Unlock()
 	if !slices.Equal(pages, []string{"1", "2"}) {
 		t.Errorf("ListInstallations read pages %v, want 1 and 2", pages)
+	}
+	if len(charged) != 2 {
+		t.Fatalf("recorded %d App calls for the two pages", len(charged))
+	}
+	for _, call := range charged {
+		if call.Caller != "source:legion/daemon/internal/appauth.(*Manager).listInstallations" ||
+			call.Method != http.MethodGet || call.Installation != "app-12345" {
+			t.Errorf("installation listing recorded as %+v", call)
+		}
+	}
+}
+
+func TestInstalledOwnersKeepsTheSharedRequestsCaller(t *testing.T) {
+	_, key := testAppKey(t)
+	var requests atomic.Int64
+	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/app/installations" || r.Method != http.MethodGet {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		requests.Add(1)
+		fmt.Fprint(w, `[{"id":101,"app_slug":"example-app","account":{"login":"acme"}}]`)
+	}})
+	counter := githubrate.NewCounter()
+	counter.SetUntaggedLog(slog.New(slog.DiscardHandler))
+	var charged []githubrate.Call
+	counter.SetRecorder(func(call githubrate.Call) { charged = append(charged, call) })
+	client := &http.Client{Transport: counter.Transport(server.URL, server.Client().Transport)}
+	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", PrivateKey: key}}, Options{
+		BaseURL: server.URL, HTTPClient: client, Counter: counter,
+	})
+	defer tokens.Close()
+
+	owners, err := tokens.InstalledOwners(t.Context(), Implement)
+	if err != nil || !slices.Equal(owners, []string{"acme"}) {
+		t.Fatalf("InstalledOwners = %v, %v", owners, err)
+	}
+	if sent := requests.Load(); sent != 1 || len(charged) != 1 {
+		t.Fatalf("GitHub received %d calls and the counter recorded %d, want one each", sent, len(charged))
+	}
+	if call := charged[0]; call.Caller != "source:legion/daemon/internal/appauth.(*Manager).InstalledOwners" || call.Method != http.MethodGet {
+		t.Errorf("the shared installation read recorded as %+v", call)
 	}
 }
 
