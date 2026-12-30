@@ -305,7 +305,7 @@ type sessionRelays struct {
 	openReceipts    int
 	refusals        map[string]map[relayRefusal]relayRefused
 	heldAnswers     map[string]map[session.ExpiryKey]*heldRelayAnswer
-	lastTries       bool
+	lastTries       context.Context
 	judgingAnswers  map[string]bool
 	lines           inflight
 	streamStarts    map[string]uint64
@@ -1052,11 +1052,11 @@ func (m *sessionRelays) beginStop(ctx context.Context) {
 	})
 }
 
-func (m *sessionRelays) waitReplyWrites(ctx context.Context) bool {
+func (m *sessionRelays) waitReplyWrites(stop, ctx context.Context) bool {
 	m.framesMu.Lock()
 	m.repliesClosed = true
 	m.framesMu.Unlock()
-	m.retryHeldAnswers()
+	m.retryHeldAnswers(stop)
 	return m.lines.wait(ctx)
 }
 
@@ -1075,7 +1075,7 @@ func (m *sessionRelays) waitCleanStopWrites(stop context.Context, wait time.Dura
 		m.logger.Warn("session relays still running before lease release")
 		return
 	}
-	if !m.waitReplyWrites(ctx) {
+	if !m.waitReplyWrites(stop, ctx) {
 		m.logger.Warn("session relay writes still in flight before lease release")
 	}
 }
@@ -1096,8 +1096,7 @@ func (m *sessionRelays) stop(ctx context.Context) {
 	if !m.runs.wait(ctx) {
 		m.logger.Warn("session relays still running at shutdown")
 	}
-	defer m.endLastTries()
-	if !m.waitReplyWrites(ctx) {
+	if !m.waitReplyWrites(ctx, ctx) {
 		m.logger.Warn("session relay lines, acknowledgements or role receipts still out at shutdown")
 	}
 }

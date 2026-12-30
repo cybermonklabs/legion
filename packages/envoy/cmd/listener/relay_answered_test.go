@@ -927,36 +927,50 @@ func TestAStopTriesAHeldWriteAtOnceBesideOtherWork(t *testing.T) {
 // run out is held and not tried again. Control: a permission that outlives the stop tries it again.
 func TestAListenerWhoseStopHasEndedTriesNoHeldWriteAgain(t *testing.T) {
 	t.Parallel()
-	rig := newToldRig(t, answerSettings{})
-	frame := answerPaths[0].handOver(t, rig)
-	fails := make(chan struct{})
-	var tries atomic.Int32
-	rig.probe.set(func() {
-		rig.probe.beforeSend = func(_, key string) error {
-			if key != rig.sessionID {
-				return nil
+	for _, row := range []struct {
+		name  string
+		after func(lateHandBack, fail func())
+	}{
+		{"the write fails", func(_, fail func()) { fail() }},
+		{"a late hand-back, then the write fails", func(lateHandBack, fail func()) { lateHandBack(); fail() }},
+		{"the write fails, then a late hand-back", func(lateHandBack, fail func()) { fail(); lateHandBack() }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newToldRig(t, answerSettings{})
+			frame := answerPaths[0].handOver(t, rig)
+			fails := make(chan struct{})
+			var tries atomic.Int32
+			rig.probe.set(func() {
+				rig.probe.beforeSend = func(_, key string) error {
+					if key != rig.sessionID {
+						return nil
+					}
+					if tries.Add(1) == 1 {
+						<-fails
+					}
+					return errAnswerNotStored
+				}
+			})
+			rig.standIn.reply(frame, bus.RelayReplyDone)
+			testwait.Eventually(t, "the answer's write to begin", func() bool { return tries.Load() == 1 })
+			stop, end := context.WithTimeout(context.Background(), time.Second)
+			defer end()
+			testwait.Returns(t, "the listener's relays to stop with the write under way", func() { rig.relays.stop(stop) })
+			if stop.Err() == nil {
+				t.Fatal("UNKNOWN: the stop ended before its time with the answer's write under way")
 			}
-			if tries.Add(1) == 1 {
-				<-fails
+			row.after(func() { rig.relays.waitCleanStopWrites(stop, handBackRelayWritesWait) }, func() {
+				close(fails)
+				rig.requireHeld(t, 1, frame.seq)
+			})
+			if !rig.relays.lines.wait(testwait.Context(t)) {
+				t.Fatal("UNKNOWN: the acknowledgements under way did not end")
 			}
-			return errAnswerNotStored
-		}
-	})
-	rig.standIn.reply(frame, bus.RelayReplyDone)
-	testwait.Eventually(t, "the answer's write to begin", func() bool { return tries.Load() == 1 })
-	stop, end := context.WithTimeout(context.Background(), time.Second)
-	defer end()
-	testwait.Returns(t, "the listener's relays to stop with the write under way", func() { rig.relays.stop(stop) })
-	if stop.Err() == nil {
-		t.Fatal("UNKNOWN: the stop ended before its time with the answer's write under way")
-	}
-	close(fails)
-	rig.requireHeld(t, 1, frame.seq)
-	if !rig.relays.lines.wait(testwait.Context(t)) {
-		t.Fatal("UNKNOWN: the acknowledgements under way did not end")
-	}
-	if got := tries.Load(); got != 1 {
-		t.Errorf("the answer's write was tried %d times, want the one that failed after the stop had ended", got)
+			if got := tries.Load(); got != 1 {
+				t.Errorf("the answer's write was tried %d times, want the one that failed after the stop had ended", got)
+			}
+		})
 	}
 }
 
