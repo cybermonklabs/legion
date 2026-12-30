@@ -184,6 +184,7 @@ export interface ToolResultEvent {
   readonly toolName: string;
   readonly toolCallId: string;
   readonly input: Record<string, unknown>;
+  readonly content: readonly ContentBlock[];
   readonly details: unknown;
   readonly isError: boolean;
 }
@@ -343,7 +344,10 @@ export interface PiEventContract {
     readonly result: SessionStopEventResult;
   };
   readonly tool_call: { readonly event: ToolCallEvent; readonly result: ToolCallEventResult };
-  readonly tool_result: { readonly event: ToolResultEvent; readonly result: undefined };
+  readonly tool_result: {
+    readonly event: ToolResultEvent;
+    readonly result: { readonly content?: readonly ContentBlock[] };
+  };
   readonly tool_execution_start: {
     readonly event: ToolExecutionStartEvent;
     readonly result: undefined;

@@ -27,7 +27,7 @@ The task working copies live beside it and share its Jujutsu repository, with na
 Watchman watches the issue workspace with `watch` rather than `watch-project`, since the workspace holds no `.git` for watchman to find a project root by.
 `workspace-init` runs no `stale-locks` step and the launcher runs no git lock sweep, since the pod holds no Git repository.
 
-## Provisioning and saves
+## Provisioning
 
 If the disk already holds the issue workspace, provisioning runs `jj workspace update-stale` and `jj lattice fetch`.
 Otherwise it tries `vwsd restore --working-copy --replace` to restore the last recorded issue save and fence the previous save lease.
@@ -35,9 +35,28 @@ With `--replace`, `vwsd restore` exits 3 when the server reports no saved head f
 Only that exit starts `jj lattice init`, which checks out the default Lattice line, adds the GitHub repository as `origin`, and starts from the issue branch if GitHub already has it.
 Any other restore failure stops provisioning and reports the error from `vwsd`.
 
-The launcher starts a save round every five seconds.
-A round saves each linked task working copy before the standalone issue workspace, which keeps the shared Jujutsu operation log.
-It logs each save that does not return `RECORDED`.
+## Saves
+
+After a tool that can write finishes, Oh My Pi asks the launcher to save the pane's working copy through a pod-local Unix socket.
+The tool waits up to two seconds for one line of durability information.
+Read-only tools skip the request.
+
+The launcher watches file changes and aims to start a save 500 ms after the last change or five seconds after the first pending change during a continuous burst.
+Idle workspaces cause no scheduled saves.
+The watcher adds directories created or moved into the workspace and leaves Jujutsu's internal `.jj` writes to tool-triggered saves.
+The launcher runs one save command at a time, and requests received after a save starts wait for the next one.
+When a linked task copy needs saving, the launcher saves it before the standalone issue workspace, which holds the shared Jujutsu operation log.
+The task's durability line accounts for both saves.
+
+- `local` means the launcher has no confirmation that the covered changes left the pod.
+- `stored` means the snapshot reached a bucket held in two zones.
+- `recorded` means the workspace's head row names the snapshot.
+
+The line names `/legion/scratch` and any files the save reports it skipped.
+On a failure or a two-second wait expiry, it says which workspace changes it could not confirm.
+The two-second wait ends the tool's wait while the launcher continues the save.
+The launcher logs saves that fail or stop at `local` or `stored`.
+
 Each workspace has its own checkpoint directory under `/legion/lattice-saves/<owner>/<repo>`, which `vwsd save --state-dir` reuses across save rounds on the same pod.
 The worker image must provide a `vwsd save` command that accepts this flag.
 A replacement pod recreates linked copies from the saved working-copy commits in the issue repository, or from their published branches when the issue save has no working-copy commit for them.

@@ -6,26 +6,40 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const latticeSaveInterval = 5 * time.Second
-const latticeFetchInterval = time.Minute
-const latticeCommandTimeout = time.Minute
+const (
+	latticeSaveSocketVariable = "LEGION_LATTICE_SAVE_SOCKET"
+	latticeSaveDebounce       = 500 * time.Millisecond
+	latticeSaveInterval       = 5 * time.Second
+	latticeToolWait           = 2 * time.Second
+	latticeFetchInterval      = time.Minute
+	latticeCommandTimeout     = time.Minute
+)
 
-func serveLattice(ctx context.Context, cfg Config, server string, run workspace.Runner, log func(string, ...any)) <-chan struct{} {
+func serveLattice(ctx context.Context, cfg Config, server string, run workspace.Runner, log func(string, ...any)) (string, <-chan struct{}) {
 	done := make(chan struct{})
-	if server == "" || !cfg.firstProcess() {
+	off := func() (string, <-chan struct{}) {
 		close(done)
-		return done
+		return "", done
+	}
+	if server == "" || !cfg.firstProcess() {
+		return off()
 	}
 	dir := cfg.Workspace
 	if dir == "" {
@@ -33,36 +47,44 @@ func serveLattice(ctx context.Context, cfg Config, server string, run workspace.
 		dir, err = os.Getwd()
 		if err != nil {
 			log("launcher: Lattice maintenance cannot read its workspace path: %v", err)
-			close(done)
-			return done
+			return off()
 		}
 	}
 	ws, err := workspace.WorkspaceOf(dir)
 	if err != nil || !ws.Lattice || ws.TaskCopy {
 		log("launcher: Lattice maintenance needs the standalone issue workspace at %s: %v", dir, err)
-		close(done)
-		return done
+		return off()
 	}
+	saves := newLatticeSaveQueue(ws.Dir)
+	socketDir := cfg.WatchmanDir
+	if socketDir == "" {
+		socketDir = WatchmanDir
+	}
+	socket, socketDone := serveLatticeSocket(ctx, socketDir, saves, log)
+	watcher := startLatticeWatch(ctx, saves, ws, log)
 	var loops sync.WaitGroup
-	loops.Add(2)
-	go func() {
-		defer loops.Done()
-		latticeEvery(ctx, latticeSaveInterval, func() { saveLatticeCopies(ctx, run, ws, server, log) })
-	}()
-	go func() {
-		defer loops.Done()
-		latticeEvery(ctx, latticeFetchInterval, func() {
-			argv := []string{"jj", "lattice", "fetch", "-R", ws.Dir}
-			if _, err := workspace.RunChecked(ctx, run, argv, nil, ws.Dir); err != nil && ctx.Err() == nil {
-				log("launcher: Lattice fetch of %s failed: %v", ws.Dir, err)
-			}
+	loops.Go(func() {
+		saves.serve(ctx, func(dir string) latticeSaveReport {
+			return saveLatticeCopy(ctx, run, ws.Dir, dir, server, log)
 		})
-	}()
+	})
+	loops.Go(func() { followLattice(ctx, run, ws.Dir, log) })
 	go func() {
 		loops.Wait()
+		<-socketDone
+		<-watcher
 		close(done)
 	}()
-	return done
+	return socket, done
+}
+
+func followLattice(ctx context.Context, run workspace.Runner, dir string, log func(string, ...any)) {
+	latticeEvery(ctx, latticeFetchInterval, func() {
+		argv := []string{"jj", "lattice", "fetch", "-R", dir}
+		if _, err := workspace.RunChecked(ctx, run, argv, nil, dir); err != nil && ctx.Err() == nil {
+			log("launcher: Lattice fetch of %s failed: %v", dir, err)
+		}
+	})
 }
 
 func latticeEvery(ctx context.Context, interval time.Duration, pass func()) {
@@ -78,33 +100,393 @@ func latticeEvery(ctx context.Context, interval time.Duration, pass func()) {
 	}
 }
 
-func saveLatticeCopies(ctx context.Context, run workspace.Runner, ws workspace.Workspace, server string, log func(string, ...any)) {
-	copies, err := workspace.TaskCopies(ws)
-	if err != nil {
-		log("launcher: Lattice save of %s could not list task working copies: %v", ws.Dir, err)
+type latticeSaveBatch struct {
+	done      chan struct{}
+	first     time.Time
+	last      time.Time
+	immediate bool
+	report    latticeSaveReport
+}
+
+type latticeSaveQueue struct {
+	issue   string
+	mu      sync.Mutex
+	wake    chan struct{}
+	pending map[string]*latticeSaveBatch
+}
+
+func newLatticeSaveQueue(issue string) *latticeSaveQueue {
+	return &latticeSaveQueue{issue: issue, wake: make(chan struct{}, 1), pending: make(map[string]*latticeSaveBatch)}
+}
+
+func (q *latticeSaveQueue) enqueue(dir string, immediate bool) *latticeSaveBatch {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	now := time.Now()
+	batch := q.pending[dir]
+	if batch == nil {
+		batch = &latticeSaveBatch{done: make(chan struct{}), first: now}
+		q.pending[dir] = batch
 	}
-	for _, copy := range append(copies, ws) {
-		if ctx.Err() != nil {
-			return
+	batch.last = now
+	batch.immediate = batch.immediate || immediate
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+	return batch
+}
+
+func (q *latticeSaveQueue) ready() ([]string, time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	now := time.Now()
+	var ready []string
+	var next time.Time
+	for dir, batch := range q.pending {
+		due := batch.last.Add(latticeSaveDebounce)
+		if latest := batch.first.Add(latticeSaveInterval); latest.Before(due) {
+			due = latest
 		}
-		if copy.TaskCopy {
-			if _, err := os.Lstat(filepath.Join(copy.Dir, ".jj")); os.IsNotExist(err) {
-				continue
-			}
+		if batch.immediate || !due.After(now) {
+			ready = append(ready, dir)
+		} else if next.IsZero() || due.Before(next) {
+			next = due
 		}
-		result, err := run.Run(ctx, workspace.Command{Argv: workspace.LatticeSaveArgs(copy, server), Dir: copy.Dir, Timeout: run.Timeout()})
-		var saved struct{ State string }
-		if err == nil && !result.TimedOut && result.ExitCode == 0 && json.Unmarshal([]byte(result.Stdout), &saved) == nil && saved.State == "RECORDED" {
+	}
+	return ready, next
+}
+
+func (q *latticeSaveQueue) begin(dir string) *latticeSaveBatch {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	batch := q.pending[dir]
+	delete(q.pending, dir)
+	return batch
+}
+
+func (q *latticeSaveQueue) serve(ctx context.Context, save func(string) latticeSaveReport) {
+	for ctx.Err() == nil {
+		ready, next := q.ready()
+		if len(ready) != 0 {
+			q.saveRound(ready, save)
 			continue
 		}
-		if ctx.Err() == nil {
-			message := strings.TrimSpace(strings.Join([]string{result.Stdout, result.Stderr}, " "))
-			if err != nil {
-				message = fmt.Sprintf("%v %s", err, message)
-			}
-			log("launcher: Lattice save of %s failed (exit %d): %s", copy.Dir, result.ExitCode, message)
+		var timer *time.Timer
+		var due <-chan time.Time
+		if !next.IsZero() {
+			timer = time.NewTimer(time.Until(next))
+			due = timer.C
+		}
+		select {
+		case <-ctx.Done():
+		case <-q.wake:
+		case <-due:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
+}
+
+func (q *latticeSaveQueue) saveRound(ready []string, save func(string) latticeSaveReport) {
+	slices.Sort(ready)
+	var copies []*latticeSaveBatch
+	for _, dir := range ready {
+		if dir != q.issue {
+			batch := q.begin(dir)
+			batch.report = save(dir)
+			copies = append(copies, batch)
+		}
+	}
+	root := q.begin(q.issue)
+	issue := save(q.issue)
+	for _, batch := range copies {
+		batch.report = batch.report.withIssue(issue)
+		close(batch.done)
+	}
+	if root != nil {
+		root.report = issue
+		close(root.done)
+	}
+}
+
+func latticeWorkspaceDir(issue, path string) string {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	parent := filepath.Dir(issue)
+	rel, err := filepath.Rel(parent, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	name, _, _ := strings.Cut(rel, string(os.PathSeparator))
+	base := filepath.Base(issue)
+	if name != base && !strings.HasPrefix(name, base+".") {
+		return ""
+	}
+	return filepath.Join(parent, name)
+}
+
+func latticeWorkspace(issue, dir string) (workspace.Workspace, error) {
+	ws, err := workspace.WorkspaceOf(dir)
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
+	if !ws.Lattice || ws.Clone != issue {
+		return workspace.Workspace{}, fmt.Errorf("%s is not a Lattice working copy of %s", dir, issue)
+	}
+	return ws, nil
+}
+
+func startLatticeWatch(ctx context.Context, queue *latticeSaveQueue, issue workspace.Workspace, log func(string, ...any)) <-chan struct{} {
+	done := make(chan struct{})
+	watcher, err := fsnotify.NewBufferedWatcher(1024)
+	if err != nil {
+		log("launcher: Lattice workspace watcher: %v", err)
+		close(done)
+		return done
+	}
+	parent := filepath.Dir(issue.Dir)
+	if err := watcher.Add(parent); err != nil {
+		_ = watcher.Close()
+		log("launcher: Lattice workspace watcher could not watch %s: %v", parent, err)
+		close(done)
+		return done
+	}
+	watched := make(map[string]bool)
+	watch := func(path string) {
+		err := filepath.WalkDir(path, func(path string, entry fs.DirEntry, err error) error {
+			switch {
+			case ctx.Err() != nil:
+				return ctx.Err()
+			case errors.Is(err, fs.ErrNotExist):
+				return nil
+			case err != nil:
+				return err
+			case !entry.IsDir():
+				return nil
+			case entry.Name() == ".jj":
+				return filepath.SkipDir
+			}
+			if err := watcher.Add(path); err != nil {
+				if !errors.Is(err, fs.ErrNotExist) {
+					log("launcher: Lattice watcher could not watch %s: %v", path, err)
+				}
+				return filepath.SkipDir
+			}
+			watched[path] = true
+			return nil
+		})
+		if err != nil && ctx.Err() == nil {
+			log("launcher: Lattice watcher could not walk %s: %v", path, err)
+		}
+	}
+	watchAll := func(dirty bool) {
+		copies, err := workspace.TaskCopies(issue)
+		if err != nil {
+			log("launcher: Lattice watcher could not list task copies of %s: %v", issue.Dir, err)
+		}
+		for _, copy := range append(copies, issue) {
+			watch(copy.Dir)
+			if dirty {
+				queue.enqueue(copy.Dir, false)
+			}
+		}
+	}
+	watchAll(false)
+	go func() {
+		defer close(done)
+		defer watcher.Close()
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case err, ok := <-watcher.Errors:
+				if !ok {
+					return
+				}
+				log("launcher: Lattice workspace watcher: %v", err)
+				if errors.Is(err, fsnotify.ErrEventOverflow) {
+					for path := range watched {
+						_ = watcher.Remove(path)
+					}
+					clear(watched)
+					watchAll(true)
+				}
+			case event, ok := <-watcher.Events:
+				if !ok {
+					return
+				}
+				dir := latticeWorkspaceDir(issue.Dir, event.Name)
+				if dir == "" {
+					continue
+				}
+				switch {
+				case event.Has(fsnotify.Create):
+					watch(event.Name)
+				case watched[event.Name] && (event.Has(fsnotify.Rename) || event.Has(fsnotify.Remove)):
+					for path := range watched {
+						if path == event.Name || strings.HasPrefix(path, event.Name+string(os.PathSeparator)) {
+							_ = watcher.Remove(path)
+							delete(watched, path)
+						}
+					}
+				}
+				if _, err := os.Lstat(filepath.Join(dir, ".jj")); err == nil {
+					queue.enqueue(dir, false)
+				} else if dir != issue.Dir && (event.Has(fsnotify.Rename) || event.Has(fsnotify.Remove)) && event.Name == dir {
+					queue.enqueue(issue.Dir, false)
+				}
+			}
+		}
+	}()
+	return done
+}
+
+func serveLatticeSocket(ctx context.Context, base string, queue *latticeSaveQueue, log func(string, ...any)) (string, <-chan struct{}) {
+	done := make(chan struct{})
+	off := func(err error) (string, <-chan struct{}) {
+		log("launcher: Lattice save socket: %v", err)
+		close(done)
+		return "", done
+	}
+	dir, err := os.MkdirTemp(base, "lattice-save-")
+	if err != nil {
+		return off(err)
+	}
+	path := filepath.Join(dir, "sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		_ = os.Remove(dir)
+		return off(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /save", queue.serveRequest)
+	server := http.Server{
+		Handler:      mux,
+		BaseContext:  func(net.Listener) context.Context { return ctx },
+		ReadTimeout:  latticeToolWait,
+		WriteTimeout: latticeToolWait + time.Second,
+	}
+	go func() {
+		defer close(done)
+		defer os.Remove(dir)
+		stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+		defer stop()
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log("launcher: Lattice save socket: %v", err)
+		}
+	}()
+	return path, done
+}
+
+func (q *latticeSaveQueue) serveRequest(w http.ResponseWriter, r *http.Request) {
+	var request struct{ Cwd string }
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+	if err != nil || json.Unmarshal(body, &request) != nil {
+		http.Error(w, "expected a working directory", http.StatusBadRequest)
+		return
+	}
+	dir := latticeWorkspaceDir(q.issue, request.Cwd)
+	if dir == "" {
+		http.Error(w, "working directory is outside this issue's Lattice working copies", http.StatusBadRequest)
+		return
+	}
+	if _, err := latticeWorkspace(q.issue, dir); err != nil {
+		http.Error(w, "working directory is outside this issue's Lattice working copies", http.StatusBadRequest)
+		return
+	}
+	batch := q.enqueue(dir, true)
+	timer := time.NewTimer(latticeToolWait)
+	defer timer.Stop()
+	var report latticeSaveReport
+	select {
+	case <-batch.done:
+		report = batch.report
+	case <-timer.C:
+		report = localLatticeSave("2 s wait expired", "workspace changes since the last confirmed save")
+	case <-r.Context().Done():
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(report)
+}
+
+type latticeSaveReport struct {
+	State      string   `json:"state"`
+	Reason     string   `json:"reason,omitempty"`
+	NotCovered []string `json:"notCovered"`
+}
+
+func localLatticeSave(reason, uncovered string) latticeSaveReport {
+	return latticeSaveReport{State: "local", Reason: reason, NotCovered: []string{uncovered, "/legion/scratch"}}
+}
+
+func (r latticeSaveReport) withIssue(issue latticeSaveReport) latticeSaveReport {
+	if issue.State == "local" || r.State == "recorded" && issue.State == "stored" {
+		r.State = issue.State
+	}
+	if issue.Reason != "" {
+		if r.Reason != "" {
+			r.Reason += ", "
+		}
+		r.Reason += "issue workspace: " + issue.Reason
+	}
+	for _, uncovered := range issue.NotCovered {
+		if !slices.Contains(r.NotCovered, uncovered) {
+			r.NotCovered = append(r.NotCovered, uncovered)
+		}
+	}
+	return r
+}
+
+func saveLatticeCopy(ctx context.Context, run workspace.Runner, issue, dir, server string, log func(string, ...any)) latticeSaveReport {
+	uncovered := filepath.Base(dir) + " workspace changes since the last confirmed save"
+	copy, err := latticeWorkspace(issue, dir)
+	if err != nil {
+		log("launcher: Lattice save of %s: %v", dir, err)
+		return localLatticeSave("workspace unavailable", uncovered)
+	}
+	result, err := run.Run(ctx, workspace.Command{Argv: workspace.LatticeSaveArgs(copy, server), Dir: copy.Dir, Timeout: run.Timeout()})
+	var saved struct {
+		State, PendingReason   string
+		NotCaptured, Uncovered [][]byte
+	}
+	report := latticeSaveReport{NotCovered: []string{"/legion/scratch"}}
+	switch {
+	case result.TimedOut:
+		report = localLatticeSave("save command timed out", uncovered)
+	case err != nil || json.Unmarshal([]byte(result.Stdout), &saved) != nil:
+		report = localLatticeSave("save command failed", uncovered)
+	case saved.State == "RECORDED" && result.ExitCode == 0:
+		report.State = "recorded"
+	case saved.State == "STORED":
+		report.State = "stored"
+	case saved.State == "SUPERSEDED":
+		report = localLatticeSave("save superseded by a newer pod", uncovered)
+	case saved.State == "LOCAL":
+		reason := strings.Join(strings.Fields(saved.PendingReason), " ")
+		if reason == "" {
+			reason = "save still local"
+		}
+		report = localLatticeSave(reason, uncovered)
+	default:
+		report = localLatticeSave("unrecognized or unsuccessful save result", uncovered)
+	}
+	for _, paths := range [][][]byte{saved.NotCaptured, saved.Uncovered} {
+		for _, path := range paths {
+			named := strconv.Quote(filepath.Base(dir) + "/" + string(path))
+			if !slices.Contains(report.NotCovered, named) {
+				report.NotCovered = append(report.NotCovered, named)
+			}
+		}
+	}
+	if report.State != "recorded" && ctx.Err() == nil {
+		log("launcher: Lattice save of %s returned %s (exit %d): %s %s %v",
+			dir, report.State, result.ExitCode, strings.TrimSpace(result.Stdout), strings.TrimSpace(result.Stderr), err)
+	}
+	return report
 }
 
 // LatticeMaintenanceSubcommand is the contained command used to run each save or fetch.
