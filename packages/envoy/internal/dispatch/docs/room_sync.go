@@ -197,10 +197,6 @@ func (r *roomSync) watchRoomBus(ctx context.Context) {
 	for {
 		var renewal <-chan time.Time
 		stop := func() bool { return true }
-		if changed != nil && !bus.Connected() {
-			timer := r.service.clock.NewTimer(awarenessOutageRenewal)
-			renewal, stop = timer.C(), timer.Stop
-		}
 		select {
 		case <-ctx.Done():
 		case <-changed:
