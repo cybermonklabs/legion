@@ -18,11 +18,14 @@ import (
 )
 
 // Answer is one scripted HTTP response. Drop closes the connection after reading the request.
+// EchoCredentials answers Status with an APIError whose error text holds the request's
+// Authorization and DPoP headers, as a careless server might.
 type Answer struct {
-	Status int
-	Header http.Header
-	Body   string
-	Drop   bool
+	Status          int
+	Header          http.Header
+	Body            string
+	Drop            bool
+	EchoCredentials bool
 }
 
 // Request records what the listener received.
@@ -133,7 +136,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(sequence) > 0 {
-		reply(w, sequence[0])
+		answer := sequence[0]
+		if answer.EchoCredentials {
+			echoed, _ := json.Marshal(listenerwire.APIError{Error: "refused " + r.Header.Get("Authorization") + " with proof " + r.Header.Get("DPoP"), Expected: []string{r.Header.Get("Authorization")}})
+			answer.Body = string(echoed)
+		}
+		reply(w, answer)
 		return
 	}
 	if key == "GET /v1/sessions" && len(pages) > 0 {

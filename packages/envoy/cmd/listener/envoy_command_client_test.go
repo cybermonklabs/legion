@@ -23,6 +23,7 @@ func TestEnvoyCommandClientTaskAliasRoundTrip(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		signed := rig.caller.Signed(t, r.Method, listenerBrokerOrigin+r.URL.EscapedPath(), token)
+		r.Host = strings.TrimPrefix(listenerBrokerOrigin, "http://")
 		for _, key := range []string{"Authorization", "DPoP"} {
 			r.Header.Set(key, signed.Header.Get(key))
 		}

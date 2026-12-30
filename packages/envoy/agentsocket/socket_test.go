@@ -23,8 +23,7 @@ func code(t *testing.T, err error, want string) *agentsocket.Error {
 func TestSocketStartupAndReconnect(t *testing.T) {
 	for _, route := range []string{"inbox", "subscribe", "unsubscribe", "role", "send", "publish"} {
 		t.Run(route, func(t *testing.T) {
-			fixture := agentsockettest.New(t)
-			fixture.Script("GET", "/session", agentsockettest.Answer{Body: `{"session":"A","turn_mode":"assigned"}`}, agentsockettest.Answer{Body: `{"session":"B","turn_mode":"assigned"}`}, agentsockettest.Answer{Body: `{"session":"A","turn_mode":"assigned"}`})
+			fixture := agentsockettest.NewReconnectCase(t)
 			c := agentsocket.New(agentsocket.Options{Path: fixture.Path, Kind: "go-harness", Timeout: 70 * time.Millisecond})
 			fixture.Stop()
 			_, err := c.Session(t.Context())
@@ -70,10 +69,8 @@ func TestSocketStartupAndReconnect(t *testing.T) {
 }
 
 func TestFirstSessionBinding(t *testing.T) {
-	for _, invalid := range []agentsockettest.Answer{{Status: 503, Body: `{"code":"no_session","error":"waiting"}`}, {Body: `{"session":""}`}} {
-		fixture := agentsockettest.New(t)
-		fixture.Script("GET", "/session", invalid, agentsockettest.Answer{Body: `{"session":"A"}`}, agentsockettest.Answer{Body: `{"session":"B"}`})
-		fixture.Script("POST", "/subscribe", agentsockettest.Answer{Body: `{"added":["notifications.team.test"]}`})
+	for _, start := range agentsockettest.FirstBindingStarts() {
+		fixture := agentsockettest.NewFirstBindingCase(t, start)
 		c := agentsocket.New(agentsocket.Options{Path: fixture.Path})
 		if _, err := c.Subscribe(t.Context(), []string{"notifications.team.test"}); err == nil {
 			t.Fatal("invalid first answer admitted a write")
@@ -109,11 +106,9 @@ func TestFirstSessionBinding(t *testing.T) {
 }
 
 func TestLocalWriteLostAnswerIsNotReplayed(t *testing.T) {
-	for _, route := range []string{"/subscribe", "/unsubscribe", "/role"} {
+	for _, route := range agentsockettest.LocalWrites {
 		t.Run(route, func(t *testing.T) {
-			fixture := agentsockettest.New(t)
-			fixture.Script("GET", "/session", agentsockettest.Answer{Body: `{"session":"A"}`})
-			fixture.Script("POST", route, agentsockettest.Answer{Drop: true}, agentsockettest.Answer{Body: `{}`})
+			fixture := agentsockettest.NewLostWriteCase(t, route)
 			c := agentsocket.New(agentsocket.Options{Path: fixture.Path})
 			var err error
 			switch route {
@@ -139,36 +134,63 @@ func TestLocalWriteLostAnswerIsNotReplayed(t *testing.T) {
 }
 
 func TestTurnOverAndGrant(t *testing.T) {
-	fixture := agentsockettest.New(t)
-	fixture.Script("GET", "/session", agentsockettest.Answer{Status: 409, Body: `{"code":"turn_over","error":"turn ended"}`}, agentsockettest.Answer{Body: `{"session":"A","turn_mode":"message","reply_grant":{"recipient":"recipient<&>","delivery":"delivery\u2028one","route":"envoy.send","destination":"session-42"}}`})
-	c := agentsocket.New(agentsocket.Options{Path: fixture.Path, Kind: "go-harness"})
-	_, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: "envoy.send", Destination: "session-42"})
+	g := agentsockettest.NewGrantCase(t)
+	c := agentsocket.New(agentsocket.Options{Path: g.Server.Path, Kind: "go-harness"})
+	_, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: g.Route, Destination: g.Destination})
 	code(t, err, "turn_over")
-	for _, w := range []agentsocket.Write{{Route: "envoy.send", Destination: "other"}, {Route: "envoy.publish", Destination: "session-42"}, {Route: "envoy.send", Destination: "session-42", Key: "different"}} {
+	for _, w := range []agentsocket.Write{{Route: g.Route, Destination: "other"}, {Route: "envoy.publish", Destination: g.Destination}, {Route: g.Route, Destination: g.Destination, Key: "different"}} {
 		_, err := c.PrepareWrite(t.Context(), w)
 		code(t, err, "refused")
 	}
 	for range 2 {
-		allowed, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: "envoy.send", Destination: "session-42"})
-		if err != nil || allowed.Key != "6041bc1025cc00a518507a9545f61e00" || !allowed.NoRetry || allowed.Session.Session != "A" {
+		allowed, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: g.Route, Destination: g.Destination})
+		if err != nil || allowed.Key != g.Key || !allowed.NoRetry || allowed.Session.Session != "A" {
 			t.Fatalf("prepared write = %+v, %v", allowed, err)
 		}
-		fixture.Stop()
-		fixture.Start()
+		g.Server.Stop()
+		g.Server.Start()
+	}
+	if key := agentsocket.GrantIdempotencyKey(agentsocket.ReplyGrant{Recipient: g.Recipient, Delivery: g.Delivery, Route: g.Route, Destination: g.Destination}); key != g.Key {
+		t.Fatalf("grant key = %s; want %s", key, g.Key)
+	}
+	for _, r := range g.Server.Requests() {
+		if r.Path != "/session" {
+			t.Fatalf("a write reached the socket: %+v", r)
+		}
+	}
+}
+
+func TestGoHarnessWritesNothingWithoutAGrant(t *testing.T) {
+	for i, answer := range agentsockettest.UngrantedSessions() {
+		fixture := agentsockettest.New(t)
+		fixture.Script("GET", "/session", answer)
+		fixture.Script("POST", "/subscribe", agentsockettest.Answer{Body: `{"added":[]}`})
+		c := agentsocket.New(agentsocket.Options{Path: fixture.Path, Kind: "go-harness"})
+		for _, route := range []string{"envoy.send", "envoy.publish"} {
+			_, err := c.PrepareWrite(t.Context(), agentsocket.Write{Route: route, Destination: "peer"})
+			code(t, err, "refused")
+		}
+		_, err := c.Subscribe(t.Context(), []string{"notifications.team.test"})
+		code(t, err, "refused")
+		for _, r := range fixture.Requests() {
+			if r.Path != "/session" {
+				t.Fatalf("session %d: a write reached the socket: %+v", i, r)
+			}
+		}
+		if _, err := agentsocket.New(agentsocket.Options{Path: fixture.Path}).PrepareWrite(t.Context(), agentsocket.Write{Route: "envoy.send", Destination: "peer"}); err != nil {
+			t.Fatalf("session %d outside the Go harness refused: %v", i, err)
+		}
 	}
 }
 
 func TestReplyAddressPreservesNull(t *testing.T) {
-	for _, tc := range []struct {
-		suffix, direct string
-		present        bool
-	}{{"", "A", false}, {`,"reply_address":"subagent~QQ~task"`, "subagent~QQ~task", true}, {`,"reply_address":null`, "", true}} {
+	for _, tc := range agentsockettest.ReplyAddressCases("A", "subagent~QQ~task") {
 		fixture := agentsockettest.New(t)
-		fixture.Script("GET", "/session", agentsockettest.Answer{Body: `{"session":"A","title":"test","machine_id":"pod","dir":"/work","role":"helper","connected":true,"topics":[{"topic":"notifications.team.test","source":"both"}],"refused":[{"topic":"notifications.other","reason":"repository_not_in_project"}],"registration_error":"pending"` + tc.suffix + `}`})
+		fixture.Script("GET", "/session", agentsockettest.Session("A", `,"title":"test","machine_id":"pod","dir":"/work","role":"helper","connected":true,"topics":[{"topic":"notifications.team.test","source":"both"}],"refused":[{"topic":"notifications.other","reason":"repository_not_in_project"}],"registration_error":"pending"`+tc.Member))
 		c := agentsocket.New(agentsocket.Options{Path: fixture.Path})
 		s, err := c.Session(t.Context())
-		if err != nil || s.Session != "A" || s.DirectSource() != tc.direct || s.ReplyAddress.Present != tc.present || s.RegistrationError != "pending" || len(s.Refused) != 1 || len(s.Topics) != 1 {
-			t.Fatalf("session = %+v, %v", s, err)
+		if err != nil || s.Session != "A" || s.DirectSource() != tc.Direct || s.ReplyAddress.Present != (tc.Member != "") || s.RegistrationError != "pending" || len(s.Refused) != 1 || len(s.Topics) != 1 {
+			t.Fatalf("%s: session = %+v, %v", tc.Name, s, err)
 		}
 	}
 }

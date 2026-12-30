@@ -13,13 +13,15 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 )
 
-// Broker serves a token exchange and keeps the session names clients request.
+// Broker is a fake broker: it serves the token exchange that cipherclient makes and records the
+// session each trade names.
 type Broker struct {
-	Token    string
-	lookup   map[string]string
-	mu       sync.Mutex
-	sessions []string
-	refused  bool
+	Token      string
+	lookup     map[string]string
+	mu         sync.Mutex
+	sessions   []string
+	userAgents []string
+	refused    bool
 }
 
 // NewBroker starts a broker and writes a synthetic projected machine token.
@@ -50,6 +52,13 @@ func (b *Broker) Sessions() []string {
 	return slices.Clone(b.sessions)
 }
 
+// UserAgents returns the User-Agent of every trade the broker saw.
+func (b *Broker) UserAgents() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.userAgents)
+}
+
 // Refuse sets whether new token exchanges are refused.
 func (b *Broker) Refuse(refused bool) {
 	b.mu.Lock()
@@ -68,6 +77,7 @@ func (b *Broker) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	b.sessions = append(b.sessions, r.PostForm.Get("session"))
+	b.userAgents = append(b.userAgents, r.Header.Get("User-Agent"))
 	refused := b.refused
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
