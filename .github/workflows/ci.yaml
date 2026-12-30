@@ -609,7 +609,7 @@ jobs:
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         env:
           # Only whether the secret is set, never its value.
-          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
