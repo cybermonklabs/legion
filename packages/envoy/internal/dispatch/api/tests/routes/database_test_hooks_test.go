@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -358,5 +359,73 @@ func TestForgetDropsACommentListBegunBeforeIt(t *testing.T) {
 	testserver.ListRead(t, handler, comments, apitest.ListReadOptions{Trees: true})
 	if kept := keptLists(); kept != 1 {
 		t.Errorf("control: after a read of %s begun after the hook, the comment lists keep %d lists, want 1", comments, kept)
+	}
+}
+
+// A list read that read its basis (the issue's last event) before the forget hook, and takes the
+// list answers' generation after it, keeps no answer: after a restore the same basis can come again
+// with other rows behind it. The hook runs when the feed's basis statement has ended, before the
+// read goes on. The read after the hook builds its answer again, and that answer is kept.
+func TestForgetDropsAListAnswerWhoseBasisWasReadBeforeIt(t *testing.T) {
+	t.Parallel()
+	after := &afterStatement{}
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: after})
+	key, _, feed := apitest.ListTargets(t, handler, "FGTD", 2)
+	readAgain := func() uint64 {
+		answered := core.ListAnswerCacheAnsweredForTest(served.ListAnswers)
+		testserver.ListRead(t, handler, feed, apitest.ListReadOptions{Trees: true})
+		return core.ListAnswerCacheAnsweredForTest(served.ListAnswers) - answered
+	}
+	forgot := false
+	after.arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.HasPrefix(query.SQL, "select i.last_seq") && slices.Contains(query.Args, any(key))
+	}, func(ctx context.Context) {
+		if status, body := core.ServerRunTestHookForTest(served.Server, ctx, core.TestHookCall{Hook: core.HookForgetDatabase}); status != http.StatusOK {
+			t.Errorf("the forget hook answered %d %s, want 200", status, body)
+		}
+		forgot = true
+	})
+	testserver.ListRead(t, handler, feed, apitest.ListReadOptions{Trees: true})
+	if !forgot {
+		t.Fatalf("the read of %s ran no basis statement, so the hook did not run after it", feed)
+	}
+	if written := readAgain(); written != 0 {
+		t.Errorf("after the hook, a read of %s was answered %d times from the answer of a read whose basis was read before the hook, want 0", feed, written)
+	}
+	if written := readAgain(); written != 1 {
+		t.Errorf("control: a second read of %s after the hook was answered %d times from a kept answer, want 1", feed, written)
+	}
+}
+
+// afterStatement is a pgx tracer that runs then once, in the goroutine of the statement, when the
+// first statement match accepts has ended: its rows are read, and its caller has not gone on.
+type afterStatement struct {
+	mu    sync.Mutex
+	match func(pgx.TraceQueryStartData) bool
+	then  func(context.Context)
+}
+
+type afterStatementMark struct{}
+
+func (a *afterStatement) arm(match func(pgx.TraceQueryStartData) bool, then func(context.Context)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.match, a.then = match, then
+}
+
+func (a *afterStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.match == nil || !a.match(data) {
+		return ctx
+	}
+	then := a.then
+	a.match, a.then = nil, nil
+	return context.WithValue(ctx, afterStatementMark{}, then)
+}
+
+func (a *afterStatement) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if then, ok := ctx.Value(afterStatementMark{}).(func(context.Context)); ok {
+		then(context.WithValue(ctx, afterStatementMark{}, nil))
 	}
 }

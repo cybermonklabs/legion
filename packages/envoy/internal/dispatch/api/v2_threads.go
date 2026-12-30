@@ -463,6 +463,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := core.IssueOwner(key)
+	generation := s.ListAnswerGeneration()
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -477,7 +478,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	kept := s.ListAnswerKeyFor(r, commentListV2Route, key, etag)
+	kept := s.ListAnswerKeyFor(r, generation, commentListV2Route, key, etag)
 	if s.ListAnswers.Answer(w, kept) {
 		return
 	}

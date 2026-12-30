@@ -44,6 +44,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 	var basis CommentListBasis
 	if !atCut {
 		var err error
+		generation := s.ListAnswerGeneration()
 		basis, err = s.ReadCommentListBasis(r.Context(), owner)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -53,7 +54,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 		if AnswerNotModified(w, r, etag) {
 			return
 		}
-		key = s.ListAnswerKeyFor(r, commentListRoute, name, etag)
+		key = s.ListAnswerKeyFor(r, generation, commentListRoute, name, etag)
 		if s.ListAnswers.Answer(w, key) {
 			return
 		}

@@ -145,6 +145,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	generation := s.ListAnswerGeneration()
 	basis, err := s.issueEventBasis(r.Context(), selection, arguments)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -163,7 +164,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
 	if !limited {
-		kept = s.ListAnswerKeyFor(r, eventFeedV2Route, key, "")
+		kept = s.ListAnswerKeyFor(r, generation, eventFeedV2Route, key, "")
 		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
 			return

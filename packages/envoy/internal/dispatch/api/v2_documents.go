@@ -383,6 +383,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
+	generation := s.ListAnswerGeneration()
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -393,7 +394,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	kept := s.ListAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
+	kept := s.ListAnswerKeyFor(r, generation, artifactCommentsV2Route, artifact.ID, etag)
 	if s.ListAnswers.Answer(w, kept) {
 		return
 	}

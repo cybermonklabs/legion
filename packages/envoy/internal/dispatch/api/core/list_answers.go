@@ -31,8 +31,8 @@ type ListAnswerKey struct {
 	Etag  string `json:"-" dispatch:"private"`
 	Sight string `json:"-" dispatch:"private"`
 	gzip  bool
-	// generation is the cache's generation when the read made the key (Server.ListAnswerKeyFor),
-	// before it read the rows of its answer. Forget moves the generation on, so the answer of a read
+	// generation is the cache's generation the read took before it read its basis
+	// (Server.ListAnswerGeneration). Forget moves the generation on, so the answer of a read
 	// begun before it is not kept (keep), and no key made after it names an answer kept before it.
 	generation uint64
 }
@@ -153,10 +153,9 @@ func gzipListAnswer(encoded ListAnswerBytes) (ListAnswerBytes, error) {
 	return compressed.Bytes(), nil
 }
 
-// ListAnswerKeyFor is the key a list read keeps its answer under. Each read makes it before it
-// reads the rows of its answer, so the key names the cache's generation (ListAnswerCache.Forget)
-// from before those reads.
-func (s *Server) ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey {
+// ListAnswerKeyFor is the key a list read keeps its answer under, naming the generation the read
+// took (ListAnswerGeneration) before it read its basis.
+func (s *Server) ListAnswerKeyFor(r *http.Request, generation uint64, route, owner, etag string) ListAnswerKey {
 	key := ListAnswerKey{
 		route: route,
 		owner: owner,
@@ -164,10 +163,18 @@ func (s *Server) ListAnswerKeyFor(r *http.Request, route, owner, etag string) Li
 		Sight: listAnswerSight(r.Context()),
 		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
-	if s.ListAnswers != nil {
-		key.generation = s.ListAnswers.generation.Load()
-	}
+	key.generation = generation
 	return key
+}
+
+// ListAnswerGeneration is the generation a list read names in its key (ListAnswerKeyFor). The read
+// takes it before its basis, the first read its ETag and its answer come from, so a Forget after
+// any of those reads keeps the read's answer out (ListAnswerCache.keep).
+func (s *Server) ListAnswerGeneration() uint64 {
+	if s.ListAnswers == nil {
+		return 0
+	}
+	return s.ListAnswers.generation.Load()
 }
 
 func listAnswerSight(ctx context.Context) string {
