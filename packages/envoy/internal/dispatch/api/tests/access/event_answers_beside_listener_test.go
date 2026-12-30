@@ -59,15 +59,13 @@ func (names hiddenNames) in(value any, member string) any {
 }
 
 func (names hiddenNames) text(value, member string) string {
-	switch member {
-	case "session", "previous_session", "session_id", "suppressed_route_session_id", "ask_sessions", "approval_followers", "suppressed_authors":
-		if value != "" {
-			return names.session
-		}
-	case "session_title":
+	switch {
+	case member == "session_title":
 		return hiddenAgentTitle
-	case "reply_block_projects", "event_projects":
+	case member == "reply_block_projects" || member == contracts.UndeliveredProjectsField:
 		return names.project
+	case value != "" && (strings.Contains(member, "session") || member == "suppressed_authors"):
+		return names.session
 	}
 	if id, addressed := strings.CutPrefix(value, "session:"); addressed && id != "" {
 		return "session:" + names.session
@@ -103,6 +101,22 @@ func (names hiddenNames) beyond(shown, listener string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func leftOutWholly(kind string) string {
+	switch {
+	case contracts.IsDispatchChildEvent(kind):
+		return "the reader does not see the child"
+	case contracts.IsDispatchResultEvent(kind):
+		return "the reader does not see the issue that recorded the result"
+	case kind == "role.undelivered":
+		return "the reader does not see a project of the event that reached nobody"
+	case kind == "pull_request.finalized" || kind == "workflow.task.github_readiness.changed":
+		return "the reader does not see the issue of the workflow's record"
+	case kind == core.AgentMarkEvent:
+		return "only its person reads it"
+	}
+	return ""
 }
 
 // TestEventAnswersNameNothingThatTheListenerLeavesOut: every recorded payload of every event type names one hidden issue and
@@ -253,16 +267,12 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 					break
 				}
 			}
-			var missing []string
 			for _, kind := range contracts.DispatchEventTypes {
-				if !served[kind] && !contracts.IsDispatchChildEvent(kind) && kind != core.AgentMarkEvent {
-					missing = append(missing, kind)
+				if reason := leftOutWholly(kind); served[kind] == (reason != "") {
+					t.Errorf("the list serves an event of %s: %t; the reason to leave it out is %q", kind, served[kind], reason)
 				}
 			}
-			t.Logf("%d of %d events served, no event of %v", seen, len(events), missing)
-			if len(served) < len(contracts.DispatchEventTypes)*3/4 {
-				t.Errorf("the list served %d event types of %d", len(served), len(contracts.DispatchEventTypes))
-			}
+			t.Logf("%d of %d events served", seen, len(events))
 		})
 	}
 }

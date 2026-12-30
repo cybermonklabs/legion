@@ -5,9 +5,10 @@ import (
 	"strings"
 )
 
-// DispatchEventRelationships selects what the event routes of Dispatch hide: the issues outside the reader's projects that the
-// event of an issue, a check result, a comment, a plan or a document names, and the agents of such projects in the event of a
-// document. The listener applies DispatchEventProjection, which covers more kinds and more names.
+// DispatchEventRelationships selects what the event socket of Dispatch and the records of a project's issues hide: the issues
+// outside the reader's projects that the event of an issue, a check result, a comment, a plan or a document names, and the
+// agents of such projects in the event of a document. The listener and Dispatch's event routes apply DispatchEventProjection,
+// which covers more kinds and more names.
 type DispatchEventRelationships string
 
 func ProjectableDispatchRelationships(kind string) DispatchEventRelationships {

@@ -288,7 +288,8 @@ func TestEventLogUsesPersonPartiesNotTheAddressedSession(t *testing.T) {
 
 // TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent: a person writes to their own agent and to an agent that acts for
 // somebody else, and neither agent has a project. The person's browser lists both messages. Their agent's token lists the
-// first alone, also where the person is a limited member, who does not see for whom the other agent acts.
+// first alone, also where the person is a limited member, who does not see for whom the other agent acts. A walk with one event
+// a page gives each event of the whole list once, so the message that is left out takes no place of an offset.
 func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
@@ -305,9 +306,10 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 			apitest.SeedExec(t, rig.Database, "for whom the reader's agent acts", `insert into session_owners (session_id, login) values ($1, $2)`, ownAgent, reader.person)
 			testserver.SeedMember(t, rig.Database, rig.Deps, reader.person, "full", "")
 			toOwn, toOther := "To my own agent, from "+reader.person, "To another person's agent, from "+reader.person
-			for agent, words := range map[string]string{ownAgent: toOwn, othersAgent: toOther} {
-				apitest.RequireTaken(t, "write to "+agent, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+agent+"/messages",
-					map[string]any{"body": words, "delivery": "btw"}, reader.person), http.StatusCreated)
+			before := apitest.EventHead(t, rig.Database)
+			for _, message := range [][2]string{{othersAgent, toOther}, {ownAgent, toOwn}, {ownAgent, toOwn}} {
+				apitest.RequireTaken(t, "write to "+message[0], apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+message[0]+"/messages",
+					map[string]any{"body": message[1], "delivery": "btw"}, reader.person), http.StatusCreated)
 			}
 			if reader.access == "restricted" {
 				limitMember(t, rig.Database, reader.person, apitest.BrokerTestProject)
@@ -332,6 +334,28 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 					t.Errorf("%s for the agent of %s: lists the message to its person's agent: %t; to the other person's agent: %t",
 						path, reader.person, strings.Contains(text, toOwn), strings.Contains(text, toOther))
 				}
+			}
+			page := func(limit, offset int) []int64 {
+				t.Helper()
+				path := fmt.Sprintf("/api/v2/events?after=%d&limit=%d&offset=%d", before, limit, offset)
+				response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, token)
+				apitest.RequireTaken(t, path, response, http.StatusOK)
+				var ids []int64
+				for _, event := range apitest.DecodeBody[struct {
+					Items []struct {
+						ID int64 `json:"id"`
+					} `json:"items"`
+				}](t, response).Items {
+					ids = append(ids, event.ID)
+				}
+				return ids
+			}
+			whole, walked := page(1000, 0), []int64{}
+			for offset := range whole {
+				walked = append(walked, page(1, offset)...)
+			}
+			if len(whole) < 2 || !slices.Equal(walked, whole) || len(page(1, len(whole))) != 0 {
+				t.Errorf("the agent of %s walks the events %v one at a time, and one page lists %v", reader.person, walked, whole)
 			}
 		})
 	}

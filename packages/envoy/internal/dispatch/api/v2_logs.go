@@ -85,18 +85,18 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if positions.After != nil {
 		after = *positions.After
 	}
-	arguments := []any{after, through}
-	statement := core.EventSelect + ` where e.id > $1 and e.id <= $2`
-	if positions.Before != nil {
-		arguments = append(arguments, *positions.Before)
-		statement += ` and e.id < $3`
+	page := eventLogPage{
+		within: `e.id > $1 and e.id <= $2`, order: core.SqlDirection(order), reaches: `$3::bigint + $4`,
+		arguments: []any{after, through, query.Limit, query.Offset},
 	}
-	caller := s.RequestReader(r)
-	events, err := s.readEventLogPage(r.Context(), caller, arguments, func(prefix, visible string, arguments []any) (string, []any) {
-		arguments = append(arguments, query.Limit, query.Offset)
-		return prefix + statement + visible +
-			fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, core.SqlDirection(order), len(arguments)-1, len(arguments)), arguments
-	})
+	if positions.Before != nil {
+		page.within += ` and e.id < $5`
+		page.arguments = append(page.arguments, *positions.Before)
+	}
+	page.statement = func(prefix, visible string) string {
+		return prefix + core.EventSelect + ` where ` + page.within + visible + ` order by e.id ` + page.order + ` limit $3 offset $4`
+	}
+	events, err := s.readEventLogPage(r.Context(), s.RequestReader(r), page)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
