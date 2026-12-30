@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { HostRecord, RecordView } from "./records";
+import type { HostRecord, OwedPayload, RecordView } from "./records";
 
 export type TopicChange = {
   readonly id: string;
@@ -200,6 +200,14 @@ export function createNativeProjection(): NativeProjection {
       notices.set(notice.id, notice);
     }
   };
+  const applyFacts = (facts: Omit<OwedPayload, "identity" | "debt">): void => {
+    const { messageId, logStoredAt } = facts;
+    if (messageId !== undefined) messageIds.add(messageId);
+    native.oldestOpenStoredAt = facts.oldestOpenStoredAt;
+    native.listConfirmedAt = facts.listConfirmedAt ?? native.listConfirmedAt;
+    if (logStoredAt !== undefined)
+      native.lastHandledStoredAt = Math.max(logStoredAt, native.lastHandledStoredAt ?? logStoredAt);
+  };
   return {
     native,
     apply(record) {
@@ -207,17 +215,14 @@ export function createNativeProjection(): NativeProjection {
       if (news !== undefined) applyNews(news);
       switch (record.kind) {
         case "completion": {
-          const { messageId, logStoredAt, outcome } = record.payload;
-          if (messageId !== undefined) messageIds.add(messageId);
-          native.oldestOpenStoredAt = record.payload.oldestOpenStoredAt;
-          native.listConfirmedAt = record.payload.listConfirmedAt ?? native.listConfirmedAt;
-          if (logStoredAt !== undefined && outcome.kind !== "refused")
-            native.lastHandledStoredAt = Math.max(
-              logStoredAt,
-              native.lastHandledStoredAt ?? logStoredAt
-            );
+          const { payload } = record;
+          const isRefused = payload.outcome.kind === "refused";
+          applyFacts(isRefused ? { ...payload, logStoredAt: undefined } : payload);
           break;
         }
+        case "owed":
+          applyFacts(record.payload);
+          break;
         case "notice-shown":
           notices.delete(record.payload.noticeId);
           break;

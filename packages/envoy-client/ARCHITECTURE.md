@@ -22,6 +22,34 @@ This package has no `AGENTS.md`.
   "Role mail" below says how it is divided.
   Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
+- Session mail's host side (`openSessionMailHost` in `src/host/session-mail-host.ts`): what the native library calls, over a session's durable host records.
+  "Session mail host" below has the rules that a plugin keeps.
+  It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and the plugin's harness supplies only the mechanics that `SessionMailHarness` names.
+  Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record, also after a restart.
+  An append that got no answer is looked for in the store by its record id before it is tried again, since an older build applies each copy of a record and could so follow an ended topic again.
+  Mail of a session that this one replaced is read as that session's own, and a line says that it may be a repeat, except where this process ended that session itself.
+  A command in such mail does not run, since Dispatch lets no session take an attempt of another: the host answers in its own session's name, as a follow-up without an outcome.
+  Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
+  That line has the id of each of them, so a kill before the write shows none twice.
+  At a start the library gets back the saved list and the changes that have no answer yet.
+  It always gets a time from which mail can be missing too: the last saved one at which Envoy confirmed the session's list, also without a saved list.
+  Before any such time it is the one at which the host noticed that its record was lost, or else that at which the session first opened its mail: each can be too early, and never too late.
+  The host saves that first time before it opens the mail, and does not open it while the save fails: a program that stopped before its first list would otherwise leave a later time to its next start.
+  The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
+  If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
+  Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
+  A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
+  The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.
+  The agent reads one line when the first of them tells it, and that messages arrive again once each has told its end: a heartbeat can be answered while the session's mail still stands still.
+  The controller tells a silence only while no transport runs, so it also ends what the library told: a library that has stopped tells no end.
+  One outage silences the roles too, and their own requests go out again up to 60 seconds after the connection is back.
+  So a role's silence is told only after 90 seconds without an answer in which no silence of the session stood, and those begin again in full once the session's last one has ended.
+  A role that is lost, refused or given up ends its silence without a further line.
+  If it is claimed again while the library still counts it as silent, its 90 seconds begin with the new claim.
+  If a project's return is timed before its loss, the line puts the earlier time first; it changes neither saved time.
+  A topic that the library adds back after Envoy's list had lost it is told, although the saved list has it: its messages can be missing, and another program of the agent can have ended it on purpose.
+  Nothing opens it yet, so the package does not export it.
+
 - Dispatch access: the HTTP client, the `dispatch` command and its settings, bundled by `@legion/dispatch-client`.
   The source modules are here; this package holds the credentials, error types and the config file reader they use.
 
@@ -60,7 +88,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   What a host asks of its records has one rule beside the others in `src/host/`: `queuedCommand` finds the text that is saved for a command that has not started.
 
 - One function, `sendDispatchAnswer` (`src/host/dispatch-answer.ts`), sends the answer to a side question and the outcome of a command on every host with records.
-  While Dispatch does not answer, does not accept the session's sign-in, or runs an older build that has no route for the answer, it sends the same text again until the session ends, and the message's frame stays open.
+  While Dispatch does not answer, does not accept the session's sign-in, or runs an older build that has no route for the answer, it sends the same text again until the session ends.
+  On the relay the message's frame stays open for that time.
+  On native the `owed` record of the answer also holds the delivery that it answers, so Envoy hears at once that the message is handled, and later mail does not wait.
+  The next start sends an answer that is still owed, whether or not its message comes again, and the completion follows once Dispatch has the answer or has refused it for good.
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
   Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
   Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
@@ -127,6 +158,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A command is never decided by words: what was noted does not run again, also after 72 hours, and the sender is told that its result is not known.
   An `owed` record keeps what the host still has to do for a message that nobody brings back whole: a card whose frame is already answered, or an answer on its way to Dispatch.
   It makes no message handled, and a completion of the message ends it.
+  Only the native host answers a copy of such a message as handled, since its start sends the answer without the copy.
+  It notes `oldestOpenStoredAt` and `listConfirmedAt` as a completion does, since it can be the last record before a kill.
 
 - On the native path the first list that Envoy gives replaces the follows too, since it is the whole list.
   `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
@@ -153,6 +186,49 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
 
 - On the native path only the library's word (`wholeList: "over"`) ends `wholeListAsked`, and a saved gap does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
+  Only a `save` with `listWasAsked` sets it, and `wholeList` saves the topics as changes alone.
+  The library asks for the whole list in a running program too, after a list with a lower number, and nothing would end a mark that was set there.
+
+- On the native path the host marks a waiting follow with `wasFollowed` if an answer had already taken an earlier follow of its topic.
+  Without a saved list that counts, the library cannot tell such a topic from one that the agent has just asked for, and only the first can have missed messages while Envoy's list was without it.
+  So a first follow that is repeated before its answer has no mark, and neither has one after an end that still waits.
+  A name of an own subagent never has it, since mail to a subagent comes with the session's own and not by the list.
+  The `save` that names the topic in `takenOn` takes the mark off every follow of it that waits, in the record that holds the agent's line: all of them mean the same loss, and a mark that stayed would tell it again after a restart.
+  The `save` that names the topic in `takenOff` with a reason of the service ends every marked follow of it that waits, in the record that holds the agent's line.
+  It does so whatever ids the library names, since a follow can be written after the library has queued that notice, and it would bring back a topic whose end the agent reads.
+  A follow without the mark is a new wish of the agent, so it stays, and so does an end.
+  While such a follow waits, no line tells the removal: the service judges the follow by the same rights a moment later, and its answer tells the agent.
+  `changed_elsewhere` ends no follow, since it closes nothing to the session.
+  It has its line also while a follow of the topic waits: the topic was off for a time, and no answer to the follow says so.
+
+- The host tells each removal that the library names, also where its own record does not follow the topic.
+  Another program of the session can have followed it, and a second removal can come before the first list after the one before it.
+  Besides a new follow that waits, only an end keeps it silent that the agent made itself and that has no answer yet.
+  If the program stops before Envoy has confirmed that the removal was told, the agent can read its line twice: a start cannot tell that removal from a new one, and to be silent would hide the new one.
+
+- A `save` that takes topics from the session and brings no list takes them out of the saved list too, in the record that holds the agent's line.
+  Those are the topics in `takenOff` with a reason of the service, and with `followsGone` all of them.
+  A start compares Envoy's list with the saved one, so only then can it tell that another program followed such a topic again.
+  Where Envoy has lost its list, a start sends the saved one in its place, and that would bring back mail of a topic that the agent takes for closed.
+  The list keeps its `at`, since Envoy judges it by its number and never by its topics, and without the number it could not tell that a list was lost.
+  A list that a `save` brings is saved as it comes: only the library knows whether it is older than the removal.
+
+- A line on missing mail that begins at `recordLostAt` says "or earlier", since the host only noticed the loss then.
+  So does one that begins at the first opening of the mail, except in a new session: Envoy names the last handled message only later, and until then the record can turn out to be incomplete.
+  The write that saves that first time also saves that it is unsure (`connectedAtUnsure`), and nothing takes the mark away: a message handled later, a confirmed list or a restart says nothing about the time before, and a loss from then can still be open.
+  No line waits for Envoy's word, so a session that lost nothing can read "or earlier" too.
+  The host compares these times with the `since` of the library's notice and with nothing else: a list that Envoy confirms later moves the start of a new loss, and not that of one that is already open.
+
+- A record without a handled message of the session's own mailbox looks the same after a loss as after the conversation was put back to before the first such message.
+  So where the record is there, one line names both, and a line that names the loss alone stands only where the record's file or its mark is gone.
+  The write that saves the line also saves the message that Envoy named, in `repeats`: a later start at which Envoy names it again finds nothing new.
+  The line's id holds that message too, so a conversation that is put back once more is told once more.
+  A missing file is told before Envoy names a message, so the first message that it names afterwards is saved without a line: both are one finding.
+  Commands count as old up to the first opening and not up to the finding, since one from between the two may not have run yet.
+  If it did run, the record no longer has its request, so the host asks Dispatch under a new one, and shows the message as a card where Dispatch refuses that.
+
+- `change` hands the changes to the library inside its own turn, before the next write begins.
+  A `save` that names a topic in `takenOn` takes `wasFollowed` off each follow in the record, and the library does the same with those that it has: one that reached it only after the answer would keep the mark and tell the loss again.
 
 - A follow that was ended, as a host ends the topics of a role that it no longer holds, stays registered with its saved end: a post stored before the end still shows, and a later one is answered `done` without showing.
   In the Claude Code and Codex plugins a controller's private lane is the exception: only the holder of its role may read it, so the next registration leaves it out, and a post that the session had not received by then neither shows there nor counts as handled there.
@@ -368,6 +444,62 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   Each time a message is due for the host, also after it was put off, the library checks its payload's delivery mode against the capabilities of the last presence written.
   The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
   A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
+
+## Session mail host
+
+A plugin that opens `openSessionMailHost` keeps these rules, which the types do not show.
+
+- The plugin routes the path controller's notices to `tellPath` on the same open host that the library calls.
+
+- `identity` is saved with each line and message, so that the plugin's store finds it after a crash.
+
+- `subject` is the verified subject on which the message was published, a subagent's own address too.
+
+- `isDaemonInstruction` comes from the verified origin alone, never from the words, the sender or the source.
+
+- `show`: `effect` resolves once the message is durable in the conversation.
+  It rejects with `NeverShownError` where it never can be, and the host then refuses the message for good.
+
+- `note` stops no turn.
+
+- `takeBack`: `taken` is out of the harness's queue and unseen, `seen` is in the conversation, and `not-known` can still come.
+
+- `accept` asks Dispatch until it answers or `signal` is aborted.
+  An attempt that this session took before is `taken`, also where an earlier process or another copy asked for it.
+  `card` means that another take stands: the message shows, and nothing of it runs.
+
+- `carryOut` awaits `begin` right before a command starts.
+  Where `begin` rejects, nothing starts, and `effect` rejects with the same error.
+
+- `mayHaveSeen` also counts a step that has no saved end, and for a Retry such a step of an earlier attempt (`mayRepeat`).
+
+- `wasRead` is true on Claude Code only for a row that a request carried.
+
+- `mailTimes` gives times at which a call went out, so that none is too late.
+
+- `startsFirst` is true only on an empty conversation, when this program starts the session's id for the first time.
+
+- `record` is `gone-beside-native-lines` if the record is missing although the conversation has a line that came by native.
+
+- `endedHere` names only the replaced sessions that this process ended itself: a process that is gone may have shown mail of any other.
+
+- `openSessionMailHost` resolves only once the store has answered.
+  A follow that the agent asks for before that has nothing to save it, so the plugin says in its answer that the follow is not saved.
+
+- `change` resolves once the changes are saved and handed on, after each earlier write of the host.
+  Until then a change counts neither here nor at Envoy.
+  A plugin that answers its agent sooner puts its limit on this one promise, from the call on: the wait for an earlier change of the same topic is then part of it.
+
+- No subagent may send before `firstList` resolves.
+
+- The function that the plugin gives to `change` calls the library's `change` before it returns: a wait in it would let the next `save` overtake the changes.
+
+- The plugin calls `releaseRole` right before the library's `release`, and `claimRole` right before its `want` or `take`.
+  The library's notices do not name a claim, and the answer to a release can end a silence after the role was claimed again.
+  So after a new claim the end of a silence that was told is shown only once the role is held.
+
+- For each role the library tells `silent` and `answers` in turn, and never the same one twice.
+  It tells no new `silent` where a role is claimed again during the same silence.
 
 ## Decisions
 

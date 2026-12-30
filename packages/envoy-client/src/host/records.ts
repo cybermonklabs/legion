@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RoleRefuseRequest } from "@legion/contracts/envoy-native";
 import { z } from "zod";
-import type { DeliveryReplyArgs } from "../delivery";
+import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
 import {
   attemptKey,
@@ -195,9 +195,17 @@ export type Debt =
       readonly key: string;
       readonly reply: DeliveryReplyArgs;
       readonly mayBeStored?: true | undefined;
+      readonly delivery?: DispatchDelivery | undefined;
     }
   | { readonly kind: "none"; readonly movedTo?: string | undefined };
-export type OwedPayload = { readonly identity: HandledIdentity; readonly debt: Debt };
+export type OwedPayload = {
+  readonly identity: HandledIdentity;
+  readonly debt: Debt;
+  readonly messageId?: string | undefined;
+  readonly logStoredAt?: number | undefined;
+  readonly oldestOpenStoredAt?: number | undefined;
+  readonly listConfirmedAt?: number | undefined;
+};
 export type HostRecordPayloads = {
   readonly initialization: InitializationPayload;
   readonly completion: CompletionPayload;
@@ -612,6 +620,20 @@ export const FollowPayloadSchema = z.discriminatedUnion("operation", [
     })
     .passthrough(),
 ]);
+const DispatchDeliverySchema = z
+  .object({
+    resource: z.enum(["message", "comment"]),
+    id: text,
+    attempt: z.number().int().positive(),
+    mode: z.enum(["aside", "btw", "steer"]),
+    replyFields: z.record(z.string(), z.string()),
+    issueKey: z.string().nullable(),
+    body: z.string(),
+    bodyTruncated: z.boolean().optional(),
+    broadcastId: z.string().optional(),
+    direct: z.literal(true).optional(),
+  })
+  .passthrough();
 const DebtSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("card"), subject: text, raw: text }).passthrough(),
   z
@@ -626,6 +648,7 @@ const DebtSchema = z.discriminatedUnion("kind", [
         })
         .passthrough(),
       mayBeStored: z.literal(true).optional(),
+      delivery: DispatchDeliverySchema.optional(),
     })
     .passthrough(),
   z.object({ kind: z.literal("none"), movedTo: text.optional() }).passthrough(),
@@ -702,7 +725,16 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
     .object({
       ...envelope,
       kind: z.literal("owed"),
-      payload: z.object({ identity: HandledIdentitySchema, debt: DebtSchema }).passthrough(),
+      payload: z
+        .object({
+          identity: HandledIdentitySchema,
+          debt: DebtSchema,
+          messageId: text.optional(),
+          logStoredAt: time.optional(),
+          oldestOpenStoredAt: time.optional(),
+          listConfirmedAt: time.optional(),
+        })
+        .passthrough(),
     })
     .passthrough(),
   z
