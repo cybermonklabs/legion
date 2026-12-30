@@ -749,7 +749,7 @@ func (r *rhrRun) converge(issue string, within time.Duration) time.Duration {
 	var got, want []rhrPair
 	var status int
 	var body string
-	if testwait.Holds(within, 250*time.Millisecond, func() bool {
+	if rhrHoldsBy(within, 250*time.Millisecond, func() bool {
 		want = r.live(issue)
 		status, got, body = r.holders(issue)
 		return status == http.StatusOK && slices.Equal(got, want)
@@ -767,13 +767,13 @@ const rhrFoldBound = 5 * time.Second
 func (r *rhrRun) foldsTheSet(issue string) {
 	var status int
 	var folded, want []rhrPair
-	var published, stored []string
+	var published, second, stored []string
 	var body string
 	var storedErr error
 	readings := 0
 	ctx, cancel := context.WithTimeout(context.Background(), rhrFoldBound)
 	defer cancel()
-	ok := testwait.Holds(rhrFoldBound, 100*time.Millisecond, func() bool {
+	ok := rhrHoldsBy(rhrFoldBound, 100*time.Millisecond, func() bool {
 		before, whole := r.wholeSet(ctx, issue)
 		foldStatus, foldPairs, foldBody := r.fold(ctx, issue)
 		after, again := r.wholeSet(ctx, issue)
@@ -783,15 +783,31 @@ func (r *rhrRun) foldsTheSet(issue string) {
 		}
 		readings++
 		status, folded, body, storedErr = foldStatus, foldPairs, foldBody, err
-		published, stored = rhrSteps(whole), rhrSteps(held)
+		published, second, stored = rhrSteps(whole), rhrSteps(again), rhrSteps(held)
 		want = rhrFold(whole)
 		return storedErr == nil && before == http.StatusOK && after == http.StatusOK && status == http.StatusOK &&
-			slices.EqualFunc(whole, again, func(a, b rhrHolder) bool {
-				return a.Role == b.Role && a.Session == b.Session && a.WorksStep == b.WorksStep && a.RecordedAt.Equal(b.RecordedAt)
-			}) && slices.Equal(published, stored) && slices.Equal(folded, want)
+			rhrSameRead(whole, again) && slices.Equal(published, stored) && slices.Equal(folded, want)
 	})
-	r.check(ok, "%s: within %s, in the last of %d complete readings, the fold of the published set answers %d %v (%s), want %v: for each role the holder the published works_step names, else the one recorded last, else the greater session; the published holders %v, the daemon's own %v (store read error %v)",
-		issue, rhrFoldBound, readings, status, folded, body, want, published, stored, storedErr)
+	r.check(ok, "%s: within %s, in the last of %d complete readings, the fold of the published set answers %d %v (%s), want %v: for each role the holder the published works_step names, else the one recorded last, else the greater session; the published holders %v, read again after the fold %v, the daemon's own %v (store read error %v)",
+		issue, rhrFoldBound, readings, status, folded, body, want, published, second, stored, storedErr)
+}
+
+func rhrSameRead(a, b []rhrHolder) bool {
+	return slices.EqualFunc(a, b, func(x, y rhrHolder) bool {
+		return x.Role == y.Role && x.Session == y.Session && x.Claim == y.Claim && x.WorksStep == y.WorksStep && x.RecordedAt.Equal(y.RecordedAt)
+	})
+}
+
+func rhrHoldsBy(bound, poll time.Duration, condition func() bool) bool {
+	deadline := time.Now().Add(bound)
+	return testwait.Holds(bound, poll, func() bool { return condition() && !time.Now().After(deadline) })
+}
+
+func (r *rhrRun) await(what string, within time.Duration, want func() bool) {
+	r.t.Helper()
+	if !rhrHoldsBy(within, 50*time.Millisecond, want) {
+		r.t.Fatalf("timed out after %s waiting for %s", within, what)
+	}
 }
 
 func (r *rhrRun) up(role claim.Role, issue string) api.OperatorClaim {
@@ -1063,7 +1079,7 @@ func (r *rhrRun) paneLogs(token claim.Token) string {
 
 func (r *rhrRun) launchedFrom(token claim.Token, generation uint64, within time.Duration) (uint64, bool) {
 	var newest uint64
-	launched := testwait.Holds(within, 100*time.Millisecond, func() bool {
+	launched := rhrHoldsBy(within, 100*time.Millisecond, func() bool {
 		found := false
 		for _, spec := range r.rt.LaunchesOf(token) {
 			if spec.Generation >= generation {
@@ -1161,7 +1177,7 @@ func (r *rhrRun) notePuts(issue string, since time.Time, label string) []rhrPut 
 
 func (r *rhrRun) gone(issue, session string, within time.Duration) (time.Duration, bool) {
 	start := time.Now()
-	dropped := testwait.Holds(within, 100*time.Millisecond, func() bool {
+	dropped := rhrHoldsBy(within, 100*time.Millisecond, func() bool {
 		want := r.live(issue)
 		status, got, _ := r.holders(issue)
 		return status == http.StatusOK && !rhrNames(got, session) && slices.Equal(got, want)
@@ -1189,7 +1205,7 @@ func (r *rhrRun) kept(issue, session string, dwell time.Duration, after string) 
 func (r *rhrRun) refusedDone(d rhrDone, mark int, within time.Duration) {
 	r.t.Helper()
 	var refused *loggedRecord
-	seen := testwait.Holds(within, 100*time.Millisecond, func() bool {
+	seen := rhrHoldsBy(within, 100*time.Millisecond, func() bool {
 		refused = r.daemon.firstAfter(mark, func(l loggedRecord) bool {
 			return d.names(l) && strings.Contains(fmt.Sprint(l.Attrs["error"]), rhrRefusedPublication)
 		})
@@ -1204,7 +1220,7 @@ func (r *rhrRun) refusedDone(d rhrDone, mark int, within time.Duration) {
 func (r *rhrRun) unreadDone(d rhrDone, mark int, within time.Duration) {
 	r.t.Helper()
 	var unread *loggedRecord
-	seen := testwait.Holds(within, 100*time.Millisecond, func() bool {
+	seen := rhrHoldsBy(within, 100*time.Millisecond, func() bool {
 		unread = r.daemon.firstAfter(mark, func(l loggedRecord) bool {
 			return d.names(l) && strings.Contains(fmt.Sprint(l.Attrs["error"]), "call Dispatch GET")
 		})
@@ -1316,7 +1332,7 @@ func (r *rhrRun) rowLease(issue string) string {
 
 func (r *rhrRun) oldKindRow() {
 	var posted []rhrAccess
-	ran := testwait.Holds(90*time.Second, 250*time.Millisecond, func() bool {
+	ran := rhrHoldsBy(90*time.Second, 250*time.Millisecond, func() bool {
 		posted = nil
 		for _, l := range r.accessLog(time.Time{}) {
 			if l.method == "POST" && l.path == "/api/v2/issues/"+r.bulk[1]+"/notice-comments" && strings.HasPrefix(l.caller, "legion-daemon:") {
@@ -1387,7 +1403,7 @@ func (r *rhrRun) daemonStartedRole() {
 	r.note("the daemon started %s of %s by itself, the proof seeded no claim of that token; its start is held at the runtime: %s, session %q",
 		held.Token, issue, held.State, held.Session)
 	r.check(held.Session == "", "%s: the held task claim %s holds session %q before its start was let go", issue, held.Token, held.Session)
-	r.recordIssueWrites(issue)
+	r.recordIssueWrites(issue, held.Token)
 	r.await("no role-holder publication of "+issue+" left in the outbox", 2*time.Minute, func() bool {
 		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, issue) == 0
 	})
@@ -1404,18 +1420,20 @@ func (r *rhrRun) daemonStartedRole() {
 	want := rhrSort(append(slices.Clone(before), rhrPair{string(started.Role), started.Session}))
 	r.converge(issue, 90*time.Second)
 	whole := r.listed(issue)
+	r.quietIssueWrites(held.Token, 3*time.Second, 30*time.Second)
 	r.check(slices.Equal(whole, want),
 		"%s: after the task claim it started readied, Dispatch lists %v, want %v: the set before its start and its session %s beside the other session of its role", issue, whole, want, started.Session)
 	events := r.issueWrites()
 	queued, window, later := rhrReadyQueued(events, held.Token)
 	again := r.reReadies(issue)
-	r.note("%s: from the claim's last move before its ready to its ready: %v; moves of other claims of the issue from then to the set's convergence: %v; re-readies by the issue's seeded panes before the start was let go %v, after the convergence %v",
-		issue, window, later, panes, again)
+	r.note("%s: from the claim's last move before its ready to its ready: %v; writes of other claims of the issue, with or without a move, from then until %s passed with none: %v; re-readies by the issue's seeded panes before the start was let go %v, after that %v",
+		issue, window, 3*time.Second, later, panes, again)
 	r.check(queued && len(later) == 0 && maps.Equal(panes, again),
-		"%s: the role_holders_publish queue of the issue is not the ready of %s: between its last move before the ready and the ready the store saw %v, other claims of the issue moved %v from then to the set's convergence, and the issue's seeded panes re-readied %v, then %v",
+		"%s: the role_holders_publish queue of the issue is not the ready of %s: between its last move before the ready and the ready the store saw %v, other claims of the issue were written %v from then until the writes stopped, and the issue's seeded panes re-readied %v, then %v",
 		issue, held.Token, window, later, panes, again)
 	r.exec(`drop trigger if exists acc_rhr_1d_queue on outbox`)
 	r.exec(`drop trigger if exists acc_rhr_1d_claim on claims`)
+	r.exec(`drop trigger if exists acc_rhr_1d_write on claims`)
 	var puts []string
 	for _, l := range rhrRolePuts(r.accessLog(opened)) {
 		if put, _ := rhrRolePutIssue(l.path); put == issue {
@@ -1438,10 +1456,10 @@ func (w rhrWrite) String() string {
 	if w.what == "queue" {
 		return "queue"
 	}
-	return fmt.Sprintf("claim %s %s %q", w.token, w.state, w.session)
+	return fmt.Sprintf("%s %s %s %q", w.what, w.token, w.state, w.session)
 }
 
-func (r *rhrRun) recordIssueWrites(issue string) {
+func (r *rhrRun) recordIssueWrites(issue string, held claim.Token) {
 	r.exec(`create table if not exists acc_rhr_1d_events (seq bigserial primary key, what text not null,
 		token text not null default '', state text not null default '', session text not null default '')`)
 	r.exec(fmt.Sprintf(`create or replace function acc_rhr_1d_queue() returns trigger language plpgsql as $$
@@ -1469,7 +1487,28 @@ func (r *rhrRun) recordIssueWrites(issue string) {
 			return new;
 		end $$`, issue))
 	r.exec(`create trigger acc_rhr_1d_claim after insert or update on claims for each row execute function acc_rhr_1d_claim()`)
-	r.note("%s: the store now records each role_holders_publish queue of the issue and each claim write of it that moves a state, a session or an over mark, in order", issue)
+	r.exec(fmt.Sprintf(`create or replace function acc_rhr_1d_write() returns trigger language plpgsql as $$
+		begin
+			if new.issue = '%s' and new.token::text <> '%s' then
+				insert into acc_rhr_1d_events (what, token, state, session)
+					values ('write', new.token::text, new.state::text, coalesce(new.session::text, ''));
+			end if;
+			return new;
+		end $$`, issue, held))
+	r.exec(`create trigger acc_rhr_1d_write before insert on claims for each row execute function acc_rhr_1d_write()`)
+	r.note("%s: the store now records each role_holders_publish queue of the issue, each claim write of it that moves a state, a session or an over mark, and each whole-row write of a claim of it other than %s, in order", issue, held)
+}
+
+func (r *rhrRun) quietIssueWrites(held claim.Token, quiet, within time.Duration) {
+	r.t.Helper()
+	last, since := -1, time.Now()
+	r.await(fmt.Sprintf("%s with no write of a claim of the issue other than %s", quiet, held), within, func() bool {
+		n := r.count(`select count(*) from acc_rhr_1d_events where what <> 'queue' and token <> $1`, string(held))
+		if n != last {
+			last, since = n, time.Now()
+		}
+		return time.Since(since) >= quiet
+	})
 }
 
 const rhrReReady = "claims/ready after role"
@@ -1523,7 +1562,7 @@ func rhrReadyQueued(events []rhrWrite, token claim.Token) (bool, []rhrWrite, []r
 	window := events[from+1 : ready+1]
 	var later []rhrWrite
 	for _, w := range events[from+1:] {
-		if w.what == "claim" && !own(w) {
+		if w.what != "queue" && !own(w) {
 			later = append(later, w)
 		}
 	}
@@ -1580,7 +1619,7 @@ func (r *rhrRun) dispatchDownAtStart() {
 	held := r.claim(token)
 	r.note("the planner of %s is %s as session %s while Dispatch is down, %s after the stop", r.w, held.State, held.Session, readyAt.Sub(down).Round(time.Millisecond))
 	var decided *loggedRecord
-	ok := testwait.Holds(30*time.Second, 250*time.Millisecond, func() bool {
+	ok := rhrHoldsBy(30*time.Second, 250*time.Millisecond, func() bool {
 		decided = r.daemon.firstAfter(mark, func(l loggedRecord) bool { return rhrNoTaskDecision(l, r.w, held.Generation) })
 		return decided != nil
 	})
@@ -1588,7 +1627,7 @@ func (r *rhrRun) dispatchDownAtStart() {
 	if ok {
 		r.note("with Dispatch down the daemon decided the planner's step by itself: %s (%v, %v)", decided.Message, decided.Attrs["role"], decided.Attrs["reason"])
 	}
-	tried := testwait.Holds(60*time.Second, 250*time.Millisecond, func() bool {
+	tried := rhrHoldsBy(60*time.Second, 250*time.Millisecond, func() bool {
 		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1 and attempts > 0`, r.w) > 0
 	})
 	r.check(tried, "%s: with Dispatch down, no role_holders_publish row of it was tried within 60 s", r.w)
@@ -1739,7 +1778,7 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.note("after the restart the store holds %s for %s and Dispatch lists %v", ys, r.y, gotY)
 
 	var puts []rhrAccess
-	quiet := testwait.Holds(3*time.Minute, time.Second, func() bool {
+	quiet := rhrHoldsBy(3*time.Minute, time.Second, func() bool {
 		puts = rhrRolePuts(r.accessLog(booted))
 		return len(puts) > 0 && time.Since(puts[len(puts)-1].at) > 10*time.Second
 	})
@@ -1759,7 +1798,7 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	within := 150 * time.Second
 	start := time.Now()
 	var apart []string
-	agree := testwait.Holds(within, 250*time.Millisecond, func() bool {
+	agree := rhrHoldsBy(within, 250*time.Millisecond, func() bool {
 		apart = apart[:0]
 		for _, key := range all {
 			want := r.live(key)
@@ -1869,7 +1908,7 @@ func (r *rhrRun) processOf(token claim.Token) string {
 }
 
 func (r *rhrRun) holdsWithin(within time.Duration, want func() bool) bool {
-	return testwait.Holds(within, 200*time.Millisecond, want)
+	return rhrHoldsBy(within, 200*time.Millisecond, want)
 }
 
 func (r *rhrRun) stopKept(issue string, c api.OperatorClaim) {
@@ -2064,6 +2103,7 @@ func (r *rhrRun) sameSessionRelaunch(issue string) {
 	before := r.newestGeneration(c.Token)
 	r.gate.hold(c.Token)
 	answered := make(chan string, 1)
+	retryAt := time.Now()
 	go func() {
 		status, body := r.operatorStatusLong(c.Token, "retry")
 		answered <- fmt.Sprintf("%d %.200s", status, body)
@@ -2077,7 +2117,7 @@ func (r *rhrRun) sameSessionRelaunch(issue string) {
 	stored, storedSession := r.storedState(c.Token)
 	_, held, body := r.holders(issue)
 	r.note("the retry's start held at the runtime: the store holds %s with session %q; Dispatch lists %v (%s)", stored, storedSession, held, body)
-	r.check(storedSession == c.Session && listed, "%s: while the retried process's start is held, the store holds %s with session %q and Dispatch lists %v; want the kept session %s listed, as a launch over a kept session holds its role", issue, stored, storedSession, held, c.Session)
+	r.check(storedSession == c.Session && listed && slices.Equal(held, want), "%s: while the retried process's start is held, the store holds %s with session %q and Dispatch lists %v; want the kept session %s listed, as a launch over a kept session holds its role", issue, stored, storedSession, held, c.Session)
 	mark := r.daemon.count()
 	r.gate.open(c.Token)
 	r.note("the start is let go; operator retry answered %s", <-answered)
@@ -2088,6 +2128,11 @@ func (r *rhrRun) sameSessionRelaunch(issue string) {
 	r.note("the retried pane registered as session %v (the session it kept: %s)", registered.Attrs["session"], c.Session)
 	r.awaitReady(c.Token)
 	r.converge(issue, 60*time.Second)
+	puts := r.notePuts(issue, retryAt, "the retry, registration and ready")
+	r.check(len(puts) > 0, "%s: the proxy recorded no role-holder PUT of the issue from the retry to the set's convergence", issue)
+	for _, p := range puts {
+		r.check(rhrNames(p.holders, c.Session), "%s: a PUT at +%s after the retry began does not name the kept session %s: %v", issue, p.at.Sub(retryAt).Round(time.Millisecond), c.Session, p.holders)
+	}
 	r.notePuts(issue, start, "the stop, retry, registration and ready")
 }
 
