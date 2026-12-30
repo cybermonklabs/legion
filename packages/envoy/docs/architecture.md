@@ -1157,7 +1157,7 @@ It is wrong in ten windows:
 
 - `started-after-gain`: it misses a move where another process of the machine relayed the session and this process's relay of it starts only after the gain's pass, since only a relay that the gain starts is judged by the bind: the session was `unresponsive` when the relay loop listed the sessions, or this process's session cache did not hold it yet.
 
-- `machine-move-unmarked`: it counts a `binding` move where a `machine` move was due, for a session whose last relay ran in a process of another machine, when this process's first bind finds no holder and this process holds no `machine` mark of the session that still counts, as when its session cache first loaded the session with no previous entry, or when, after the mark was stamped, its take replaced another process's lease record or a bind that it did not finish read another holder.
+- `machine-move-unmarked`: it counts a `binding` move where a `machine` move was due, for a session whose last relay ran in a process of another machine and whose consumer was created before this process started or has delivered, when this process's first bind finds no holder and this process holds no `machine` mark of the session that still counts, as when its session cache first loaded the session with no previous entry, or when, after the mark was stamped, its take replaced another process's lease record or a bind that it did not finish read another holder.
 
 - `lease-without-binding`: it counts a false move for a session where another process took the lease and never bound, as while its NATS grant refuses it the durable or the durable fails it (`cmd/listener/README.md`, "A holder that cannot use the durable"), and this process, which had relayed the session, took the lease back; the lease record does not tell a process that never bound from one that released its binding.
 
@@ -1710,7 +1710,7 @@ It is wrong in these cases:
 - `between-listeners`: a replacement between the last look of one listener and the first look of the next counts nothing, as when a listener stops, or loses the session, before its restart's create is answered.
   The same holds for one listener that forgot what it had found, as at a bind that reads another holder where there was none (`holder-never-relayed` and `lease-without-binding`, above).
 
-- `session-end`: a replacement between the last look and the end of the session's record, or across that end, counts nothing, unless the listener finds the consumer at its own delete or at the repair after it: another listener's sweep or the server's inactive threshold can take the consumer first; and where more sessions end together than the deletes before that timer take (`sessionConsumerSweepCap` in each pass), a delete that comes after the timer counts nothing.
+- `session-end`: a replacement between the last look and the end of the session's record, or across that end, counts nothing, unless the listener finds the consumer at its own delete or at the repair after it: another listener's sweep or the server's inactive threshold can take the consumer first; and a delete that comes after that timer counts nothing, as where more sessions end together than the deletes before it take (`sessionConsumerSweepCap` in each pass), or where the session's delete kept failing until then.
 
 - `two-between-looks`: two replacements between two looks count as one.
 
