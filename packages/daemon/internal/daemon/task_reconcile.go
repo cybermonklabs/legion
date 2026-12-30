@@ -523,8 +523,8 @@ func (q *taskIssueQueue) stopShowsDone(ctx context.Context, recipient record.Iss
 			return false, err
 		}
 		var mirrored *record.DispatchIssueRow
-		if i := slices.IndexFunc(rows, func(row record.DispatchIssueRow) bool { return row.Key == recipient.Key }); i >= 0 {
-			mirrored = &rows[i]
+		if len(rows) > 0 {
+			mirrored = &rows[0]
 		}
 		return record.StopShownStatus(recipient, mirrored) == record.DoneStatus, nil
 	})
