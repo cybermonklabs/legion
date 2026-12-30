@@ -54,6 +54,7 @@ import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writ
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
 import { ACTIVITY_PANE_FITS_PX, ActivityPane } from "./ActivityPane";
+import { PillSheet } from "./ActivityPills";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { hasPlan, hasSubagents } from "./activity";
 import { sessionCommands, sessionSettingsView } from "./conversation";
@@ -682,7 +683,9 @@ export function AgentConversationPage({
               }
               inert={child !== null}
             >
-              {thread}
+              <PillSheet.Provider value={width === null || paneHasRoom ? null : panes}>
+                {thread}
+              </PillSheet.Provider>
             </div>
             {child === null ? null : (
               <ErrorBoundary
