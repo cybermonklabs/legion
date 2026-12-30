@@ -580,7 +580,7 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 	return loadEnvoyConfig(envGetter(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
 }
 
-//nolint:paralleltest
+//nolint:paralleltest // Some reader cases call t.Setenv or logtest.SetDefault.
 func TestSettingsReachTheirReaders(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
 		t.Run(name, settingReaderCases[name])

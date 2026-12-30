@@ -140,7 +140,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case writer == "":
 		writer = ServiceLoginPrefix + caller.Service
 	}
-	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session)
+	accesslog.NoteBrokerToken(r.Context(), writer, notedSession(caller.Session, actor.Credential))
 	if s.Deps.BrokerTokenAdmitted != nil {
 		s.Deps.BrokerTokenAdmitted(r.Context())
 	}
@@ -220,6 +220,13 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 		actor.Project = &project
 	}
 	return actor
+}
+
+func notedSession(session string, credential *model.Credential) string {
+	if credential != nil && credential.Delegated {
+		return credential.ActingSession
+	}
+	return session
 }
 
 func BrokerTokenRefusal(err error) (*apicode.Refused, bool) {
