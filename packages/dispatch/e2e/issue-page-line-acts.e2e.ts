@@ -353,7 +353,7 @@ test("on a touch screen the controls of Details' parent, claim, route and commen
 });
 
 // SLOW(>=2s): a sign-in on a touch screen and two loads of the page, one with Details open.
-test("on a touch screen Unfollow and Pin of a question in Details press apart, and the header leaves its own controls a whole press", async ({
+test("on a touch screen Unfollow and Unpin of a question in Details press apart, and the header leaves its own controls a whole press", async ({
   browser,
 }) => {
   const { key } = await seedTalk();
@@ -375,15 +375,19 @@ test("on a touch screen Unfollow and Pin of a question in Details press apart, a
       for (const control of controls) {
         await expect(control).toBeVisible();
         const [read] = await readPresses(control);
+        const what = `${read?.name} in the header at ${width} px`;
+        expect.soft(read?.press.height, `the press of ${what}`).toBeGreaterThanOrEqual(44);
+        const face = await control.boundingBox();
         expect
-          .soft(read?.press.height, `the press of ${read?.name} in the header at ${width} px`)
-          .toBeGreaterThanOrEqual(44);
+          .soft((face?.y ?? 0) + (face?.height ?? 0) / 2, `the window cuts the press of ${what}`)
+          .toBeGreaterThanOrEqual(22);
       }
     }
     await page.setViewportSize({ height: 900, width: 1280 });
     await openDetails(page);
     const facts = await focusedRowFacts(page, ask.id);
-    for (const name of ["Unfollow", CONTROL_LABELS.pin]) {
+    await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.pin }).click();
+    for (const name of ["Unfollow", CONTROL_LABELS.unpin]) {
       const control = facts.getByRole("button", { exact: true, name });
       await expect(control).toBeVisible();
       const [read] = await readPresses(control);
