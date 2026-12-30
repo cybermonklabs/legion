@@ -30,7 +30,6 @@ export const FANOUT_STOP_CAUSES = [
   "loss_look",
   "hub_refused",
   "settings",
-  "mailboxes_full",
 ] as const;
 export type FanoutStopCause = (typeof FANOUT_STOP_CAUSES)[number];
 

@@ -34,7 +34,7 @@ const (
 // The most bytes of an encoding of each of fan-out's stored values.
 const (
 	FanoutRowMaxBytes    = 6407
-	FanoutPlaceMaxBytes  = 743
+	FanoutPlaceMaxBytes  = 740
 	FanoutOwnerMaxBytes  = 526
 	FanoutBehindMaxBytes = 82719
 	FanoutSignMaxBytes   = 365
@@ -73,15 +73,14 @@ func FanoutSignKey(slice int) (string, error) { return fanoutSliceKey("sign", sl
 func FanoutLossKey(store string) (string, error) { return fanoutStoreKey("loss", store) }
 
 const (
-	FanoutStopSignNote      = "sign_note"
-	FanoutStopLossLook      = "loss_look"
-	FanoutStopHubRefused    = "hub_refused"
-	FanoutStopSettings      = "settings"
-	FanoutStopMailboxesFull = "mailboxes_full"
+	FanoutStopSignNote   = "sign_note"
+	FanoutStopLossLook   = "loss_look"
+	FanoutStopHubRefused = "hub_refused"
+	FanoutStopSettings   = "settings"
 )
 
 // fanoutStopWords is every word, in FanoutStop's cause's order.
-var fanoutStopWords = []string{FanoutStopSignNote, FanoutStopLossLook, FanoutStopHubRefused, FanoutStopSettings, FanoutStopMailboxesFull}
+var fanoutStopWords = []string{FanoutStopSignNote, FanoutStopLossLook, FanoutStopHubRefused, FanoutStopSettings}
 
 const (
 	FanoutBehindCopiesInLine      = "copies_in_line"

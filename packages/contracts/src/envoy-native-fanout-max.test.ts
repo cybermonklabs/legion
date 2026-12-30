@@ -72,7 +72,7 @@ for (const [name, text, max] of [
         named_log_id: store,
         named_at: ns,
         empty_at: ns,
-        stopped: { cause: "mailboxes_full", since: ns },
+        stopped: { cause: "hub_refused", since: ns },
       }),
     f.FANOUT_PLACE_MAX_BYTES,
   ],
