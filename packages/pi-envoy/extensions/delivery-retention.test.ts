@@ -99,7 +99,7 @@ test.each(BOUNDARY)(
       const host = await bootRecordedHost("ended-mail-expiry", journal);
       expect(host.listed(topic)).toBe(true);
       const priorRows = journal.rows.length;
-      const startedAt = performance.now();
+      const startedAt = Math.ceil(performance.now());
       let elapsed = startedAt;
       const monotonic = spyOn(performance, "now").mockImplementation(() => elapsed);
       try {
