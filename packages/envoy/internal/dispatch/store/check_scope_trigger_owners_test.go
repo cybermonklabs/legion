@@ -3,7 +3,9 @@ package store
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -184,18 +186,9 @@ const (
 	checkScopeOwnersDown          = "20261229060001_check_scope_trigger_owners.down.sql"
 )
 
-func migrationText(t *testing.T, name string) string {
-	t.Helper()
-	text, err := migrationFiles.ReadFile("migrations/" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(text)
-}
-
 func ownersMigrationWithout(t *testing.T, from, to string) string {
 	t.Helper()
-	text := migrationText(t, checkScopeOwnersUp)
+	text := readMigrationText(t, checkScopeOwnersUp)
 	before, rest, found := strings.Cut(text, from)
 	_, after, ends := strings.Cut(rest, to)
 	if !found || !ends {
@@ -283,7 +276,7 @@ func functionsNamedByTheOwnersMigration(t *testing.T, database *Store) []string 
 	t.Helper()
 	tx := readerTx(t, database)
 	readerSQL(t, tx, `revoke execute on all functions in schema public from public`)
-	for _, statement := range pgmigrate.Statements(migrationText(t, triggerFunctionsClosedDown)) {
+	for _, statement := range pgmigrate.Statements(readMigrationText(t, triggerFunctionsClosedDown)) {
 		readerSQL(t, tx, statement)
 	}
 	rows, err := tx.Query(t.Context(), `select p.oid::regprocedure::text from pg_proc p
@@ -427,9 +420,10 @@ type actsWhileTheRunnerPauses struct {
 }
 
 func (c *actsWhileTheRunnerPauses) Sleep(context.Context, time.Duration) error {
-	if c.pauses++; c.pauses == 1 {
-		c.act()
+	if c.pauses++; c.pauses > 1 {
+		return errors.New("the runner pauses a second time, so what it waits for has not ended")
 	}
+	c.act()
 	return nil
 }
 
@@ -449,18 +443,19 @@ func TestTheOwnersMigrationWaitsForATransactionThatCanHaveMadeATrigger(t *testin
 		{name: "it does not end", holds: bind, refusal: pgerrcode.LockNotAvailable},
 		{name: "it is prepared and commits while the runner pauses", holds: bind, prepared: true, end: "commit", refusal: pgerrcode.ObjectNotInPrerequisiteState, pauses: 1},
 		{name: "it is prepared and does not end", holds: bind, prepared: true, refusal: pgerrcode.LockNotAvailable},
-		{name: "it only reads", holds: `select count(*) from public.readable`},
+		{name: "it only reads and writes rows", holds: `insert into theirs.plain select key from theirs.plain`},
+		{name: "it is a server's worker with the lock on a table of the owner", holds: `reset role; lock table public.issue_facts_cursor in share row exclusive mode`},
 		{name: "control: without the look at open transactions", holds: bind, control: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			database := openMigratedTestStore(t, migrationBefore(t, triggerFunctionsClosedVersion))
-			execFixture(t, ctx, database, "make the tables and the reader's schema", `
+			execFixture(t, ctx, database, "make the table that only the owner writes, and the reader's own", `
 				create table owner_only (written_by text not null);
-				create table readable (key text);
-				grant select on readable to dispatch_reader;
-				create schema theirs authorization dispatch_reader`)
+				create schema theirs authorization dispatch_reader;
+				create table theirs.plain (key text);
+				alter table theirs.plain owner to dispatch_reader`)
 			reader := connectForTest(t, ctx, database)
 			run := func(statement string) {
 				t.Helper()
@@ -572,6 +567,101 @@ func TestTheOwnersMigrationLooksForOpenTransactionsBeforeItLooksForTriggers(t *t
 	requireTheOwnersMigrationRefused(t, database, err, pgerrcode.ObjectNotInPrerequisiteState, before, "given_link", "held_link")
 }
 
+func TestTheOwnersMigrationRefusesARoleThatMayExecuteATriggerFunctionByName(t *testing.T) {
+	t.Parallel()
+	const right = "dispatch_reader may execute public.check_scope_owe_link()"
+	closedBesideTheRight := func(t *testing.T) (*Store, *pgx.Conn) {
+		t.Helper()
+		ctx := t.Context()
+		database := openMigratedTestStore(t, triggerFunctionsClosedVersion)
+		execFixture(t, ctx, database, "make the table that only the owner writes", `create table owner_only (written_by text not null)`)
+		execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
+		execFixture(t, ctx, database, "give the reader the function by name", `grant execute on function public.check_scope_owe_link() to dispatch_reader`)
+		return database, connectForTest(t, ctx, database)
+	}
+	t.Run("as released, also for a trigger made before the right is taken away", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		database, reader := closedBesideTheRight(t)
+		tx, err := reader.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readerSQL(t, tx, `set local role dispatch_reader`)
+		readerSQL(t, tx, readerBindsTheLinkFunction)
+		before := publicFunctionRights(t, database, `true`)
+
+		err = database.MigrateThrough(ctx, checkScopeOwnersVersion)
+		requireTheOwnersMigrationRefused(t, database, err, pgerrcode.ObjectNotInPrerequisiteState, before, right)
+
+		execFixture(t, ctx, database, "take the right away", `revoke execute on function public.check_scope_owe_link() from dispatch_reader`)
+		before = publicFunctionRights(t, database, `true`)
+		pausing := &actsWhileTheRunnerPauses{Clock: clock.Real(), act: func() {
+			if err := tx.Commit(ctx); err != nil {
+				t.Errorf("commit the trigger made before the right was taken away: %v", err)
+			}
+		}}
+		database.locking.Clock = pausing
+		err = database.MigrateThrough(ctx, checkScopeOwnersVersion)
+		requireTheOwnersMigrationRefused(t, database, err, pgerrcode.ObjectNotInPrerequisiteState, before, "bound_link on pg_temp")
+		if pausing.pauses != 1 {
+			t.Errorf("the runner paused %d times beside the open transaction, want once", pausing.pauses)
+		}
+
+		if _, err := reader.Exec(ctx, `discard temp`); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.MigrateThrough(ctx, checkScopeOwnersVersion); err != nil {
+			t.Errorf("the migration once the right and the trigger are gone: %v", err)
+		}
+		if err := execAsReader(ctx, reader, readerBindsTheLinkFunction); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Errorf("the reader binds the function after the migration: %v, want permission denied", err)
+		}
+	})
+	t.Run("control: without the look for such a right", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+		database, reader := closedBesideTheRight(t)
+		execFixture(t, ctx, database, "give the functions to their owner without the look",
+			ownersMigrationWithout(t, "  select string_agg(format('%s may execute", "  select string_agg(format('%s holds a lock"))
+		if err := execAsReader(ctx, reader, readerBindsTheLinkFunction); err != nil {
+			t.Fatal(err)
+		}
+		if err := execAsReader(ctx, reader, `insert into pg_temp.bound values ('HIDDEN-1', 'https://github.com/example/one/pull/7')`); err != nil {
+			t.Fatal(err)
+		}
+		if writer, owner := readText(t, database, `select written_by from owner_only`), readText(t, database, `select current_user::text`); writer != owner {
+			t.Errorf("the reader's function writes owner_only as %q, want as the owner %q", writer, owner)
+		}
+	})
+}
+
+func TestTheOwnersMigrationRefusesAFunctionOfItsOwnThatIsStillOpenToPublic(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, migrationBefore(t, triggerFunctionsClosedVersion))
+	text := readMigrationText(t, checkScopeOwnersUp)
+	var open []string
+	for _, raised := range regexp.MustCompile(`(?m)^alter function (public\.\w+\(\)) security definer`).FindAllStringSubmatch(text, -1) {
+		open = append(open, "PUBLIC may execute "+raised[1])
+	}
+	if len(open) == 0 {
+		t.Fatalf("%s gives no function to its owner", checkScopeOwnersUp)
+	}
+	before := publicFunctionRights(t, database, `true`)
+
+	_, err := database.Pool.Exec(ctx, text)
+	requireTheOwnersMigrationRefused(t, database, err, pgerrcode.ObjectNotInPrerequisiteState, before, open...)
+	if got := strings.Count(err.Error(), "PUBLIC may execute"); got != len(open) {
+		t.Errorf("the refusal names %d functions that PUBLIC may execute, want the %d that the migration gives to their owner: %v", got, len(open), err)
+	}
+
+	execFixture(t, ctx, database, "close the functions after all", readMigrationText(t, "20261229060000_trigger_functions_closed.up.sql"))
+	if _, err := database.Pool.Exec(ctx, text); err != nil {
+		t.Errorf("the migration once the functions are closed: %v", err)
+	}
+}
+
 func TestTheOwnersMigrationRunsUnderReadCommittedAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -585,7 +675,7 @@ func TestTheOwnersMigrationRunsUnderReadCommittedAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		readerSQL(t, tx, "set transaction isolation level "+row.isolation)
-		_, err = tx.Exec(ctx, migrationText(t, checkScopeOwnersUp))
+		_, err = tx.Exec(ctx, readMigrationText(t, checkScopeOwnersUp))
 		if refused := ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState); refused != row.refused || !refused && err != nil {
 			t.Errorf("under %s the migration answers %v, want it refused = %t", row.isolation, err, row.refused)
 		}
@@ -775,8 +865,14 @@ func TestTheOwnersMigrationsDownFileGivesBackWhatStoodBefore(t *testing.T) {
 	if readText(t, database, ownerRights) == ownersBefore {
 		t.Error("control: the migration gave no function its owner's rights")
 	}
+	if err := runDownFile(ctx, connectForTest(t, ctx, database), triggerFunctionsClosedDown, readMigrationText(t, triggerFunctionsClosedDown)); !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "check_scope_owe_link") {
+		t.Errorf("the first down file, run before the second one, answers %v, want it refused with a function that runs as its owner", err)
+	}
+	if diff := dbcompare.SchemaDiff(migrated, publicFunctionRights(t, database, `true`)); diff != "" {
+		t.Errorf("the refused down file changed functions:\n%s", diff)
+	}
 	for _, down := range []string{checkScopeOwnersDown, triggerFunctionsClosedDown} {
-		if err := runDownFile(ctx, connectForTest(t, ctx, database), down, migrationText(t, down)); err != nil {
+		if err := runDownFile(ctx, connectForTest(t, ctx, database), down, readMigrationText(t, down)); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -13,9 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -43,23 +40,24 @@ func (s *server) lockedMessageForCorrection(
 			return model.Message{}, time.Time{}, err
 		}
 	}
-	if !message.Author.SameAs(actor) {
-		return model.Message{}, time.Time{}, core.Errorf(apicode.NotAuthor,
-			"only the message author may %s it: Dispatch records %s as its author, and this request writes as %s",
-			verb, writerNamed(message.Author), writerNamed(actor))
-	}
-	if message.IssueKey == nil {
-		return model.Message{}, time.Time{}, core.Errorf(apicode.NotAnIssueMessage,
-			"only a message on an issue is %s: this one belongs to a conversation", past)
-	}
-	if message.DeletedAt != nil {
-		return model.Message{}, time.Time{}, core.DeletedPostError(refs.ItemMessage)
+	if err := messageCorrectionRefusal(message, actor, verb, past); err != nil {
+		return model.Message{}, time.Time{}, err
 	}
 	return message, now.UTC(), nil
 }
 
 func (s *server) requireMessageReads(w http.ResponseWriter, r *http.Request) bool {
 	return s.RequireCallerReads(w, r, pgx.ErrNoRows, core.ProjectPathMessageForAPI)
+}
+
+func messageCorrectionRefusal(message model.Message, actor model.Actor, verb, past string) error {
+	if err := notTheAuthorRefusal("message", verb, message.Author, actor); err != nil {
+		return err
+	}
+	if message.IssueKey == nil {
+		return core.Errorf(apicode.NotAnIssueMessage, "only a message on an issue is %s: this one belongs to a conversation", past)
+	}
+	return core.WithdrawnMessageRefusal(message.DeletedAt != nil)
 }
 
 func (s *server) editMessage(w http.ResponseWriter, r *http.Request) {
@@ -79,15 +77,12 @@ func (s *server) editMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editMessageInput) {
-	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		core.WriteError(w, r, apicode.InvalidMessage, "message body is required")
-		return
-	}
-	if err := core.BlockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	body, err := core.MessageBody(input.Body, apicode.InvalidMessage)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	input.Body = body
 	if !s.requireMessageReads(w, r) {
 		return
 	}

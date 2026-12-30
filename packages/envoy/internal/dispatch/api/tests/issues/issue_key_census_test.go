@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -301,19 +300,6 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller testserver.TourCaller
 	return twin
 }
 
-func (u *unbornIssues) writer(request testserver.TourRequest) string {
-	if answer, told := u.tour.BrokerAnswer(request.As.Token); told && answer.Session != "" {
-		return answer.Session
-	}
-	var named struct {
-		Actor model.Actor `json:"actor"`
-	}
-	if encoded, err := json.Marshal(request.Body); err != nil || json.Unmarshal(encoded, &named) != nil || named.Actor.Kind != "session" {
-		return ""
-	}
-	return named.Actor.ID
-}
-
 func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKeyRow, route core.ApiRouteForTest, request testserver.TourRequest, unborn string) {
 	t.Helper()
 	if row.status >= http.StatusBadRequest && row.code == "" {
@@ -341,7 +327,7 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if slices.Contains(row.writes, "going_runs") {
 		keptRun = answered.ID
 	}
-	problems, after := window.Problems(t, sending, u.writer(request), u.tour.ExpectedTie(request.As.Token), keptRun)
+	problems, after := window.Problems(t, sending, u.tour.WriterSession(request), u.tour.ExpectedTie(request.As.Token), keptRun)
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
@@ -701,6 +687,8 @@ func issueKeyBodyRows() []issueKeyRow {
 		answered("PATCH /api/v2/me/marks", "items[].id", http.StatusNotFound, "ISSUE_NOT_FOUND", fromStep("named marks of several kinds", noProject),
 			only(map[string]any{"items": []any{map[string]any{"kind": "issue", "id": "$", "pinned": true}}})),
 		answered("PATCH /api/v2/me/marks", "filter.issue", http.StatusOK, "", fromStep("the narrowing read", noProject), setting(map[string]any{"filter.issue": "$"})),
+		answered("POST /api/v2/me/capability-checks", "targets{}", http.StatusOK, "", fromStep("", noProject), only(map[string]any{"command": "dispatch_comment", "targets": map[string]any{"issue": "$"}})),
+		answered("POST /api/v2/me/capability-checks", "policy{}", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"policy.parent": "$"})),
 		answered("POST /api/v1/issues/{key}/risks", "lens", http.StatusNotFound, "NOT_FOUND", issueBase, setting(map[string]any{
 			"lens": "dispatch://$", "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
 		})),

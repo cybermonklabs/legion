@@ -35,21 +35,7 @@ type windowState struct {
 func readWindowState(t *testing.T, database *store.Store) windowState {
 	t.Helper()
 	return windowState{tables: apitest.DatabaseFingerprint(t, database), proofs: apitest.DpopProofRows(t, database), owners: apitest.SessionOwnerRows(t, database),
-		sessions: agentSessionRows(t, database)}
-}
-
-func agentSessionRows(t *testing.T, database *store.Store) map[string]string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select id, md5(s::text) from agent_sessions s`)
-	if err != nil {
-		t.Fatalf("read agent_sessions: %v", err)
-	}
-	held := map[string]string{}
-	var id, row string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &row}, func() error { held[id] = row; return nil }); err != nil {
-		t.Fatalf("read agent_sessions: %v", err)
-	}
-	return held
+		sessions: apitest.AgentSessionRows(t, database)}
 }
 
 type keyWindow struct {
@@ -129,14 +115,7 @@ func (w *keyWindow) Problems(t *testing.T, sending *http.Request, writer, tie, k
 		delete(judgedBefore, table)
 		delete(judgedAfter, table)
 	}
-	ofWriter := func(id, _ string) bool { return id == writer }
-	sessionsBefore, sessionsAfter := maps.Clone(w.before.sessions), maps.Clone(after.sessions)
-	maps.DeleteFunc(sessionsBefore, ofWriter)
-	maps.DeleteFunc(sessionsAfter, ofWriter)
-	if maps.Equal(sessionsBefore, sessionsAfter) {
-		delete(judgedBefore, "agent_sessions")
-		delete(judgedAfter, "agent_sessions")
-	}
+	apitest.AllowTheUseOf(writer, judgedBefore, judgedAfter, w.before.sessions, after.sessions)
 	var proof apitest.DpopProof
 	carried := false
 	if sending != nil {

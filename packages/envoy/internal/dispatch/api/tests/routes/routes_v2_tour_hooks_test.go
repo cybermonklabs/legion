@@ -83,6 +83,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				var before map[string]string
 				var proofsBefore map[apitest.DpopProof]bool
 				var ownersBefore map[string]bool
+				var sessionsBefore map[string]string
 				if write {
 					testserver.AwaitBackgroundWrites(t, tour.Served)
 					testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
@@ -90,17 +91,20 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 						t.Fatalf("stamp the personal tokens' last use: %v", err)
 					}
 					before, proofsBefore, ownersBefore = apitest.DatabaseFingerprint(t, tour.Database), apitest.DpopProofRows(t, tour.Database), apitest.SessionOwnerRows(t, tour.Database)
+					sessionsBefore = apitest.AgentSessionRows(t, tour.Database)
 				}
 				response := tour.Serve(sending)
 				refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
-				if want := apitest.DeclaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+				if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 				}
 				if write {
 					testserver.AwaitBackgroundWrites(t, tour.Served)
 					testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
-					for _, problem := range apitest.RefusedWriteProblems(before, apitest.DatabaseFingerprint(t, tour.Database),
+					after := apitest.DatabaseFingerprint(t, tour.Database)
+					apitest.AllowTheUseOf(tour.WriterSession(request), before, after, sessionsBefore, apitest.AgentSessionRows(t, tour.Database))
+					for _, problem := range apitest.RefusedWriteProblems(before, after,
 						proofsBefore, apitest.DpopProofRows(t, tour.Database), ownersBefore, apitest.SessionOwnerRows(t, tour.Database), proof, carried,
 						tour.ExpectedTie(request.As.Token)) {
 						t.Errorf("%s with an undeclared key %s", step.NameMethod(), problem)
@@ -269,8 +273,8 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 				again := tour.Send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
 				if route.Replay != nil || route.Reread != nil {
-					sameAnswer = apitest.JsonEqual(t, withoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
-						string(withoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
+					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
+						string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}
 				if route.AnswerHoldsSecret && route.Replay == nil {
 					if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
