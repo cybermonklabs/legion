@@ -23,17 +23,114 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 ## Invariants
 
-- As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
-  Claude Code holds a message that waits for the running turn in memory, a person's prompt and a row of the mod alike, so its frame stays open until a request of the model carried it or Claude Code says that the conversation kept it, and the transcript holds it, or until a Stop withdraws it.
-  Of the cards of other agents, the newest eight wait so, and an older one closes at once.
-  For a person's message `turns/<session>.json` keeps the text that `acceptUserTurn` returned until then.
-  `src/mod-session.ts` decides from the mod's events when a request carried it, the frame then waits until the transcript holds its row, for a person's message at most 30 seconds, and the frame of a session that ended or was switched away from goes back to Envoy.
-  A repeat of that open frame takes its turn from the kept text, since Dispatch accepts an attempt once.
-  A message that comes again is written only where the conversation in the transcript does not hold it: Claude Code can save a waiting row as it exits, and a row of a turn that it took back can stand in the file outside the conversation.
+- As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+  Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until the message has its row or a Stop withdraws it.
+  A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
+  A session without host records keeps them in `turns/<session>.json` (`waiting`) instead.
+  Such a session's mod also remembers each event that it wrote in Claude Code's own store, and the server answers a card `done` once its line is in the transcript.
+  A session has no host records where its Envoy id is not its transcript's id, or where it runs beside a Legion bridge older than the plugin: the plugin asks the bridge once, at its start, and such a session works as before.
+  Where the launcher saves the session, the records are required, and no answer of the bridge turns them off.
+  With records the mod remembers them only in memory, since the records find each message again: a card by its mark, a person's message by its saved UUID (`writeOnce` in `hooks/mod-writer.ts`).
 
-- In Codex, the shared host-record coordinator decides whether relay mail is handled; storage adapters only read, append and confirm.
+- The shared host-record coordinator decides whether relay mail is handled; storage adapters only read, append and confirm.
+  A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.
+  A message is handled once a request of Claude Code has carried it and its row is on disk.
+  While the process lives, the mod reports that request, and no row of the message counts before it (`carriedEnd` in `src/claude-record-delivery.ts`).
+  After a restart, a row counts only where the resumed conversation still has it (`claudeConversation` in `src/claude-conversation.ts`): on the chain of parents from the newest row, or beside that chain and below a model answer in it, since Claude Code sends such a note too.
+  Every reader asks `writtenRow` in `src/claude-rows.ts` who wrote a row and what its words are, and it goes by the writer that Claude Code names.
+  Claude Code 2.1.358 stores a plugin's note once when it takes it, with its words as `heldContent`, and once more with the request that carries it: only the second line counts, since the agent has not seen the first.
+  After a restart, a message whose first line the conversation has is not written again: Claude Code sends that line with its next request.
+  That second line can follow the prompt that quotes the note, so `quotedNotes` in `src/claude-host-records.ts` looks both ways.
+  A Retry of a message whose line Claude Code keeps back waits for that line, since it gets none of its own.
+  Where a model answer follows and no request carried the line, the message goes back to Envoy, and its next copy is written anew.
+  Local confirmation syncs that row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
   The completion record is confirmed separately before the relay receives `done`.
-  Claude Code shares the server and the file store, and starts no session with records yet: it answers a repeat from `turns/<session>.json` and the delivery ledger.
+
+- No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
+  Between the record of a started command and that check, the server also marks the command `started` in the turns file, the one entry by which a release without these records sees that it was started, so a return to it does not show the command as a card.
+  A command runs on when its session is left, so all deliveries of one process share the commands that it runs: one that comes again waits for its own result, and only a command that no process runs any more is answered as not known.
+  A message that a dead process or silent records kept from Claude Code for a minute after its take is late, by the host's saved time of the take.
+  Late words show as a card; a late command does not run.
+  If its record is still `queued`, its person is told that it did not run and can be sent as a new message.
+  If `started` may have been saved, the person is told that its result is not known.
+  Time spent only behind a running turn does not count.
+  The file names each such mark in `host_records`, so a later takeover does not read it as something that release wrote, and this build decides nothing by it.
+  One record holds the relay's position and every follow time, so a crash cannot save one without the other.
+  Of the cards that wait for a request, the newest eight keep their frames open (`OPEN_CARDS_MAX`), since an edge listener leaves a session 16 frames unanswered and a person's message needs one of them.
+  The text of an older one is saved in an `owed` record before its frame is answered, and the card stays unhandled.
+  A start shows the saved cards first, in their order.
+  A `/clear` takes them into the new session: its record holds them before the old one lets them go, so a kill between the two can show a card twice and loses none.
+  At a `/resume` they stay with their session.
+
+- An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
+  The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
+  Codex's rollout files then have the same limit once more to close, since that close waits behind a read or sync that may never return.
+  A shutdown waits for no conversation row, since nobody may write it any more: the next start finds a row that came later, and shows the message again where none came.
+  A store that has read its records never makes their directory again, so a late look brings no removed directory back.
+
+- Claude's host-record file and transcript retain their original session binding across a restart.
+  A session keeps host records only when it is served under its transcript's ID, since they find a message's row by that ID.
+  A keeper receipt also names the launch generation and opening, so a replaced process cannot confirm a new process's writes.
+  The launcher never takes a replaced process back, so its first `stale-owner` answer ends this process's Envoy traffic for good, while a store that is only unavailable is asked again without end.
+  That end answers no open message `done`, and it leaves the registration, the consumer and the role, since they belong to the replacement.
+  Only the log says so, since that process goes with its pod.
+  The agent is told that its records do not answer only once that costs it something:
+  after a message, or a start that cannot open the records, has waited more than a minute.
+  A store that leaves a call open counts like one that refuses it, also while the records open, since a lock that another process keeps and a sync that hangs give no answer at all.
+  That line goes round the records, since they are what fails.
+  A pod's keeper pads the host-record file with bare newlines (`packages/daemon/ARCHITECTURE.md`), so each reader of that file skips an empty line.
+  A record file that is missing, or holds no whole record, where a record was before is unavailable until an explicit whole-history recovery succeeds;
+  a failed read is never evidence of absence.
+  A fork is a session of its own, and Claude Code writes what it inherits only with its first prompt, after the start read the history.
+  So a card row that is older than the session's first record counts by the identity it prints, and a later one only by this session's marks.
+  A person can paste or quote a card, so a row that Claude Code marks as a person's own words is no card:
+  words typed in a terminal, and a post that an idle terminal took as a prompt.
+  For other rows, an earlier release lists in `turns/<session>.json` which post each row holds, and the takeover saves each entry as a `person-row` record, so such a row is no card at a later start either.
+  That list also names the plugin's own card of a post, which stays a card.
+  It prints the ID of its post, and a pasted card cannot, since it is older than the post that holds it.
+  A post that is nothing but a pasted card still counts as that card where the list does not name its row and it came through the pod's bridge or into a running turn.
+  The list keeps the newest 1,000 rows, and it goes with a disk that is not kept.
+
+- What an earlier release saved names less than today's records do.
+  An attribution without words matches by its UUID alone, and an attempt without an event by its message.
+  An attempt in the old list names no mode, so it is imported as an Aside and as a Steer, and a managed Codex handoff that needs one of the two takes the Steer.
+  A Codex run is imported even where no row shows it, since Codex can still write that row, and a run that is no longer in the old bounded list of attempts counts as the first attempt.
+
+- A person's message enters a running turn of a terminal session as a prompt from Claude Code 2.1.333 on, and before that, or where Claude Code drops that prompt, as a note that the mod appends.
+  Claude Code runs none of the mod's own hooks for a note, so the host saves the attempt before the write, and the row's UUID after it, before the message counts as handed over.
+  A prompt that enters a turn, an idle prompt and a composer prompt do pass the mod's `session.append` hook, so their UUID is saved before the row.
+  From 2.1.326 on, the note starts with a line that says that the user wrote it (`personRow`), which each reader of the row takes off again.
+  Another hook can refuse such a prompt or change its words, and then its row does not carry the person's message.
+  Where a crash or a failed append leaves a note without its saved UUID, the host looks for its row before it hands the message over again.
+  The row must be the plugin's own note with the saved digest of the words and no card mark, no older than its own save and no newer than the save of the next note, and no other message may hold it.
+  The host saves the UUID of the row that it finds, so no other message with the same words takes that row.
+  A prompt that quotes the note again labels it with its message and its attempt, and that label decides whose row it is.
+  A label from before the attempt was printed names only the message, and then the time decides between that message's attempts.
+  Without a label the time alone decides: the mod saves, writes and saves again for one note before it starts the next, so of equal words the first open row belongs to the first open attempt.
+  For the same reason, a row written in the millisecond of an attempt belongs to that attempt and not to the one before it.
+  After a failed append or an unanswered request the row can still come, since Claude Code stores a row a moment after it makes it and the mod can still hold the request, so the host waits for the row first.
+  A Stop takes back a note that is not written yet, and the mod then never writes it.
+  A Stop waits for none of these saves, so the mod counts a written note as unread before the host has saved its UUID.
+  Where a withdrawal is saved too late for the Stop's answer, the records keep what the person was told: that the outcome is not known.
+  A message that comes again is judged by its row first, and only one without a row by what Dispatch shows of a Stop.
+  If Dispatch accepted a command before a crash but no start was saved, the session recovers its authoritative words into the command path, at the terminal and bridge alike.
+  It starts once within the minute, and is answered as not sent after it; a saved start never runs again.
+  Authoritative words recovered from Dispatch can turn an ordinary message into a command, so they pass the same command decision before any queued record is written.
+
+- One place holds a person's message at each moment, and a Stop asks each place that can: the plugin's own queues, the mod or the bridge, and never Envoy.
+  Its answer passes through the records last, so no place can name a message as withdrawn that the records do not hold as withdrawn.
+  Dispatch marks the newest attempt that it made before the Stop, so the answer names a message only where the attempt taken back is that one and the session shows no copy of it.
+  A Retry made after that Stop does not change which earlier attempt the answer can name.
+  In a pod, the first copy of a message has an input UUID on record before it is sent, also as a card, and each later copy of the same words names it.
+  Corrected words are a message of their own, with an input UUID of their own.
+  So the bridge knows the copies as one message: a later one takes the place of one that still waits there or that Claude Code has not confirmed yet, and is refused once Claude Code confirmed one.
+  A Stop calls no message withdrawn that Claude Code has or can have had.
+  Where an earlier copy is on record and its row is missing, that copy can have run, so a Stop of the later copy says that the outcome is not known.
+  Only a bridge that still knows the earlier copy can say that it did not run; a terminal session has the record alone.
+  The host itself tells the person of each attempt that the Stop took back and Dispatch does not mark, once the records hold the withdrawal; what became of another attempt of the message changes nothing in that.
+  A person's message that has its line, and that no request has carried yet, is one that Claude Code has, as the person's turn or as a card: the person is told that its outcome is not known.
+  That holds for each attempt by itself, and also where Claude Code refuses the Stop's note.
+  The Stop's answer does not wait for a card.
 
 - A Codex conversation receipt identifies a complete row of one of the thread's rollouts.
   The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.
@@ -147,15 +244,21 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The lifecycle never gives a take back, because it does not look for that row.
   The relay receives `done` only after the shared coordinator has also recorded the conversation row.
   Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
-  Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
+
+- Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
   While Dispatch does not answer that request, refuses the session's sign-in or has a server error, the message stays open and the request goes again under the same key.
   No such try counts as a failed delivery: the third counted one would put a notice with a summary in place of the person's words.
   If Dispatch answers that request only with "already accepted", the message comes as a card, once.
   Nobody was shown it, and more tries would end in a notice with its summary.
-  A kept handoff serves only the message and the attempt that it was made for.
+  A kept handoff serves only the attempt and the words that it was made for, under whichever event or mode that attempt comes back.
+  One without an attempt, which an earlier release stored, serves only its own event.
   So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
-  Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
+  A message that comes back as a card finds its kept handoff by the card's own identity, also where the card shows its payload as text.
+  A restarted server submits a kept handoff only once its host records are open, because the run that they record is what later says whose words the conversation shows.
+  The inbox's `sent/` names each such run with the message's identity too, so a start that lost the record file rebuilds the runs from there.
+  Before inbox staging, Envoy transfers the accepted body, its attempt and its wait target to one native client ID, which a server take keeps across fallback and restart.
+  A handoff that an earlier release stored has no attempt, so its label then has none either.
   Receipt setup finishes before the queue attempt becomes durable.
 
 - Envoy opens the journal on several connections from one thread, so a write transaction there never gives up the thread before it ends: a second one would block the thread that has to commit the first.
@@ -189,13 +292,20 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
+  A resumed session gets its mail before its mod connects, so a delivery waits for the mod rather than failing, since a third failure gives the message up.
 
-- Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
+- Every registry write goes through the session's one `serialized` chain:
+  the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
   So the opening of the next session does not wait for a save that the store of the session before it still refuses.
   A step in the chain waits for a save only until the store refuses it or has not answered for 5 s: a fork whose first save is refused leaves the chain without a relay, and its relay opens as soon as that save goes through.
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
+  A follow is saved before its registration as well as after it, since a session that changes during the registration skips the later save.
+  The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.
+  It also saves them, since a topic that only the row still named would be gone once the listener drops the row.
+  The opening does not wait for that save: until it lands, the next start finds the topic in the row again.
+  The listener registers a controller's notice topic only for the holder of its role, so a session without the role keeps that topic in its consumer's filter, or the notices that it is owed are lost.
 
 - Each session of a process has its own outage of the records (`recordsOutage`), and hears of it only while it is the open one.
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.

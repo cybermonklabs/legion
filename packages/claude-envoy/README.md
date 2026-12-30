@@ -97,8 +97,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   outcomes; it never edits rendered words.
   It adds no network call or wait for delivery and keeps the print deadline above.
   Items without the flag keep their words, order, window and cut.
-  Claude terminal takes are the actual rows in `turns/<encoded-session>.json`, including rows
-  written before this release; a prompt delivery that returns no row is not evidence by itself.
+  Claude Code takes come from the session's host-record file. The rows in
+  `turns/<encoded-session>.json` count too: a terminal session without records and earlier releases
+  write them. A prompt delivery that returns no row is not evidence by itself.
   Each confirmed terminal row also writes a marker, so the rows list's size bound loses no take.
   On restoration the server also copies retained legacy row ids into markers.
   The pane writes a take after the bridge reports that Claude Code took the step.
@@ -149,14 +150,16 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   message 30 seconds at most (`SENT_ROW_MS`). A Stop that withdraws the message ends the wait too.
   The server hands on later frames meanwhile, up to the number that Envoy leaves unanswered for
   one session: 16 at an edge listener (`relayEdgeInFlight`), else 1,024. Of the rows of other
-  agents' messages, the newest eight wait (`OPEN_CARDS_MAX`), and an older one is answered `done`
-  at once, so a kill, a `/clear` or a `/resume` can lose it. Envoy sends a frame that got no
+  agents' messages, the newest eight wait (`OPEN_CARDS_MAX`), and an older one is answered `done`.
+  A session with host records saves its text first: after a kill the next start shows it, before
+  newer messages, and a `/clear` takes it into the new session. A session without records answers at
+  once, so a kill, a `/clear` or a `/resume` can lose it. Envoy sends a frame that got no
   `done` again, and the mod writes each Envoy event once, by its event id (`writeOnce` in
   `hooks/mod-writer.ts`), so the repeat joins the write that waits, or is answered from its
   record. Claude Code holds a waiting prompt or row in memory. Where the session ends first, the
-  frame comes again when it resumes. For a person's message `turns/<encoded-session>.json` keeps
-  the text until then, so it enters as the person's own words; a card's frame holds its text
-  itself.
+  frame comes again when it resumes. A person's message then enters as the person's own words, with
+  the text that Dispatch holds for the attempt, or in a session without records the text that
+  `turns/<encoded-session>.json` kept; a card's frame holds its text itself.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
@@ -180,15 +183,16 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   heartbeat, and a `/clear` made meanwhile completes on the new connection.
   What the consumer does not hold: anything older than 72 hours, anything from before the session
   followed the topic, and anything from before it first registered; a `/clear` starts afresh, as a
-  new session does. What the session was delivered, and where it read to, are kept in
-  `replay-<session id>.json` in the plugin's
-  data directory, so a resume delivers nothing again (up
-  to 20,000 messages in 72 hours); a crash between handing a message over and recording it
-  can deliver it twice, never lose it. A message that fails three times is replaced by one notice
-  naming it. A person's message that waits for Dispatch has not failed: it comes again until
-  Dispatch answers. Codex keeps all of this in its host-record file instead, for the life of the
-  conversation (`codex/README.md`). In Codex, a message that arrives while the server still reads the session's
-  transcript is no failure: it comes again until the read has ended.
+  new session does. A session with host records keeps what it was delivered, and where it read to,
+  in its record file, however many messages that are: `envoy-host-records-<session id>.ndjson` in
+  Claude Code's configuration directory, and for Codex the file that `codex/README.md` names. The
+  plugin never removes it, nor does Claude Code when it cleans up conversations of more than 30
+  days. A session without records keeps both in `replay-<session id>.json` in the plugin's data
+  directory (up to 20,000 messages in 72 hours), and there a crash between handing a message over
+  and recording it can deliver it twice, never lose it. A message that fails three times is
+  replaced by one notice naming it. A person's message that waits for Dispatch has not failed: it
+  comes again until Dispatch answers. In Codex, a message that arrives while the server still
+  reads the session's transcript is no failure: it comes again until the read has ended.
   A registration the listener can give no consumer is refused by name, and the server
   says once, on stderr and as a notice to the session, that Envoy inbound is unavailable, and asks
   again at every heartbeat. When a registration is accepted after that, it says once on stderr that
@@ -1188,7 +1192,9 @@ If even that is too large, the event carries one text that names its size.
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
-Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits, so each such moment costs it up to one hold.
+Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits.
+So the end of a turn answers the held poll at once, and for 1 s after it each poll is held for 50 ms: a message that comes just after a turn starts the next one without waiting for a whole hold.
+An exit at any other moment still waits for up to one hold.
 `CLAUDE_ENVOY_MOD_POLL_HOLD_MS` names a shorter hold, a whole number of milliseconds from 1 to 5000, which the real-binary tests that run Claude Code with Envoy on set to 250; the mod counts as connected for 10 s after its last poll whatever the hold.
 A command a person sent that is still running after 10 s gets a reply saying so before its output; `CLAUDE_ENVOY_COMMAND_WAITING_MS` names a shorter wait in the same way.
 A failed event batch is dropped rather than replayed.
@@ -1212,7 +1218,8 @@ conversation leaves out. At a `/clear` or a `/resume` the frames of the messages
 to Envoy, which hands them to their own session when it is resumed. The later versions too can write
 such a row down at a `/clear`, with the text in `heldContent` and the row's id in `rowUuid`. So
 before the server writes a message that comes again, it looks for it in the transcript: for a card
-by its event id, for a person's message by the rows that `turns/<session>.json` records for it. It
+by its event id, for a person's message by the rows that `turns/<session>.json` records for it. A
+session with host records looks for a card's mark and a person's saved row id instead. It
 counts only a row on the chain of parents that leads to the newest row
 (`src/claude-conversation.ts`), since a turn that was taken back can leave its rows in the file. A
 person's prompt that enters a turn ends with the first request after it, or with a turn that sent
@@ -1221,8 +1228,9 @@ then starts a turn in the next session, the mod replaces its words with a line t
 aborts that turn. Where it enters a turn that already runs, the line alone stands there.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
-(`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
-recording that this session accepted that attempt, whose stored body is what is injected. While
+(`src/user-turn-router.ts`; with host records, `src/recorded-user-turns.ts`): the frame is only a
+candidate, and what makes a turn is Dispatch recording that this session accepted that attempt,
+whose stored body is what is injected. While
 the session is idle it is the prompt of a new turn, in the person's own words. During a turn it
 reaches the model at the turn's next request, by the Claude Code that runs:
 
