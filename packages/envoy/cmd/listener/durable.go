@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -113,23 +112,18 @@ const (
 )
 
 func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer string, reach durableReach, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, string, error) {
-	if reach != durableRead {
-		if err := openDurableMarker(ctx, client); err != nil {
-			return nil, "subscribe to", err
-		}
-	}
 	info, err := readListenerDurable(ctx, client, consumer, acquisition, own)
 	if err != nil {
 		return nil, "read", err
 	}
 	if info == nil {
-		info, err = createListenerDurable(ctx, client, consumer, acquisition, own)
+		info, err = createListenerDurable(ctx, client, consumer, acquisition)
 		if err != nil {
 			return nil, "create", err
 		}
 	}
 	if reach == durableReceivable && !info.PushBound {
-		info, err = correctListenerDurable(ctx, client, consumer, info)
+		info, err = correctListenerDurable(ctx, client, info)
 		if err != nil {
 			return nil, "correct the policy of", err
 		}
@@ -137,22 +131,7 @@ func attemptListenerDurable(ctx context.Context, client *bus.Client, consumer st
 	return info, "", nil
 }
 
-func openDurableMarker(ctx context.Context, client *bus.Client) error {
-	ctx, cancel := boundedContext(ctx)
-	defer cancel()
-	return client.OpenMarker(ctx)
-}
-
-func createListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition, own string) (*nats.ConsumerInfo, error) {
-	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(ctx, client, consumer, acquisition, own)
-		if err != nil {
-			return nil, err
-		}
-		info, err := client.JS().ConsumerInfo(bus.Stream, physical, nats.Context(ctx))
-		eventline.APIError("createListenerDurable", "CONSUMER.INFO", err)
-		return info, err
-	}
+func createListenerDurable(ctx context.Context, client *bus.Client, consumer string, acquisition *bindAcquisition) (*nats.ConsumerInfo, error) {
 	if acquisition != nil {
 		readCtx, cancel := boundedContext(ctx)
 		defer cancel()
@@ -164,25 +143,16 @@ func createListenerDurable(ctx context.Context, client *bus.Client, consumer str
 	}
 	config := listenerDurableConfig(client, consumer)
 	config.DeliverPolicy = nats.DeliverNewPolicy
-	if err := openDurableMarker(ctx, client); err != nil {
-		return nil, err
-	}
 	info, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
 	eventline.APIError("createListenerDurable", "CONSUMER.CREATE", err)
 	return info, err
 }
 
-func correctListenerDurable(ctx context.Context, client *bus.Client, consumer string, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
-	if client.ConsumerNames() == consumernames.ModeFresh {
-		return correctFreshDurable(ctx, client, consumer, info)
-	}
+func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.ConsumerInfo) (*nats.ConsumerInfo, error) {
 	corrected := info.Config
 	applyListenerConsumerPolicy(&corrected)
 	if reflect.DeepEqual(corrected, info.Config) {
 		return info, nil
-	}
-	if err := client.MarkerUnread(); err != nil {
-		return nil, err
 	}
 	updated, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
 	eventline.APIError("correctListenerDurable", "CONSUMER.CREATE", err)

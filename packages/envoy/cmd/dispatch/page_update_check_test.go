@@ -352,6 +352,7 @@ func checkedPageRefusalLines(p *dispatchProcess, id string) []dispatchlog.Line {
 func requireNoCheckedPageRefusal(t *testing.T, id string, processes ...*dispatchProcess) {
 	t.Helper()
 	for _, p := range processes {
+		p.awaitLinesQueuedSoFar(t)
 		if lines := checkedPageRefusalLines(p, id); len(lines) > 0 {
 			t.Fatalf("a process logged a refusal for document %s:\n%s", id, rawLines(lines))
 		}
