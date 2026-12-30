@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -243,8 +242,7 @@ func TestAnOutageEndLocksItsIssueBeforeItsProject(t *testing.T) {
 	go func() {
 		ended <- r.Send(t, "lock-order-end", map[string]any{"action": "end", "item": 1, "effect": 22})
 	}()
-	apitest.WaitForLockWait(t, r.Database, "%owner_lock%", ended)
-	testwait.Until(t, fmt.Sprintf("the end's write transaction to wait on the status change (pid %d) for an owner lock", holder.Pid), func() (int, bool) {
+	testwait.UntilBeforeAnswer(t, fmt.Sprintf("the end's write transaction to wait on the status change (pid %d) for an owner lock", holder.Pid), "the outage end", ended, func() (int, bool) {
 		var writes int
 		if err := r.Database.Pool.QueryRow(t.Context(), `
 			select count(*) from pg_stat_activity a
@@ -275,28 +273,19 @@ func TestAnOutageJoinLocksItsIssueBeforeItsProject(t *testing.T) {
 	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the first join",
 		r.Send(t, "join-order-first", apitest.OutageJoin(1, 31, "A/x", "launch refused")), http.StatusOK))
 	apitest.AwaitNoSettlementOwed(t, r.Database)
-	held, err := r.Database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the issue's lock: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = held.Rollback(context.Background()) })
-	if err := store.LockOwner(t.Context(), held, store.IssueOwner(opened.Issue)); err != nil {
-		t.Fatalf("hold the owner lock of %s: %v", opened.Issue, err)
-	}
+	held := apitest.HoldKeyOwner(t, r.Database, opened.Issue)
 	joined := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		joined <- r.Send(t, "join-order-second", apitest.OutageJoin(1, 32, "B/y", "no start error is recorded"))
 	}()
-	apitest.WaitForDatabaseLocks(t, held, 1)
-	if _, err := held.Exec(t.Context(), `set local lock_timeout = '2s'`); err != nil {
+	apitest.WaitForDatabaseLocks(t, held.Tx, 1)
+	if _, err := held.Tx.Exec(t.Context(), `set local lock_timeout = '2s'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.LockOwner(t.Context(), held, store.ProjectOwner(apitest.BrokerTestProject)); err != nil {
+	if err := store.LockOwner(t.Context(), held.Tx, store.ProjectOwner(apitest.BrokerTestProject)); err != nil {
 		t.Errorf("the join holds the owner lock of %s while it waits for %s's: %v", apitest.BrokerTestProject, opened.Issue, err)
 	}
-	if err := held.Rollback(t.Context()); err != nil {
-		t.Fatalf("let the locks go: %v", err)
-	}
+	held.Release()
 	apitest.WantStatus(t, "the join of a new effect", apitest.AwaitAnswer(t, joined, "the join of a new effect"), http.StatusOK)
 	if got := apitest.CountRows(t, r.Database, "select count(*) from comments where issue_key = $1", opened.Issue); got != 2 {
 		t.Errorf("the outage's issue holds %d comments after two joins, want 2", got)
