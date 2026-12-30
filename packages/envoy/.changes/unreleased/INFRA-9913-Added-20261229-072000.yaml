@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+  A listener answers the role service's questions on `envoy.roles.v1.pass.read`, in the
+  `envoy-role-pass` queue. It reads the claims and the holder's session at their leaders and answers
+  with the holder, its state and epoch, or that nobody holds the role. A failed read answers
+  `unavailable`, never that nobody holds it. The question retains the caller's project and session
+  visibility. An auth service that does not grant the question leaves the listener ready and its
+  sends subscription unchanged. `envoy_listener_role_question_subscribed` is 1 while NATS has
+  confirmed the question subscription on the current connection, and 0 otherwise and once the
+  listener is stopping; the log says why and names the auth-service upgrade.
+  The bus client keeps a core subscription for each subject across reconnects and drains all of
+  them before closing. The same subject under a different queue and a second JetStream subject
+  remain refused. `CoreSubOK` takes the subject whose subscription it reports.
+  Each hand-over subscription, for sends and for questions, admits only what came over the guarded
+  NATS connection lifetime on which it was made. A reconnect ends it, and the listener makes a new
+  one on a server that requires credentials, so a request that waited since an open server is never
+  served under the listener's later credentials. Each keeps one cancellable loop for a late
+  confirmation. Its gauge is 0 until NATS answers, and clears when its connection ends. An earlier
+  reconnect hook that still runs delays the new subscription, and one that fails does not. A refusal or an unguarded server that follows an
+  unanswered confirmation is logged. A confirmation's existing timeout also bounds asynchronous
+  refusal bookkeeping. Shutdown admits no new hand-over through a subscription that is still being
+  made, waits for that installation, and lets admitted work and messages that the current
+  subscription already holds finish, also across a reconnect. It retires each subscription's saved
+  registration, so a recovery that still runs cannot restore it.
+  Listener grants read all four role-mail streams and both copies of the group stores.
+time: 2026-12-29T07:20:00Z
+custom:
+  Issue: INFRA-9913
