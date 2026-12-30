@@ -2794,31 +2794,23 @@ test("on a phone, the thread composer's Retry pressed from the keyboard hands th
 
 test("on a phone, the thread composer's Escape pressed from the keyboard while the thread card's own reply holds Reply and Back hands the focus to the thread's list", async () => {
   const user = userEvent.setup();
-  const createComment = spyOn(api, "createComment");
-  const queryClient = newQueryClient();
-  await stopReplySend(
-    queryClient,
-    createComment,
-    threadComposerKey,
-    "A reply the reader closes",
-    commentAReply
-  );
   const cardReply = Promise.withResolvers<Comment>();
-  createComment.mockImplementation(() => cardReply.promise);
-  act(() => {
-    heldSends(queryClient).send(cardReplyKey, sentRequest("The card's own reply", commentAReply));
-  });
+  const createComment = spyOn(api, "createComment").mockImplementation(() => cardReply.promise);
+  const queryClient = newQueryClient();
   const phone = phoneOverCommentA(createComment, queryClient);
   try {
     await screen.findByText("Comment A");
-    await user.click(within(phone.turn()).getByRole("button", { name: "Expand thread" }));
-    const dialog = await screen.findByRole("dialog", { name: "Thread" });
-    await within(dialog).findByText(stoppedText);
+    const dialog = await writeInThread(user, phone.turn(), "A reply the reader closes");
+    act(() => {
+      heldSends(queryClient).send(cardReplyKey, sentRequest("The card's own reply", commentAReply));
+    });
     const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-    expect({
-      back: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled,
-      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
-    }).toEqual({ back: true, reply: true });
+    await waitFor(() =>
+      expect({
+        back: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled,
+        reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
+      }).toEqual({ back: true, reply: true })
+    );
     act(() => field.focus());
 
     await user.keyboard("{Escape}");

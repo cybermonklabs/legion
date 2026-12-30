@@ -72,7 +72,7 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { EarlierTryKeptError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
@@ -130,6 +130,7 @@ function refusalWords(
   kind: keyof typeof SEND_KIND_WORDS,
   method: WriteMethod
 ): string {
+  if (refusal instanceof EarlierTryKeptError) return refusal.message;
   if (!(refusal instanceof SendStoppedError)) {
     return `${COMPOSER_WORDS.refused.before}${refusal.message}`;
   }

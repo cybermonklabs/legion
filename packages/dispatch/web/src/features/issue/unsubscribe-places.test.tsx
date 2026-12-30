@@ -11,6 +11,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -32,8 +33,10 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { replayLedgerIdle } from "../writes/replay-ledger";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
 import { isLive, writesOf } from "../writes/write-store";
+import { EARLIER_TRY_KEPT_TEXT } from "../writes/write-words";
 import { eventDescription } from "./event-description";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
@@ -466,6 +469,7 @@ async function reload({ open }: ListPlace, page: OpenPlace): Promise<OpenPlace> 
   reloadKeepingWrites(() => page.close());
   const next = await open();
   act(() => writesOf(next.client).resume("alice"));
+  await act(() => replayLedgerIdle());
   return next;
 }
 
@@ -682,6 +686,218 @@ test.each(LISTS)(
       expect(alertText(page)).toBeNull();
       expect(within(page.container).getByText("Unsubscribe requested")).toBeVisible();
     } finally {
+      realClock();
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name's Retry that cannot retire the earlier try says so and sends nothing, and goes once that try is retired",
+  async (place) => {
+    answer = async () =>
+      Response.json({ code: "NOT_REMOVABLE", error: "a wider topic matches" }, { status: 409 });
+    const page = await place.open();
+    const retry = () => within(page.container).getByRole("button", { name: "Retry" });
+    let restore = () => {};
+    try {
+      await confirmUnsubscribe(page, userEvent.setup());
+      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+      const refused = sent.length;
+      answer = taken;
+      listed = [{ ...PLANNER, unsubscribe_requested: true }];
+      restore = installRefusingCloses();
+      await press(retry());
+      await act(() => replayLedgerIdle());
+      expect({ alert: alertText(page), sent: sent.length }).toEqual({
+        alert: EARLIER_TRY_KEPT_TEXT,
+        sent: refused,
+      });
+      restore();
+      restore = () => {};
+      await press(retry());
+      await waitFor(() => expect(sent).toHaveLength(refused + 1));
+      expect(sent.at(-1)?.key).not.toBe(sent[0]?.key);
+      await waitFor(() => expect(alertText(page)).toBeNull());
+    } finally {
+      restore();
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name drops the words that the earlier try is kept once that try is discarded",
+  async (place) => {
+    answer = async () =>
+      Response.json({ code: "NOT_REMOVABLE", error: "a wider topic matches" }, { status: 409 });
+    const page = await place.open();
+    let restore = () => {};
+    try {
+      await confirmUnsubscribe(page, userEvent.setup());
+      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+      restore = installRefusingCloses();
+      await press(within(page.container).getByRole("button", { name: "Retry" }));
+      await act(() => replayLedgerIdle());
+      expect(alertText(page)).toBe(EARLIER_TRY_KEPT_TEXT);
+      restore();
+      restore = () => {};
+      const writes = writesOf(page.client);
+      const refused = writes.rows().find((row) => row.status === "refused");
+      let discarded = false;
+      act(() => {
+        discarded = writes.discard(refused?.id ?? 0);
+      });
+      expect({ alert: alertText(page), discarded }).toEqual({ alert: null, discarded: true });
+    } finally {
+      restore();
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name drops the words that the earlier try is kept once that try is discarded, also when it draws no refusal since a press on another agent was taken",
+  async (place) => {
+    listed = [PLANNER, TESTER];
+    answer = async () =>
+      Response.json({ code: "NOT_REMOVABLE", error: "a wider topic matches" }, { status: 409 });
+    const page = await place.open();
+    let restore = () => {};
+    try {
+      await unsubscribeAgent(page, "Planner");
+      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+      answer = taken;
+      listed = [PLANNER, { ...TESTER, unsubscribe_requested: true }];
+      await unsubscribeAgent(page, "Tester");
+      await within(page.container).findByText("Unsubscribe requested");
+      await waitFor(() =>
+        expect(buttonIn(page, "Planner")).not.toHaveAttribute("aria-disabled", "true")
+      );
+      expect(alertText(page)).toBeNull();
+      restore = installRefusingCloses();
+      await unsubscribeAgent(page, "Planner");
+      await act(() => replayLedgerIdle());
+      expect(alertText(page)).toBe(EARLIER_TRY_KEPT_TEXT);
+      restore();
+      restore = () => {};
+      const writes = writesOf(page.client);
+      const refused = writes.rows().find((row) => row.status === "refused");
+      let discarded = false;
+      act(() => {
+        discarded = writes.discard(refused?.id ?? 0);
+      });
+      expect({ alert: alertText(page), discarded }).toEqual({ alert: null, discarded: true });
+    } finally {
+      restore();
+      page.close();
+    }
+  }
+);
+
+async function keptOverAnotherAgent(page: OpenPlace) {
+  const writes = writesOf(page.client);
+  await unsubscribeAgent(page, "Tester");
+  await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+  const tester = writes.rows().find((row) => row.status === "refused");
+  await waitFor(() =>
+    expect(buttonIn(page, "Planner")).not.toHaveAttribute("aria-disabled", "true")
+  );
+  await unsubscribeAgent(page, "Planner");
+  await waitFor(() =>
+    expect(writes.rows().filter((row) => row.status === "refused")).toHaveLength(2)
+  );
+  await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+  const refused = sent.length;
+  const restore = installRefusingCloses();
+  try {
+    await press(within(page.container).getByRole("button", { name: "Retry" }));
+    await act(() => replayLedgerIdle());
+    expect(alertText(page)).toBe(EARLIER_TRY_KEPT_TEXT);
+  } finally {
+    restore();
+  }
+  return { refused, tester, writes };
+}
+
+async function openRefusingTwoAgents(place: ListPlace): Promise<OpenPlace> {
+  listed = [PLANNER, TESTER];
+  answer = async () =>
+    Response.json({ code: "NOT_REMOVABLE", error: "a wider topic matches" }, { status: 409 });
+  return place.open();
+}
+
+test.each(LISTS)(
+  "$name keeps the words that the earlier try is kept when a refused press on another agent is discarded",
+  async (place) => {
+    const page = await openRefusingTwoAgents(place);
+    try {
+      const { refused, tester, writes } = await keptOverAnotherAgent(page);
+      let discarded = false;
+      act(() => {
+        discarded = writes.discard(tester?.id ?? 0);
+      });
+      expect({ alert: alertText(page), discarded, sent: sent.length }).toEqual({
+        alert: EARLIER_TRY_KEPT_TEXT,
+        discarded: true,
+        sent: refused,
+      });
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name shows the refusal of a later Retry from Pending changes of another agent's press in place of the words that the earlier try is kept",
+  async (place) => {
+    const page = await openRefusingTwoAgents(place);
+    try {
+      const { refused, tester, writes } = await keptOverAnotherAgent(page);
+      let retried = false;
+      act(() => {
+        retried = writes.retry(tester?.id ?? 0);
+      });
+      expect(retried).toBe(true);
+      await waitFor(() => expect(sent).toHaveLength(refused + 1));
+      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name's Retry repeats a new press that could not retire a stopped request as a new request under a new key",
+  async (place) => {
+    answer = lost;
+    const page = await place.open();
+    let restore = () => {};
+    try {
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await confirmUnsubscribe(page, user);
+      await stopTheLateWrite(page.client);
+      expect(alertText(page)).toBe(`${LOST} ${SAME_KEY}`);
+      const stopped = sent.length;
+      restore = installRefusingCloses();
+      await confirmUnsubscribe(page, user);
+      await tick(0);
+      expect({ alert: alertText(page), sent: sent.length }).toEqual({
+        alert: EARLIER_TRY_KEPT_TEXT,
+        sent: stopped,
+      });
+      restore();
+      restore = () => {};
+      answer = taken;
+      listed = [{ ...PLANNER, unsubscribe_requested: true }];
+      await press(within(page.container).getByRole("button", { name: "Retry" }));
+      await tick(2_000);
+      expect(sent).toHaveLength(stopped + 1);
+      expect(sent.at(-1)?.key).not.toBe(sent[0]?.key);
+      expect(alertText(page)).toBeNull();
+    } finally {
+      restore();
       realClock();
       page.close();
     }
@@ -1292,7 +1508,7 @@ function keepEarlierPress(
   window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
 }
 
-function takeUpKeptWrites(): RenderResult {
+async function takeUpKeptWrites(): Promise<RenderResult> {
   const client = signedInClient();
   const view = render(
     <QueryClientProvider client={client}>
@@ -1300,6 +1516,7 @@ function takeUpKeptWrites(): RenderResult {
     </QueryClientProvider>
   );
   act(() => writesOf(client).resume("alice"));
+  await act(() => replayLedgerIdle());
   return view;
 }
 
@@ -1347,14 +1564,14 @@ test.each(EARLIER_PRESSES)(
         lines: [`Unsubscribe requested for Planner from ${press.saved}`],
         sends: oneRequest,
       };
-      page = takeUpKeptWrites();
+      page = await takeUpKeptWrites();
       await tick(SEND_DEADLINE_MS + 1_000);
       const repeats = sent.length;
       expect(repeats).toBeGreaterThan(1);
       expect({ lines: pendingLines(), sends: distinctSends() }).toEqual(stillSending);
 
       reloadKeepingWrites(page.unmount);
-      page = takeUpKeptWrites();
+      page = await takeUpKeptWrites();
       await tick(SEND_DEADLINE_MS + 1_000);
       expect(sent.length).toBeGreaterThan(repeats);
       expect({ lines: pendingLines(), sends: distinctSends() }).toEqual(stillSending);
@@ -1385,18 +1602,18 @@ test.each([
     let page: RenderResult | undefined;
     try {
       jest.useFakeTimers();
-      page = takeUpKeptWrites();
+      page = await takeUpKeptWrites();
       await tick(1_000);
       expect(sent.length).toBeGreaterThan(0);
 
       reloadKeepingWrites(page.unmount);
       answer = refusedWith(code, status);
-      page = takeUpKeptWrites();
+      page = await takeUpKeptWrites();
       await tick(MAX_BACKOFF_MS);
       expect(pendingLines()).toEqual([line]);
 
       reloadKeepingWrites(page.unmount);
-      page = takeUpKeptWrites();
+      page = await takeUpKeptWrites();
       expect(pendingLines()).toEqual([line]);
     } finally {
       realClock();
@@ -1418,6 +1635,7 @@ test("a press that the earlier release kept, and that the reader stops here, say
   try {
     jest.useFakeTimers();
     act(() => writesOf(client).resume("alice"));
+    await act(() => replayLedgerIdle());
     const page = drawPending();
     await stopTheLateWrite(client);
     expect(pendingLines()).toEqual([notConfirmed(ON_ISSUE, PERHAPS_NEW)]);
@@ -1469,10 +1687,10 @@ test.each<[string, KeptState, string]>([
     let page: RenderResult | undefined;
     try {
       jest.useFakeTimers();
-      page = takeUpKeptWrites();
+      page = await takeUpKeptWrites();
       expect(pendingLines()).toEqual([line]);
       reloadKeepingWrites(page.unmount);
-      page = takeUpKeptWrites();
+      page = await takeUpKeptWrites();
       expect(pendingLines()).toEqual([line]);
       expect(sent).toEqual([]);
 

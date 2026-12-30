@@ -14,6 +14,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -46,6 +47,7 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
+import { EARLIER_TRY_KEPT_TEXT } from "../writes/write-words";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
 import { issueTableLayout } from "./issues-table-columns";
@@ -2178,6 +2180,42 @@ test("Finish retries a refused action's writes eight at a time", async () => {
   expect(peak).toBe(8);
   for (const resolve of held.splice(0)) resolve();
   await waitFor(() => expect(peak).toBe(8));
+});
+
+test("Finish of a refused action whose earlier key's close storage refuses says the earlier try is kept, ends, and sends nothing more", async () => {
+  const user = userEvent.setup();
+  const send = spyOn(api, "send").mockRejectedValue(
+    new ApiError(403, { error: "refused", code: "FORBIDDEN" })
+  );
+  restores.push(() => send.mockRestore());
+  table(
+    [
+      issue("CORE-98", { labels: ["epic"], title: "Merge source" }),
+      issue("CORE-99", { labels: ["epic"], title: "Merge target" }),
+      issue("CORE-1", { parent: "CORE-98" }),
+    ],
+    "?group=epic"
+  );
+  const heading = (await screen.findByRole("link", { name: "CORE-98 · Merge source" })).closest(
+    "tr"
+  );
+  if (!heading) throw new Error("The source epic has no heading row");
+  await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
+  await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
+  await user.click(screen.getByRole("option", { name: "Merge target" }));
+  await user.click(screen.getByRole("button", { name: "Merge…" }));
+  await user.click(
+    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
+      name: /^Merge$/,
+    })
+  );
+  await screen.findByRole("alert");
+  const sent = send.mock.calls.length;
+  restores.push(installRefusingCloses());
+  const interrupted = await screen.findByRole("region", { name: "Interrupted table action" });
+  await user.click(within(interrupted).getByRole("button", { name: "Finish" }));
+  expect(await screen.findByText(EARLIER_TRY_KEPT_TEXT)).toBeInTheDocument();
+  expect(send.mock.calls.length).toBe(sent);
 });
 
 // If this test fails because it is brittle, delete it.

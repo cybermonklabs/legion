@@ -8,7 +8,7 @@ import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
-import { notSentText } from "../writes/write-words";
+import { notDiscardedText, notSentText } from "../writes/write-words";
 import { NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
@@ -358,6 +358,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   change_not_confirmed:
     "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment.",
   change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
+  change_not_discarded: notDiscardedText(DECISION_ACT_WORDS.stopped.change),
   no_level_above: "This list has no level above this row.",
   saving_close: "Closing…",
   saving_components: "Saving components…",

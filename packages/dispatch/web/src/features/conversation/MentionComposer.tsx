@@ -85,6 +85,8 @@ import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
+  DiscardRefusedError,
+  EarlierTryKeptError,
   retriesUnderItsKey,
   SendExpiredError,
   SendInterruptedError,
@@ -92,7 +94,7 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
-import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
+import { KEY_HOURS, notDiscardedText, SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -298,6 +300,7 @@ function refusalMessage(
     });
   }
   return anchorMissing ||
+    refusal instanceof EarlierTryKeptError ||
     refusal instanceof SendMovedError ||
     isCapExceeded(refusal) ||
     isDecisionBlockInBody(refusal)
@@ -376,11 +379,14 @@ function outlineRefusalMessage(
   request: SentRequest | undefined,
   answers: OutlineAnswers
 ): string {
+  if (refusal instanceof EarlierTryKeptError) return refusal.message;
   if (refusal instanceof SendMovedError) {
     const { after, before } = answers.stopped.moved[sendKind(refusal.stopped)];
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
+  if (request !== undefined && refusal instanceof DiscardRefusedError)
+    return notDiscardedText(SEND_KIND_WORDS[sendKind(request)].what);
   if (request !== undefined && refusal instanceof SendInterruptedError)
     return answers.stopped.interrupted[sendKind(request)];
   if (refusal instanceof SendStoppedError) {

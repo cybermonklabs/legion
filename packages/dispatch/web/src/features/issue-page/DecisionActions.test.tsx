@@ -10,6 +10,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName } from "../../__tests__/held-press";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -1330,6 +1331,44 @@ test("a Change stopped while its form is open is said once, by the form, with on
     decisions.mockRestore();
     documentText.mockRestore();
     realClock();
+  }
+});
+
+test("a held Change whose Discard storage refuses says on its form that it was not discarded, never that it may have been posted", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  const client = signedInClient();
+  client.setQueryData(["decisions", KEY], read);
+  writesOf(client).holdFor("alice");
+  const view = render(changePage(client));
+  let restore = () => {};
+  try {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Keep one preset.");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
+    await waitFor(() =>
+      expect(writesOf(client).rows()).toMatchObject([{ sent: false, status: "queued" }])
+    );
+    restore = installRefusingCloses();
+    const id = writesOf(client).rows()[0]?.id ?? 0;
+    let discarded: boolean | undefined;
+    act(() => {
+      discarded = writesOf(client).discard(id);
+    });
+    expect(discarded).toBe(false);
+    const line = await screen.findByText(ANSWER_LINES.change_not_discarded);
+    expect(line.getAttribute("role")).toBe("alert");
+    expect(screen.queryByText(ANSWER_LINES.change_not_confirmed)).toBeNull();
+    expect(screen.getByLabelText(CONTROL_LABELS.your_change)).toHaveValue("Keep one preset.");
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    restore();
+    view.unmount();
+    writesOf(client).clear();
+    decisions.mockRestore();
+    documentText.mockRestore();
   }
 });
 

@@ -3,6 +3,7 @@ import { ApiError } from "../../api/client";
 import { actionWriteBegins, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";
+import { EarlierTryKeptError } from "../writes/keyed-write";
 import { defineWriteKind, useWrites } from "../writes/write-store";
 import { readTableAction, type TableAction, writeTableAction } from "./issues-table-action-storage";
 import { WRITES_IN_FLIGHT } from "./issues-table-limits";
@@ -177,7 +178,10 @@ export function useTableRecovery(project: string, report: (text: string) => void
           }
           const landed = outcome(row);
           actionWriteBegins(press);
-          writes.retry(row.id);
+          if (!writes.retry(row.id)) {
+            void landed.catch(() => undefined);
+            throw new EarlierTryKeptError();
+          }
           await landed;
         }
       );

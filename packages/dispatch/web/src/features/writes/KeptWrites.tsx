@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { focusableIn } from "../../components/focus-place";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
-import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
+import { DiscardRefusedError, endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
 import { EVERY_WRITE } from "./write-groups";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
@@ -64,7 +64,7 @@ function WriteList({
                         {endedWithoutVerdict(row.refusal) &&
                         !(row.refusal instanceof SendInterruptedError)
                           ? notConfirmedRowText(row.label, row.made)
-                          : `${row.label} — Not saved`}
+                          : `${row.label} — ${row.refusal instanceof DiscardRefusedError ? "Not discarded" : "Not saved"}`}
                       </span>
                       <Button
                         onClick={(event) => {

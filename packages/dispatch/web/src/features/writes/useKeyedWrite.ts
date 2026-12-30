@@ -21,6 +21,7 @@ import {
 
 import {
   apiErrorMessage,
+  isBuildRetired,
   NETWORK_ERROR_MESSAGE,
   type WriteBounds,
   type WriteMethod,
@@ -35,6 +36,7 @@ import {
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
+  EarlierTryKeptError,
   refusedByDispatch,
   retriesUnderItsKey,
   SendStoppedError,
@@ -104,7 +106,7 @@ export interface KeptRetryHold {
     subject: string,
     refusal: SendStoppedError,
     surface: KeptRetrySurface
-  ) => void;
+  ) => () => void;
   readonly refusalOf: (subject: string) => HeldRetryRefusal | undefined;
   readonly subscribe: (listener: () => void) => () => void;
 }
@@ -363,6 +365,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     ...options,
     mutationFn: (press) => {
       const { key, unseen, variables } = press;
+      const stopped = writes
+        .picked({ pressedKey: key })
+        .find((row) => isStoppedRow(row) && !row.claimed);
       setUnanswered(undefined);
       const spec = {
         detail: (detail === undefined ? null : detail(variables)) as D,
@@ -382,19 +387,13 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         rereads: rereads?.(variables),
         stored,
         subject: subject?.(variables),
+        takesPlaceOf: stopped?.id,
         unseen,
       } as const;
-      const replaceStoppedRow = () => {
-        const stopped = writes
-          .picked({ pressedKey: key })
-          .find((row) => isStoppedRow(row) && !row.claimed);
-        if (stopped !== undefined) writes.supersede(stopped.id);
-      };
       let started: Promise<TData | null>;
       if (request !== undefined) {
         const builtRequest = request(variables);
         const builtTarget = target(variables);
-        replaceStoppedRow();
         started = writes.run({
           ...spec,
           request: builtRequest,
@@ -403,7 +402,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         });
       } else {
         const builtMethod = methodOf(variables);
-        replaceStoppedRow();
         started = writes.run({
           ...spec,
           method: builtMethod,
@@ -602,6 +600,7 @@ export function useSubjectWrites<TData>({
   const retriedKeptRefusalRef = useRef<SendStoppedError | undefined>(undefined);
   const [alertedKeptId, setAlertedKeptId] = useState<number | undefined>(undefined);
   const [refusedRetry, setRefusedRetry] = useState<RefusedRetry | undefined>(undefined);
+  const [keptTry, setKeptTry] = useState<{ readonly id: number; readonly refusal: Error }>();
   const alertedKeptRef = useRef(alertedKeptId);
   alertedKeptRef.current = alertedKeptId;
   const refusedRetryRef = useRef(refusedRetry);
@@ -713,9 +712,11 @@ export function useSubjectWrites<TData>({
     const refusal = keptRefusal(keptRow, shownRefused);
     const keptRequest = writes.requestOf(id);
     if (refusal === undefined || keptRequest === undefined) return undefined;
-    const refused = isStoppedRow(keptRow) ? undefined : held;
+    const refusedBy = isStoppedRow(keptRow) ? undefined : held;
+    const refused =
+      keptTry?.id === id && keptTry.refusal === held ? new EarlierTryKeptError() : refusedBy;
     const refusedAlert =
-      refused !== undefined &&
+      refusedBy !== undefined &&
       (retries === undefined ||
         heldRetry?.alert === surface ||
         (heldRetry?.alert === "row" && surface.inRow));
@@ -734,19 +735,48 @@ export function useSubjectWrites<TData>({
       refusal,
       refused,
       retry: () => {
+        const earlier = {
+          alerted: alertedKeptRef.current,
+          body: retriedKeptBodyRef.current,
+          id: retriedKeptRef.current,
+          refusal: retriedKeptRefusalRef.current,
+          refusedRetry: refusedRetryRef.current,
+        };
         retriedKeptRef.current = id;
         retriedKeptBodyRef.current = keptRequest.body;
         retriedKeptRefusalRef.current = refusal;
         setRetriedKeptId(id);
         setAlertedKeptId(undefined);
         setRefusedRetry(undefined);
-        if (retries !== undefined && drawnFor !== undefined) {
-          retries.retried(id, drawnFor, refusal, surface);
+        const unretried =
+          retries !== undefined && drawnFor !== undefined
+            ? retries.retried(id, drawnFor, refusal, surface)
+            : undefined;
+        if (writes.retry(id)) {
+          setKeptTry(undefined);
+          return;
         }
-        writes.retry(id);
+        unretried?.();
+        retriedKeptRef.current = earlier.id;
+        retriedKeptBodyRef.current = earlier.body;
+        retriedKeptRefusalRef.current = earlier.refusal;
+        setRetriedKeptId(earlier.id);
+        setAlertedKeptId(earlier.alerted);
+        setRefusedRetry(earlier.refusedRetry);
+        setKeptTry({ id, refusal: held });
       },
     };
-  }, [alertedKeptId, drawnFor, heldRetry, keptRow, retries, shownRefused, surface, writes]);
+  }, [
+    alertedKeptId,
+    drawnFor,
+    heldRetry,
+    keptRow,
+    keptTry,
+    retries,
+    shownRefused,
+    surface,
+    writes,
+  ]);
 
   useEffect(
     () =>
@@ -762,7 +792,10 @@ export function useSubjectWrites<TData>({
             const onKeptRefusal = onKeptErrorRef.current;
             if (outcome.kind === "landed") {
               onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write, body);
-            } else if (outcome.kind === "refused" && outcome.refusal instanceof SendStoppedError) {
+            } else if (
+              outcome.kind === "refused" &&
+              (outcome.refusal instanceof SendStoppedError || isBuildRetired(outcome.refusal))
+            ) {
               alertedKeptRef.current = outcome.write.id;
               setAlertedKeptId(outcome.write.id);
             } else if (outcome.kind === "refused" && retriesRef.current === undefined) {

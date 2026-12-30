@@ -34,7 +34,7 @@ test.each([
   async (_, row) => {
     const user = userEvent.setup();
     const discard = mock((_row: BroadcastSendRow) => {});
-    const retry = mock((_row: BroadcastSendRow) => {});
+    const retry = mock((_row: BroadcastSendRow) => true);
     const view = renderWithQueries(
       <MemoryRouter>
         <BroadcastSends
@@ -65,7 +65,7 @@ function SendsBelowBack({ row }: { row: BroadcastSendRow }): ReactNode {
       <BroadcastSends
         onDiscard={() => setRows([])}
         onRestore={() => {}}
-        onRetry={() => {}}
+        onRetry={() => true}
         onStop={() => {}}
         restoreRefusal={null}
         rows={rows}
@@ -114,7 +114,7 @@ function TwoWaiting({ discarded }: { discarded: (id: number) => void }): ReactNo
           setRows((held) => held.filter(({ id }) => id !== row.id));
         }}
         onRestore={() => {}}
-        onRetry={() => {}}
+        onRetry={() => true}
         onStop={() => {}}
         restoreRefusal={null}
         rows={rows}

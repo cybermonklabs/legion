@@ -28,9 +28,11 @@ export const SEND_TO_AGENT_OPTION_ID = "search-option-send-to-agent";
 
 type OfferState =
   | { readonly kind: "sending"; readonly words: string }
+  | { readonly kind: "reload-to-check"; readonly words: string }
+  | { readonly kind: "copy-before-reload"; readonly words: string }
   | {
       readonly agent: string;
-      readonly kind: Exclude<SendToAgentOutcome["kind"], "pending" | "refused">;
+      readonly kind: "sent" | "queued";
       readonly words: string;
     }
   | {
@@ -135,6 +137,8 @@ function offerOutcome(
     case "pending":
       return { ...outcome, agent, sessionId, words };
     case "refused":
+    case "reload-to-check":
+    case "copy-before-reload":
       return { ...outcome, words };
     default:
       return { ...outcome, agent, words };
@@ -155,6 +159,20 @@ function SendToAgentSaid({
     return (
       <p className={barNoteClassName} role="status">
         Sending to the agent on {issue}…
+      </p>
+    );
+  }
+  if (state.kind === "reload-to-check") {
+    return (
+      <p className={barNoteClassName} role="status">
+        Reload to check whether your message was sent.
+      </p>
+    );
+  }
+  if (state.kind === "copy-before-reload") {
+    return (
+      <p className={barNoteClassName} role="alert">
+        This tab could not save your message. Copy your text before reloading.
       </p>
     );
   }

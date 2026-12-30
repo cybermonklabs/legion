@@ -9,7 +9,7 @@ import {
   linkText,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import { DiscardRefusedError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
@@ -123,11 +123,13 @@ export function KeptReplyOffer({
         }}
         lead={lead}
         note={
-          refused?.refusal instanceof SendInterruptedError
-            ? KEPT_REPLY_NOTE.interrupted
-            : refused?.refusal instanceof SendStoppedError
-              ? KEPT_REPLY_NOTE.unconfirmed
-              : undefined
+          refused?.refusal instanceof DiscardRefusedError
+            ? KEPT_REPLY_NOTE.notDiscarded
+            : refused?.refusal instanceof SendInterruptedError
+              ? KEPT_REPLY_NOTE.interrupted
+              : refused?.refusal instanceof SendStoppedError
+                ? KEPT_REPLY_NOTE.unconfirmed
+                : undefined
         }
         replacement={draft.replacement}
       />

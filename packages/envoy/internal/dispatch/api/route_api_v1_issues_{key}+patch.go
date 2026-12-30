@@ -68,7 +68,7 @@ var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"whose blocks returned. It applies wording edits made while the issue was closed. If the latest "+
 		"document version includes all stored edits, reopening moves its open approval request to that "+
 		"version and carries forward any applicable approval. If stored edits are not yet versioned, the next "+
-		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+core.IssueCloseChecksText,
+		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+core.IssueCloseChecksText+searchRoutePatchText,
 		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
 	),
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
