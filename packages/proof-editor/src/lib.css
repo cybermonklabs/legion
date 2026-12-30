@@ -160,12 +160,18 @@
 
 span[data-proof="suggestion"][data-kind="insert"] {
   background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
-  border-bottom: 2px solid var(--color-mark-insert);
+  border-bottom: 2px solid var(--color-page-passed);
 }
 
 span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
   text-decoration: line-through;
-  color: var(--color-mark-delete-ink);
+  color: var(--color-ink-muted-strong);
+}
+
+span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]):not(
+  :has(.mark-delete)
+) {
+  background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
 }
 
 /* Default Theme Typography */
@@ -191,7 +197,8 @@ span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
 .milkdown ul,
 .milkdown ol {
   margin-bottom: 16px;
-  padding-left: 24px;
+  /* biome-ignore lint/plugin: a list's numbers grow with the text, and so must their indent. */
+  padding-left: 1.5em;
 }
 .milkdown li {
   margin-bottom: 4px;
@@ -219,7 +226,7 @@ span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
   background: none;
   padding: 0;
   color: inherit;
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 .proof-code-token {
   color: var(--code-dark);
@@ -254,8 +261,8 @@ span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
   padding: 16px 16px 0;
   color: var(--color-page-failed);
   font-family: "SF Mono", Monaco, "Cascadia Code", "Consolas", "Menlo", monospace;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
 }
 .proof-mermaid-source {
   border-top: 1px solid color-mix(in srgb, var(--text-color) 10%, var(--bg-color));
@@ -266,8 +273,8 @@ span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
   list-style: none;
   padding: 12px 16px;
   font-family: "SF Mono", Monaco, "Cascadia Code", "Consolas", "Menlo", monospace;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
   color: color-mix(in srgb, var(--text-color) 62%, var(--bg-color));
   user-select: none;
 }
@@ -304,7 +311,7 @@ span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
 }
 .milkdown hr {
   border: none;
-  border-top: 1px solid var(--color-prose-hr);
+  border-top: 1px solid var(--color-border-choice);
   margin: 32px 0;
 }
 
