@@ -14,8 +14,7 @@ func everyRouteDeps() core.Deps { return core.Deps{TestHooks: core.TestHooks{Ena
 
 // A test process's hold or rollback of every delivery write (TestHooks.BeforeDeliveryCommit) is
 // the server's own seam, with the write's transaction dropped: the setting that sets it names
-// the post alone, and the seam's other callers are this package's tests, which read the
-// transaction.
+// the post alone.
 func (s *server) wireDeliveryCommitHook() {
 	if hook := s.Deps.TestHooks.BeforeDeliveryCommit; hook != nil {
 		s.BeforeDeliveryCommit = func(ctx context.Context, _ pgx.Tx, write core.DeliveryWrite) error {

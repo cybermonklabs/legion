@@ -16,8 +16,8 @@ import (
 
 // TestHooks is the switch of the server's test hooks (Deps.TestHooks). Enabled mounts each hook
 // at its two paths (testHookRoutesOf) and starts the hooks' fan-out (startTestHooks); a server
-// built without it mounts none, which is how this package's tests read a hook's absence.
-// dispatchd-test's main turns it on. The production build's TestHooks is empty.
+// built without it mounts none. dispatchd-test's main turns it on. The production build's
+// TestHooks is empty.
 type TestHooks struct {
 	Enabled bool
 	// Models are the models a request may name in its Dispatch-Test-Model header in place of
@@ -36,8 +36,8 @@ type TestHooks struct {
 	// id of the post it writes; its error rolls that write back. nil runs nothing; only a test
 	// process sets it (cmd/dispatch: DISPATCH_TEST_DELIVERY_COMMIT, in dispatchd-test), so an
 	// end-to-end run can hold a write open at that point and kill the process there, or end it in
-	// a rollback. register wires it into the server's own seam (server.beforeDeliveryCommit),
-	// which a test of this package sets directly and with the transaction beside it.
+	// a rollback. register wires it into the server's own seam (Server.BeforeDeliveryCommit),
+	// which takes the transaction too.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 }
 
@@ -48,7 +48,7 @@ type ServerHooks struct {
 	NewIssueOverride atomic.Pointer[NewIssueSettings] `json:"-" dispatch:"private"`
 }
 
-// decodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only
+// DecodeJSONTestHook is DecodeJSON for a route this tree alone calls: the test hooks, mounted only
 // under Deps.TestHooks.Enabled. No page or command of another build reaches one, so a member the
 // hook does not declare is a mistake in the test that sent it, and is refused by name rather than
 // ignored.
@@ -60,7 +60,7 @@ func DecodeJSONTestHook(r *http.Request, value any) error {
 	return RefuseUndeclaredMembers(value, body)
 }
 
-// refuseUndeclaredMembers is decodeJSONTestHook's refusal on its own, for a test hook that reads
+// RefuseUndeclaredMembers is DecodeJSONTestHook's refusal on its own, for a test hook that reads
 // its body itself and decodes it after: it answers the error naming the top-level members of body
 // that value's type does not declare, and nil when it declares them all.
 func RefuseUndeclaredMembers(value any, body []byte) error {
