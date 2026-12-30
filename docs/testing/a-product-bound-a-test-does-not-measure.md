@@ -98,7 +98,8 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The clock stays still where the timer would hide what the test checks: `TestSessionRegistry_TTLExpiry` wants `Get` itself to judge the deadline.
 
 - A test that runs the real `cipherd` binary gives it `BROKER_TEST_GIVE_UP`, the written form of a `clock.Deadline` at `wire.OAuthDeadline` (8 s) after `testwait.GiveUpAt(t)`, on the `cipher_test_time_unit` build (`giveUpLine` and `brokerGivingUp` in `cmd/cipherd`'s tests).
-  The broker ends some reads of a token request 2 s before the request's own deadline (`exchangeReadReserve`), so with a deadline at the test's give-up a request for a session's mail path in the last 2 s before it would be answered `try_again`, although the database answers.
+  The broker ends its read of a session's mail path 2 s (`exchangeReadReserve`) before the request's deadline.
+  So with a deadline at the test's give-up, a token request in the last 2 s before it is answered `try_again`, although the database answers.
   The binary gives that give-up to the approval page's code flow, the sign-in client check, the Google and GitHub key sources, the Kubernetes provider's issuer set (`boot.Settings.WithWaitArm`), the exchange's keys deadline, and the API server's clock, whose `WithTimeout` arms the route bounds, the machine-login page's member-kind read and the edge health ping.
   The same admitted process clock covers the judge's exchange, Dispatch and access-account HTTP clients, the internal token sender, the startup aggregate and both standalone `judge-dispatch-check` invocations.
   Nil keeps the three 10 s `Client.Timeout` values, the sender's 30 s `tradeTimeout` and the startup aggregate's 80 s context.
