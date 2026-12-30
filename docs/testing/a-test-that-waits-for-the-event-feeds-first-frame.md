@@ -31,6 +31,8 @@ The tests of `internal/dispatch/api` run their servers in the test's own process
 Such a server's horizon logs to `slog.Default`, which every test of the process shares, and a test that changes the default logger cannot run beside the others (the rule above, "[A test in `internal/dispatch/api` runs beside the others](a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md#a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others)").
 Silence would be no signal there either: when the machine is merely slow to run the server, nothing holds the horizon — a relay the CPU has not run yet has no observation pending on an event write, so the horizon logs nothing and the database shows no event writer — and beside seven other tests such silence outlasts any short bound on it.
 So these waits are the same shared wait, and their account reads the database's oldest event writer through the server's own pool as it gives up.
+The relay's own tests, in `internal/dispatch/events`, print the same account beside the deadlines armed on the relay's clock (`untilOn`).
+`horizontest` imports `events`, so those tests, which read the relay's private fields, cannot import it: `horizon_watch_test.go`, a file of the package `events_test`, hands them its watch and its 250 ms.
 Under `go test -timeout 0` there is no give-up, and such a wait has no end, as `testwait.Until`'s has none.
 
 Each account names the holder, so it is in the output;
