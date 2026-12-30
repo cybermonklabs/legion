@@ -36,6 +36,8 @@ const (
 	KindBlock    = "block"
 	KindLine     = "line"
 	KindDecision = "decision"
+	// KindGrant asks the server whether the person's grant still holds, and does nothing else.
+	KindGrant = "grant"
 )
 
 const (
@@ -272,27 +274,31 @@ type ClaimedRun struct {
 	Rows         []PlanRun       `json:"rows,omitempty"`
 	Turns        []Turn          `json:"turns"`
 	Person       string          `json:"person"`
-	Restricted   bool            `json:"restricted,omitempty"`
 	Replied      bool            `json:"replied,omitempty"`
+	Answered     bool            `json:"answered,omitempty"`
+	Shown        bool            `json:"shown,omitempty"`
 	Plan         string          `json:"plan,omitempty"`
 	Page         *RunPage        `json:"page,omitempty"`
 	Earlier      []EarlierTurn   `json:"earlier,omitempty"`
 }
 
-// RunPage is the page the person had open when they asked, resolved to an issue and a project.
-// It carries no raw path and no block: the agent never reads the person's unresolved marks.
+// RunPage is the page the person had open when they asked: its path, and the issue and project it
+// resolves to. It carries no block: the agent never reads the person's unresolved marks.
 type RunPage struct {
+	Path    string `json:"path,omitempty"`
 	Issue   string `json:"issue,omitempty"`
 	Project string `json:"project,omitempty"`
 }
 
 // EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the
-// person approved its plan and did not undo it all, and whether the person dropped it.
+// person approved its plan and did not undo it all, whether the person dropped it, and whether its
+// reply is withheld because the person can no longer see what it was made from.
 type EarlierTurn struct {
-	Words   string `json:"words"`
-	Reply   string `json:"reply,omitempty"`
-	Done    bool   `json:"done,omitempty"`
-	Dropped bool   `json:"dropped,omitempty"`
+	Words    string `json:"words"`
+	Reply    string `json:"reply,omitempty"`
+	Done     bool   `json:"done,omitempty"`
+	Dropped  bool   `json:"dropped,omitempty"`
+	Withheld bool   `json:"withheld,omitempty"`
 }
 
 // PlanWaiting and PlanMade are the states a claim reports for a run that already has a plan:
@@ -301,6 +307,10 @@ const (
 	PlanWaiting = "waiting"
 	PlanMade    = "made"
 )
+
+// ReadTool is the tool that a saved read of one of the server's routes names: its arguments hold
+// the route's path, and its limit and offset as numbers.
+const ReadTool = "dispatch_get"
 
 const EarlierTurns = 8
 
@@ -360,6 +370,14 @@ type RenewAnswer struct {
 	Renewed []RenewedLease `json:"renewed"`
 	Stopped []string       `json:"stopped"`
 	Lost    []string       `json:"lost"`
+	Refused []RefusedRun   `json:"refused,omitempty"`
+}
+
+// RefusedRun is a run the server will no longer serve: the person may no longer see something the
+// run read. The agent ends the run with Error.
+type RefusedRun struct {
+	Run   string `json:"run"`
+	Error *Error `json:"error"`
 }
 
 type RenewedLease struct {
@@ -415,6 +433,7 @@ type CallRequest struct {
 	Decision   *DecisionRequest `json:"decision,omitempty"`
 	Read       string           `json:"read,omitempty"`
 	Last       bool             `json:"last,omitempty"`
+	Named      *Error           `json:"named,omitempty"`
 }
 
 type DecisionRequest struct {
@@ -436,6 +455,7 @@ type CallAnswer struct {
 	ETag        string          `json:"etag,omitempty"`
 	Replayed    bool            `json:"replayed"`
 	Decision    *DecisionAnswer `json:"decision,omitempty"`
+	Unsaved     bool            `json:"unsaved,omitempty"`
 }
 
 type EndRequest struct {

@@ -7,10 +7,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
@@ -45,11 +43,6 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 		claimed.Earlier = append(claimed.Earlier, agentwire.EarlierTurn{Words: turn.Words,
 			Reply: turn.Reply, Done: turn.Changed, Dropped: turn.Dropped})
 	}
-	kind, err := access.MemberKind(ctx, pool, run.Login)
-	if err != nil {
-		return err
-	}
-	claimed.Restricted = kind == model.MemberRestricted
 	return nil
 }
 
