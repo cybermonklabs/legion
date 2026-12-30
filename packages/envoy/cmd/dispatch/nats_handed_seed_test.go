@@ -23,142 +23,108 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
+type dialedConnection struct {
+	connected func() bool
+	close     func()
+}
+
+type dialServerConnection func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (dialedConnection, error)
+
+var serverConnections = map[string]dialServerConnection{
+	"client": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (dialedConnection, error) {
+		options, err := serverClient("dispatch", lookup, credential, logger)
+		if err != nil {
+			return dialedConnection{}, err
+		}
+		client, err := bus.Connect(urls, options...)
+		if err != nil {
+			return dialedConnection{}, err
+		}
+		return dialedConnection{client.Connected, client.Close}, nil
+	},
+	"agent stream": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (dialedConnection, error) {
+		options, err := serverBus(credential)
+		if err != nil {
+			return dialedConnection{}, err
+		}
+		conn, err := bus.Dial("dispatch-agent-stream", urls, lookup, append(options, logger)...)
+		if err != nil {
+			return dialedConnection{}, err
+		}
+		return dialedConnection{conn.IsConnected, conn.Close}, nil
+	},
+	"outbox": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger bus.DialOption) (dialedConnection, error) {
+		path, err := dialOutbox(urls, lookup, credential, natsgrant.DispatchOutboxInbox("example-dispatch"), nil, logger)
+		if err != nil {
+			return dialedConnection{}, err
+		}
+		return dialedConnection{path.Connected, path.Close}, nil
+	},
+}
+
+func TestEachServerConnectionPresentsTheCredentialItIsHanded(t *testing.T) {
 	t.Parallel()
 	seedA, pubA := testnats.User(t)
 	seedB, _ := testnats.User(t)
-	natsURL := testnats.StartNkeyAuthorized(t, pubA)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{Environment: bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}).lookup})
+	urls := []string{testnats.StartNkeyAuthorized(t, pubA)}
 
-	connectAllThree := func(t *testing.T, env settingValues, boot bootConfig) {
+	dialEach := func(t *testing.T, env settingValues, credential natscred.Credential, settled func(t *testing.T, connection dialedConnection, logged string) bool) {
 		t.Helper()
-		urls := []string{natsURL}
-
-		pubLog := &cmdtest.LockedBuffer{}
-		pubOpts, err := dispatchPublisherOptions(boot, env)
+		for name, dial := range serverConnections {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				logged := &cmdtest.LockedBuffer{}
+				connection, err := dial(urls, env.lookup, credential, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(connection.close)
+				testwait.Until(t, "the server to answer the connection", func() (string, bool) {
+					return logged.String(), settled(t, connection, logged.String())
+				})
+			})
+		}
+	}
+	connects := func(_ *testing.T, connection dialedConnection, _ string) bool { return connection.connected() }
+	refused := func(t *testing.T, connection dialedConnection, logged string) bool {
+		if connection.connected() {
+			t.Fatal("connected, though the credential it was handed names no user of the server")
+		}
+		return strings.Contains(logged, "envoy nats authorization refused")
+	}
+	resolve := func(t *testing.T, env settingValues) natscred.Credential {
+		t.Helper()
+		boot, err := resolveBootConfig(env)
 		if err != nil {
-			t.Fatalf("publisher options: %v", err)
+			t.Fatalf("resolveBootConfig: %v", err)
 		}
-		publisher, err := bus.Connect(urls, append(pubOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(pubLog, nil))))...)
-		if err != nil {
-			t.Fatalf("connect publisher: %v", err)
-		}
-		t.Cleanup(publisher.Close)
-		testwait.Until(t, "publisher to connect and read the stream as user A", func() (string, bool) {
-			if !publisher.Connected() {
-				return fmt.Sprintf("connected=%t log=%s", publisher.Connected(), pubLog.String()), false
-			}
-			_, err := publisher.JS().StreamInfo(bus.Stream)
-			return fmt.Sprintf("StreamInfo err=%v", err), err == nil
-		})
-
-		relayLog := &cmdtest.LockedBuffer{}
-		relayOpts, err := dispatchRelayOptions(boot)
-		if err != nil {
-			t.Fatalf("relay options: %v", err)
-		}
-		relay, err := bus.Dial("dispatch-agent-stream", urls, env.lookup, append(relayOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(relayLog, nil))))...)
-		if err != nil {
-			t.Fatalf("dial agent relay: %v", err)
-		}
-		t.Cleanup(relay.Close)
-		testwait.Until(t, "agent relay to connect as user A", func() (string, bool) {
-			return fmt.Sprintf("connected=%t log=%s", relay.IsConnected(), relayLog.String()), relay.IsConnected()
-		})
-		if err := relay.Flush(); err != nil {
-			t.Fatalf("agent relay flush: %v", err)
-		}
-
-		intakeLog := &cmdtest.LockedBuffer{}
-		intakeOpts, err := dispatchIntakeOptions(boot, env, "dispatch-test-intake")
-		if err != nil {
-			t.Fatalf("intake options: %v", err)
-		}
-		intake, err := bus.Connect(urls, append(intakeOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(intakeLog, nil))))...)
-		if err != nil {
-			t.Fatalf("connect intake: %v", err)
-		}
-		t.Cleanup(intake.Close)
-		testwait.Until(t, "intake to connect and read the stream as user A", func() (string, bool) {
-			if !intake.Connected() {
-				return fmt.Sprintf("connected=%t log=%s", intake.Connected(), intakeLog.String()), false
-			}
-			_, err := intake.JS().StreamInfo(bus.Stream)
-			return fmt.Sprintf("StreamInfo err=%v", err), err == nil
-		})
+		return boot.NATSCredential
 	}
 
-	t.Run("user A connects on publisher, relay and intake", func(t *testing.T) {
-		seedFile := writeFile(t, "user-a.seed", "  "+seedA+"\n")
-		env := bootEnvironment(map[string]string{"NATS_NKEY_SEED_FILE": seedFile})
-		boot, err := resolveBootConfig(env)
-		if err != nil {
-			t.Fatalf("resolveBootConfig: %v", err)
-		}
-		connectAllThree(t, env, boot)
+	t.Run("the server's user", func(t *testing.T) {
+		env := bootEnvironment(map[string]string{"NATS_NKEY_SEED_FILE": writeFile(t, "user-a.seed", "  "+seedA+"\n")})
+		dialEach(t, env, resolve(t, env), connects)
 	})
-
-	t.Run("user B is refused", func(t *testing.T) {
-		seedFile := writeFile(t, "user-b.seed", seedB+"\n")
-		env := bootEnvironment(map[string]string{"NATS_NKEY_SEED_FILE": seedFile})
-		boot, err := resolveBootConfig(env)
-		if err != nil {
-			t.Fatalf("resolveBootConfig: %v", err)
-		}
-		logged := &cmdtest.LockedBuffer{}
-		pubOpts, err := dispatchPublisherOptions(boot, env)
-		if err != nil {
-			t.Fatalf("publisher options: %v", err)
-		}
-		publisher, err := bus.Connect([]string{natsURL}, append(pubOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
-		if err != nil {
-			t.Fatalf("connect publisher in background: %v", err)
-		}
-		t.Cleanup(publisher.Close)
-		testwait.Until(t, "server to refuse user B's credential", func() (string, bool) {
-			text := logged.String()
-			return text, strings.Contains(text, "envoy nats authorization refused")
-		})
-		if publisher.Connected() {
-			t.Fatal("publisher connected as user B, whom the server does not admit")
-		}
+	t.Run("another user", func(t *testing.T) {
+		env := bootEnvironment(map[string]string{"NATS_NKEY_SEED_FILE": writeFile(t, "user-b.seed", seedB+"\n")})
+		dialEach(t, env, resolve(t, env), refused)
 	})
-
-	t.Run("rewriting file from user A to user B after start read still connects as user A", func(t *testing.T) {
+	t.Run("none, beside an environment that names the server's user", func(t *testing.T) {
+		dialEach(t, bootEnvironment(map[string]string{"NATS_NKEY_SEED": seedA}), natscred.Credential{}, refused)
+	})
+	t.Run("the server's user, whose file names another since the start", func(t *testing.T) {
 		seedFile := writeFile(t, "rotating.seed", seedA+"\n")
 		env := bootEnvironment(map[string]string{"NATS_NKEY_SEED_FILE": seedFile})
-		boot, err := resolveBootConfig(env)
-		if err != nil {
-			t.Fatalf("resolveBootConfig: %v", err)
-		}
+		credential := resolve(t, env)
 		if err := os.WriteFile(seedFile, []byte(seedB+"\n"), 0o600); err != nil {
-			t.Fatalf("overwrite seed file with user B: %v", err)
+			t.Fatalf("overwrite the seed file: %v", err)
 		}
-		connectAllThree(t, env, boot)
-	})
-
-	t.Run("FIFO written once and closed connects publisher, relay and intake", func(t *testing.T) {
-		fifoPath, written := fifoWrittenOnce(t, seedA+"\n")
-		env := bootEnvironment(map[string]string{"NATS_NKEY_SEED_FILE": fifoPath})
-		type bootResult struct {
-			boot bootConfig
-			err  error
-		}
-		resolved := make(chan bootResult, 1)
-		go func() {
-			boot, err := resolveBootConfig(env)
-			resolved <- bootResult{boot: boot, err: err}
-		}()
-		res := testwait.Receive(t, "resolveBootConfig to read the seed FIFO once", resolved)
-		written()
-		if res.err != nil {
-			t.Fatalf("resolveBootConfig over FIFO: %v", res.err)
-		}
-		connectAllThree(t, env, res.boot)
+		dialEach(t, env, credential, connects)
 	})
 }
 

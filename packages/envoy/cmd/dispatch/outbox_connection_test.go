@@ -65,7 +65,7 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 
 func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...bus.ConnectOption) *bus.ReplyPath {
 	t.Helper()
-	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natsgrant.DispatchOutboxInbox(machine), nil, extra...)
+	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), nil, extra...)
 	if err != nil {
 		t.Fatalf("dial the outbox's reply path: %v", err)
 	}
@@ -75,7 +75,11 @@ func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...bus.ConnectO
 
 func sharedClientAs(t *testing.T, url, seed string) *bus.Client {
 	t.Helper()
-	client, err := bus.Connect([]string{url}, serverClient(bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithName(t.Name()+"/dispatch"))...)
+	options, err := serverClient(t.Name()+"/dispatch", testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := bus.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect Dispatch's shared client: %v", err)
 	}
@@ -569,7 +573,7 @@ func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 		t.Parallel()
 		const quoted = `outbox"refused-start`
 		server, seed, _ := outboxInboxServer(t, machine, false)
-		if path, err := dialOutbox([]string{server.URL()}, testnats.SeedOnly(seed), natsgrant.DispatchOutboxInbox(quoted), nil); err == nil {
+		if path, err := dialOutbox([]string{server.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(quoted), nil); err == nil {
 			status := path.Status()
 			path.Close()
 			t.Fatalf("dialOutbox under the machine id %q = a reply path reading %+v, want an error refusing its inbox %q before any dial", quoted, status, natsgrant.DispatchOutboxInbox(quoted))

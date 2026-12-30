@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -44,19 +45,16 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else if runner.allows(jobNATSStreamPresence) {
-		options, err := dispatchPublisherOptions(boot, env)
-		if err != nil {
-			slog.Error("dispatch: connect NATS", "error", err)
-			state.exitBoot()
-		}
 		var outboxDialed <-chan outboxDial
 		if runner.allows(jobOutboxPublisher) {
 			outboxDialed = state.startOutboxDial()
 		}
+		var extra []bus.ConnectOption
 		if boot.StreamKeepPeriod > 0 {
-			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
+			extra = append(extra, bus.WithKeepInterval(boot.StreamKeepPeriod))
 		}
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
+		var err error
+		natsClient, err = state.connectNATS("dispatch", extra...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -109,7 +107,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
-			options, err := dispatchRelayOptions(boot)
+			options, err := serverBus(boot.NATSCredential)
 			if err != nil {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
@@ -153,13 +151,8 @@ func (state *startupState) startOutboxDial() <-chan outboxDial {
 	inbox, laneWindow := outboxReplies(state.boot.MachineID, state.boot.OutboxLaneWindow)
 	state.outboxLaneWindow = laneWindow
 	dialed := make(chan outboxDial, 1)
-	credential, err := bus.WithProcessCredential(state.boot.NATSCredential)
-	if err != nil {
-		dialed <- outboxDial{err: err}
-		return dialed
-	}
 	go func() {
-		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) }, credential)
+		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, func(d time.Duration) { sends.Observe(d.Seconds()) })
 		dialed <- outboxDial{path, err}
 	}()
 	return dialed
@@ -173,36 +166,40 @@ func outboxReplies(machineID string, laneWindow int) (inbox string, window int) 
 	return bus.SharedInbox(), 1
 }
 
-func dialOutbox(urls []string, lookup func(string) (string, bool), inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
-	options := append(serverClient(bus.WithEnvironment(lookup), bus.WithName("dispatch-outbox")), extra...)
+func dialOutbox(urls []string, lookup func(string) (string, bool), credential natscred.Credential, inbox string, observe func(time.Duration), extra ...bus.ConnectOption) (*bus.ReplyPath, error) {
+	options, err := serverClient("dispatch-outbox", lookup, credential, extra...)
+	if err != nil {
+		return nil, err
+	}
 	return bus.DialReplyPath(urls, inbox, observe, options...)
 }
 
-func serverBus() []bus.DialOption {
-	return []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection()}
-}
-
-func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
-	for _, option := range serverBus() {
-		extra = append(extra, option)
-	}
-	return extra
-}
-
-func dispatchPublisherOptions(boot bootConfig, env settingValues) ([]bus.ConnectOption, error) {
-	credential, err := bus.WithProcessCredential(boot.NATSCredential)
+func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) (*bus.Client, error) {
+	options, err := serverClient(name, state.env.lookup, state.boot.NATSCredential, extra...)
 	if err != nil {
 		return nil, err
 	}
-	return serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName("dispatch")), nil
+	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, options...)
 }
 
-func dispatchRelayOptions(boot bootConfig) ([]bus.DialOption, error) {
-	credential, err := bus.WithProcessCredential(boot.NATSCredential)
+func serverBus(credential natscred.Credential) ([]bus.DialOption, error) {
+	handed, err := bus.WithProcessCredential(credential)
 	if err != nil {
 		return nil, err
 	}
-	return append(serverBus(), credential), nil
+	return []bus.DialOption{handed, bus.WithConnectInBackground(), bus.WithSilentCutDetection()}, nil
+}
+
+func serverClient(name string, lookup func(string) (string, bool), credential natscred.Credential, extra ...bus.ConnectOption) ([]bus.ConnectOption, error) {
+	shared, err := serverBus(credential)
+	if err != nil {
+		return nil, err
+	}
+	options := []bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(lookup)}
+	for _, option := range shared {
+		options = append(options, option)
+	}
+	return append(options, extra...), nil
 }
 
 func subcommandBusCredential(env settingValues) (bus.DialOption, error) {
