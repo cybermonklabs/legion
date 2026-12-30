@@ -246,7 +246,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
 			followedWakeID(sessionID, item.Topic, stored), project)
 		if unsent := asUnsentWake(err); entryUnread && unsent != nil && unsent.reason == unsentSessionUnread {
-			cfg.followedWakes.forgetProjectAt(sessionID, cfg.now().Add(followedUnreadKept))
+			cfg.followedWakes.forgetProjectAt(sessionID, cfg.now())
 		}
 		return err
 	}
