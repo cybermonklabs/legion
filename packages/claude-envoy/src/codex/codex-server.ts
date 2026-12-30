@@ -2110,6 +2110,7 @@ function startCodexThreadRuntime(
 
     moveTo = (next) => {
       if (stopping.signal.aborted) return
+      outage.sessionChanged()
       if ("off" in envoy.inbound) id.set(next.session_id)
       stream?.rebind(next.session_id)
       follow(next.session_id, next.transcript_path, next.codex_home)

@@ -353,7 +353,12 @@ Bun.write = async () => {
 )
 
 test("a prompt that cannot show the waiting status lines still records the return to its thread", async () => {
-  const { data, file, source } = await onTheFork()
+  const { data, file, record, source } = await onTheFork()
+  await writeCodexSessionRecord(file, {
+    ...record,
+    session_id: SOURCE,
+    transcript_path: source.path,
+  })
   startsTurn(source, startedBy("user"))
   const own = codexInboxDirectory(data, SOURCE)
   await putInbox(own, UNAVAILABLE)
@@ -362,7 +367,10 @@ test("a prompt that cannot show the waiting status lines still records the retur
   const { exitCode, stderr, stdout } = await promptHook(data, { transcript_path: source.path })
   expect({ exitCode, stdout }).toEqual({ exitCode: 0, stdout: "" })
   expect(stderr).toStartWith("envoy: could not show the session its waiting status lines")
-  expect((await readCodexSessionRecord(file))?.session_id).toBe(SOURCE)
+  expect(await readServedCodexSession(data, process.pid)).toMatchObject({
+    record: { session_id: SOURCE },
+    isMoveOver: true,
+  })
   expect(waitingIn(data, SOURCE)).toHaveLength(1)
 })
 

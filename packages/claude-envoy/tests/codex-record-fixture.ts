@@ -1046,7 +1046,12 @@ Date.now = () => now() + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
       input: Readonly<Record<string, unknown>>,
     ): Promise<void> => {
       const hook = Bun.spawn([process.execPath, ...argv], {
-        env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: state, ...NO_TRANSPILER_CACHE },
+        env: {
+          HOME: root,
+          PATH: process.env["PATH"] ?? "",
+          PLUGIN_DATA: state,
+          ...NO_TRANSPILER_CACHE,
+        },
         stdin: new TextEncoder().encode(JSON.stringify(input)),
         stdout: "ignore",
         stderr: "inherit",
@@ -1056,6 +1061,14 @@ Date.now = () => now() + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
 
     const unload = (unloaded: string): Promise<void> =>
       runHook([sessionHookEntry, "session-end"], { session_id: unloaded })
+
+    const sessionStart = (transcript: Rollout): Promise<void> =>
+      runHook([sessionHookEntry, "session-start"], {
+        cwd: root,
+        session_id: transcript.thread,
+        source: "resume",
+        transcript_path: transcript.path,
+      })
 
     const prompt = async (
       transcript: Rollout,
@@ -1117,6 +1130,7 @@ Date.now = () => now() + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
       clockAhead: () => clockMovedBy(CLOCK_AHEAD_MS),
       clockBehind: () => clockMovedBy(-CLOCK_AHEAD_MS),
       clockThatJumps,
+      sessionStart,
       unload,
       root,
       home,

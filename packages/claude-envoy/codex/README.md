@@ -97,6 +97,7 @@ The inbox's `taken/` rename is only a reservation. Neither the PostToolUse hook'
 A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook of the next prompt or the next tool call there, whichever comes first, so it starts no turn.
 The prompt hook takes status lines alone, and no message.
 A line about the session's records goes away again if they answer before a hook has shown it.
+A line that waited while the session was left is not shown when a person goes back to it, and what is still true is told again.
 One longer than a hook context is cut in its middle.
 No take is recorded for it, and a line that still waits when the server starts again is dropped.
 During a turn, the row is the hook context that Codex writes. The same text quoted by a person or printed by a tool takes nothing.

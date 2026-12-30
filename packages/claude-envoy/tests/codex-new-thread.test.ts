@@ -1,13 +1,23 @@
 import { expect, test } from "bun:test"
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { dirname, join } from "node:path"
 import { legacyAgentSubject, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
 import { MOVED_BTW_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import { codexHostRecordsFile } from "../src/codex/codex-host-records"
 import {
   codexInboxDirectory,
   hookTakeState,
   hookTakes,
+  putInbox,
   recordQueued,
   takenBy,
 } from "../src/codex/codex-inbox"
@@ -108,6 +118,51 @@ test("a person's prompt in a thread that Codex still holds gives that session it
   expect(forksRun.thread).toBe(NEXT)
   expect(forksRun.message).toContain("for the fork that the person went back to")
   expect(run.queuedRuns()).toBe(2)
+})
+
+test.each([
+  [
+    "a person's prompt",
+    (run: Conversation, session: Rollout): Promise<unknown> => run.prompt(session, "user"),
+  ],
+  [
+    "a new Codex",
+    (run: Conversation, session: Rollout): Promise<unknown> => run.sessionStart(session),
+  ],
+] as const)(
+  "%s that takes up a session shows no notice from before it there, and leaves a message where it is",
+  async (_, takesUp) => {
+    const run = openConversation(FIRST)
+    const inbox = codexInboxDirectory(run.state, FIRST)
+    const notice = await putInbox(inbox, { content: "notice: the file is damaged", status: true })
+    const message = await putInbox(inbox, { content: "A card." })
+    await run.record(run.rollout({ thread: NEXT, made: 2 }))
+
+    await takesUp(run, run.rollout({ made: 1 }))
+    expect(await hookTakeState(inbox, notice)).toBeUndefined()
+    expect(await hookTakeState(inbox, message)).toBe("waiting")
+  },
+)
+
+test("a session that a person goes back to hears again that its records are damaged", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  await run.kill()
+  appendFileSync(codexHostRecordsFile(run.state, FIRST), "damaged\n")
+  const clock = run.clockThatJumps()
+  await run.start(first, { preload: clock.preload })
+  clock.jump()
+  await run.until("the notice to wait for a hook", () => run.waiting() === 1)
+  const [earlier] = waitingFiles(run)
+  await run.record(run.rollout({ thread: NEXT, made: 2 }))
+  await run.until("the next session to register", run.subscribed)
+
+  expect(await run.prompt(first, "user")).toBe(FIRST)
+  await run.until("a notice of this visit", () =>
+    waitingFiles(run).some((name) => name !== earlier),
+  )
+  expect(waitingFiles(run)).toHaveLength(1)
 })
 
 async function moveHalfway(

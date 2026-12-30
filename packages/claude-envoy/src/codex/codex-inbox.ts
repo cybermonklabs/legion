@@ -322,6 +322,13 @@ export async function discardWaiting(
   return removed
 }
 
+export async function discardStatusLines(directory: string): Promise<void> {
+  await discardWaiting(directory, async (name) => {
+    const item = await readWaiting(directory, name).catch(() => undefined)
+    return item?.status !== true
+  })
+}
+
 export const HOOK_CONTEXT_MAX_BYTES = 10_000
 
 const unread = new Set<string>()
