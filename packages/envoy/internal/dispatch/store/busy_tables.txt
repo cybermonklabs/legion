@@ -1,0 +1,86 @@
+# The tables that requests and workers read or write at most moments. A migration that stops the reads of one of them locks
+# no other table. A table too many costs one small file, and a table too few can cost a release.
+#
+# Each line is a table, the share of moments at which nobody held it, and the share at which no writer did, both in percent:
+# the lower of two samplings of production, 3 minutes each, on 28 December 2026. A name that ends in * is every table that
+# begins so, and was not sampled: the merge bot and the merge window were off.
+pull_request_window_*
+merge_window_*
+merge_bot_*
+artifacts 10 99
+issues 12 98
+comments 15 100
+asks 16 100
+artifact_deletions 23 100
+messages 24 100
+graph_nodes 25 98
+projects 28 99
+artifact_versions 37 96
+document_search 37 98
+search_items 38 91
+project_access 43 100
+graph_tuples 44 99
+session_projects_filled 44 100
+document_blocks 46 98
+events 50 99
+artifact_retirements 51 100
+message_blocks 52 100
+refs 55 97
+block_refs 58 98
+comment_blocks 58 100
+comment_block_refs 61 98
+ask_blocks 61 100
+ask_block_refs 61 100
+message_block_refs 63 100
+embeddings 64 85
+doc_updates 65 95
+doc_checkpoints 67 100
+artifact_version_forms 69 96
+document_block_texts 71 99
+legion_current 75 98
+document_indexed_versions 80 98
+issue_links 82 100
+issue_components 82 100
+legion_observations 82 98
+components 82 100
+issue_component_members 82 100
+pull_request_heads 83 98
+comment_block_texts 84 100
+ask_block_texts 84 100
+issue_external_links 85 100
+document_block_versions 85 96
+doc_settlements_pending 86 95
+search_items_queue 86 89
+priority_tuples 88 100
+priority_nodes 88 100
+ask_followers 88 100
+question_document_revisions 88 99
+question_version_revisions 88 99
+component_depends 89 100
+architecture_snapshots 89 100
+question_owner_revisions 89 100
+question_project_revisions 90 100
+doc_pending_authors 90 100
+backlink_pending 91 97
+reference_excerpt_owed 92 98
+reference_excerpt_freshness 92 98
+meaning_vectors 92 96
+design_gates 92 100
+doc_closed_edit_sources 92 100
+backlink_marks 93 100
+check_states 93 100
+search_coverage_deltas 93 95
+artifact_reviews 93 100
+write_suggestions 93 95
+backlink_count_epochs 93 100
+comment_block_state 93 97
+backlink_counts 94 100
+workflow_tuples 94 100
+workflow_nodes 94 100
+doc_compaction_owed 94 95
+check_state_sets 95 100
+check_state_serials 95 100
+legion_settings 96 100
+embedding_window_states 96 97
+legion_event_cursors 96 99
+legion_event_parts 97 100
