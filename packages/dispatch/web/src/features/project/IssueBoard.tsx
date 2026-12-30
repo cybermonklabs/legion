@@ -51,7 +51,8 @@ import { issuePriority } from "../issue/issue-priority";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { closeRefPreview } from "../refs/RefPreview";
 import { buildDispatchReference } from "../refs/routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { keyText, listed } from "../shell/key-text";
+import { useActionKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
@@ -725,6 +726,19 @@ export function IssueBoard({
   };
   const focusedBoardNode = () =>
     document.activeElement?.matches(`${CARD_SELECTOR}, ${COLUMN_SELECTOR}`) === true;
+  const moveKeys = [
+    ...useActionKeys("board.move-down"),
+    ...useActionKeys("board.move-up"),
+    ...useActionKeys("board.move-previous"),
+    ...useActionKeys("board.move-next"),
+  ].map((key) => keyText(key));
+  const helpKeys = useActionKeys("global.help").map((key) => keyText(key));
+  const dragInstructions = [
+    moveKeys.length === 0 ? "" : `Focus a card and press ${listed(moveKeys, "or")} to move it.`,
+    helpKeys.length === 0 ? "" : `Press ${listed(helpKeys, "or")} for keyboard shortcuts.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
   useKeymapScope("board");
   useKeymap("board", [
     {
@@ -953,8 +967,7 @@ export function IssueBoard({
         <DndContext
           accessibility={{
             screenReaderInstructions: {
-              draggable:
-                "Focus a card and press Shift with J, K, H or L to move it; press ? for every shortcut.",
+              draggable: dragInstructions,
             },
           }}
           collisionDetection={boardCollisionDetection}

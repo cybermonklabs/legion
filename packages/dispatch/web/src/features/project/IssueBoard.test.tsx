@@ -2243,7 +2243,9 @@ test("Space on a focused card lifts nothing, and the card's instructions name th
     const describedBy = alpha.getAttribute("aria-describedby");
     expect(describedBy).not.toBeNull();
     const instructions = document.getElementById(describedBy as string)?.textContent ?? "";
-    expect(instructions).toContain("Shift with J, K, H or L");
+    expect(instructions).toBe(
+      "Focus a card and press Shift+J, Shift+K, Shift+H or Shift+L to move it. Press ? for keyboard shortcuts."
+    );
     expect(instructions).not.toContain("space bar");
   } finally {
     cleanup();
