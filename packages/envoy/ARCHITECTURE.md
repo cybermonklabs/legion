@@ -793,7 +793,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The publisher's HTTP response applies its caller's visibility independently, and the message's authored text is unchanged.
 
 - An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
-  A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it.
+  A role claim with a broker token records its credential only once it lands, on the entry and on the known-session record, so a stopped session is judged by the token that last claimed with it.
+  A claim without one leaves the credential of the session's own registration as it is; only where the session has none does the claim record its own, on the entry alone.
   The record says whether that credential was a broker token, which a clean stop copies from the entry; where an earlier build wrote the record, the principal that registered decides.
   Both writes of a claim land only while the entry carries the admission token and registration time of the claim's own refresh.
   The late own-claim check judges the authority of the refreshed registration even when no private project is lost, and its known-scope write keeps that checked identity through compare-and-set retries.

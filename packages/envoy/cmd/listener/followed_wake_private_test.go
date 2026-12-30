@@ -102,7 +102,7 @@ func TestAStoppedSessionIsWokenOnlyByAProjectItsLastCredentialNames(t *testing.T
 				claimedIn  = "ses_claimed_into_priv"
 				claimedOut = "ses_claimed_out_of_priv"
 				tokenLast  = "ses_claimed_with_a_token"
-				sharedLast = "ses_claimed_with_the_shared_key"
+				tokenKept  = "ses_claimed_with_the_shared_key"
 			)
 			requireStatus(t, rig.subscribe(t, rig.personToken(wakeMember, "INFRA", "PRIV"), wakeMember, issueWild), http.StatusOK, "the member's registration")
 			requireStatus(t, rig.subscribe(t, rig.namedToken(wakeOutsider, "INFRA"), wakeOutsider, issueWild), http.StatusOK, "the outsider's registration")
@@ -114,11 +114,11 @@ func TestAStoppedSessionIsWokenOnlyByAProjectItsLastCredentialNames(t *testing.T
 			requireStatus(t, rig.claimAs(t, rig.personToken(claimedOut, "INFRA"), claimedOut, "free-reviewer"), http.StatusOK, "the claim that does not name PRIV")
 			requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(tokenLast, "epoch-1", issueWild)), http.StatusOK, "the registration with the shared key before a claim with a token")
 			requireStatus(t, rig.claimAs(t, rig.personToken(tokenLast, "INFRA", "PRIV"), tokenLast, "token-reviewer"), http.StatusOK, "the claim with a token that names PRIV")
-			requireStatus(t, rig.subscribe(t, rig.namedToken(sharedLast, "INFRA"), sharedLast, issueWild), http.StatusOK, "the registration with a token before a claim with the shared key")
-			requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"shared-reviewer"}`, sharedLast)), http.StatusOK, "the claim with the shared key")
+			requireStatus(t, rig.subscribe(t, rig.namedToken(tokenKept, "INFRA"), tokenKept, issueWild), http.StatusOK, "the registration with a token before a claim with the shared key")
+			requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"shared-reviewer"}`, tokenKept)), http.StatusOK, "the claim with the shared key")
 			last := map[string][]string{
 				wakeMember: {"INFRA", "PRIV"}, wakeOutsider: {"INFRA"}, shared: {}, tokenless: {},
-				claimedIn: {"INFRA", "PRIV"}, claimedOut: {"INFRA"}, tokenLast: {"INFRA", "PRIV"}, sharedLast: {},
+				claimedIn: {"INFRA", "PRIV"}, claimedOut: {"INFRA"}, tokenLast: {"INFRA", "PRIV"}, tokenKept: {"INFRA"},
 			}
 			var ids []string
 			for id, projects := range last {
@@ -139,9 +139,9 @@ func TestAStoppedSessionIsWokenOnlyByAProjectItsLastCredentialNames(t *testing.T
 			wakes.handEvent(t, privEvent, wakeMember, claimedIn, tokenLast)
 			wakes.handEvent(t, infraEvent, ids...)
 			subject, ofPub := undeliveredFrame(t, "INFRA", "PUB")
-			wakes.hand(t, subject, ofPub, shared, tokenless, sharedLast)
+			wakes.hand(t, subject, ofPub, shared, tokenless)
 			rig.makePublic(t, "PRIV")
-			wakes.handEvent(t, privEvent, wakeOutsider, shared, tokenless, claimedOut, sharedLast)
+			wakes.handEvent(t, privEvent, wakeOutsider, shared, tokenless, claimedOut, tokenKept)
 		})
 	}
 }
