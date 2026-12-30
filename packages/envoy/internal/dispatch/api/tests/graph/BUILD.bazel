@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "graph_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "ask_parts_test.go",
         "backlink_count_statement_test.go",
@@ -39,12 +40,16 @@ go_test(
         "reference_excerpts_test.go",
         "reference_links_test.go",
         "reference_reads_test.go",
+        "reference_rows_author_reserved_test.go",
+        "reference_rows_filters_test.go",
+        "reference_rows_test.go",
         "reference_targets_citation_test.go",
         "reference_targets_finding_test.go",
         "reference_targets_private_project_test.go",
         "reference_targets_stored_project_test.go",
         "reference_targets_test.go",
         "references_access_test.go",
+        "references_base_test.go",
         "references_counts_test.go",
         "references_hidden_node_test.go",
         "references_hooks_test.go",
@@ -70,6 +75,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shared_inner = True,  # keep
@@ -104,6 +110,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",

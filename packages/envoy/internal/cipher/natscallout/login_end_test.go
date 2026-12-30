@@ -119,20 +119,24 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 		name   string
 		issued time.Time
 		left   time.Duration
+		unread bool
 		want   time.Time
 	}{
-		{"a hub whose clock is far behind", hub, time.Hour, hub.Add(15 * time.Minute)},
-		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, hub.Add(91 * time.Second)},
-		{"a request that names no time", time.Time{}, time.Hour, now.Add(13 * time.Minute)},
-		{"a request that names no time with 2 minutes left", time.Time{}, 2 * time.Minute, time.Time{}},
-		{"a request that names no time whose end is past what a span can hold", time.Time{}, -1 << 63, time.Time{}},
-		{"nothing left", hub, 0, time.Time{}},
+		{"a hub whose clock is far behind", hub, time.Hour, false, hub.Add(15 * time.Minute)},
+		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, false, hub.Add(91 * time.Second)},
+		{"a request that names no time", time.Time{}, time.Hour, false, now.Add(13 * time.Minute)},
+		{"a request that names no time with 2 minutes left", time.Time{}, 2 * time.Minute, false, time.Time{}},
+		{"a request that names no time whose end is past what a span can hold", time.Time{}, -1 << 63, false, time.Time{}},
+		{"nothing left", hub, 0, false, time.Time{}},
+		{"an end that nobody could read", hub, time.Hour, true, hub.Add(time.Minute)},
+		{"an end that nobody could read and 20 seconds left", hub, 20 * time.Second, true, hub.Add(20 * time.Second)},
+		{"an end that nobody could read at a request that names no time", time.Time{}, time.Hour, true, now.Add(time.Minute)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			grant, err := natsgrant.Session("ses_a")
 			require.NoError(t, err)
 			req := Request{UserNkey: "UUSER", ServerID: "NSERVER", IssuedAt: row.issued, Received: now}
-			decision := Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left)}
+			decision := Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left), EndUnread: row.unread}
 			ends, live := loginEnd(req.IssuedAt, req.Received, decision)
 			require.Equal(t, !row.want.IsZero(), live)
 			if live {

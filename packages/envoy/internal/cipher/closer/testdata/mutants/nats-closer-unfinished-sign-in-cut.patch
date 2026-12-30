@@ -3,12 +3,12 @@
 # must fail: TestAnAnswerThatComesLateCutsAndFinishesNothing
 --- a/packages/envoy/internal/cipher/closer/look.go
 +++ b/packages/envoy/internal/cipher/closer/look.go
-@@ -238,7 +238,7 @@
+@@ -302,7 +302,7 @@
  }
  
  func (c *Closer) lacksLabels(each connection) bool {
--	return len(each.Labels) == 0 && each.SignedInBy != "" &&
-+	return len(each.Labels) == 0 &&
+-	return !slices.ContainsFunc(each.Tags, isLabel) && each.SignedInBy != "" &&
++	return !slices.ContainsFunc(each.Tags, isLabel) &&
  		(strings.HasPrefix(each.User, sessionUserPrefix) || slices.Contains(c.o.Services, each.User))
  }
  
