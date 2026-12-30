@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/update.go	2026-12-30 00:34:39.189426687 +0000
++++ b/packages/envoy/internal/dispatch/pmdoc/update.go	2026-12-30 00:34:39.205426660 +0000
+@@ -111,6 +111,11 @@
+ 	if !ok {
+ 		return
+ 	}
++	if len(was) == len(now) {
++		for index := range now {
++			was[index], now[index] = true, true
++		}
++	}
+ 	rows, ok := elementsOf(&table.YXmlFragment, before.Children)
+ 	if !ok {
+ 		return

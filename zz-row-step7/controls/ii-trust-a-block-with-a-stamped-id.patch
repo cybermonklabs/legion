@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/update.go	2026-12-30 00:34:39.372426373 +0000
++++ b/packages/envoy/internal/dispatch/pmdoc/update.go	2026-12-30 00:34:39.373426372 +0000
+@@ -93,6 +93,10 @@
+ 					unchanged[next[now]] = elements[was]
+ 				}
+ 			case BlockChanged:
++				if old[was].Equal(next[now]) {
++					unchanged[next[now]] = elements[was]
++					break
++				}
+ 				addUnchangedRows(unchanged, elements[was], old[was], next[now], before.inexact.nodes)
+ 			}
+ 			if run.Edit != BlockInserted {
