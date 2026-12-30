@@ -1358,6 +1358,15 @@ impl World {
         }
     }
 
+    /// Notes the content of the output file at `path`, which the store has just read whole to keep it, for the stamp of this look
+    /// at it, which the caller found had not changed since before the unit's line ([`crate::clock::Said::is_before`]): the read
+    /// came after that line, so it is one of this stamp, and the next run needs none.
+    pub fn kept(&self, path: &Path, there: &Metadata, content: &str) {
+        let known = Known { links: there.nlink(), ..Known::content(Stamp::of(there), content.to_owned()) };
+        self.seen.borrow_mut().files.insert(path.to_owned(), known);
+        self.learned.set(true);
+    }
+
     /// Takes what somebody else saw since then, which the store does not have.
     pub fn learn(&self, stamps: Stamps) {
         self.learned.set(true);
