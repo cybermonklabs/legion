@@ -1249,11 +1249,11 @@ describe("the subagents a call's line remembers from the session's list", () => 
     seq: 1,
     v: 1,
   };
-  const result = (seq: number, rows: readonly Row[]) => ({
+  const result = (seq: number, rows: readonly Row[], isError = false) => ({
     kind: "tool-result",
     result: {
       at: 60,
-      isError: false,
+      isError,
       output: "",
       toolCallId: "c1",
       toolName: "task",
@@ -1316,6 +1316,43 @@ describe("the subagents a call's line remembers from the session's list", () => 
     expect(resetStreamedTurns(state, 5).rememberedSubagents).toBeUndefined();
     const cleared = applyFrames(state, [{ kind: "conversation-cleared", seq: 6, v: 1 }]);
     expect(cleared.rememberedSubagents).toBeUndefined();
+  });
+
+  test("an end the list shows again after a newer result counts as seen when its child leaves", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    const reconnected = mergeReplay(before, [result(5, [["Scout", "running"]])]);
+    expect(shown(reconnected)).toEqual(["running"]);
+    const state = applyFrames(reconnected, [listed(6, [["Scout", "completed"]]), listed(7, [])]);
+    expect(shown(state)).toEqual(["completed"]);
+  });
+
+  test("a replaced conversation keeps an end its current list still shows", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      { ...call, seq: 6 },
+      result(7, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(8, [["Scout", "completed"]]),
+    ]);
+    const reset = applyFrames(resetStreamedTurns(state, 5), [listed(9, [])]);
+    expect(shown(reset)).toEqual(["completed"]);
+  });
+
+  test("a failed result an earlier page puts in place of a live one is read as the page's", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    expect(shown(state)).toEqual(["completed"]);
+    expect(shown(mergeHistory(state, [result(1, [["Scout", "failed"]], true)]))).toEqual([
+      "failed",
+    ]);
   });
 });
 
