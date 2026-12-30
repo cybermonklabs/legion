@@ -175,13 +175,18 @@ function detailImages(details: unknown): readonly unknown[] | undefined {
     : undefined;
 }
 
+export interface ScannedPictures extends RenderedPictures {
+  readonly omittedParts: readonly number[];
+}
+
 export function scanPictures(
   content: unknown,
   details: unknown,
   picked?: (picture: PlannedPicture) => void,
   contentLimit = Infinity
-): RenderedPictures {
+): ScannedPictures {
   const images: PictureRef[] = [];
+  const omittedParts: number[] = [];
   let omitted = 0;
   const scan = (parts: readonly unknown[], end: number, base: number, payload: boolean) => {
     for (let index = 0; index < end; index += 1) {
@@ -189,6 +194,7 @@ export function scanPictures(
       if (inline === undefined) continue;
       if (inline === OMITTED_IMAGE) {
         omitted += 1;
+        omittedParts.push(base + index);
         continue;
       }
       const picture: PictureRef = {
@@ -213,6 +219,19 @@ export function scanPictures(
   }
   return {
     ...(images.length > 0 && { images }),
+    ...(omitted > 0 && { imagesOmitted: omitted }),
+    omittedParts,
+  };
+}
+
+export function retainedPictures(
+  { images, omittedParts }: ScannedPictures,
+  shown: (part: number) => boolean
+): RenderedPictures {
+  const listed = images?.filter(({ part }) => shown(part)) ?? [];
+  const omitted = omittedParts.filter(shown).length;
+  return {
+    ...(listed.length > 0 && { images: listed }),
     ...(omitted > 0 && { imagesOmitted: omitted }),
   };
 }

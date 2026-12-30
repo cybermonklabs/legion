@@ -1256,6 +1256,7 @@ export class AgentStreamPublisher {
       }
       if (body === undefined) {
         this.#drop(key);
+        if (keepFinished) this.#cutWithProof(previous, previous.committed || previous.written, false);
         return false;
       }
     }

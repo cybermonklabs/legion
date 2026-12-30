@@ -10,7 +10,7 @@ import {
 import { AgentStreamPublisher } from "./agent-stream";
 import { historyCursor } from "./agent-stream-history";
 import type { AgentStreamToolDescriber } from "./agent-stream-tools";
-import { renderBody } from "./agent-stream-render";
+import { type Rendered, type RenderedBody, renderBody } from "./agent-stream-render";
 
 const subject = agentStreamFramesSubject("session");
 const secret = new Uint8Array(32);
@@ -129,4 +129,89 @@ test("T5 rendered plain, picture and overlay bytes each own an exact buffer", ()
     expect(array.buffer.byteLength).toBe(array.byteLength);
   }
   expect(new Set(arrays.map((array) => array.buffer)).size).toBe(3);
+});
+
+const picture = { type: "image", data: "AQID", mimeType: "image/png" } as const;
+const readable = (host: { readonly role: string } & Record<string, unknown>, delivered?: { sender: string; body: string; notes: string[] }) => ({
+  kind: "message" as const,
+  message: {
+    delivered, host, isError: false, model: undefined, role: host.role,
+    tag: undefined, timestamp: 1, toolCallId: undefined, toolName: undefined,
+  },
+});
+const rowFacts = (dispatchMessageId?: string) => ({
+  cursorPrefix: "", dispatchMessageId, key: "m:row", supersedes: [], tools: undefined,
+});
+const decoded = (bytes: Uint8Array | undefined) =>
+  bytes === undefined ? undefined : JSON.parse(new TextDecoder().decode(bytes));
+
+function rendered(result: Rendered): RenderedBody {
+  if (result.kind !== "body") throw new Error(`Expected a rendered body, got ${result.kind}`);
+  return result.body;
+}
+
+function largest(fits: (value: number) => boolean, high: number): number {
+  let low = -1;
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (fits(middle)) low = middle;
+    else high = middle;
+  }
+  return low;
+}
+
+test("T3 a stored re-cut reclaims the listing of the pictures it removes", () => {
+  const words = { type: "text", text: "kept words, longer than the truncation marker that replaces them" };
+  const withPicture = rendered(renderBody(readable({ role: "assistant", timestamp: 1, content: [words, picture] }), rowFacts()));
+  const plain = rendered(renderBody(readable({ role: "assistant", timestamp: 1, content: [words] }), rowFacts()));
+  expect(decoded(withPicture.pictures)?.listed).toHaveLength(1);
+  const longestId = (body: RenderedBody) =>
+    largest((length) => renderBody({ kind: "stored", body }, rowFacts("i".repeat(length))).kind === "body", frameLimit);
+  const longest = longestId(plain);
+  expect(longestId(withPicture)).toBe(longest);
+  const recut = rendered(renderBody({ kind: "stored", body: withPicture }, rowFacts("i".repeat(longest))));
+  expect(decoded(recut.plain).parts).toEqual([marker]);
+  expect(recut.pictures).toBeUndefined();
+});
+
+test("T3 a stored re-encode that grows by one byte keeps its truncation marker", () => {
+  const delivered = { sender: "agent", body: "x".repeat(historyBytes), notes: [] };
+  const first = rendered(renderBody(readable({ role: "custom", timestamp: 1, content: "" }, delivered), rowFacts("a")));
+  const firstTexts: string[] = decoded(first.plain).texts;
+  expect(firstTexts.at(-1)?.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  const grown = rendered(renderBody({ kind: "stored", body: first }, rowFacts("aa")));
+  const texts: string[] = decoded(grown.plain).texts;
+  expect(texts.at(-1)?.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  expect(texts.at(-1)?.length).toBe((firstTexts.at(-1)?.length ?? 0) - 1);
+  expect(grown.markers).toEqual({ texts: [texts.length - 1] });
+});
+
+test("T9 an event lists and holds no picture whose place the text cut removed", () => {
+  const picked: unknown[] = [];
+  const event = rendered(renderBody(readable({
+    role: "event", origin: "Fixture", timestamp: 1,
+    content: [{ type: "text", text: "x".repeat(historyBytes) }, picture],
+  }), rowFacts(), { picked: (planned) => picked.push(planned) }));
+  expect(decoded(event.plain).texts.at(-1).endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  expect(event.pictures).toBeUndefined();
+  expect(picked).toEqual([]);
+});
+
+test("T9 a conversation row counts no omitted picture whose place the cut removed", () => {
+  const blob = { type: "image", data: "blob:held-elsewhere", mimeType: "image/png" };
+  const filler = (length: number) =>
+    Array.from({ length: Math.ceil(length / partChars) }, (_part, index) => ({
+      type: "text", text: "f".repeat(Math.min(partChars, length - index * partChars)),
+    }));
+  const render = (length: number) => rendered(renderBody(readable({
+    role: "assistant", timestamp: 1,
+    content: [...filler(length), blob, { type: "text", text: "t".repeat(partChars) }],
+  }), rowFacts()));
+  const placeholder = (body: RenderedBody) =>
+    decoded(body.plain).parts.some((part: { text?: string }) => part.text?.includes("image") === true);
+  const kept = largest((length) => placeholder(render(length)), historyBytes);
+  expect(decoded(render(kept).pictures)).toEqual({ listed: [], omitted: 1 });
+  const dropped = render(kept + 1);
+  expect(placeholder(dropped)).toBe(false);
+  expect(dropped.pictures).toBeUndefined();
 });

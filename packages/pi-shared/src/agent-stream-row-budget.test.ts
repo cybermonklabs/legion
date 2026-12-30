@@ -528,6 +528,18 @@ test.each(["refusal", "byte eviction"] as const)("T4 a late row cannot refill a 
   expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["late", "lost"]);
 });
 
+test("T4 a stored re-encode that no longer fits cuts the rows older than it", () => {
+  const messages = [row("a", 1, "first"), row("b", 2, "second"), row("c", 3, "third")];
+  const stream = publisher(1_000_000);
+  start(stream, messages);
+  for (const message of messages) journal(stream, message);
+  expect(ids(stream.replay(SESSION).frames)).toEqual(["a", "b", "c"]);
+  journal(stream, messages[1], "i".repeat(historyBytes));
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(["c"]);
+  expect(typeof replay.earlier).toBe("string");
+});
+
 test("T4 an async restore that loses ownership cannot cut its current ring", async () => {
   const old = row("held", 1, "retained before the restore");
   const large = row("large", 2, "a".repeat(6_000));
