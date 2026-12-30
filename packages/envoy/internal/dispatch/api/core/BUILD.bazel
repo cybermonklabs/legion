@@ -430,6 +430,7 @@ go_library(
         "write_pause_test_hooks_nohooks.go",
         "write_queue.go",
         "write_recipients.go",
+        "zz_standin_test_only_near_copies.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core",
     visibility = ["//packages/envoy:__subpackages__"],
