@@ -224,6 +224,57 @@ fn a_unit_that_ran_is_let_go_after_its_record_is_written() {
     assert_eq!(plugin.claims.take(), ["a let go"]);
 }
 
+/// Records wait for others, to be written together. Another run that waits for what a unit made waits for its record too, so
+/// where one is at work each is written before the engine waits for the next end.
+#[test]
+fn what_a_unit_made_is_free_for_another_run_before_the_next_one_ends() {
+    let says: [fn(&str) -> Option<Ran>; 2] = [|_| None, |name| (name == "a").then(|| again(name))];
+    for (is_beside, says) in says.into_iter().enumerate() {
+        let scratch = project();
+        scratch.write("in.c", "c1");
+        let (mut is_first, mut written) = (true, None);
+        let units = vec![unit("a"), needs("b", &["a"]), needs("c", &["b"])];
+        let mut plugin = Closures::new(units, asks, |name| {
+            if std::mem::take(&mut is_first)
+                && let Some(said) = says(name)
+            {
+                return said;
+            }
+            if name == "c" {
+                written = Some(scratch.store().records("a").len());
+            }
+            makes(&scratch, name)
+        });
+        assert_eq!(ran(&scratch.drive(&mut plugin)), ["a", "b", "c"]);
+        drop(plugin);
+        assert_eq!(written, Some(is_beside));
+    }
+}
+
+/// The same where the engine heard of the other run when it asked for a unit that it would keep.
+#[test]
+fn a_claim_that_another_run_held_back_says_that_it_is_at_work() {
+    for (claim, records) in [(Claim::Mine, 0), (Claim::Again, 1), (Claim::Busy, 1)] {
+        let scratch = project();
+        for (name, content) in [("in.c", "c1"), ("in.d", "d1")] {
+            scratch.write(name, content);
+        }
+        assert_eq!(scratch.drive(&mut Closures::new(vec![unit("d")], asks, |name| makes(&scratch, name))).len(), 1);
+        let (mut is_first, mut written) = (true, None);
+        let units = vec![unit("d"), unit("a"), needs("b", &["a"]), needs("c", &["b"])];
+        let mut plugin = Closures::new(units, asks, |name| {
+            if name == "c" {
+                written = Some(scratch.store().records("a").len());
+            }
+            makes(&scratch, name)
+        });
+        plugin.claim = Some(Box::new(|_, _| if std::mem::take(&mut is_first) { claim } else { Claim::Mine }));
+        assert_eq!(ran(&scratch.drive(&mut plugin)), ["a", "b", "c"], "{claim:?}");
+        drop(plugin);
+        assert_eq!(written, Some(records), "{claim:?}");
+    }
+}
+
 /// To put an output back asks for more than to keep it. A unit that is kept under the less and then has to be put back gives
 /// that back first, so that two runs never wait for each other.
 #[test]
