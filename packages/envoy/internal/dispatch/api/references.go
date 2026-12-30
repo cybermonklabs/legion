@@ -641,7 +641,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	var edges refs.Prepared[[]refs.Edge]
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		edges, err = refs.PrepareEdges(ctx, tx, who, query, func(ready []refs.Edge) error {
+		edges, err = refs.PrepareEdges(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query, func(ready []refs.Edge) error {
 			if query.Direction == "in" {
 				if err := documentMentionExcerpts(ctx, tx, who, query, ready); err != nil {
 					return err
@@ -658,6 +658,15 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 		list.edges = edges.Resolve(ctx, refs.ConversationsOf(ctx))
 	}
 	return list, err
+}
+
+type oneTripTx struct {
+	pgx.Tx
+	pool *store.Pool
+}
+
+func (t oneTripTx) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return t.pool.SendTxBatchInOneTrip(ctx, t.Tx, batch)
 }
 
 func documentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query refs.Query, edges []refs.Edge) error {
