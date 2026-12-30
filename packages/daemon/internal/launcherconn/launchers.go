@@ -22,7 +22,7 @@ import (
 
 const writeBound = 30 * time.Second
 
-// Launchers holds the connection that each claim's launcher has open. PodReport gets what a launcher
+// Launchers holds the connection that each claim's launcher has open. podReport gets what a launcher
 // reports about its pod. It and Reported run in the reader of that launcher's connection.
 type Launchers struct {
 	mu       sync.Mutex
@@ -30,7 +30,7 @@ type Launchers struct {
 	opened   uint64
 
 	Reported  func(token claim.Token)
-	PodReport func(session *Session, report shimwire.Frame)
+	podReport func(session *Session, report shimwire.Frame)
 	AgentRuns AgentRuns
 	log       *slog.Logger
 }
@@ -61,8 +61,8 @@ type Session struct {
 	closed   bool
 }
 
-func New(agentRuns AgentRuns, log *slog.Logger) *Launchers {
-	return &Launchers{sessions: map[claim.Token]*Session{}, AgentRuns: agentRuns, log: log}
+func New(agentRuns AgentRuns, podReport func(session *Session, report shimwire.Frame), log *slog.Logger) *Launchers {
+	return &Launchers{sessions: map[claim.Token]*Session{}, AgentRuns: agentRuns, podReport: podReport, log: log}
 }
 
 func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *Session {
@@ -140,7 +140,7 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 		case shimwire.LauncherLeakCheckResult:
 			s.deliver(SliceWaiter(value.ID, value.Index), value)
 		case shimwire.LauncherRestored, shimwire.LauncherMemoryKill, shimwire.LauncherVolumeReport:
-			s.owner.PodReport(s, value)
+			s.owner.podReport(s, value)
 		case shimwire.AgentSecretsEnrollmentResult:
 			s.deliver(value.ID, value)
 		case shimwire.AgentSecretsTokenResult:

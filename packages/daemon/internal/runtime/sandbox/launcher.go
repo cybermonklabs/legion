@@ -51,9 +51,9 @@ type launchers struct {
 
 func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
 	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, agentRuns launcherconn.AgentRuns, log *slog.Logger) *launchers {
-	d := &launchers{Launchers: launcherconn.New(agentRuns, log), leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
+	d := &launchers{leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
 		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
-	d.PodReport = d.podReport
+	d.Launchers = launcherconn.New(agentRuns, d.podReport, log)
 	return d
 }
 

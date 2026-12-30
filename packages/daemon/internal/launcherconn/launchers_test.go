@@ -23,7 +23,7 @@ const (
 	testTree    = "LEGION-208"
 )
 
-func testLaunchers() *Launchers { return New(nil, slog.New(slog.DiscardHandler)) }
+func testLaunchers() *Launchers { return New(nil, nil, slog.New(slog.DiscardHandler)) }
 
 func TestLauncherWithoutInitialStateIsUncertain(t *testing.T) {
 	t.Parallel()

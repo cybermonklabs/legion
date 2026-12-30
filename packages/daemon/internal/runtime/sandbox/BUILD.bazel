@@ -183,6 +183,7 @@ go_test(
         "launch_session_test.go",
         "launch_took_test.go",
         "launcher_agent_order_test.go",
+        "launcher_agents_test.go",
         "launcher_optional_agent_test.go",
         "launcher_rebind_test.go",
         "launcher_reconnect_test.go",
