@@ -726,8 +726,12 @@ fn a_unit_is_not_kept_over_what_no_unit_did_beside_it() {
     ];
     let wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // The first write is there for 60 ms only, and on a machine with much to do the look can come later than that.
     let mut saw = 0;
-    for _ in 0..5 {
+    for turn in 0..50 {
+        if turn >= 5 && saw > 0 {
+            break;
+        }
         let orders = "b later r/d1/y 0; b end; a open r/d1/y; a sleep 90; a get; a sleep 90";
         let [end, _] = cases.case(&lines(orders), false);
         assert!(!end.is_wrong(), "{}", end.text());
@@ -766,8 +770,11 @@ fn a_unit_is_not_kept_where_a_stranger_swapped_its_own_directory() {
             [swapped, taken_back]
         })
     });
-    let wrong = kept_wrongly(&mut cases, all);
-    assert!(wrong.is_empty(), "{} of 24: {wrong:#?}", wrong.len());
+    // In one tick with the look before, only the look at the end of the unit can find another directory there.
+    let at_once =
+        swaps[..2].iter().flat_map(|(swap, _)| looks.iter().map(move |look| format!("{start}; {swap}; a {look}")));
+    let wrong = kept_wrongly(&mut cases, all.chain(at_once));
+    assert!(wrong.is_empty(), "{} of 32: {wrong:#?}", wrong.len());
 }
 
 /// A look at a directory tells its number, and the C compiler drops the second of two include directories that have the same one.
