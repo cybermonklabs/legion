@@ -1677,6 +1677,31 @@ test("each route's document states how finely it reads a time, and the compariso
   ]);
 });
 
+test.each([
+  [
+    "from, beside a compare_from of the same length, with both ends whole",
+    { from: "2026-12-26T00:00:00.000000001Z", compare_from: "2026-12-26T08:00:00.000000001Z" },
+    "from and to must name whole milliseconds: a comparison cuts each selection into 4 exact periods",
+  ],
+  [
+    "compare_from alone, so the selections differ in length",
+    { compare_from: "2026-12-26T08:00:00.000000001Z" },
+    "the two selections have different lengths: compare_to - compare_from must equal to - from",
+  ],
+] as const)(
+  "the comparison refuses a start inside a millisecond: %s",
+  async (_, bounds, detail) => {
+    using model = experimentModel();
+    withProject(model);
+    const refused = await get(model, comparisonPath, { ...comparison, ...bounds });
+    expect([refused.status, refused.body.code, refused.body.detail]).toEqual([
+      400,
+      "INVALID_QUERY",
+      detail,
+    ]);
+  }
+);
+
 /** One measured session with an hour of work, tool time and cost, its calls read through the day. */
 function measuredDay() {
   const model = experimentModel();
