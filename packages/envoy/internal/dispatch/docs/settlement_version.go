@@ -38,13 +38,17 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.endOnRefusedUpdate()
 	}
 	state.mu.Lock()
-	if s.stopping.Load() || state.failed != nil || (state.roomGeneration != st.generation && len(st.slots) == 0) {
+	if s.stopping.Load() || state.failed != nil || (st.overtakenLocked() && len(st.slots) == 0) {
+		st.overtaken = true
 		s.unlockState(room, state)
 		s.discardSuppressedPersistence(room, st.slots...)
 		return settleDone, settleOutcome{}
 	}
 	s.unlockState(room, state)
 
+	if err := st.writes(); err != nil {
+		return settleDone, st.abandon(err)
+	}
 	st.markdown, st.offsets = markdown, offsets
 	versioning, err := st.queueVersion(ctx)
 	if err != nil {
@@ -54,6 +58,9 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.abandon(err)
 	}
 	if err := ledger.writes.Send(ctx); err != nil {
+		return settleDone, st.abandon(err)
+	}
+	if err := st.limit.changes(); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	st.published = ledger.events
@@ -66,12 +73,13 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			return
 		}
 		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
-		if state.roomGeneration == st.generation {
+		if !st.overtakenLocked() {
 			state.settleFailures = 0
 		}
 	}); err != nil {
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
+	st.stored = true
 	st.finishSlots()
 	st.letClose()
 	for _, event := range st.published {

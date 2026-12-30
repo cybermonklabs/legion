@@ -533,3 +533,9 @@ func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point 
 	pause.hold(context.Background())
 	logTo(logger).Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
 }
+
+// SettlementWaitsForTest reports whether a settlement of the document has started and does not have
+// its lock yet.
+func (s *Service) SettlementWaitsForTest(artifactID string) bool {
+	return s.settlementOf(artifactID, true) != nil && s.settlementOf(artifactID, false) == nil
+}
