@@ -1463,6 +1463,7 @@ func (h roomHub) invalidKeys(t *testing.T) {
 		lookedUp.Store(true)
 		return "", false
 	}
+	unreadable := natscred.Credential{ServiceTokenFile: filepath.Join(t.TempDir(), "absent"), ServiceTokenFileSet: true}
 	for _, row := range []struct {
 		keys [][]byte
 		want string
@@ -1471,7 +1472,7 @@ func (h roomHub) invalidKeys(t *testing.T) {
 		{[][]byte{roomKeys[0], make([]byte, 31)}, "key 1"},
 		{[][]byte{make([]byte, 33)}, "key 0"},
 	} {
-		rooms, err := envoybus.ConnectRooms(t.Name(), []string{h.URL()}, environment, natscred.Credential{}, row.keys)
+		rooms, err := envoybus.ConnectRooms(t.Name(), []string{h.URL()}, environment, unreadable, row.keys)
 		if rooms != nil {
 			t.Cleanup(func() { _ = rooms.Close() })
 		}

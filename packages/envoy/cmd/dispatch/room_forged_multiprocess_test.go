@@ -476,13 +476,7 @@ func sealerUnder(t *testing.T, signingKey string) func(t *testing.T, subject str
 	_, url := testnats.Start(t)
 	tap := testnats.Connect(t, url)
 	t.Cleanup(tap.Close)
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/other-key", []string{url}, func(string) (string, bool) { return "", false },
-		auth.SingleSigningKey(signingKey).Derive(roomKeysInfo))
-	if err != nil {
-		t.Fatalf("connect a sealer with another key: %v", err)
-	}
-	t.Cleanup(func() { _ = rooms.Close() })
-	testwait.Eventually(t, "the sealer with another key to connect", rooms.Connected)
+	rooms := connectRoomBus(t, url, "other-key", auth.SingleSigningKey(signingKey))
 	return func(t *testing.T, subject string, body []byte) []byte {
 		t.Helper()
 		sealed, err := tap.SubscribeSync(subject)
