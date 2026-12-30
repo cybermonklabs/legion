@@ -35,6 +35,7 @@ go_test(
         "operations_test.go",
         "planner_test.go",
         "requests_test.go",
+        "session_test.go",
         "turns_test.go",
     ],
     embed = [":changeplan"],

@@ -87,7 +87,7 @@ func ChooseOperations(ctx context.Context, source Source, request Request, catal
 		return nil, nil
 	}
 	words, _, _ := request.whole()
-	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block}
+	page := going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session}
 	state, err := json.Marshal(map[string]string{"request": words, "page": page.Words()})
 	if err != nil {
 		return nil, err

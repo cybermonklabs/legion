@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A command-bar run's context takes session, the agent session shown on the page, and refuses a
+  value that is no session id. The command bar's judgments read the page with that session named as
+  the agent that words such as "this agent" mean, also on the session's own page.
+time: 2026-12-30T14:46:53Z
+custom:
+    Issue: INFRA-1588

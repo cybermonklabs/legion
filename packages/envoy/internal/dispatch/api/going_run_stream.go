@@ -124,6 +124,7 @@ type goingContextInput struct {
 	Project string `json:"project"`
 	Issue   string `json:"issue"`
 	Block   string `json:"block"`
+	Session string `json:"session"`
 }
 
 type goingRunInput struct {
@@ -141,7 +142,7 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 		return nil, nil
 	}
 	chip := goingrun.Context{Path: strings.TrimSpace(input.Path), Project: strings.TrimSpace(input.Project),
-		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block)}
+		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block), Session: strings.TrimSpace(input.Session)}
 	switch {
 	case chip == (goingrun.Context{}):
 		return nil, nil
@@ -149,6 +150,8 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 		return nil, errorf(apicode.InvalidProject, "%s", projectKeyProblem("context.project", chip.Project))
 	case chip.Issue != "" && !text.IsIssueKey(chip.Issue):
 		return nil, errorf(apicode.GoingInput, "context.issue must be an issue key or empty")
+	case chip.Session != "" && !text.IsSessionID(chip.Session):
+		return nil, errorf(apicode.GoingInput, "context.session must be an agent session id or empty")
 	case text.Units16(chip.Path) > 2000:
 		return nil, errorf(apicode.GoingInput, "context.path is longer than 2000 characters")
 	case text.Units16(chip.Block) > 200:

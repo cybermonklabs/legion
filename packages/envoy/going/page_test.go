@@ -19,6 +19,9 @@ func TestAPageIsSaidByWhatItShows(t *testing.T) {
 		{Page{Path: "/issues/DEMO-12/artifacts/spec-md", Project: "DEMO", Issue: "DEMO-12"}, "the document spec-md of issue DEMO-12"},
 		{Page{Path: "/issues/DEMO-12/artifacts/spec-md", Issue: "DEMO-12", Block: "b-r3"}, "the document spec-md of issue DEMO-12, with its block b-r3 selected"},
 		{Page{Path: "/settings/models"}, "the page /settings/models"},
+		{Page{Path: "/agents/ses_01/live", Session: "ses_01"}, "the page of agent session ses_01, the agent that words such as this agent mean"},
+		{Page{Path: "/agents/ses_02", Session: "ses_01"}, "the page /agents/ses_02, showing agent session ses_01, the agent that words such as this agent mean"},
+		{Page{Path: "/issues/DEMO-12", Issue: "DEMO-12", Session: "ses_01"}, "the page of issue DEMO-12, showing agent session ses_01, the agent that words such as this agent mean"},
 	} {
 		if got := row.page.Words(); got != row.want {
 			t.Errorf("%+v is said as %q, want %q", row.page, got, row.want)

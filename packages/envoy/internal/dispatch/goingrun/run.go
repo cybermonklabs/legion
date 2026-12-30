@@ -42,12 +42,14 @@ func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	return store.ExecLockWait(ctx, tx, personLock, login)
 }
 
-// Context is the page and optional item named on the command bar when the person asked.
+// Context is the page and optional item named on the command bar when the person asked, and the
+// agent session shown on it.
 type Context struct {
 	Path    string `json:"path"`
 	Project string `json:"project"`
 	Issue   string `json:"issue"`
 	Block   string `json:"block"`
+	Session string `json:"session,omitempty"`
 }
 
 // Used is the run's budget consumption and its queue, model, pacer and tool timings.

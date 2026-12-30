@@ -76,7 +76,8 @@ type Source interface {
 }
 
 // Request is what the person asked, on which page, and what they asked before it in the same
-// conversation, the oldest first. Path is the page's path, and Block the block selected on it.
+// conversation, the oldest first. Path is the page's path, Block the block selected on it, and
+// Session the agent session shown on it.
 type Request struct {
 	Words   string
 	Earlier []Turn
@@ -84,6 +85,7 @@ type Request struct {
 	Project string
 	Path    string
 	Block   string
+	Session string
 	Person  string
 	Now     time.Time
 }
