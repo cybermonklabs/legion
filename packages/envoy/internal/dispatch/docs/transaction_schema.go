@@ -22,7 +22,8 @@ type transactionSchema struct {
 // Each unsuccessful attempt must roll back and release its resources before returning. The whole
 // callback, including its refusals, runs again as often as an install overtakes an uncommitted
 // attempt. Once ctx has ended, an overtaken attempt answers ctx's error in place of another run.
-// An attempt whose COMMIT was sent to the database is final, including an ambiguous commit error.
+// An attempt whose COMMIT was sent to the database is final, including an ambiguous commit error,
+// except where the error proves that nothing is stored (store.CommitStoredNothing).
 // A repeat keeps the turn of the attempt's write (store.KeepPlaceForRepeat).
 func UnderTransactionSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
 	if transactionSchemaOf(ctx) != nil {
