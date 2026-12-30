@@ -1228,8 +1228,6 @@ test("a page edge inside a run of rows its host placed itself brings each row on
   expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
 });
 
-const failedReply = (timestamp: number, text: string) =>
-  ({ ...assistant(timestamp, text), stopReason: "error" }) satisfies AssistantMessage;
 const failureNotice = (timestamp: number): AgentStreamEvent => ({
   content: "529 overloaded",
   eventKind: "notice",
@@ -1251,7 +1249,7 @@ for (const [limit, later, lastFailure, words] of [
       const rows = Array.from({ length: later + 1 }, (_, index) => assistant(index + 1, text));
       const transcript: (AssistantMessage | AgentStreamEvent)[] = [
         ...rows.slice(0, failedAt - 1),
-        failedReply(failedAt, text),
+        assistant(failedAt, text),
         failureNotice(failedAt),
         ...rows.slice(failedAt),
       ];
