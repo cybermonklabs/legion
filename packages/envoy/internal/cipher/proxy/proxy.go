@@ -736,6 +736,12 @@ const (
 //     session's person a restricted member (*projectaccess.MemberKindUncheckable) is 503 in its
 //     own fixed words under the code the API port answers it with: nothing is released while
 //     that cannot be told, and the call can be made again.
+//   - A grant one of whose names has a requesters group the broker has not read in the last two
+//     hours (requests.RequesterGroupUnread) is paused, not ended: 503 ROSTER_UNAVAILABLE, in words
+//     that name that name and end in "try again", so the command makes the call again and no call
+//     the grant carries ends (carryRead). A person's pod whose roster group has no fresh read
+//     (podperson.ErrRosterUnavailable) is 503 ROSTER_UNAVAILABLE as well, in fixed words that name
+//     nothing of the person.
 //   - A read of a broker process that could not use the committed policy revision, after the one
 //     catch-up load it may take (policy.ErrPolicyStale), is 503 POLICY_STALE, the API port's
 //     code, in fixed words, with the error in a WARN line: nothing about the grant was decided or
@@ -755,6 +761,7 @@ const (
 //     ERROR line.
 func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int, string, string) {
 	var uncheckable *projectaccess.MemberKindUncheckable
+	var unread requests.RequesterGroupUnread
 	switch {
 	case errors.As(err, &uncheckable):
 		if uncheckable.CallerEnded() {
@@ -768,6 +775,8 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 	case errors.Is(err, policy.ErrPolicyStale):
 		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read", "read", read, "error", err)
 		return http.StatusServiceUnavailable, codePolicyStale, policyStale
+	case errors.As(err, &unread):
+		return http.StatusServiceUnavailable, codeRosterUnavailable, unread.Error() + "; try again"
 	case errors.Is(err, podperson.ErrRosterUnavailable):
 		return http.StatusServiceUnavailable, codeRosterUnavailable, "the grant's session is a person's pod whose roster group has no fresh read; try again"
 	case errors.Is(err, requests.ErrGrantNotLive):
