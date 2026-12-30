@@ -93,9 +93,17 @@ test("a text button has no corner of its own and takes the one it is given", () 
     );
   const { rerender } = render(<TextButton>{NAME}</TextButton>);
   expect(corners()).toEqual([]);
-  rerender(<TextButton corner="lg">{NAME}</TextButton>);
+  rerender(
+    <TextButton corner="lg" wrap>
+      {NAME}
+    </TextButton>
+  );
   expect(corners()).toEqual(["rounded-lg"]);
-  rerender(<TextButton corner="full">{NAME}</TextButton>);
+  rerender(
+    <TextButton corner="full" wrap>
+      {NAME}
+    </TextButton>
+  );
   expect(corners()).toEqual(["rounded-full"]);
 });
 
