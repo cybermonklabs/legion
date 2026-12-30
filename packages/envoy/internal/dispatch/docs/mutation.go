@@ -1380,7 +1380,7 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	if s.srv.GetDoc(artifactID) == nil {
 		return nil, nil, false, nil
 	}
-	head, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
+	stored, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -1388,12 +1388,8 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	if live == nil {
 		return nil, nil, false, nil
 	}
-	if !s.roomHoldsHead(live, head) {
-		unstored, err := s.unstoredShare(artifactID, live)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		tree, err := s.storedWithUpdates(ctx, artifactID, unstored)
+	if !s.roomHoldsHead(live, stored) {
+		tree, err := s.treeBehindHead(ctx, artifactID, live)
 		return nil, tree, true, err
 	}
 	if mode != readTreeOnly {
@@ -2022,12 +2018,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				}
 			}
 			_, stamped := stampAskBlockIDs(tree, nil)
-			if write.batch, err = applyBatch(start, ops, nil, before, working); err != nil {
-				mutationErr = err
-				return
-			}
-			unguarded, err := requirePreconditionCoverage(start, ops, *precondition, before, working)
-			if err != nil {
+			var unguarded []model.EditBlockPrecondition
+			if write.batch, unguarded, err = applyGuardedBatch(start, ops, *precondition, before, working); err != nil {
 				mutationErr = err
 				return
 			}
@@ -2086,7 +2078,7 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 			before, _ = pmdoc.WithoutImageLinks(before)
 		}
 	}
-	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown)
+	verdict, err := pmdoc.RefuseMisreadStored(before, previous, after, markdown, w.batch.kept)
 	if err != nil {
 		return nil, err
 	}
@@ -2932,12 +2924,8 @@ func (s *Service) previewEdit(ctx context.Context, artifactID string, ops []mode
 	if err != nil {
 		return "", "", "", err
 	}
-	start, working := newBatchTree(tree), s.stillWorkingIn(ctx)
-	batch, err := applyBatch(start, ops, nil, token, working)
+	batch, _, err := applyGuardedBatch(newBatchTree(tree), ops, base, token, s.stillWorkingIn(ctx))
 	if err != nil {
-		return "", "", "", err
-	}
-	if _, err := requirePreconditionCoverage(start, ops, base, token, working); err != nil {
 		return "", "", "", err
 	}
 	batch, err = settleBatchTree(batch)

@@ -161,8 +161,8 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		admit := len(taskResult.carried) > 0 && results.AcceptancePassed && len(results.Failing) == 0
 		priorApproval := taskResult.snapshot != nil && taskResult.sourceReceipt != "" &&
 			taskResult.snapshot.HasJoinedApproval(taskResult.snapshot.Pull(repo, number), taskResult.sourceReceipt)
-		if !admit && !priorApproval && awaitsManualResults(taskResult, head, atHead, applicable, results.Failing) {
-			admit, taskResult.joinedProof = true, nil
+		if !admit && awaitsManualResults(taskResult, head, atHead, applicable, results.Failing) {
+			admit, taskResult.awaiting, taskResult.joinedProof = true, true, nil
 		}
 		if !admit && !priorApproval {
 			return results, nil
@@ -197,8 +197,9 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 // tester, else the reviewer); Dispatch counts no earlier head's pass by itself. The carry of the
 // receipt rests on its own proof (MergeEvidence: the acceptance carry and the conflict worker's
 // read), and the merger's readiness needs it (pullHoldsReport), so the gate records it while the
-// check waits, and the merger gets its task. A failure, a check CI proves, or a missing task step
-// is no such wait.
+// check waits, and the merger gets its task. A joined approval recorded there before, when the
+// check passed, is withdrawn and the carry kept (withdrawJoinedApprovalKeepingCarry). A failure, a
+// check CI proves, or a missing task step is no such wait.
 func awaitsManualResults(evidence taskGateResult, head string, checks []displaymodel.CheckBlock, applicable, failing []string) bool {
 	if len(evidence.carried) == 0 || !evidence.accepted || len(failing) == 0 ||
 		evidence.basis.Producer.Commit == "" || evidence.basis.Producer.Commit == head {
