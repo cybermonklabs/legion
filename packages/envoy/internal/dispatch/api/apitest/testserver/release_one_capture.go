@@ -122,7 +122,8 @@ func (rig *ReleaseOneRig) queueMessageWindow(t *testing.T) {
 	if _, err := rig.Database.Pool.Exec(context.Background(), `
 		insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key, next_attempt_at, pending_since)
 		select kind, id, text_snapshot, content_hash, covers, project_key, next_attempt_at, pending_since
-		from embeddings where kind = 'message_block' and embedded_hash is distinct from content_hash`); err != nil {
+		from embeddings where kind = 'message_block' and embedded_hash is distinct from content_hash
+		on conflict (kind, id) do nothing`); err != nil {
 		t.Fatalf("queue the windows of the moved posts: %v", err)
 	}
 }
