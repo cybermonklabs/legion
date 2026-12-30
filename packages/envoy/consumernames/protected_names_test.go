@@ -6,7 +6,7 @@ import (
 )
 
 func TestDaemonDurablesCarryEachFamilyKey(t *testing.T) {
-	kinds := []string{"private-dispatch", "private-project", "private-wake", "wake-project", "project-access", "dispatch", "github", "wake", "kept", "ready", "project"}
+	kinds := []string{"private-dispatch", "private-project", "private-wake", "wake-project", "wake-project%2", "project-access", "dispatch", "github", "wake", "kept", "ready", "project"}
 	for _, row := range []struct {
 		project string
 		handoff []string

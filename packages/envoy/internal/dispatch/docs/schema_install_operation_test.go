@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -15,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -55,17 +56,6 @@ func residentEntrySchema(t *testing.T, service *Service, room *crdt.Doc) (pmdoc.
 		return pmdoc.Schema{}, false
 	}
 	return rendering.resident.entry.schema, true
-}
-
-func documentRowCounts(t *testing.T, service *Service, id string) (versions, updates int) {
-	t.Helper()
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select (select count(*) from artifact_versions where artifact_id = $1),
-		       (select count(*) from doc_updates where artifact_id = $1)
-	`, id).Scan(&versions, &updates); err != nil {
-		t.Fatalf("count the document's versions and updates: %v", err)
-	}
-	return versions, updates
 }
 
 // An install that lands while a resident read renders makes the read answer the installed
@@ -451,6 +441,7 @@ func joinedCommit(t *testing.T, service *Service, operate func(ctx context.Conte
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnApprovalMoveAcrossAnInstallMovesOnce(t *testing.T) {
 	useCalloutKindUncreatable(t)
+	served := pmdoc.ServedSchema()
 	service, id := newTestService(t)
 	askID := openStoredApprovalAsk(t, service.store, id, 1)
 	const moved = "# First\n\nA second paragraph.\n"
@@ -462,9 +453,12 @@ func TestAnApprovalMoveAcrossAnInstallMovesOnce(t *testing.T) {
 		`, id, moved); err != nil {
 			t.Fatalf("write version 2: %v", err)
 		}
-		return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, model.Actor{Kind: "user", ID: "alice"}, false, text.Origins{})
+		return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, model.Actor{Kind: "user", ID: "alice"}, true)
 	}); err != nil {
 		t.Fatalf("an approval move an install overtook answered %v, want it taken", err)
+	}
+	if pmdoc.ServedSchema() == served {
+		t.Fatal("the move checked no schema, so no install landed during it")
 	}
 	var version int
 	if err := service.store.Pool.QueryRow(context.Background(), `
@@ -477,6 +471,78 @@ func TestAnApprovalMoveAcrossAnInstallMovesOnce(t *testing.T) {
 	}
 }
 
+// A version whose approval request an install overtakes at any of the write's schema checks moves
+// the request with it, although the installed schema refuses the version's text.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAVersionMovesItsApprovalRequestAcrossAnInstallThatRefusesItsText(t *testing.T) {
+	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	for _, write := range []struct {
+		name          string
+		checksItsMove bool
+		store         func(t *testing.T, service *Service, id string) error
+	}{
+		{"a named version", false, func(t *testing.T, service *Service, id string) error {
+			_, err := namedVersion(t, service, id, "Named across an install", session)
+			return err
+		}},
+		{"a settled version", true, func(t *testing.T, service *Service, id string) error {
+			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+				_, err := service.SettleVersion(ctx, id, session)
+				return err
+			})
+		}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			moves := 0
+			for at, installed := 1, true; installed; at++ {
+				t.Run(fmt.Sprintf("an install at check %d", at), func(t *testing.T) {
+					installed = false
+					pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+					service, id := newResidentReadService(t, "# First\n\nA paragraph.\n\n:::callout{#c1}\n- An item.\n:::\n")
+					before, _ := newestVersion(t, service, id)
+					askID := openStoredApprovalAsk(t, service.store, id, before)
+					peer := newRoomPeer(t, service, id, 1, model.Actor{Kind: "user", ID: "alice"}, nil)
+					paragraph := peer.text("A paragraph.")
+					peer.send(func(tx *crdt.Transaction) { paragraph.Insert(tx, len("A paragraph."), " Edited.", nil) })
+					checks := 0
+					service.OnWriteSchemaCheckForTest(func() {
+						if checks++; checks == at {
+							installed = true
+							if err := pmdoc.Install(pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs)); err != nil {
+								t.Errorf("install the schema whose callout holds paragraphs alone: %v", err)
+							}
+						}
+					})
+					testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+					if err := write.store(t, service, id); err != nil && !errors.Is(err, ErrDocSchema) {
+						t.Fatalf("the write answered %v, want it taken or refused as outside the schema", err)
+					}
+					after, _ := newestVersion(t, service, id)
+					var requested int
+					if err := service.store.Pool.QueryRow(t.Context(), `
+						select (approval -> 'documents' -> 0 ->> 'version')::int from asks where id = $1
+					`, askID).Scan(&requested); err != nil {
+						t.Fatalf("read the request: %v", err)
+					}
+					if requested != after {
+						t.Errorf("the write left the request on version %d and the document on version %d", requested, after)
+					}
+					if !installed && after == before {
+						t.Error("the write stored no version with no install")
+					}
+					if installed && after > before {
+						moves++
+					}
+				})
+			}
+			if write.checksItsMove && moves == 0 {
+				t.Error("no version was stored across an install, so no install overtook the request's move")
+			}
+		})
+	}
+}
+
 // An install that lands after a version's write and before the approval carry of that version,
 // which restores the approved text, leaves the version as it was written and carries the approval
 // once.
@@ -484,6 +550,7 @@ func TestAnApprovalMoveAcrossAnInstallMovesOnce(t *testing.T) {
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnApprovalCarryAcrossAnInstallCarriesOnce(t *testing.T) {
 	useCalloutKindUncreatable(t)
+	served := pmdoc.ServedSchema()
 	service, id := newTestService(t)
 	service.SetFormGate(formKept)
 	approved := storedVersionMarkdown(t, service.store, id, 1)
@@ -497,15 +564,58 @@ func TestAnApprovalCarryAcrossAnInstallCarriesOnce(t *testing.T) {
 		`, id, approved); err != nil {
 			t.Fatalf("write version 2: %v", err)
 		}
-		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil, service.origins)
+		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil)
 	}); err != nil {
 		t.Fatalf("an approval carry an install overtook answered %v, want it taken", err)
+	}
+	if pmdoc.ServedSchema() == served {
+		t.Fatal("the carry checked no schema, so no install landed during it")
 	}
 	if got, _ := carriedReviews(t, service.store, id); got != reviews+1 {
 		t.Errorf("the carry left %d reviews, want %d", got, reviews+1)
 	}
 	if stored := storedVersionMarkdown(t, service.store, id, 2); stored != approved {
 		t.Errorf("version 2 holds %q after the carry, want the %q it was written with", stored, approved)
+	}
+}
+
+// An install that lands while the form check of a carried approval runs, and under which the
+// restored text breaks its form, leaves the version with no carried approval.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnApprovalCarryIsHeldToTheFormOfTheSchemaInstalledDuringItsCheck(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+	service, id := newTestService(t)
+	const approved = "# First\n\n:::callout{#c1}\n- An item.\n:::\n"
+	if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
+		insertStoredVersion(ctx, t, tx, id, 2, approved)
+		return nil
+	}); err != nil {
+		t.Fatalf("store the version to approve: %v", err)
+	}
+	approveStoredVersion(t, service.store, id, 2, "alice")
+	before, _ := carriedReviews(t, service.store, id)
+	checks := 0
+	gate := func(context.Context, pgx.Tx, *model.AskApproval, model.AskApprovalDocument) (bool, error) {
+		_, refused := pmdoc.ParseRendering(approved)
+		if checks++; checks == 1 {
+			if err := pmdoc.Install(pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs)); err != nil {
+				t.Errorf("install the schema whose callout holds paragraphs alone: %v", err)
+			}
+		}
+		return refused != nil, nil
+	}
+	if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
+		insertStoredVersion(ctx, t, tx, id, 3, approved)
+		return CarryUploadedApproval(ctx, tx, service.events, gate, id, 3, approved, nil)
+	}); err != nil {
+		t.Fatalf("an upload whose form check an install overtook answered %v, want it taken", err)
+	}
+	if checks == 0 {
+		t.Fatal("the upload ran no form check, so no install landed during one")
+	}
+	if got, _ := carriedReviews(t, service.store, id); got != before {
+		t.Errorf("the carry left %d reviews, want the %d before it: the installed schema refuses the text's form", got, before)
 	}
 }
 
