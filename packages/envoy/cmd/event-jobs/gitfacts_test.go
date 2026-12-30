@@ -1266,9 +1266,6 @@ func TestGitFactsRefusesAStoreThatLacksWhatItUses(t *testing.T) {
 		{lacks: []string{"git_merges.second_parent_on_base"}, want: []string{"events.git_merges has no column second_parent_on_base, which the job writes"}},
 		{lacks: []string{"github_pull_items"}, want: []string{"no events.github_pull_items"}},
 		{lacks: []string{"git_pr_runs.state_at"}, want: []string{"events.git_pr_runs has no column state_at, which the job writes"}},
-		{lacks: []string{"git_merge_proofs"}, want: []string{"no events.git_merge_proofs"}},
-		{lacks: []string{"github_pull_items.merged_at", "github_pull_items.repository_id"},
-			want: []string{"events.github_pull_items has no column merged_at, which the job reads", "events.github_pull_items has no column repository_id, which the job reads"}},
 		{lacks: []string{"review_app_list.kind", "git_runs"}, want: []string{"events.review_app_list has no column kind", "no events.git_runs"}},
 	} {
 		t.Run(strings.Join(row.lacks, " "), func(t *testing.T) {
@@ -1285,6 +1282,24 @@ func TestGitFactsRefusesAStoreThatLacksWhatItUses(t *testing.T) {
 				t.Errorf("the refused run wrote %v and read %v from GitHub", h.store.sent, h.github.requests)
 			}
 		})
+	}
+}
+
+func TestGitFactsRunsWithoutProofSchema(t *testing.T) {
+	t.Parallel()
+	h := newFactsFixtureOf(t, proofRepo)
+	h.store.lacks = []string{"git_merge_proofs", "github_pull_items.repository_id", "github_pull_items.merged_at"}
+	const path = "Proof.lean"
+	h.remote.commit(factsAt(-20), "Initial tree", map[string]string{path: "theorem ready : True := sorry\n"})
+	tip := h.remote.commit(factsAt(1), "Complete the proof (#5)", map[string]string{path: "theorem ready : True := True.intro\n"})
+	h.remote.push(tip)
+	stamp := h.run(3)
+	want := []gitBaseCommitRow{{Repo: proofRepo, SHA: tip, CommittedAt: factsStamp(1), PR: 5, Files: []string{path}, RunAt: stamp}}
+	if !reflect.DeepEqual(h.store.baseRows, want) {
+		t.Fatalf("base commits without the proof schema = %+v, want %+v", h.store.baseRows, want)
+	}
+	if runs := h.store.runs; len(runs) != 1 || runs[0].OK != 1 || runs[0].Tip != tip {
+		t.Fatalf("runs without the proof schema = %+v, want one successful run at %s", runs, tip)
 	}
 }
 

@@ -457,9 +457,9 @@ export const REFERENCE_TARGETS_MAX = 256;
 
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
- * different for every new press. Dispatch accepts it on the routes that take a key (`keyedMethod`
- * in `packages/envoy/internal/dispatch/api/request_keys.go`). Without a key, each `DELETE` of a
- * subscriber stores an unsubscribe request of its own, so a caller that repeats one
+ * different for every new press. Dispatch accepts it on the routes that take a key (`KeyedMethod`
+ * in `packages/envoy/internal/dispatch/api/core/request_keys.go`). Without a key, each `DELETE` of
+ * a subscriber stores an unsubscribe request of its own, so a caller that repeats one
  * uses `/api/v2` and a key. On most of them, a repeat with the same key and the same request, once
  * the first has finished, is answered from the first's stored answer, with
  * `IDEMPOTENCY_REPLAYED_HEADER`; the same key with a different request is
@@ -595,7 +595,7 @@ export function answerNotKept(status: number, replayed: boolean, body: unknown):
   );
 }
 
-/** The shortest time that Dispatch keeps a key's answer: 24 hours. */
+/** The shortest time that Dispatch keeps a key that holds an answer, counted from the key's first request: 24 hours. */
 export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
