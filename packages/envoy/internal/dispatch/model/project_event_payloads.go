@@ -16,11 +16,11 @@ type ProjectControllerEventPayload struct {
 // ProjectCreated binds project.created writers and readers to its payload type.
 var ProjectCreated = declareEventPayload[ProjectCreatedPayload]("project.created")
 
-// ProjectUpdated binds project.updated writers and readers to its payload type.
+// ProjectUpdated binds project.updated writers and readers to its payload type. Earlier builds stored
+// the word of a project setting, since retired, under rank_order, the name that the order has now: a
+// payload that holds a string there has no order.
 var ProjectUpdated = declareEventPayloadRead("project.updated", readProjectUpdatedEventPayload)
 
-// A string under rank_order is the word of a retired project setting, which earlier builds stored
-// under the name that the order has now, so such a payload has no order.
 func readProjectUpdatedEventPayload(raw []byte) (payload ProjectUpdatedEventPayload, err error) {
 	stored := struct {
 		*ProjectUpdatedEventPayload
