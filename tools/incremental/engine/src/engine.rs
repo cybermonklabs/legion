@@ -208,6 +208,8 @@ pub struct Engine<'a> {
     told_old: BTreeSet<String>,
     /// The units that stay as they ended for this run ([`Engine::later`]), by what was decided of each last.
     later: BTreeMap<String, Later>,
+    /// The most earlier runs that a unit of this run rests on ([`Unit::carry_runs`]).
+    most_runs: usize,
     /// What the units changed that run at the same time ([`Ran::own`]).
     races: Races,
     /// The units of this run whose records are not used, because another unit changed what they looked at.
@@ -591,6 +593,7 @@ impl<'a> Engine<'a> {
             started_twice: BTreeSet::new(),
             told_old: BTreeSet::new(),
             later: BTreeMap::new(),
+            most_runs: 0,
             races: Races::default(),
             struck: BTreeSet::new(),
             raced: HashMap::new(),
@@ -2146,6 +2149,7 @@ impl<'a> Engine<'a> {
     /// Finds the answers of now to what the last runs of these units asked, for those that run and carry it into the record
     /// of that run ([`Unit::carry_runs`]), each question once. The plug-in is asked in one request for all.
     fn carry(&mut self, units: &[Unit]) -> Result<()> {
+        self.most_runs = units.iter().map(|unit| unit.carry_runs).chain([self.most_runs]).max().unwrap_or(0);
         let facts = &self.store.facts;
         let mut carried = Vec::new();
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
@@ -4337,6 +4341,9 @@ impl<'a> Engine<'a> {
                 Some((_, records)) => records.push(record),
                 None => of_maker.push((record.maker.clone(), vec![record])),
             }
+        }
+        if self.most_runs > 0 && !of_maker.is_empty() {
+            self.store.rests_on_runs(self.most_runs)?;
         }
         of_maker.into_iter().try_for_each(|(maker, records)| self.store.write(&maker, records))?;
         // A record that is written is newer than all others of its unit.
