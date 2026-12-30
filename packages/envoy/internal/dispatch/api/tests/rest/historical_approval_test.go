@@ -202,7 +202,8 @@ func TestTheHistoricalApprovalReadReadsOnlyMatchingAsks(t *testing.T) {
 	if len(want) != 1 {
 		t.Fatalf("matching requests = %#v, want the spec's open request", want)
 	}
-	before, beforePlan := apitest.SharedBlocks(t, database, statement, ids)
+	measured := apitest.PlanCacheStore(t, database, "auto", 1)
+	before, beforePlan := apitest.SharedBlocks(t, measured, statement, ids)
 	eventReads := func(plan json.RawMessage) float64 {
 		var total float64
 		for _, read := range explaintest.ScanReads(t, plan) {
@@ -219,7 +220,7 @@ func TestTheHistoricalApprovalReadReadsOnlyMatchingAsks(t *testing.T) {
 			t.Fatalf("analyze %s: %v", table, err)
 		}
 	}
-	after, afterPlan := apitest.SharedBlocks(t, database, statement, ids)
+	after, afterPlan := apitest.SharedBlocks(t, measured, statement, ids)
 	afterEvents := eventReads(afterPlan)
 	t.Logf("historical approval blocks/call: before=%.0f after=%.0f; event rows/call: before=%.0f after=%.0f; matching asks=1 unrelated asks=256 unrelated events=8192",
 		before, after, beforeEvents, afterEvents)

@@ -141,7 +141,7 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	var reads, writes int
 	for _, statement := range counted {
 		switch {
-		case strings.Contains(statement, "from text_trees"):
+		case strings.Contains(statement, "dispatch_read_display_trees("), strings.Contains(statement, "from text_trees"):
 			reads++
 		case strings.Contains(statement, "insert into text_trees"):
 			writes++
