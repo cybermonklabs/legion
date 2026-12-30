@@ -261,8 +261,16 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 		env = append(env, "BROKER_PROXY_TEST_CLOCK_OFFSET_FILE="+clockFile)
 		env = append(env, "BROKER_API_ACCOUNTS=dispatch="+podPersonAPIAccount+"="+podPersonCluster)
 	}
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, google.env()...)})
+	brokerEnv := append(env, google.env()...)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: brokerEnv})
 	broker.AwaitRecord(t, "group members read", map[string]any{"group": podPersonEngineering, "result": "ok"})
+	rejectionBroker := broker
+	if timed {
+		// A separate broker handles the grace-window refusals so the original
+		// address bucket has room for the fresh logins at the hard end.
+		rejectionBroker = startBroker(t, brokerOptions{Binary: binary, Env: brokerEnv})
+		rejectionBroker.AwaitRecord(t, "group members read", map[string]any{"group": podPersonEngineering, "result": "ok"})
+	}
 
 	base, cli := "http://"+broker.Addr, buildAgentSecrets(t)
 	keyRoot := t.TempDir()
@@ -312,9 +320,14 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 			if service != "" {
 				args = append(args, "--service", service)
 			}
-			code, stdout, stderr := session.run(t, cli, base, args...)
+			oldCentralPod := timed && (caller.name == "ordinary-agent-central-old" || caller.name == "ordinary-agent-central-existing")
+			callerBroker := broker
+			if timed && !oldCentralPod {
+				callerBroker = rejectionBroker
+			}
+			code, stdout, stderr := session.run(t, cli, "http://"+callerBroker.Addr, args...)
 			db := connectToBroker(t, databaseURL)
-			if timed && (caller.name == "ordinary-agent-central-old" || caller.name == "ordinary-agent-central-existing") {
+			if oldCentralPod {
 				session.enrollmentID = strings.TrimSpace(stdout)
 				if code != 0 || session.enrollmentID == "" {
 					t.Fatalf("a Pod born before cutover exited %d with stderr %q; want an enrollment", code, stderr)
@@ -360,7 +373,7 @@ func ordinaryNamespaceEnrollment(t *testing.T, service string, timed bool) {
 					exists(select 1 from launcher_credentials where pod_uid=$1)`, caller.uid).Scan(&issued); err != nil || issued {
 					t.Fatalf("the refused owner-label Pod left a credential or enrollment: issued=%t, read error %v", issued, err)
 				}
-				client := newLiveBroker(broker.Addr, proofKey(t))
+				client := newLiveBroker(callerBroker.Addr, proofKey(t))
 				status, response := client.exchange(t, exchangeForm(caller.exchange, "legacy-owner-session"))
 				if status != http.StatusBadRequest || response["access_token"] != nil {
 					t.Fatalf("owner-label token exchange returned %d; want 400 with no access token", status)
