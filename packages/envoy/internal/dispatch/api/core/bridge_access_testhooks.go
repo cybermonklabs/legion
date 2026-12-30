@@ -81,8 +81,6 @@ type ForeignChildOpenErrorForTest = ForeignChildOpenError
 
 type ForeignChildOpenForTest = foreignChildOpen
 
-var HidesPathTargetForTest = HidesPathTarget
-
 var HoldLegionIssueToSightForTest = holdLegionIssueToSight
 
 type IssueWaitsInputFieldsForTest struct {
@@ -181,13 +179,13 @@ const SearchFallbackKeywordForTest = searchFallbackKeyword
 
 var SeenDescendantsForTest = seenDescendants
 
-var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
-
 var ServiceTokenClaimsTokenIDForTest = serviceTokenClaims.tokenID
 
 func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.Sandbox }
 
 type SessionRecordsForTest = sessionRecords
+
+var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }
 
@@ -222,8 +220,6 @@ var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
 var ValidateIssueParentForTest = validateIssueParent
 
 var VerifyServiceTokenForTest = verifyServiceToken
-
-var WantsDisplayTreesForTest = WantsDisplayTrees
 
 var WriteBlockedByForTest = writeBlockedBy
 

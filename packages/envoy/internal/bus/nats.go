@@ -437,7 +437,7 @@ type Client struct {
 	stopMode        clientStopMode
 
 	reconnectHooksMu   sync.Mutex
-	reconnectHooks     []func(context.Context, *nats.Conn) error
+	reconnectHooks     []*reconnectHook
 	disconnectHooks    []func()
 	drainHooks         []func(context.Context)
 	rewatchMu          sync.Mutex
@@ -529,9 +529,9 @@ type Client struct {
 // of the one environment names and reads no credential variable, WithConnectInBackground, which
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithRefusedSubscriptions,
-// WithConnectionChanges, and, for a test, WithClock, WithDialClock, WithReconnectWait and
-// WithRedialWait. WithConnectInBackground implies WithPromptReconnect, whose connection stays open
+// WithRedialWait, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithRefusedSubscriptions,
+// WithConnectionChanges, and, for a test, WithClock, WithDialClock and WithReconnectWait.
+// WithConnectInBackground implies WithPromptReconnect, whose connection stays open
 // however often a server refuses it.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
@@ -2307,6 +2307,15 @@ func sendUnanswered(err error) bool {
 		errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
 		errors.Is(err, nats.ErrInvalidJSAck) ||
 		errors.Is(err, ErrRequestLostWithConnection) && !RequestUnsent(err)
+}
+
+// PublishUnanswered reports whether err leaves a publish without the stream's verdict: the stream
+// did not answer, an earlier publish under the same message id is still in process, or nothing was
+// sent because the connection was down. A repeat under that id can still succeed. Every other error
+// refuses the message, and a repeat is refused too.
+func PublishUnanswered(err error) bool {
+	return errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrDuplicateInProcess) || isNoStreamResponse(err) ||
+		errors.Is(err, ErrReconnecting) || errors.Is(err, errStopped) || RequestUnsent(err) || writeFailed(err) || sendUnanswered(err)
 }
 
 func unacknowledged(err error, mayHold bool) error {
