@@ -261,10 +261,11 @@ Publishing a Dispatch item to an agent subject does not authorize its final deli
 While the stored privacy answer is `restricted`, the listener asks Dispatch at the final relay, and before it forwards a kept role copy, whether the receiving registration's credential may read the item.
 It rejects a verdict if that registration changed during the check.
 An absent or unreadable authorization verdict leaves the durable delivery pending.
+A registration without a recorded credential gets no question, so its items wait until the session registers again.
 The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
 A walk of the lane goes on past a copy that its holder may not have and lists it in the lane's cursor (`passed`, at most 100), and each later walk looks at the listed copies first.
 It lists a copy that nobody can decide about only while the stored answer is `restricted`, or cannot be read and was `restricted` when this listener last read it.
-Otherwise it stops at that copy and leaves the cursor as it is ([Envoy's invariants](../ARCHITECTURE.md#invariants)).
+Otherwise it stops at such a copy that is not listed yet, and leaves the cursor as it is ([Envoy's invariants](../ARCHITECTURE.md#invariants)).
 With a full list the walk stops at the next copy that it cannot give, and logs `listener kept role drain stopped at a copy its holder cannot be given: the lane's list of passed copies is full` at WARN with the role and the sequence.
 An unread check logs a WARN with its error, event, topic, role and receiving session.
 

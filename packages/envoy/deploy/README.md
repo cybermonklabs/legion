@@ -179,7 +179,7 @@ An earlier listener reads no answer and asks nobody, so it can give a session th
 
 1. Read the answer: `nats kv get envoy_privacy_answer answer`.
    A missing bucket or key does not show that nothing is private, since a lost key reads the same as one that was never stored.
-   Go on without an answer only where Dispatch shows that every project is public, no person is limited and its row rules are off, or where no Dispatch of this deployment ever wrote one.
+   Go on without an answer only where every listener reports `envoy_privacy_answer_unknown 0`, and either Dispatch shows that every project is public, no person is limited and its row rules are off, or no Dispatch of this deployment ever wrote one.
 
 2. Where the answer is `restricted`, make every project public, lift the limit of every limited person, switch Dispatch's row rules off, and wait until it reads `open`.
    Dispatch keeps `restricted` while one of the three stands.
@@ -189,7 +189,7 @@ An earlier listener reads no answer and asks nobody, so it can give a session th
    This prints the subject and the list of each lane that has one, `notifications.envoy.kept.cursor.<role>` or, for messages with a keep time of their own, `notifications.envoy.kept.for.<minutes>.cursor.<role>`:
 
    ```sh
-   nats sub --stream ENVOY_NOTIFICATIONS --last-per-subject --wait 3s 'notifications.envoy.kept.>' | grep -B 2 '"passed":\['
+   nats sub --stream ENVOY_NOTIFICATIONS --last-per-subject --wait 3s 'notifications.envoy.kept.>' | awk '/ subject: /{lane=$0} /"passed":\[/{print lane; print}'
    ```
 
    An earlier listener drops that list, and its messages then leave the stream with no delivery and no notice.
@@ -198,7 +198,7 @@ An earlier listener reads no answer and asks nobody, so it can give a session th
 4. Roll back the listeners, in any order: both releases can serve one hub while the answer is `open`.
    Leave the bucket and the grants of the [session-access service](../ARCHITECTURE.md#session-access) in place, since a listener of this release holds Dispatch's items without them.
 
-While the answer cannot be read, roll no listener back and make it readable first: a listener that last read `restricted` goes on adding to those lists.
+Roll no listener back until every listener reports `envoy_privacy_answer_unknown 0`: one that reports 1 cannot read the answer, and where it last read `restricted` it goes on adding to those lists.
 
 ### Listener settings
 
