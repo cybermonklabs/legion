@@ -58,6 +58,7 @@ const (
 )
 
 type settlementLimit struct {
+	parent   context.Context
 	clock    clock.Clock
 	limits   settlementLimits
 	end      context.CancelCauseFunc
@@ -76,7 +77,7 @@ type settlementLimit struct {
 
 func (s *Service) limitSettlement(parent context.Context) (context.Context, *settlementLimit) {
 	ctx, end := context.WithCancelCause(context.WithoutCancel(parent))
-	l := &settlementLimit{clock: s.clock, limits: s.settlementLimits, end: end}
+	l := &settlementLimit{parent: parent, clock: s.clock, limits: s.settlementLimits, end: end}
 	l.released = []func() bool{
 		context.AfterFunc(parent, func() {
 			l.stopWhere(context.Cause(parent), func() bool { return !l.changed })
@@ -194,6 +195,10 @@ func (l *settlementLimit) changes() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.cause != nil || l.changed {
+		return l.cause
+	}
+	if l.cause = context.Cause(l.parent); l.cause != nil {
+		l.end(l.cause)
 		return l.cause
 	}
 	l.changed = true
