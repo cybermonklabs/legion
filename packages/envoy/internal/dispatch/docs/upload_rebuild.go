@@ -32,13 +32,12 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		return nil, 0, op.rebuildRefused(cause)
 	}
 	retired := op.fork.StateVector()
-	marks := op.fork.GetMap(marksMapName).Entries()
 	stored, err := transactionHistoryHead(ctx, op.tx, artifactID)
 	if err != nil {
 		return nil, 0, err
 	}
 	waiting := readCapRebuildWaiting(ctx, op.tx, artifactID, stored.head, op.fork, op.write.rebuilt)
-	seed, err := encodeDocumentTreeHolding(tree, tree, marks)
+	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName))
 	if err != nil {
 		return nil, 0, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}

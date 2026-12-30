@@ -204,7 +204,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		case made.from != FromStoredUpdates:
 			made.seed, err = encodeDocumentTreeHolding(tree, stored, nil)
 		case made.wroteClosedStates:
-			made.seed, err = encodeDocumentTreeHolding(tree, tree, text.held.marks)
+			made.seed, err = text.held.seedWith(tree)
 		}
 		if err != nil {
 			return rebuiltDocument{}, fmt.Errorf("seed rebuilt document tree: %w", err)

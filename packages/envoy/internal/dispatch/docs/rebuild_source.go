@@ -274,9 +274,16 @@ func (s *Service) readRebuildText(ctx context.Context, tx pgx.Tx, artifactID str
 }
 
 type storedDocument struct {
-	tree  *pmdoc.Node
-	marks map[string]any
-	seed  []byte
+	tree *pmdoc.Node
+	seed []byte
+}
+
+func (d storedDocument) seedWith(tree *pmdoc.Node) ([]byte, error) {
+	seeded := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(seeded, d.seed, nil); err != nil {
+		return nil, fmt.Errorf("read the comments of the stored text: %w", err)
+	}
+	return encodeDocumentTreeHolding(tree, tree, seeded.GetMap(marksMapName))
 }
 
 func storedText(source RebuildSource, maxItems int) (held storedDocument, refused, err error) {
@@ -296,13 +303,12 @@ func storedText(source RebuildSource, maxItems int) (held storedDocument, refuse
 	if _, _, err := renderTreeWithOffsets(tree); err != nil {
 		return storedDocument{}, err, nil
 	}
-	marks := source.Doc.GetMap(marksMapName).Entries()
-	seed, err := encodeDocumentTreeHolding(tree, tree, marks)
+	seed, err := encodeDocumentTreeHolding(tree, tree, source.Doc.GetMap(marksMapName))
 	if err != nil {
 		return storedDocument{}, fmt.Errorf("encode the stored text: %w", err), nil
 	}
 	if items, named := updateItems(seed); named && items > uint64(maxItems) {
 		return storedDocument{}, itemCapRefusal(items, maxItems), nil
 	}
-	return storedDocument{tree: tree, marks: marks, seed: seed}, nil, nil
+	return storedDocument{tree: tree, seed: seed}, nil, nil
 }
