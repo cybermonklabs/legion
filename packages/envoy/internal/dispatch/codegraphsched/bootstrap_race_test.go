@@ -168,6 +168,62 @@ func TestPendingInitializerRejectsLateUnissuedEntryAfterRestart(t *testing.T) {
 	requireUninitialized(t, f, initializer)
 }
 
+func TestRetirementAfterInitializerHistoryHalt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		saved      bool
+		indexBlind bool
+	}{
+		{name: "fresh receipt"},
+		{name: "saved receipt", saved: true},
+		{name: "saved receipt with unreadable index", saved: true, indexBlind: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var f *fixture
+			var initializer JobRequest
+			if tc.saved {
+				f, initializer = savePartialInitializerReceipt(t)
+			} else {
+				f, initializer = startHistoryInitializer(t)
+			}
+			const generation = "7e555555-5555-4555-8555-555555555555"
+			f.ports.indexes[initializer.ChainID] = &[2][]Entry{{{Generation: generation, Commit: commitB, RunSequence: 57}}, nil}
+			f.ports.indexRuns = map[string]string{generation: "7f666666-6666-4666-8666-666666666666"}
+			if !tc.saved {
+				finishHistoryInitializer(t, f, initializer)
+			}
+			err := f.scheduler().Tick(f.ctx)
+			requireUninitialized(t, f, initializer)
+			requireInitializerHalt(t, f, initializer, err)
+
+			requireOK(t, f.admin.RetireEngine(f.ctx, engineA, true))
+			f.ports.blind[0] = tc.indexBlind
+			f.restart()
+			retirementErr := f.scheduler().Tick(f.ctx)
+			open, state := bootstrapInitializerState(t, f, initializer)
+			if open || state != "superseded" {
+				t.Fatalf("retired engine kept a halted initializer: open=%t state=%q error=%v", open, state, retirementErr)
+			}
+			if tc.indexBlind {
+				if jobs := jobsOf(f.ports, KindRetire, engineA); len(jobs) != 0 || retirementErr == nil {
+					t.Fatalf("retirement bypassed the saved readback: jobs=%+v error=%v", jobs, retirementErr)
+				}
+				f.ports.blind[0] = false
+				retirementErr = f.scheduler().Tick(f.ctx)
+			}
+			if jobs := jobsOf(f.ports, KindRetire, engineA); len(jobs) != 1 || jobs[0].ChainID != initializer.ChainID || retirementErr != nil {
+				t.Fatalf("expected one retirement for the halted chain: jobs=%+v error=%v", jobs, retirementErr)
+			}
+			if history := readInitializerHistory(t, f, initializer.ChainID); history != (initializerHistoryState{}) ||
+				len(f.ports.builds()) != 0 || !slices.Equal(f.ports.failures, []string{"sequence-history-lost"}) {
+				t.Fatalf("retirement must preserve the halt without bootstrap or a new alert: history=%+v builds=%+v alerts=%v",
+					history, f.ports.builds(), f.ports.failures)
+			}
+		})
+	}
+}
+
 func savePartialInitializerReceipt(t *testing.T) (*fixture, JobRequest) {
 	t.Helper()
 	f, initializer := startHistoryInitializer(t)

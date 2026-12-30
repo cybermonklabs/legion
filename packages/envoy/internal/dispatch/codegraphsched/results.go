@@ -286,8 +286,9 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 				return err
 			}
 		}
+		sameStorage := sameIndexStorage(chain, request)
 		activeInitializer := request.Kind == KindInitializeIndex && (chain.Engine.State == Preparing || chain.Engine.State == Active)
-		verifiedReceipt := activeInitializer && sameIndexStorage(chain, request) && !readingSaved && outcome == "ok" &&
+		verifiedReceipt := activeInitializer && sameStorage && !readingSaved && outcome == "ok" &&
 			result != nil && result.Buckets[indexRegions[0]].Result == "ok" && result.Buckets[indexRegions[1]].Result == "ok"
 		activeMismatchRetry := activeInitializer && outcome == jobSpecMismatchOutcome
 		if err := checkTerminalEvidence(ctx, tx, attempt, verifiedReceipt || activeMismatchRetry); err != nil {
@@ -296,15 +297,16 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if fallbackReadErr != nil && chain.lastError != sequenceHistoryLost && chain.accepts(request) {
 			return fallbackReadErr
 		}
-		if initializing && sameIndexStorage(chain, request) {
-			if activeInitializer && chain.lastError == sequenceHistoryLost {
-				return nil
-			}
+		haltedInitializer := initializing && sameStorage && chain.lastError == sequenceHistoryLost
+		if activeInitializer && haltedInitializer {
+			return nil
+		}
+		if initializing && sameStorage && !haltedInitializer {
 			if initializerReadErr != nil {
 				return initializerReadErr
 			}
 			if err := verifyInitializerEntries(ctx, tx, chain, state, seedReceipts); err != nil {
-				if !errors.Is(err, errIndexHistoryMismatch) || chain.lastError == sequenceHistoryLost {
+				if !errors.Is(err, errIndexHistoryMismatch) {
 					return err
 				}
 				if haltErr := haltSequenceHistory(ctx, tx, chain.Chain); haltErr != nil {
@@ -317,7 +319,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 				return initializerReceiptErr
 			}
 		}
-		if readingSaved && !sameIndexStorage(chain, request) {
+		if readingSaved && (!sameStorage || haltedInitializer) {
 			result, outcome = savedReadback, initializerReadbackPending
 			verifiedReceipt = false
 		}
