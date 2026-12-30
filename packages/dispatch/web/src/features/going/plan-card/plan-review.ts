@@ -185,10 +185,14 @@ export function placeChoices(
     const edit = edits[row.row]?.trim();
     const changes = new Set([own]);
     if (edit !== undefined && edit !== "") changes.add(changeOf(row, fromTitles, edit));
-    const changed = changedValues(row, values[row.row]);
-    if (changed !== undefined) {
+    const changed = Object.entries(changedValues(row, values[row.row]) ?? {}).filter(([name]) =>
+      (row.values ?? []).some((value) => value.in === "body" && value.name === name)
+    );
+    if (changed.length > 0) {
       const shown = row.after as Readonly<Record<string, unknown>> | null;
-      changes.add(changeOf({ ...row, after: { ...shown, ...changed } }, fromTitles));
+      changes.add(
+        changeOf({ ...row, after: { ...shown, ...Object.fromEntries(changed) } }, fromTitles)
+      );
     }
     const same = open.filter((candidate) => changes.has(candidate.change));
     const [only] = same;

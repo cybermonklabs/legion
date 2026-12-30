@@ -182,6 +182,8 @@ function PartView({ part, tone }: { readonly part: Part; readonly tone?: string 
     case "text":
     case "none":
       return <span className={tone}>{part.text}</span>;
+    case "item":
+      return <span className={QUIET_CHIP}>{part.text}</span>;
     case "label":
       return (
         <span className={`${CHIP} font-medium ${badgeLow.bg} ${badgeLow.text}`}>{part.name}</span>
