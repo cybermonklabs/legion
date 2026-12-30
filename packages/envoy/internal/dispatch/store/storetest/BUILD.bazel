@@ -32,6 +32,7 @@ go_library(
         "owable_indexes_nohooks.go",
         "owable_indexes_testhooks.go",
         "pipeline.go",
+        "places.go",
         "plans.go",
         "question_map_revisions.go",
         "race_disabled.go",
