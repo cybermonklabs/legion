@@ -2461,6 +2461,74 @@ esac
         self.assertEqual((pkg / "out.js").read_text(), "module.exports = 1;\n",
                           "out.js mutated by failing in-place prebuild")
 
+    def test_bundled_dependency_does_not_shadow_root_version(self):
+        """The previous-tarball version must come from the archive root
+        manifest, not from a bundled dependency's package.json that
+        ``find -print -quit`` might reach first on some filesystems."""
+        workspace = self.work / "bundled-version"
+        workspace.mkdir()
+        pkg = workspace / "pkg"
+        pkg.mkdir()
+        (pkg / "package.json").write_text(json.dumps({
+            "name": "@test/bundled-ver",
+            "version": "1.0.0",
+            "files": ["index.js"],
+            "dependencies": {"fake-bundled": "1.0.0"},
+            "bundledDependencies": ["fake-bundled"],
+        }))
+        (pkg / "index.js").write_text("module.exports = 1;\n")
+        bundled = pkg / "node_modules" / "fake-bundled"
+        bundled.mkdir(parents=True)
+        (bundled / "package.json").write_text(json.dumps({
+            "name": "fake-bundled",
+            "version": "9.9.9",
+        }))
+        (bundled / "index.js").write_text("module.exports = 'bundled';\n")
+
+        # Previous tarball at the SAME root version (1.0.0) but with a
+        # bundled dependency whose own version is 9.9.9.  The decision
+        # script stamps the head copy with the version it reads from
+        # the previous tarball.  Correct read (root 1.0.0) produces
+        # matching stamps and "unchanged".  Wrong read (bundled 9.9.9)
+        # mismatches the head's 1.0.0 stamp and produces "changed".
+        prev_pkg = workspace / "prev"
+        prev_pkg.mkdir()
+        (prev_pkg / "package.json").write_text(json.dumps({
+            "name": "@test/bundled-ver",
+            "version": "1.0.0",
+            "files": ["index.js"],
+            "dependencies": {"fake-bundled": "1.0.0"},
+            "bundledDependencies": ["fake-bundled"],
+        }))
+        (prev_pkg / "index.js").write_text("module.exports = 1;\n")
+        prev_bundled = prev_pkg / "node_modules" / "fake-bundled"
+        prev_bundled.mkdir(parents=True)
+        (prev_bundled / "package.json").write_text(json.dumps({
+            "name": "fake-bundled",
+            "version": "9.9.9",
+        }))
+        (prev_bundled / "index.js").write_text("module.exports = 'bundled';\n")
+        pack_dest = workspace / "prev-pack"
+        pack_dest.mkdir()
+        pack_result = subprocess.run(
+            ["bun", "pm", "pack", "--destination", str(pack_dest)],
+            capture_output=True, text=True, cwd=str(prev_pkg))
+        self.assertEqual(pack_result.returncode, 0,
+                         f"bun pm pack for prev failed: {pack_result.stderr}")
+        prev_tarball = list(pack_dest.glob("*.tgz"))
+        self.assertTrue(prev_tarball, "bun pm pack produced no tarball")
+
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "release-pack-decision.sh"),
+             "--previous-tarball", str(prev_tarball[0]),
+             str(pkg), "@test/bundled-ver"],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        decision = result.stdout.strip().split("\n")[-1]
+        self.assertEqual(decision, "unchanged",
+                         "bundled dep's version shadowed the root manifest; "
+                         "expected unchanged (identical content at 1.0.0)")
+
 
     def test_already_published_e404_fails_plan(self):
         """When npm returns E404 for a package that has a prior release
