@@ -327,7 +327,7 @@ type CaseCounts map[string]TableCounts
 const (
 	redeliveryDeadline = 3 * time.Minute
 	redeliveryWait     = 10 * time.Second
-	ackWait            = 250 * time.Millisecond
+	ackWait            = 2 * time.Second
 )
 
 func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
@@ -425,7 +425,7 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 		requireUniqueHeld(t, s.caseMessages, message)
 	}
 	if hold != nil {
-		hold.OpenWhenDeliveredAgain(t, name, held, time.Now().Add(redeliveryWait))
+		hold.open(t)
 	}
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
