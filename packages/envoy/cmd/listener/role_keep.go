@@ -167,7 +167,13 @@ func newRoleKeepLaneCursor(cfg listenerDeliveryHandlerConfig, lane keptLane, hol
 
 func (c *roleKeepLaneCursor) claiming(seq uint64, deadLetter string) bus.KeptRoleCursor {
 	next := c.at
-	next.Claiming, next.DeadLetter = seq, deadLetter
+	next.Claiming = seq
+	if i := next.PassedAt(seq); i >= 0 {
+		next.Passed = slices.Clone(next.Passed)
+		next.Passed[i].DeadLetter = deadLetter
+		return next
+	}
+	next.DeadLetter = deadLetter
 	if next.ForwardUnconfirmed <= seq {
 		next.ForwardUnconfirmed = 0
 	}
@@ -1029,7 +1035,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 }
 
 func (w *keptRoleWalk) run(ctx context.Context) error {
-	if claimed := w.head.cursor; claimed.DeadLetter != "" && claimed.PassedAt(claimed.Claiming) < 0 {
+	if w.head.cursor.DeadLetter != "" {
 		over, err := w.stepLane(ctx)
 		if err != nil || over && w.result.end != roleKeepLaneDrained && w.result.end != roleKeepCopyWaits {
 			return err
@@ -1210,31 +1216,38 @@ func (w *keptRoleWalk) take(ctx context.Context, stored bus.StoredMessage) (kept
 	case keptCopyEnd, keptCopyDeadLetter, keptCopyExpiryNotice:
 		return w.end(ctx, stored, judged)
 	}
-	if w.silent && w.cfg.recipientAccess().asks(judged.item.Source) {
-		return w.passOver(ctx, stored.Sequence, claim.forwardUnconfirmed())
-	}
-	allowed, err := w.allows(ctx, stored, judged.item)
+	outcome, err := w.judgeHolder(ctx, stored, judged.item)
 	switch {
 	case err != nil:
 		return keptCopyStopped, err
-	case !allowed:
-		return w.passOver(ctx, stored.Sequence, claim.forwardUnconfirmed())
+	case outcome == recipientAllowed:
+		return w.forward(ctx, stored, judged, claim)
+	case outcome == recipientUndecided && w.cursor.at.PassedAt(stored.Sequence) < 0 && w.cfg.privacy.olderListenersMayRun():
+		return keptCopyStays, nil
 	}
-	return w.forward(ctx, stored, judged, claim)
+	return w.passOver(ctx, stored.Sequence, claim.forwardUnconfirmed())
 }
 
-func (w *keptRoleWalk) allows(ctx context.Context, stored bus.StoredMessage, item contracts.Envelope) (bool, error) {
-	allowed, err := w.cfg.keptRecipientAllows(ctx, w.holder, item, stored.Keep.Origin)
-	if err == nil {
-		return allowed, nil
+func (w *keptRoleWalk) judgeHolder(ctx context.Context, stored bus.StoredMessage, item contracts.Envelope) (recipientOutcome, error) {
+	if w.silent && w.cfg.recipientAccess().asks(item.Source) {
+		return recipientUndecided, nil
 	}
+	recipient, cause := w.cfg.judgeRecipient(ctx, w.holder, item)
+	w.silent = w.silent || cause != nil
+	outcome := recipient.outcome
+	if outcome == recipientAllowed {
+		outcome, cause = w.cfg.judgePrivateProjects(w.holder, item, stored.Keep.Origin)
+	}
+	if outcome != recipientUndecided {
+		return outcome, nil
+	}
+	cause = cmp.Or(cause, errRecipientUndecided)
 	if ctx.Err() != nil {
 		w.result.end = roleKeepDrainFailed
-		return false, fmt.Errorf("ask whether %s may take role %s's kept message %s: %w", w.holder, w.lane.role, item.EventID, err)
+		return outcome, fmt.Errorf("ask whether %s may take role %s's kept message %s: %w", w.holder, w.lane.role, item.EventID, cause)
 	}
-	logRecipientUnread(w.cfg, w.lane.role, w.holder, item, err)
-	w.silent = true
-	return false, nil
+	logRecipientUnread(w.cfg, w.lane.role, w.holder, item, cause)
+	return outcome, nil
 }
 
 func (w *keptRoleWalk) passOver(ctx context.Context, seq uint64, forwardUnconfirmed bool) (keptCopyLeft, error) {
@@ -1333,15 +1346,6 @@ func (w *keptRoleWalk) forward(ctx context.Context, stored bus.StoredMessage, ju
 		return keptCopyStopped, w.cursor.release(ctx, stored.Sequence, known || forwardUnsettled(forwarded),
 			fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded))
 	}
-	allowed, err := w.allows(ctx, stored, item)
-	if err != nil || !allowed {
-		cfg.attemptCache.Clear(key, holder)
-		if err != nil {
-			w.result.unconfirmed = true
-			return keptCopyStopped, w.cursor.release(ctx, stored.Sequence, true, err)
-		}
-		return w.passForwarded(ctx, stored.Sequence)
-	}
 	landed, err := w.cursor.confirm(ctx, w.cursor.settled(stored.Sequence))
 	report := func() {
 		finishRoleForward(cfg, handed, forwarded,
@@ -1361,22 +1365,6 @@ func (w *keptRoleWalk) forward(ctx context.Context, stored bus.StoredMessage, ju
 		return keptCopyStopped, w.writeFailed(err)
 	}
 	return keptCopyGone, nil
-}
-
-func (w *keptRoleWalk) passForwarded(ctx context.Context, seq uint64) (keptCopyLeft, error) {
-	left, next := keptCopyPassed, w.cursor.passed(seq, true)
-	if !w.mayPass(seq) {
-		left, next = keptCopyStays, w.cursor.released(seq, true)
-	}
-	err := w.cursor.write(ctx, next)
-	if bus.RequestUnsent(err) {
-		w.result.end = roleKeepDrainFailed
-		return keptCopyStopped, &unsentCursorWrite{lane: w.cursor, cursor: next, err: err}
-	}
-	if err != nil {
-		return keptCopyStopped, w.writeFailed(err)
-	}
-	return left, nil
 }
 
 func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, walked bus.Keep, forward contracts.Envelope, msgID string, seq uint64) error {
@@ -1456,16 +1444,20 @@ func (c keptCopyClaim) forwardUnconfirmed() bool {
 }
 
 func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
-	i := cursor.PassedAt(seq)
-	switch {
-	case cursor.Claiming != seq && (cursor.ForwardUnconfirmed == seq || i >= 0 && cursor.Passed[i].ForwardUnconfirmed):
-		return keptCopyClaim{kind: keptCopyForwardClaimed}
-	case cursor.Claiming != seq:
-		return keptCopyClaim{kind: keptCopyUnclaimed}
-	case cursor.DeadLetter == "":
-		return keptCopyClaim{kind: keptCopyForwardClaimed}
+	claimed, forwarded, deadLetter := cursor.Claiming == seq, cursor.ForwardUnconfirmed == seq, ""
+	switch i := cursor.PassedAt(seq); {
+	case i >= 0:
+		forwarded, deadLetter = cursor.Passed[i].ForwardUnconfirmed, cursor.Passed[i].DeadLetter
+	case claimed:
+		deadLetter = cursor.DeadLetter
 	}
-	reason, unconfirmed := strings.CutSuffix(cursor.DeadLetter, unconfirmedClaimSuffix)
+	switch {
+	case deadLetter == "" && (claimed || forwarded):
+		return keptCopyClaim{kind: keptCopyForwardClaimed}
+	case deadLetter == "":
+		return keptCopyClaim{kind: keptCopyUnclaimed}
+	}
+	reason, unconfirmed := strings.CutSuffix(deadLetter, unconfirmedClaimSuffix)
 	switch rolenotice.Reason(reason) {
 	case rolenotice.DeliveryMode:
 		return keptCopyClaim{kind: keptCopyModeClaimed, unconfirmed: unconfirmed}

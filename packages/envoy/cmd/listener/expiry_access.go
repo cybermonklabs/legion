@@ -149,7 +149,7 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	if m.private == nil {
 		return framePasses()
 	}
-	held, service := m.privateScope(sessionID)
+	held, service := registeredScope(m.sessions, sessionID)
 	if service {
 		return framePasses()
 	}

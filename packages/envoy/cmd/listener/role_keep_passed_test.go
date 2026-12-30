@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,14 +15,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const passedHolder = "ses_passed_holder"
+const (
+	passedHolder = "ses_passed_holder"
+	passedNext   = "ses_passed_next"
+)
 
 type passedLane struct {
 	harness listenerDeliveryHarness
@@ -37,11 +44,15 @@ type passedLane struct {
 	ended    []string
 }
 
+func passedEntry() session.SessionEntry {
+	return session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, AdmissionToken: id.New(), Projects: []string{"INFRA"}, BrokerToken: true,
+		Receiving: &session.ReceivingCredential{Credential: listenerwire.SessionCredential{Person: "holder@example.com", Projects: []string{"INFRA"}, Broker: true}}}
+}
+
 func newPassedLane(t *testing.T, role string) *passedLane {
 	t.Helper()
 	harness := newListenerDeliveryHarness(t)
-	claimRoleWith(t, harness, passedHolder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true,
-		Receiving: &session.ReceivingCredential{Credential: listenerwire.SessionCredential{Person: "holder@example.com", Projects: []string{"INFRA"}, Broker: true}}})
+	claimRoleWith(t, harness, passedHolder, role, passedEntry())
 	p := &passedLane{harness: harness, lane: keptLane{role: role}, refused: make(map[string]bool)}
 	service := setupPublishTestClientOn(t, testnats.URL(t))
 	stop, err := bus.ServeDispatchSessionAccess(t.Context(), service, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
@@ -84,13 +95,42 @@ func newPassedLane(t *testing.T, role string) *passedLane {
 
 func (p *passedLane) keep(t *testing.T, source, key string) keptRoleCopy {
 	t.Helper()
+	return p.keepFrom(t, "", source, key)
+}
+
+func (p *passedLane) keepFrom(t *testing.T, origin, source, key string) keptRoleCopy {
+	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+p.lane.role, key)
 	item.Source, item.SourceEventID = source, key
-	kept, err := keepRoleMessage(p.cfg, p.lane.role, item, bus.Keep{})
+	kept, err := keepRoleMessage(p.cfg, p.lane.role, item, bus.ForwardKeep(origin, bus.Keep{}))
 	if err != nil {
 		t.Fatalf("keep %s: %v", key, err)
 	}
 	return kept
+}
+
+func (p *passedLane) register(t *testing.T, sessionID string, entry session.SessionEntry) {
+	t.Helper()
+	if _, _, err := p.harness.sessions.PutWithin(testwait.Context(t), sessionID, entry, nil); err != nil {
+		t.Errorf("register %s: %v", sessionID, err)
+	}
+}
+
+func (p *passedLane) moveRole(t *testing.T) {
+	t.Helper()
+	claim := store.RoleClaimRequest{SessionID: passedNext, MachineID: "test-machine", Role: p.lane.role}
+	if _, _, err := p.harness.registry.SetRoleWithPrevious(testwait.Context(t), claim); err != nil {
+		t.Errorf("claim %s for %s: %v", p.lane.role, passedNext, err)
+	}
+}
+
+func (p *passedLane) walk(t *testing.T, holder string, entry session.SessionEntry, now func() time.Time) (roleKeepDrainResult, error) {
+	t.Helper()
+	head, err := readKeptLaneHead(testwait.Context(t), p.harness.client, p.lane)
+	if err != nil || !head.left {
+		t.Fatalf("the lane's head is %+v, %v; want a copy left", head, err)
+	}
+	return walkKeptRole(testwait.Context(t), p.cfg, p.lane, holder, entry, head, now, reportsInline)
 }
 
 func (p *passedLane) answers(change func()) {
@@ -134,6 +174,15 @@ func (p *passedLane) cursor(t *testing.T) bus.KeptRoleCursor {
 	return stored.Cursor
 }
 
+func (p *passedLane) cursorBytes(t *testing.T) string {
+	t.Helper()
+	stored, err := p.harness.client.LastStoredMessage(testwait.Context(t), p.lane.cursorSubject())
+	if err != nil {
+		t.Fatalf("read the lane's stored cursor: %v", err)
+	}
+	return string(stored.Data)
+}
+
 func (p *passedLane) require(t *testing.T, what string, cursor, want bus.KeptRoleCursor, forwards ...string) {
 	t.Helper()
 	p.mu.Lock()
@@ -149,6 +198,182 @@ func passedCopies(copies ...keptRoleCopy) []bus.PassedKeptCopy {
 		passed[i].Sequence = kept.sequence
 	}
 	return passed
+}
+
+func TestAWalkForwardsListsOrStopsByWhatItKnowsOfTheHolder(t *testing.T) {
+	t.Parallel()
+	const (
+		open, restricted, unread = bus.PrivacyAnswerOpen, bus.PrivacyAnswerRestricted, ""
+		inPrivate                = contracts.RoleTopicPrefix + "PRIV.judged"
+	)
+	private, unlisted := lastingCopy("PRIV"), newPrivateProjects(nil, logging.New("test"))
+	refused := func(_ *testing.T, p *passedLane) { p.refuse("judged") }
+	during := func(change func(*testing.T, *passedLane)) func(*testing.T, *passedLane) {
+		return func(t *testing.T, p *passedLane) {
+			p.register(t, passedNext, passedEntry())
+			p.answers(func() { p.answered = func(string) { change(t, p) } })
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		answers []string
+		list    *privateProjects
+		origin  string
+		source  string
+		arrange func(*testing.T, *passedLane)
+		want    keptCopyLeft
+		moves   bool
+	}{
+		{name: "may have it, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyGone},
+		{name: "may have it, one can", answers: []string{open}, list: private, want: keptCopyGone},
+		{name: "may have it by the open answer, with no list", answers: []string{open}, origin: inPrivate, want: keptCopyGone},
+
+		{name: "may not have it by Dispatch, no older listener can run", answers: []string{restricted}, list: private, arrange: refused, want: keptCopyPassed},
+		{name: "may not have it by the list, one can", answers: []string{open}, list: private, origin: inPrivate, want: keptCopyPassed},
+
+		{name: "no answer from Dispatch, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyPassed,
+			arrange: func(_ *testing.T, p *passedLane) { p.answers(func() { p.silent = true }) }},
+		{name: "restricted before the answer was unreadable", answers: []string{open, restricted, unread}, list: private, want: keptCopyPassed},
+		{name: "the list unreadable, no older listener can run", answers: []string{restricted}, list: unlisted, origin: inPrivate, want: keptCopyPassed},
+		{name: "no list, no older listener can run", answers: []string{restricted}, origin: inPrivate, want: keptCopyPassed},
+		{name: "no recorded credential, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyPassed,
+			arrange: func(t *testing.T, p *passedLane) {
+				p.register(t, passedHolder, liveRoleActEntry)
+				p.refuse("judged")
+			}},
+		{name: "registered again during the question, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyPassed,
+			arrange: during(func(t *testing.T, p *passedLane) { p.register(t, passedHolder, passedEntry()) })},
+		{name: "the role moved during the question, no older listener can run", answers: []string{restricted}, list: private, want: keptCopyPassed, moves: true,
+			arrange: during(func(t *testing.T, p *passedLane) { p.moveRole(t) })},
+
+		{name: "no answer read yet", list: private, want: keptCopyStays},
+		{name: "open before the answer was unreadable", answers: []string{restricted, open, unread}, list: private, want: keptCopyStays},
+		{name: "the list unreadable, an older listener can run", answers: []string{open}, list: unlisted, origin: inPrivate, want: keptCopyStays},
+		{name: "no list and the answer unreadable, an older listener can run", answers: []string{open, unread}, origin: inPrivate, source: "agent", want: keptCopyStays},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := newPassedLane(t, "judged-holder")
+			p.keep(t, "agent", "before")
+			p.drain(t, time.Now)
+			judged, behind := p.keepFrom(t, row.origin, cmp.Or(row.source, "dispatch"), "judged"), p.keep(t, "agent", "behind")
+			delivered := fmt.Sprintf(`{"kept":%d,"claiming":0}`, behind.sequence)
+			before := p.cursorBytes(t)
+			p.cfg.privacy, p.cfg.private = readAnswers(t, row.answers...), row.list
+			if row.arrange != nil {
+				row.arrange(t, p)
+			}
+
+			p.answers(func() { p.forwards = nil })
+			result, err := p.walk(t, passedHolder, liveRoleActEntry, time.Now)
+			if err != nil {
+				t.Fatalf("the walk failed: %v", err)
+			}
+			var left []string
+			switch row.want {
+			case keptCopyGone:
+				p.require(t, "the copy may be had", p.cursor(t), bus.KeptRoleCursor{Kept: behind.sequence}, "judged", "behind")
+			case keptCopyPassed:
+				at, handed := behind, []string{"behind"}
+				left = []string{"judged"}
+				if row.moves {
+					at, handed, left = judged, nil, []string{"judged", "behind"}
+				}
+				p.require(t, "the copy goes on the list", p.cursor(t), bus.KeptRoleCursor{Kept: at.sequence, Passed: passedCopies(judged)}, handed...)
+			case keptCopyStays:
+				left = []string{"judged", "behind"}
+				if after := p.cursorBytes(t); after != before || len(p.forwards) != 0 || result.end != roleKeepCopyWaits || result.waiting != judged.sequence {
+					t.Fatalf("the walk ended %+v with the cursor %s and handed over %v; want it stopped at %d with the cursor %s as it was", result, after, p.forwards, judged.sequence, before)
+				}
+			}
+
+			p.cfg.privacy, p.cfg.private = readAnswers(t, open), lastingCopy()
+			p.drain(t, time.Now)
+			if after := p.cursorBytes(t); after != delivered || !slices.Equal(p.forwards, left) {
+				t.Fatalf("once everything can be read and is public, the holder was handed %v and the cursor is %s; want %v and %s", p.forwards, after, left, delivered)
+			}
+		})
+	}
+}
+
+func TestAListedCopyStaysListedWhileNobodyCanDecideAndTheWalkGoesOn(t *testing.T) {
+	t.Parallel()
+	p := newPassedLane(t, "passed-undecided")
+	listed := p.keep(t, "dispatch", "listed")
+	p.refuse("listed")
+	p.require(t, "refused", p.drain(t, time.Now), bus.KeptRoleCursor{Kept: listed.sequence, Passed: passedCopies(listed)})
+
+	later := p.keep(t, "agent", "later")
+	p.cfg.privacy = readAnswers(t, bus.PrivacyAnswerOpen, "")
+	p.require(t, "undecided while an older listener can run", p.drain(t, time.Now), bus.KeptRoleCursor{Kept: later.sequence, Passed: passedCopies(listed)}, "later")
+}
+
+func TestAKeptCopyWhoseRoleMovesDuringItsForwardReachesOneSession(t *testing.T) {
+	t.Parallel()
+	p := newPassedLane(t, "passed-role-moves")
+	p.register(t, passedNext, passedEntry())
+	kept := p.keep(t, "dispatch", "moving")
+	forward := p.cfg.forwardRole
+	p.cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		p.moveRole(t)
+		return forward(ctx, subject, item, msgID, timeout, keep)
+	}
+
+	p.require(t, "the role moved while the forward was stored", p.drain(t, time.Now), bus.KeptRoleCursor{Kept: kept.sequence}, "moving")
+	p.require(t, "the next holder's drain", p.drain(t, time.Now), bus.KeptRoleCursor{Kept: kept.sequence})
+}
+
+func TestAPassedCopyWhoseEndBeganIsEndedAndNeverForwarded(t *testing.T) {
+	t.Parallel()
+	p := newPassedLane(t, "passed-end-began")
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+p.lane.role, "steering")
+	item.Source, item.Payload = "dispatch", `{"delivery":{"mode":"steer"}}`
+	steering, err := keepRoleMessage(p.cfg, p.lane.role, item, bus.Keep{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	takes, refuses := passedEntry(), passedEntry()
+	takes.Capabilities = []string{"steer"}
+	afterTheClaim := func() time.Time { return time.Now().Add(bus.KeptRoleClaimWindow + time.Second) }
+	p.refuse("steering")
+	if _, err := p.walk(t, passedHolder, takes, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	p.require(t, "refused by Dispatch", p.cursor(t), bus.KeptRoleCursor{Kept: steering.sequence, Passed: passedCopies(steering)})
+
+	tell := p.cfg.publishExpiryNotice
+	p.cfg.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
+		return errors.Join(tell(ctx, notice), context.DeadlineExceeded)
+	}
+	if _, err := p.walk(t, passedHolder, refuses, time.Now); err == nil || len(p.ended) != 1 {
+		t.Fatalf("the walk told Dispatch of %v and ended with %v, want one notice whose answer was lost", p.ended, err)
+	}
+	p.cfg.publishExpiryNotice = tell
+
+	behind := p.keep(t, "agent", "behind")
+	reachable := p.cfg.client
+	relay := testnats.StartPublishRewriteRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream, func(request []byte) ([]byte, error) {
+		if string(request) == fmt.Sprintf(`{"seq":%d}`, steering.sequence) {
+			return []byte(`{"seq":4611686018427387904}`), nil
+		}
+		return request, nil
+	})
+	p.cfg.client = setupPublishTestClientOn(t, relay.URL())
+	if _, err := p.walk(t, passedHolder, takes, afterTheClaim); err != nil {
+		t.Fatal(err)
+	}
+	began := bus.PassedKeptCopy{Sequence: steering.sequence, DeadLetter: "delivery_mode"}
+	p.require(t, "the listed copy could not be read", p.cursor(t), bus.KeptRoleCursor{Kept: behind.sequence, Passed: []bus.PassedKeptCopy{began}}, "behind")
+
+	p.cfg.client = reachable
+	p.refuse()
+	if _, err := p.walk(t, passedHolder, takes, afterTheClaim); err != nil {
+		t.Fatal(err)
+	}
+	p.require(t, "the copy can be read and its holder may have it", p.cursor(t), bus.KeptRoleCursor{Kept: behind.sequence}, "behind")
+	if !slices.Equal(p.ended, []string{"steering", "steering"}) {
+		t.Fatalf("Dispatch was told of the ends of %v, want the listed copy's told again", p.ended)
+	}
 }
 
 func TestALaneGoesOnPastACopyThatItsHolderCannotBeGiven(t *testing.T) {
@@ -199,11 +424,7 @@ func TestAPassedCopyThatIsItsLanesLastEndsAtItsHour(t *testing.T) {
 
 			walk := func(now func() time.Time) roleKeepDrainResult {
 				t.Helper()
-				head, err := readKeptLaneHead(testwait.Context(t), p.harness.client, p.lane)
-				if err != nil || !head.left {
-					t.Fatalf("the lane's head is %+v, %v; want its passed copy left", head, err)
-				}
-				result, err := walkKeptRole(testwait.Context(t), p.cfg, p.lane, row.holder, liveRoleActEntry, head, now, reportsInline)
+				result, err := p.walk(t, row.holder, liveRoleActEntry, now)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -333,6 +554,7 @@ func TestEachCursorAWalkWritesKeepsTheCopiesPassedBefore(t *testing.T) {
 	t.Parallel()
 	public := bus.KeptRoleCursor{Kept: 4, ForwardUnconfirmed: 5}
 	listed := bus.KeptRoleCursor{Kept: 9, ForwardUnconfirmed: 10, Passed: []bus.PassedKeptCopy{{Sequence: 5}, {Sequence: 7, ForwardUnconfirmed: true}}}
+	ending := bus.KeptRoleCursor{Kept: 9, Passed: []bus.PassedKeptCopy{{Sequence: 5, DeadLetter: "delivery_mode"}}}
 	for _, row := range []struct {
 		name string
 		at   bus.KeptRoleCursor
@@ -344,8 +566,13 @@ func TestEachCursorAWalkWritesKeepsTheCopiesPassedBefore(t *testing.T) {
 		{"a release, no copy passed", public, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.released(5, false) }, `{"kept":4,"claiming":0}`},
 		{"a release after a forward, no copy passed", public, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.released(5, true) }, `{"kept":4,"claiming":0,"forward_unconfirmed":5}`},
 		{"the first copy passed", public, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.passed(5, false) }, `{"kept":5,"claiming":0,"passed":[{"seq":5}]}`},
-		{"a claim of a passed copy", listed, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(5, "expired") },
-			`{"kept":9,"claiming":5,"dead_letter":"expired","forward_unconfirmed":10,"passed":[{"seq":5},{"seq":7,"forward_unconfirmed":true}]}`},
+		{"a claim that ends a passed copy", listed, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(5, "expired") },
+			`{"kept":9,"claiming":5,"forward_unconfirmed":10,"passed":[{"seq":5,"dead_letter":"expired"},{"seq":7,"forward_unconfirmed":true}]}`},
+		{"a delivery after a passed copy whose end began", ending, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.settled(10) },
+			`{"kept":10,"claiming":0,"passed":[{"seq":5,"dead_letter":"delivery_mode"}]}`},
+		{"a passed copy whose end began, passed again", ending, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.passed(5, true) },
+			`{"kept":9,"claiming":0,"passed":[{"seq":5,"forward_unconfirmed":true,"dead_letter":"delivery_mode"}]}`},
+		{"that copy ended", ending, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.settled(5) }, `{"kept":9,"claiming":0}`},
 		{"a claim of the copy after them", listed, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.claiming(10, "") },
 			`{"kept":9,"claiming":10,"passed":[{"seq":5},{"seq":7,"forward_unconfirmed":true}]}`},
 		{"a passed copy delivered", listed, func(c *roleKeepLaneCursor) bus.KeptRoleCursor { return c.settled(7) },
@@ -383,15 +610,18 @@ func TestAStoppedWalksClaimIsKnownBesideThePassedCopies(t *testing.T) {
 		{"a forward of a passed copy", bus.KeptRoleCursor{Kept: 9, Claiming: 5, ForwardUnconfirmed: 10, Passed: passed},
 			bus.KeptRoleCursor{Kept: 9, ForwardUnconfirmed: 10, Passed: []bus.PassedKeptCopy{{Sequence: 5, ForwardUnconfirmed: true}, {Sequence: 7}}},
 			map[uint64]keptCopyClaim{5: {kind: keptCopyForwardClaimed}, 7: {}, 10: {kind: keptCopyForwardClaimed}}},
-		{"the end of a passed copy that was never forwarded", bus.KeptRoleCursor{Kept: 9, Claiming: 7, DeadLetter: "expired", Passed: passed},
-			bus.KeptRoleCursor{Kept: 9, Passed: passed},
+		{"the end of a passed copy that was never forwarded", bus.KeptRoleCursor{Kept: 9, Claiming: 7, Passed: []bus.PassedKeptCopy{{Sequence: 5}, {Sequence: 7, DeadLetter: "expired"}}},
+			bus.KeptRoleCursor{Kept: 9, Passed: []bus.PassedKeptCopy{{Sequence: 5}, {Sequence: 7, DeadLetter: "expired"}}},
 			map[uint64]keptCopyClaim{5: {}, 7: {kind: keptCopyExpiryClaimed}, 10: {}}},
-		{"the end of a passed copy after a forward", bus.KeptRoleCursor{Kept: 9, Claiming: 7, DeadLetter: "expired_unconfirmed", Passed: passed},
-			bus.KeptRoleCursor{Kept: 9, Passed: []bus.PassedKeptCopy{{Sequence: 5}, {Sequence: 7, ForwardUnconfirmed: true}}},
+		{"the end of a passed copy after a forward", bus.KeptRoleCursor{Kept: 9, Claiming: 7, Passed: []bus.PassedKeptCopy{{Sequence: 5}, {Sequence: 7, DeadLetter: "expired_unconfirmed"}}},
+			bus.KeptRoleCursor{Kept: 9, Passed: []bus.PassedKeptCopy{{Sequence: 5}, {Sequence: 7, ForwardUnconfirmed: true, DeadLetter: "expired_unconfirmed"}}},
 			map[uint64]keptCopyClaim{7: {kind: keptCopyExpiryClaimed, unconfirmed: true}}},
 		{"no claim, a passed copy's forward unconfirmed", bus.KeptRoleCursor{Kept: 9, Passed: []bus.PassedKeptCopy{{Sequence: 5, ForwardUnconfirmed: true}}},
 			bus.KeptRoleCursor{Kept: 9, Passed: []bus.PassedKeptCopy{{Sequence: 5, ForwardUnconfirmed: true}}},
 			map[uint64]keptCopyClaim{5: {kind: keptCopyForwardClaimed}, 10: {}}},
+		{"no claim, the end of a passed copy began", bus.KeptRoleCursor{Kept: 9, Passed: []bus.PassedKeptCopy{{Sequence: 5, DeadLetter: "delivery_mode"}}},
+			bus.KeptRoleCursor{Kept: 9, Passed: []bus.PassedKeptCopy{{Sequence: 5, DeadLetter: "delivery_mode"}}},
+			map[uint64]keptCopyClaim{5: {kind: keptCopyModeClaimed}, 10: {}}},
 	} {
 		if at := newRoleKeepLaneCursor(listenerDeliveryHandlerConfig{}, keptLane{role: "claimed"}, "", keptLaneHead{cursor: row.cursor}).at; !at.Equal(row.at) {
 			t.Errorf("%s: the walk goes on from %+v, want %+v", row.name, at, row.at)
@@ -435,11 +665,14 @@ func TestAKeptRoleCopyWhoseOriginAloneNamesAPrivateProjectWaitsForAHolderWithTha
 	t.Parallel()
 	const role = "kept-origin"
 	for _, row := range []struct {
-		name    string
-		private bool
+		name         string
+		private      bool
+		noListAnswer string
 	}{
-		{"the origin's project is private", true},
-		{"no project is private (control)", false},
+		{"the origin's project is private", true, ""},
+		{"no project is private (control)", false, ""},
+		{"the first walk is by a listener without a list, and the stored answer is restricted", true, bus.PrivacyAnswerRestricted},
+		{"the only walk is by a listener without a list, and the stored answer is open", false, bus.PrivacyAnswerOpen},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -458,9 +691,13 @@ func TestAKeptRoleCopyWhoseOriginAloneNamesAPrivateProjectWaitsForAHolderWithTha
 			if err != nil {
 				t.Fatal(err)
 			}
-			drain := func() bus.KeptRoleCursor {
+			first := cfg
+			if row.noListAnswer != "" {
+				first.private, first.privacy, first.roleKeepDrains = nil, readAnswers(t, row.noListAnswer), newRoleKeepGuards()
+			}
+			drain := func(by listenerDeliveryHandlerConfig) bus.KeptRoleCursor {
 				t.Helper()
-				if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+				if err := drainKeptRole(testwait.Context(t), by, role, time.Now); err != nil {
 					t.Fatal(err)
 				}
 				stored, err := rig.harness.client.ReadKeptRoleCursor(testwait.Context(t), role)
@@ -485,7 +722,7 @@ func TestAKeptRoleCopyWhoseOriginAloneNamesAPrivateProjectWaitsForAHolderWithTha
 				with.noneBefore(t, marker)
 			}
 
-			cursor := drain()
+			cursor := drain(first)
 			if !row.private {
 				if !cursor.Settled(kept.sequence) {
 					t.Errorf("the kept lane's cursor is %+v after the forward, want the copy at %d settled", cursor, kept.sequence)
@@ -503,7 +740,7 @@ func TestAKeptRoleCopyWhoseOriginAloneNamesAPrivateProjectWaitsForAHolderWithTha
 			requireNothingElse()
 
 			requireStatus(t, rig.claimAs(t, withToken, privOwner, role), http.StatusOK, "the next holder's claim")
-			if cursor := drain(); !cursor.Settled(kept.sequence) {
+			if cursor := drain(cfg); !cursor.Settled(kept.sequence) {
 				t.Errorf("the kept lane's cursor is %+v after the next holder's drain, want the copy at %d settled", cursor, kept.sequence)
 			}
 			requireReceivedOnce(with, privOwner)

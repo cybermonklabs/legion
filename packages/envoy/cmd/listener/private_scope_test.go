@@ -34,6 +34,12 @@ func listedCopy(projects ...string) *privateProjects {
 	return copied
 }
 
+func lastingCopy(projects ...string) *privateProjects {
+	copied, read := listedCopy(projects...), time.Now()
+	copied.now = func() time.Time { return read }
+	return copied
+}
+
 func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string]any) {
 	t.Helper()
 	putFields(t, rig.harness.client.JS(), bucket, key, fields)

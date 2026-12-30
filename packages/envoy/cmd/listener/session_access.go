@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type reportedReceivingKey struct{}
@@ -233,9 +232,11 @@ func (cfg listenerDeliveryHandlerConfig) recipientAccess() recipientAccess {
 
 func (r recipientAccess) stands() bool { return r.access != nil || r.privacy != nil }
 
-func (r recipientAccess) asks(source string) bool {
-	return r.stands() && source == "dispatch" && r.privacy.current() != bus.PrivacyAnswerOpen
+func (r recipientAccess) public() bool {
+	return !r.stands() || r.privacy.current() == bus.PrivacyAnswerOpen
 }
+
+func (r recipientAccess) asks(source string) bool { return source == "dispatch" && !r.public() }
 
 func (r recipientAccess) judge(ctx context.Context, source string, question func(context.Context) (bus.DispatchSessionAccessRequest, bool, error), stands func(context.Context) (bool, error)) (recipientVerdict, error) {
 	if !r.stands() || source != "dispatch" {
@@ -357,24 +358,29 @@ func (cfg listenerDeliveryHandlerConfig) recipientAllows(ctx context.Context, se
 	return err == nil && recipient.outcome == recipientAllowed, err
 }
 
-func (cfg listenerDeliveryHandlerConfig) keptRecipientAllows(ctx context.Context, sessionID string, item contracts.Envelope, origin string) (bool, error) {
-	if allowed, err := cfg.recipientAllows(ctx, sessionID, item); err != nil || !allowed {
-		return false, err
-	}
-	if cfg.private == nil {
-		return true, nil
+func (cfg listenerDeliveryHandlerConfig) judgePrivateProjects(sessionID string, item contracts.Envelope, origin string) (recipientOutcome, error) {
+	if cfg.private == nil && cfg.recipientAccess().public() {
+		return recipientAllowed, nil
 	}
 	data, err := json.Marshal(item)
 	if err != nil {
-		return false, err
+		return recipientUndecided, err
 	}
-	relays := &sessionRelays{cfg: cfg, sessions: cfg.sessions, private: cfg.private}
-	verdict := relays.privateWithholds(sessionID, bus.SessionMessage{
-		Subject: contracts.LegacyAgentSubject(sessionID),
-		Header:  nats.Header{native.HeaderOriginSubject: {origin}},
-		Data:    data,
+	verdict := cfg.private.withholds(cfg.sessions, sessionID, func() copyScope {
+		scope := copyScopeOf(sessionID, contracts.LegacyAgentSubject(sessionID), origin, data)
+		scope.dispatchJudges = cfg.dispatchJudges()
+		return scope
 	})
-	return verdict.action == framePass, nil
+	switch verdict.action {
+	case framePass:
+		return recipientAllowed, nil
+	case frameDrop:
+		return recipientRefused, nil
+	}
+	if _, readable := cfg.private.current(); !readable {
+		return recipientUndecided, errPrivateProjectsUnknown
+	}
+	return recipientUndecided, nil
 }
 
 func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string, msg bus.SessionMessage) frameVerdict {

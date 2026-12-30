@@ -3053,6 +3053,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,
+		private:               lastingCopy(),
 		machineID:             "test-machine",
 		dedupeCache:           dedupeCache,
 		attemptCache:          attemptCache,
