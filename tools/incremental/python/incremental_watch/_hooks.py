@@ -26,7 +26,7 @@ import subprocess  # noqa: F401  # before `_posixsubprocess` gets a function of 
 import sys
 import threading
 import types
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from typing import Any, Protocol
 
 import incremental_watch._c_code as _c_code
@@ -35,6 +35,7 @@ from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, normal, there,
 
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
+_MAKES = os.O_CREAT | os.O_TRUNC
 IMPORTS = "<frozen importlib"
 # Python's own `importlib.metadata`, and the package that came before it.
 _OF_PACKAGES = ("/importlib/metadata/__init__.py", "/importlib_metadata/__init__.py")
@@ -80,6 +81,9 @@ _HEARD = {
 }
 
 
+Name = str | bytes | os.DirEntry[str] | os.DirEntry[bytes]
+
+
 class Listener(Protocol):
     """Who is told. Each path is absolute."""
 
@@ -96,6 +100,10 @@ class Listener(Protocol):
         """What is in the file goes on under another name."""
 
     def list(self, path: str) -> None: ...
+    def gave(self, path: str, names: Sequence[Name] | None) -> None:
+        """What the list gave of which `list` told last. Nobody says it where a program or C code
+        lists, or where somebody took the function before it was heard."""
+
     def ask(self, path: str) -> None: ...
     def looks_in(self, folder: str) -> bool:
         """Whether a look for a module in this directory can count."""
@@ -115,10 +123,17 @@ class Listener(Protocol):
         hears all."""
 
     def make(self, path: str) -> None: ...
+    def makes_place(self, path: str) -> None:
+        """It was the host that made this directory, for an output of the stage."""
+
     def has_made(self, path: str) -> bool:
         """Whether this is a directory that the stage made, and did not remove. What it asks of one
         need not be told. For a load the same holds for all that lies outside of the project."""
         ...
+
+    def makes_inside(self, path: str) -> bool:
+        """Of a file that is not there: whether it goes into a directory that the stage made, and
+        nothing but that it makes it is to be told. Then it is told with that."""
 
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
@@ -139,6 +154,7 @@ class Listener(Protocol):
 class _Here(threading.local):
     is_quiet = False
     folder: int | None = None  # the open directory from which it opens a path
+    lists: str | None = None  # the directory of which it told `Listener.list` last
 
 
 listener: Listener | None = None
@@ -178,6 +194,7 @@ def install(host: tuple[str, ...]) -> None:
     _put_before_open()
     _put_before_starts()
     _put_before_entries()
+    _put_before_names()
     _put_before_modules()
     _put_before_ends_of_imports()
     _put_before_variables()
@@ -382,7 +399,10 @@ def _is_removal() -> bool:
 
 def _is_for_packages() -> bool:
     """It lists each place of `sys.path`, and asks for its time before it takes that list again."""
-    return caller(2).f_code.co_filename.endswith(_OF_PACKAGES)
+    frame: types.FrameType | None = caller(2)
+    while frame is not None and frame.f_code.co_filename == listening.__code__.co_filename:
+        frame = frame.f_back  # what stands before `os.listdir`
+    return frame is not None and frame.f_code.co_filename.endswith(_OF_PACKAGES)
 
 
 def _hear(event: str, given: tuple[Any, ...]) -> None:
@@ -407,6 +427,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 told.read(path)
                 return
             at = there(path, follow=False)
+            if at is None and flags & _MAKES == _MAKES and told.makes_inside(path):
+                return
             if at is not None and stat.S_ISLNK(at.st_mode):  # it says which file is written
                 told.ask(path)
                 with quiet():
@@ -428,6 +450,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 path = _whole_from(None, path or ".")
                 if not _is_for_packages():
                     told.list(path)
+                    _here.lists = path
                 else:
                     told.look_for(path, PACKAGES)
         elif event == "os.mkdir":
@@ -436,6 +459,8 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 return
             if there(path, follow=False) is None:
                 told.make(path)
+                if _asker().startswith(own):
+                    told.makes_place(path)
             else:
                 _fails(told, path)
         elif event in {"os.rename", "os.link"}:
@@ -657,8 +682,11 @@ def _put_before(name: str) -> None:
             return real(path, *args, **named)
         place = None
         try:
-            if told.hears_all or not _asker().startswith(own):
-                place = _whole_from(named.get("dir_fd"), path)
+            folder = named.get("dir_fd")
+            if folder is None and not told.hears_all and told.has_made(whole(path)):
+                pass  # whoever asks, and a stage that makes many files asks this for each
+            elif told.hears_all or not _asker().startswith(own):
+                place = _whole_from(folder, path)
                 if told.has_made(place):
                     place = None
                 elif _is_for_packages():
@@ -737,40 +765,85 @@ def _put_before_entries() -> None:
 
     @functools.wraps(real)
     def look(path: Any = None) -> Any:
-        entries = real(path)
+        _here.lists = None
+        try:
+            entries = real(path)
+        except FileNotFoundError:
+            _tell_names(_here.lists, None)
+            raise
         told = listening()
         if told is None or (not told.hears_all and _asker().startswith(own)) or _is_removal():
             return entries
         folder = posix.readlink(f"/proc/self/fd/{path}") if isinstance(path, int) else None
-        return _Entries(entries, folder)
+        return _Entries(entries, folder, None if told.hears_all else _here.lists)
 
     _stand_in("scandir", real, look)
     os.DirEntry = DirEntry  # type: ignore[misc]
 
 
+def _put_before_names() -> None:
+    real = os.listdir
+
+    @functools.wraps(real)
+    def look(path: Any = None) -> Any:
+        _here.lists = None
+        try:
+            names = real(path)
+        except FileNotFoundError:
+            _tell_names(_here.lists, None)
+            raise
+        _tell_names(_here.lists, tuple(names))
+        return names
+
+    _stand_in("listdir", real, look)
+
+
+def _tell_names(place: str | None, names: Sequence[Name] | None) -> None:
+    """None where there is no directory: somebody can make it and put something there."""
+    if place is None or (told := listening()) is None:
+        return
+    try:
+        told.gave(place, names)
+    except Exception as error:
+        told.failed(error)
+
+
 class _Entries:
-    """What `os.scandir` gives."""
+    """What `os.scandir` gives. Where it is told what that was, all of it is read at the first, so
+    that who stops early saw no other list than the one that is told."""
 
-    __slots__ = ("_entries", "_folder")
+    __slots__ = ("_entries", "_folder", "_place", "_real")
 
-    def __init__(self, entries: Any, folder: str | None) -> None:
-        self._entries = entries
+    def __init__(self, entries: Any, folder: str | None, place: str | None) -> None:
+        self._entries = self._real = entries
         self._folder = folder
+        self._place = place
+
+    def _read(self) -> None:
+        if (place := self._place) is not None:
+            self._place = None
+            names = tuple(self._real)
+            self._entries = iter(names)
+            _tell_names(place, names)
 
     def __iter__(self) -> Iterator[DirEntry]:
+        self._read()
         return map(DirEntry, self._entries, itertools.repeat(self._folder))
 
     def __next__(self) -> DirEntry:
+        self._read()
         return DirEntry(next(self._entries), self._folder)
 
     def __enter__(self) -> _Entries:
         return self
 
     def __exit__(self, *_: object) -> None:
-        self._entries.close()
+        self.close()
 
     def close(self) -> None:
-        self._entries.close()
+        self._place = None
+        self._entries = iter(())
+        self._real.close()
 
 
 class _KindOfEntry(type):

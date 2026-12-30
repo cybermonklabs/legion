@@ -19,7 +19,7 @@ import stat
 import sys
 import time
 import types
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from typing import Any
 
 import incremental_watch._c_code as _c_code
@@ -145,6 +145,8 @@ class _Load:
     def list(self, path: str) -> None:
         self.note("dir", path)
 
+    def gave(self, path: str, names: Sequence[_hooks.Name] | None) -> None: ...
+
     def ask(self, path: str) -> None:
         self.note("link", path)
 
@@ -175,9 +177,13 @@ class _Load:
 
     def found(self, path: str, what: int) -> None: ...
     def make(self, path: str) -> None: ...
+    def makes_place(self, path: str) -> None: ...
     def has_made(self, path: str) -> bool:
         self._looks_at = path, (below := self._from_root(path))
         return below is None
+
+    def makes_inside(self, path: str) -> bool:
+        return False
 
     def remove(self, path: str) -> None:
         at = there(path, follow=False)
@@ -211,7 +217,7 @@ _load: _Load | None = None
 _held: _library.Library | None = None
 _missed: dict[str, None] = {}
 _create = importlib.machinery.ExtensionFileLoader.create_module
-_KINDS = {"r": "file", "w": "file", "b": "file", "d": "dir", "s": "link", "l": "link"}
+_KINDS = {"r": "file", "w": "file", "b": "file", "d": "dir", "D": "dir", "s": "link", "l": "link"}
 
 
 def load_begins(
