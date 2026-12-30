@@ -308,6 +308,20 @@ bun_test(
     script = "test:harness",
 )
 
+# The block states' own tests, a database's included: the target supplies the database and psql,
+# and the test fails, not skips, where either is missing under Bazel.
+bun_test(
+    name = "block_state_test",
+    size = "small",
+    srcs = ["e2e/__tests__/block-state.test.ts"],
+    bun_args = ["e2e/__tests__/block-state.test.ts"],
+    data = _LANE_DATA + ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    overlay = API_GENERATED,
+    script = "test:harness",
+    services = ["postgres_bun"],
+    tools = ["postgresql"],
+)
+
 bun_test(
     name = "local_instance_support_test",
     size = "small",

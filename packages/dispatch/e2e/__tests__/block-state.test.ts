@@ -33,10 +33,13 @@ const missing = [
 ];
 const live = missing.length === 0;
 if (!live) {
-  console.warn(
-    `Skipped the tests in ${import.meta.path} that need a database. This run does not have: ` +
-      `${missing.join("; ")}. Supply what is missing and run the tests again.`
-  );
+  const refusal =
+    `The tests in ${import.meta.path} that need a database cannot run. This run does not have: ` +
+    `${missing.join("; ")}.`;
+  // Bazel's target supplies both (services postgres_bun, tools postgresql): there a missing one
+  // is a broken target, which a skip would hide.
+  if (process.env.TEST_SRCDIR !== undefined) throw new Error(refusal);
+  console.warn(`${refusal} Supply what is missing and run the tests again.`);
 }
 
 const database = `dispatch_block_state_${randomUUID().replaceAll("-", "_")}`;
@@ -189,7 +192,7 @@ test.skipIf(!live)(
   "the restore puts every table of the snapshot back, cycles, generated and identity columns and sequences included, and leaves the rest",
   async () => {
     await sql(
-      "create table schema_migrations (version bigint primary key)",
+      "create table if not exists schema_migrations (version bigint primary key)",
       "create table asks (id int primary key, reply_id int)",
       "create table comments (id int primary key, ask_id int references asks (id), body text not null)",
       "alter table asks add foreign key (reply_id) references comments (id)",
