@@ -494,6 +494,30 @@ fn opened_to_run(asked: &Asked) -> Result<Store> {
     Store::open_to_run(&asked.store)
 }
 
+/// Gives the store at `dir` to `with`, to be read alone: the one that the last run of this process left ([`KEPT`]), where it
+/// is that store, takes what came since ([`Store::again`]) and has the records of each version that are in it, as one opened
+/// to be read has them; else one opened to be read ([`Store::open_there`]), as before. None where no store is there.
+fn with_store_there<T>(dir: &Path, with: impl FnOnce(&Store) -> T) -> Result<Option<T>> {
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let is_kept = |one: &StillOpen| match (
+        std::fs::canonicalize(&one.asked),
+        std::fs::canonicalize(dir),
+    ) {
+        (Ok(kept), Ok(asked)) => kept == asked,
+        _ => false,
+    };
+    if kept.as_ref().is_some_and(is_kept) {
+        if !kept.as_mut().is_some_and(|one| one.store.again().is_ok()) {
+            *kept = None;
+        } else if let Some(one) = kept.as_ref().filter(|one| !one.store.has_waiting()) {
+            profile::note("store_kept_open", 1);
+            return Ok(Some(with(&one.store)));
+        }
+    }
+    drop(kept);
+    Ok(Store::open_there(dir)?.map(|store| with(&store)))
+}
+
 /// All that a call says, as the program gets it from its command line and from the first line of its plug-in.
 struct Asked {
     does_run: bool,
@@ -996,22 +1020,22 @@ fn collect(py: Python, store: PathBuf, age_s: u64, newest: usize) -> PyResult<(u
 #[pyfunction]
 fn asked(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, String>> {
     let found = py.detach(|| {
-        let Some(store) = Store::open_there(&store)? else {
-            return Ok(HashMap::new());
-        };
-        let of = |unit: &String| {
-            let record = store.records(unit).first()?;
-            let notes = record.notes.iter().flat_map(|list| list.iter());
-            let questions = notes.map(|note| store.facts.question(*note));
-            let questions: Vec<&Question> = questions
-                .filter(|question| !matches!(question, Question::Own(..)))
-                .collect();
-            serde_json::to_string(&questions).ok()
-        };
-        Ok(units
-            .into_iter()
-            .filter_map(|unit| of(&unit).map(|text| (unit, text)))
-            .collect())
+        let found = with_store_there(&store, |store| {
+            let of = |unit: &String| {
+                let record = store.records(unit).first()?;
+                let notes = record.notes.iter().flat_map(|list| list.iter());
+                let questions = notes.map(|note| store.facts.question(*note));
+                let questions: Vec<&Question> = questions
+                    .filter(|question| !matches!(question, Question::Own(..)))
+                    .collect();
+                serde_json::to_string(&questions).ok()
+            };
+            units
+                .into_iter()
+                .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
