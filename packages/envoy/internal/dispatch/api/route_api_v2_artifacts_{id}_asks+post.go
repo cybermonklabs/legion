@@ -32,7 +32,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         v2DocumentIDs(),
 		Refusals:    core.AskOpenRefusals(projectDocumentRefusals()...),
 		RefusalForm: core.RefusalProblem,
-
-		DecisionBlockExempt: core.AskExemption,
 	}
 })
