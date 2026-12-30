@@ -410,6 +410,10 @@ func (suite replaySuite) hasTestFailures() bool {
 
 var replayTraceCount = regexp.MustCompile(`^sqlcheck: [0-9]+ statements sent under a tree scope; `)
 
+// replayProcessLog matches a line of the daemon's own log (log/slog's default handler). Parallel
+// tests share that log, so the runner attributes each line to whichever test is active.
+var replayProcessLog = regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? (?:DEBUG|INFO|WARN|ERROR) `)
+
 func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 	suite := replaySuite{cases: map[string]*replayCase{}, packages: map[string]*replayCase{}}
 	var problems []error
@@ -448,8 +452,9 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 		switch {
 		case strings.Contains(line, replayClone):
 			test.clone = true
-		case strings.HasPrefix(line, replayMarker), strings.HasPrefix(line, replayAccepted), strings.HasPrefix(line, "testdb: migrated template "):
-			// The test runner can attribute fixture progress to any active test.
+		case strings.HasPrefix(line, replayMarker), strings.HasPrefix(line, replayAccepted), strings.HasPrefix(line, "testdb: migrated template "),
+			replayProcessLog.MatchString(line):
+			// The test runner can attribute fixture progress and the shared process log to any active test.
 		case replayTraceCount.MatchString(line), strings.HasPrefix(line, "sqlcheck: no statement was sent under a tree scope,"):
 			// The trace reports failure details separately from these counters.
 		case line == "PASS", line == "FAIL", strings.HasPrefix(line, "ok\t"), strings.HasPrefix(line, "FAIL\t"):
