@@ -49,6 +49,7 @@ const EDITORS = {
     oldBox: "Parent",
     oldOpener: "None, set parent issue",
     oldReturning: "None, set parent issue",
+    oldSave: "Save parent",
     save: CONTROL_LABELS.save_parent,
   },
   route: {
@@ -56,6 +57,7 @@ const EDITORS = {
     oldBox: "Message route",
     oldOpener: "Messages default to no route",
     oldReturning: `Messages default to ${ROUTE}`,
+    oldSave: "Save route",
     save: CONTROL_LABELS.save_route,
   },
 } as const;
@@ -67,12 +69,14 @@ const PAGES = [
     editorOf: async (page: Page, key: string, editor: Editor) => {
       await page.goto(`/issues/${key}`);
       await openIssueDetails(page);
-      const { oldBox, oldOpener, oldReturning } = EDITORS[editor];
+      const { oldBox, oldOpener, oldReturning, oldSave } = EDITORS[editor];
       return {
         box: page.getByRole("textbox", { exact: true, name: oldBox }),
+        cancel: page.getByRole("button", { exact: true, name: "Cancel" }),
         opener: page.getByRole("button", { name: oldOpener }),
         returning: page.getByRole("button", { name: oldReturning }),
         row: page.locator("body"),
+        save: page.getByRole("button", { exact: true, name: oldSave }),
       };
     },
     issuePages: 0,
@@ -87,9 +91,11 @@ const PAGES = [
       const opener = row.locator('[data-details-opener="control"]');
       return {
         box: row.getByRole("textbox", { exact: true, name: EDITORS[editor].box }),
+        cancel: row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel }),
         opener,
         returning: opener,
         row,
+        save: row.getByRole("button", { exact: true, name: EDITORS[editor].save }),
       };
     },
     issuePages: 1,
@@ -109,7 +115,11 @@ for (const { editorOf, issuePages, labelOf } of PAGES) {
           editor === "parent" && action === "Save"
             ? await createIssue({ project: "CORE", title: "Parent issue" })
             : undefined;
-        const { box, opener, returning, row } = await editorOf(page, issue.key, editor);
+        const { box, cancel, opener, returning, row, save } = await editorOf(
+          page,
+          issue.key,
+          editor
+        );
         await expect(opener, `${label}: opener is visible`).toBeVisible();
         await expect(
           page.locator("[data-issue-page]"),
@@ -125,9 +135,7 @@ for (const { editorOf, issuePages, labelOf } of PAGES) {
             new RegExp(`/api/v1/issues/${issue.key}$`)
           );
           try {
-            await row
-              .getByRole("button", { exact: true, name: EDITORS[editor].save })
-              .press("Enter");
+            await save.press("Enter");
             await expect.poll(held.count, { message: `${label}: Save sends one request` }).toBe(1);
             await expect(box, `${label}: the editor closes before the response`).toBeHidden();
             await expectHandoff(page, returning, label);
@@ -142,9 +150,7 @@ for (const { editorOf, issuePages, labelOf } of PAGES) {
           }
         } else {
           if (action === "Cancel") {
-            await row
-              .getByRole("button", { exact: true, name: CONTROL_LABELS.cancel })
-              .press("Enter");
+            await cancel.press("Enter");
           } else {
             await page.keyboard.press("Escape");
           }

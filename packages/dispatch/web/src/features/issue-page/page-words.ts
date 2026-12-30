@@ -533,7 +533,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   retry: "Retry",
   repository_inherited: "inherited or the project's default",
   save: "Save",
-  save_blocked_by: "Save blockers",
+  save_blocked_by: "Save what it waits on",
   save_parent: "Save parent",
   save_route: "Save route",
   send_change: "Send change",

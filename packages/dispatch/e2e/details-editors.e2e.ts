@@ -9,7 +9,7 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { listedSession, setLiveSessions } from "./agents";
 import { createIssue, createProject, patchIssue } from "./api";
 import { setDefaultFont } from "./default-font";
-import { gotoIssue, openDetails } from "./issue-page";
+import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
@@ -17,13 +17,23 @@ import { expect, type Locator, type Page, test } from "./test";
 const DESKTOP = { height: 900, width: 1280 };
 const PHONE = { height: 844, width: 360 };
 
-const PLACES = [
+interface Place {
+  readonly details: number;
+  readonly font: number;
+  readonly viewport: { readonly height: number; readonly width: number };
+}
+
+const PLACES: readonly Place[] = [
   { details: 384, font: 16, viewport: DESKTOP },
   { details: 280, font: 16, viewport: DESKTOP },
-  { details: 384, font: 16, viewport: PHONE },
+  { details: 360, font: 16, viewport: PHONE },
+  { details: 384, font: 12, viewport: DESKTOP },
+  { details: 384, font: 32, viewport: DESKTOP },
   { details: 280, font: 32, viewport: DESKTOP },
-  { details: 384, font: 32, viewport: PHONE },
+  { details: 360, font: 32, viewport: PHONE },
 ];
+
+const USUAL = { details: 384, font: 16, viewport: DESKTOP } as const;
 
 const EDITORS = [
   { label: PROPERTY_LABELS.route, save: CONTROL_LABELS.save_route },
@@ -56,14 +66,18 @@ async function seedIssue(): Promise<string> {
 async function openIssueWithDetails(
   page: Page,
   key: string,
-  { details, hasTouch }: { readonly details: number; readonly hasTouch: boolean }
+  { details, font, viewport }: Place,
+  hasTouch: boolean
 ): Promise<void> {
+  await page.setViewportSize(viewport);
   await withIssuePage(page.context(), "alice");
   await page.addInitScript((width) => {
     localStorage.setItem("dispatch.shell.margin-width:alice", String(width));
   }, details);
   await gotoIssue(page, buildIssuePath({ key, kind: "issue" }));
   await openDetails(page);
+  await setDefaultFont(page, font);
+  expect((await boxOf(marginShell(page))).width, "the width of Details").toBe(details);
   expect(
     await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
     "UNKNOWN: (any-pointer: coarse) does not say which pointer this page has"
@@ -129,22 +143,21 @@ for (const { apart, hasTouch, pointer } of POINTERS) {
   test.describe(`with ${pointer}`, () => {
     test.use({ hasTouch, viewport: DESKTOP });
 
-    // SLOW(>=2s): it loads the page in five places, and opens three editors in each.
-    test("each editor in Details holds its Save and Cancel whole at 384 px, at 280 px, on a phone of 360 px, and with a browser font of 32 px", async ({
+    // SLOW(>=2s): it loads the page in seven places, and opens three editors in each.
+    test("each editor in Details holds its Save and Cancel whole at 384 px, at 280 px, on a phone of 360 px, and with a browser font of 12 px and of 32 px", async ({
       page,
     }) => {
       const key = await seedIssue();
       const faults: string[] = [];
-      for (const { details, font, viewport } of PLACES) {
-        await page.setViewportSize(viewport);
-        await openIssueWithDetails(page, key, { details, hasTouch });
-        await setDefaultFont(page, font);
+      for (const place of PLACES) {
+        const { details, font, viewport } = place;
+        await openIssueWithDetails(page, key, place, hasTouch);
         for (const { label, save } of EDITORS) {
           const where = `${label}, Details ${details}, window ${viewport.width}, font ${font}`;
           const closed = await detailsSheet(page);
           const row = await openEditor(page, key, label);
           const sheet = await detailsSheet(page);
-          if (sheet.scrolls > closed.scrolls) {
+          if (sheet.scrolls > (font > 16 ? closed.scrolls : 0)) {
             faults.push(`${where}: Details scrolls ${sheet.scrolls} px sideways`);
           }
           for (const name of [save, CONTROL_LABELS.cancel]) {
@@ -164,7 +177,7 @@ for (const { apart, hasTouch, pointer } of POINTERS) {
 
     test(`the route editor's Save and Cancel stand ${apart} px apart`, async ({ page }) => {
       const key = await seedIssue();
-      await openIssueWithDetails(page, key, { details: 384, hasTouch });
+      await openIssueWithDetails(page, key, USUAL, hasTouch);
       const row = await openEditor(page, key, PROPERTY_LABELS.route);
       const [save, cancel] = await Promise.all(
         [CONTROL_LABELS.save_route, CONTROL_LABELS.cancel].map((name) =>
@@ -181,14 +194,23 @@ for (const { apart, hasTouch, pointer } of POINTERS) {
       await setLiveSessions([listedSession(session, "S")]);
       const key = await seedIssue();
       await patchIssue(key, { route: `session:${session}` });
-      await openIssueWithDetails(page, key, { details: 384, hasTouch });
       const row = detailsRow(page, PROPERTY_LABELS.route);
-      await expect(
-        row.locator('[data-details-opener="control"]'),
-        "the route does not draw the session's name"
-      ).toHaveText("S");
-      await expect(row.getByRole("link", { name: /^Open live conversation with S/ })).toBeVisible();
-      expect(await pressesOnWrongControl(row)).toEqual([]);
+      for (const place of [USUAL, { details: 280, font: 24, viewport: DESKTOP }]) {
+        const where = `Details ${place.details}, font ${place.font}`;
+        await openIssueWithDetails(page, key, place, hasTouch);
+        await expect(
+          row.locator('[data-details-opener="control"]'),
+          "the route does not draw the session's name"
+        ).toHaveText("S");
+        const arrow = await boxOf(
+          row.getByRole("link", { name: /^Open live conversation with S/ })
+        );
+        const { right } = await detailsSheet(page);
+        expect(arrow.x + arrow.width, `${where}: the arrow's right edge`).toBeLessThanOrEqual(
+          right
+        );
+        expect(await pressesOnWrongControl(row), where).toEqual([]);
+      }
     });
   });
 }

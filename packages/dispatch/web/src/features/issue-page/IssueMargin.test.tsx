@@ -5465,6 +5465,7 @@ test("a close made elsewhere leaves the focus on the route's control, which then
       STATE_LINES.closed
     );
     await settleFocus();
+    expect(control.tabIndex, "the close left the route's control in the Tab order").toBe(-1);
     expect(document.activeElement, "the close moved the focus off the route's control").toBe(
       control
     );
@@ -5480,6 +5481,60 @@ test("a close made elsewhere leaves the focus on the route's control, which then
     restore();
   }
 });
+
+async function tabStops(user: ReturnType<typeof userEvent.setup>): Promise<Element[]> {
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  const stops: Element[] = [];
+  for (;;) {
+    await user.tab();
+    const { activeElement } = document;
+    if (activeElement === null || activeElement === document.body) return stops;
+    if (stops.includes(activeElement)) return stops;
+    stops.push(activeElement);
+  }
+}
+
+test.each([
+  ["parent", CONTROL_LABELS.set_parent],
+  ["route", "Messages default to no route"],
+] as const)(
+  "on a closed issue Tab passes the route's control and the %s editor's box, and stops on Save and Cancel",
+  async (field, opener) => {
+    const user = userEvent.setup();
+    const { getIssue, restore } = stubIssueApi();
+    const { queryClient, unmount } = renderDetails();
+    const routeControl = () => screen.getByRole("button", { name: "Messages default to no route" });
+
+    try {
+      await screen.findByRole("button", { name: opener });
+      expect(await tabStops(user), "Tab never stops on an open issue's route").toContain(
+        routeControl()
+      );
+      await user.click(screen.getByRole("button", { name: opener }));
+      const box = await screen.findByLabelText(PROPERTY_LABELS[field]);
+      expect(await tabStops(user), `Tab never stops on an open issue's ${field} box`).toContain(
+        box
+      );
+
+      drawIssue(getIssue, queryClient, closedIssue);
+      await waitFor(() => expect(box).toHaveAttribute("aria-disabled", "true"));
+      const stops = await tabStops(user);
+      expect(stops, `Tab stops on a closed issue's ${field} box`).not.toContain(box);
+      const row = within(rowAt(field));
+      expect(stops).toContain(row.getByRole("button", { name: CONTROL_LABELS[`save_${field}`] }));
+      const cancel = row.getByRole("button", { name: CONTROL_LABELS.cancel });
+      expect(stops).toContain(cancel);
+
+      await user.click(cancel);
+      expect(await tabStops(user), "Tab stops on a closed issue's route").not.toContain(
+        routeControl()
+      );
+    } finally {
+      unmount();
+      restore();
+    }
+  }
+);
 
 test("a close made elsewhere leaves the focus on the blocked-by editor's Save while its save is out", async () => {
   const user = userEvent.setup();

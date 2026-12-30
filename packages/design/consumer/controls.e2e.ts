@@ -7,6 +7,9 @@ import {
   pointers,
   SCHEMES,
   seriousAxeFindings,
+  setRootFont,
+  TARGET_AT_ROOT_FONT,
+  targetHeight,
   targetsKeepOff,
 } from "./rows";
 
@@ -269,6 +272,21 @@ test.describe("with a touch screen", () => {
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
     expect(await targetsKeepOff(page)).toEqual([]);
   });
+
+  for (const [font, target] of TARGET_AT_ROOT_FONT) {
+    test(`with a root font of ${font} px a button is pressed ${target} px high, and no press area lies over a neighbour`, async ({
+      page,
+    }) => {
+      await open(page, 1280);
+      const media = await pointers(page);
+      expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+      await setRootFont(page, font);
+      expect(await targetHeight(page.getByRole("button", { exact: true, name: "Merge" }))).toBe(
+        target
+      );
+      expect(await targetsKeepOff(page)).toEqual([]);
+    });
+  }
 
   test("a text button keeps a 44 px target", async ({ page }) => {
     await open(page, 1440);

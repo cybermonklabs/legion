@@ -3036,6 +3036,7 @@ test.each(FIELD_EDITORS)(
       ).toHaveAccessibleDescription(`${help} ${STATE_LINES.closed}`);
       expect(box, `the ${field} box was taken out of reach`).not.toBeDisabled();
       expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box.tabIndex, `the close left the ${field} box in the Tab order`).toBe(-1);
       expect(document.activeElement, `the close moved the caret out of the ${field} box`).toBe(box);
       await user.type(box, "9");
       expect(box).toHaveValue(typed);

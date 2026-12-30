@@ -19,8 +19,6 @@ const ON_PAGE = {
 
 export type IssueField = "parent" | "route";
 
-const CLOSED = { id: "issue-editor-closed", words: STATE_LINES.closed } as const;
-
 type Refusal = ComponentProps<typeof Button>["refused"];
 
 export function IssueFieldForms({
@@ -40,34 +38,44 @@ export function IssueFieldForms({
   const { isPending, variables } = writes.updateIssue;
   const saving = isPending && variables?.input[field] !== undefined;
   const form = {
+    closedId: isClosed ? "issue-editor-closed" : undefined,
     drafts: writes.drafts,
-    isClosed,
     onClose,
-    refusal: isClosed ? CLOSED : isPending && !saving ? STATE_LINES.other_change_saving : undefined,
+    refusal: isPending && !saving ? STATE_LINES.other_change_saving : undefined,
     saving,
   };
   return field === "route" ? <RouteForm {...form} /> : <ParentForm {...form} issue={issue} />;
 }
 
+export function formBox(helpId: string, closedId: string | undefined) {
+  return {
+    "aria-describedby": closedId === undefined ? helpId : `${helpId} ${closedId}`,
+    ...heldField(closedId !== undefined),
+  };
+}
+
 export function FormActions({
   cancel,
+  closedId,
   refusal,
   saveLabel,
   saving,
   waiting = false,
 }: {
   cancel: () => void;
+  closedId?: string;
   refusal?: Refusal;
   saveLabel: string;
   saving: boolean;
   waiting?: boolean;
 }): ReactNode {
+  const closed = closedId === undefined ? undefined : { id: closedId, words: STATE_LINES.closed };
   return (
     <PaletteScope name="page">
-      <span className={`${CONTROL_WRAP} gap-y-2 ${pressLine}`}>
+      <span className={`${CONTROL_WRAP} ${pressLine}`}>
         <Button
           pending={saving}
-          refused={refusal}
+          refused={closed ?? refusal}
           type="submit"
           variant="secondary"
           wrap
@@ -85,6 +93,11 @@ export function FormActions({
         >
           {CONTROL_LABELS.cancel}
         </Button>
+        {closed === undefined ? null : (
+          <span className="sr-only" id={closed.id} {...pageChrome}>
+            {closed.words}
+          </span>
+        )}
       </span>
     </PaletteScope>
   );
@@ -93,12 +106,10 @@ export function FormActions({
 function EditorForm({
   cancel,
   children,
-  isClosed,
   onSubmit,
 }: {
   cancel: () => void;
   children: ReactNode;
-  isClosed: boolean;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }): ReactNode {
   return (
@@ -117,24 +128,19 @@ function EditorForm({
       onSubmit={onSubmit}
     >
       {children}
-      {isClosed ? (
-        <span className="sr-only" id={CLOSED.id} {...pageChrome}>
-          {CLOSED.words}
-        </span>
-      ) : null}
     </form>
   );
 }
 
 function RouteForm({
+  closedId,
   drafts,
-  isClosed,
   onClose,
   refusal,
   saving,
 }: {
+  closedId: string | undefined;
   drafts: IssueDrafts;
-  isClosed: boolean;
   onClose: () => void;
   refusal: Refusal;
   saving: boolean;
@@ -154,23 +160,24 @@ function RouteForm({
     onClose();
   };
   return (
-    <EditorForm cancel={cancel} isClosed={isClosed} onSubmit={save}>
+    <EditorForm cancel={cancel} onSubmit={save}>
       {}
       <label className="sr-only" htmlFor="issue-route" {...pageChrome}>
         {PROPERTY_LABELS.route}
       </label>
       <input
-        aria-describedby={isClosed ? `issue-route-help ${CLOSED.id}` : "issue-route-help"}
-        {...heldField(isClosed)}
+        {...formBox("issue-route-help", closedId)}
         className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
         id="issue-route"
         onChange={(event) => drafts.writeRoute(event.target.value)}
         placeholder="role:legion-controller-core"
         ref={input}
+        tabIndex={closedId === undefined ? undefined : -1}
         value={drafts.route}
       />
       <FormActions
         cancel={cancel}
+        closedId={closedId}
         refusal={
           refusal ??
           (drafts.routeIsValid
@@ -192,15 +199,15 @@ function RouteForm({
 }
 
 function ParentForm({
+  closedId,
   drafts,
-  isClosed,
   issue,
   onClose,
   refusal,
   saving,
 }: {
+  closedId: string | undefined;
   drafts: IssueDrafts;
-  isClosed: boolean;
   issue: IssueDetails;
   onClose: () => void;
   refusal: Refusal;
@@ -221,23 +228,24 @@ function ParentForm({
     onClose();
   };
   return (
-    <EditorForm cancel={cancel} isClosed={isClosed} onSubmit={save}>
+    <EditorForm cancel={cancel} onSubmit={save}>
       {}
       <label className="sr-only" htmlFor="issue-parent" {...pageChrome}>
         {PROPERTY_LABELS.parent}
       </label>
       <input
-        aria-describedby={isClosed ? `issue-parent-help ${CLOSED.id}` : "issue-parent-help"}
-        {...heldField(isClosed)}
+        {...formBox("issue-parent-help", closedId)}
         className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
         id="issue-parent"
         onChange={(event) => drafts.writeParent(event.target.value)}
         placeholder={`${issue.project}-12`}
         ref={input}
+        tabIndex={closedId === undefined ? undefined : -1}
         value={drafts.parent}
       />
       <FormActions
         cancel={cancel}
+        closedId={closedId}
         refusal={refusal}
         saveLabel={CONTROL_LABELS.save_parent}
         saving={saving}
