@@ -48,7 +48,7 @@ func (publishOnly) Request(subject string, _ contracts.Envelope, _ envoybustest.
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
 }
 
-func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ string, _ envoybustest.Keep) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no stored publish (to %q)", subject))
 }
 
@@ -92,11 +92,11 @@ func (w deadlineWindow) Request(subject string, item contracts.Envelope, opts en
 	return w.Sender.Request(subject, item, opts)
 }
 
-func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) <-chan error {
 	if w.passed() {
 		return answered(fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline))
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, keep)
 }
 
 func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
