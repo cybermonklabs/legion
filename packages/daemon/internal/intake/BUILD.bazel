@@ -345,7 +345,7 @@ exports_files(
 # keep
 filegroup(
     name = "workflow_event_fixtures",
-    srcs = glob(["testdata/dispatch/*.json"]) + ["testdata/github/review.json"],
+    srcs = glob(["testdata/dispatch/*.json"]),
     visibility = ["//packages/daemon/internal/workflow:__pkg__"],
 )
 
