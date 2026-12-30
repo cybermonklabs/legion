@@ -258,7 +258,10 @@ describe("dispatch comment --under", () => {
       "Still on it.",
     ]);
     expect(code, stdout).toBe(0);
-    expect(posted()[0]?.body).toMatchObject({ under: `dispatch://DSP-1/ask/${ASK}`, turn: "agent" });
+    expect(posted()[0]?.body).toMatchObject({
+      under: `dispatch://DSP-1/ask/${ASK}`,
+      turn: "agent",
+    });
   });
 
   test("under that names no issue, without --issue, says so", async () => {

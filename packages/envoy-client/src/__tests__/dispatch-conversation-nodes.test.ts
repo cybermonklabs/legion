@@ -58,7 +58,8 @@ async function cli(argv: readonly string[], answer: Answer) {
               path,
               body: request.method === "POST" ? await request.json() : null,
             });
-            if (path !== route) return Response.json({ error: "unexpected route" }, { status: 500 });
+            if (path !== route)
+              return Response.json({ error: "unexpected route" }, { status: 500 });
             return Response.json(answer.body, { status: answer.status });
           }
         ),
@@ -112,7 +113,11 @@ test("dispatch check stands under its first requirement and sends each field as 
         kind: "check",
         text: "Reload the page and count the rows.",
         serves: [first, second],
-        fields: { negative_control: "Drop the last row on save.", surface: "browser", removes: "true" },
+        fields: {
+          negative_control: "Drop the last row on save.",
+          surface: "browser",
+          removes: "true",
+        },
       },
     ],
   ]);
@@ -162,7 +167,13 @@ test("each refusal of the route prints Dispatch's words and the next step on its
   const create = ["requirement", "--issue", "DSP-1", "--under", ask, "--text", "Keep each row."];
   const edit = ["check", "--issue", "DSP-1", "--node", check, "--when", "before_merge"];
   for (const [argv, status, code, error, step] of [
-    [create, 400, "NODE_NEEDS_SOURCE", "no person answered the ask", "ask the person with dispatch ask"],
+    [
+      create,
+      400,
+      "NODE_NEEDS_SOURCE",
+      "no person answered the ask",
+      "ask the person with dispatch ask",
+    ],
     [
       edit,
       400,
@@ -214,7 +225,15 @@ test("the command refuses a call it can judge before it sends anything", async (
   for (const [argv, problem] of [
     [["requirement", "--issue", "DSP-1", "--text", "Keep each row."], "--under is required"],
     [
-      ["requirement", "--issue", "DSP-1", "--under", "dispatch://DSP-1/spec#b-r1", "--text", "Keep."],
+      [
+        "requirement",
+        "--issue",
+        "DSP-1",
+        "--under",
+        "dispatch://DSP-1/spec#b-r1",
+        "--text",
+        "Keep.",
+      ],
       "--under must be one of",
     ],
     [[...create, "--serves", first], "--negative-control is required for a before_merge check"],

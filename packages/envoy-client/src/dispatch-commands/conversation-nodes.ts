@@ -117,7 +117,9 @@ function addressProblems(args: ToolArguments, kind: Kind, naming: Naming): strin
   for (const served of optionalStringArray(args, "serves") ?? []) {
     if (naming.firstCheck && served === NEW_REQUIREMENT) continue;
     if (storedAddress(served, ["requirement"]) === undefined) {
-      problems.push(`--serves must be a dispatch://requirement/<uuid>, got ${JSON.stringify(served)}`);
+      problems.push(
+        `--serves must be a dispatch://requirement/<uuid>, got ${JSON.stringify(served)}`
+      );
     }
   }
   return problems;

@@ -14,8 +14,8 @@ import {
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
-import { underAsk, underMessage } from "./dispatch-api-under";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
+import { underAsk, underMessage } from "./dispatch-api-under";
 import { askFollowerWrites, issueFieldWrites } from "./dispatch-route-tools/writes-fields";
 import {
   ARTIFACT_ATTRIBUTE_SPELLING_RULE,
@@ -1431,10 +1431,7 @@ function checkArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<string
       .optional(),
     surface: z.enum(CHECK_SURFACES).describe("Where the check looks.").optional(),
     run: z.string({ min: 1 }).describe("The command or steps that run the check.").optional(),
-    ci_check: z
-      .string({ min: 1 })
-      .describe("The CI job whose result proves the check.")
-      .optional(),
+    ci_check: z.string({ min: 1 }).describe("The CI job whose result proves the check.").optional(),
     ci_repo: z
       .string({ min: 1 })
       .describe("The owner/repo whose pull requests the check applies to.")
@@ -1449,7 +1446,9 @@ function checkArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): Record<string
       .optional(),
     procedure: z
       .enum(CHECK_PROCEDURES)
-      .describe("What decides the check: a program runs a test; a query or an agent decides one with no test.")
+      .describe(
+        "What decides the check: a program runs a test; a query or an agent decides one with no test."
+      )
       .optional(),
     program: z
       .string({ min: 1 })
