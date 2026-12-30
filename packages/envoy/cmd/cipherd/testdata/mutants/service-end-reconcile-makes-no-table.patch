@@ -1,0 +1,17 @@
+# service-end-reconcile-makes-no-table: the command makes no table on a backup of an older release.
+# package: ./cmd/cipherd/
+# must fail: TestReconcileServiceEndsMakesTheTablesOfAnOlderBackup/login_while_no_copy_serves
+# must fail: TestReconcileServiceEndsMakesTheTablesOfAnOlderBackup/broker_while_no_copy_serves
+# must fail: TestReconcileServiceEndsMakesTheTablesOfAnOlderBackup/both_while_no_copy_serves
+# must fail: TestReconcileServiceEndsMakesTheTablesOfAnOlderBackup/one_database_without_the_login_tables
+--- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
++++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
+@@ -105,7 +105,7 @@
+ 	if loginDue {
+ 		lacking = append(lacking, logins)
+ 	}
+-	if len(lacking) == 0 {
++	if len(lacking) != 0 {
+ 		return nil
+ 	}
+ 	err = enroll.RefuseBesideServing(ctx, st.Pool)

@@ -848,10 +848,10 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
-// policy-head, policy-addresses and end-restored-rights subcommands must not. All nine open the
-// store here, so each subcommand reaches the same database and signs in to it the same way as the
-// server.
+// this, end-restored-rights and reconcile-service-ends do where a restored backup needs it
+// (tablesDue), and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
+// policy-head and policy-addresses subcommands must not. Each opens the store here, so each
+// subcommand reaches the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
 	if err != nil {

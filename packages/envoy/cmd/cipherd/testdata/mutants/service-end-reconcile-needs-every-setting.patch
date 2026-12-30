@@ -1,0 +1,15 @@
+# service-end-reconcile-needs-every-setting: the command does not start with the two addresses alone.
+# package: ./cmd/cipherd/
+# must fail: TestEachDatabaseGetsTheEndsOfTheOther/two_databases
+# must fail: TestStoredEndsAcrossCopiesAndRestores/both-databases-from-one-backup
+--- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
++++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
+@@ -29,7 +29,7 @@
+ const reconcileSkew = config.MaxProofSkewSeconds * time.Second
+ 
+ func runReconcileServiceEnds(ctx context.Context, stdout, stderr io.Writer) int {
+-	cfg, err := config.LoadDatabases(os.Getenv)
++	cfg, err := config.Load(os.Getenv)
+ 	if err != nil {
+ 		fmt.Fprintf(stderr, "%s: %v\n", reconcileServiceEndsCommand, err)
+ 		return 2

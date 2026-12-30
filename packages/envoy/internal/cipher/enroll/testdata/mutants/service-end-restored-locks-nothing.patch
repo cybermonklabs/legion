@@ -3,13 +3,22 @@
 # must fail: TestTheEndOfARestoredBackupTakesALoginThatItWaitedFor
 --- a/packages/envoy/internal/cipher/enroll/restored_rights.go
 +++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
-@@ -88,9 +88,6 @@
- 	if err != nil {
- 		return RestoredRights{}, err
- 	}
--	if err := lockRestoredRights(ctx, tx, absent); err != nil {
--		return RestoredRights{}, fmt.Errorf("enroll: lock the rights: %w", err)
+@@ -62,7 +62,7 @@
+ 	return "enroll: brokers count as serving on the database: " + strings.Join(copies, ", ")
+ }
+ 
+-const lockRestoredRights = `lock table browser_sessions, person_signins, launcher_credentials, oauth_device_codes,
++const _ = `lock table browser_sessions, person_signins, launcher_credentials, oauth_device_codes,
+ 	oauth_actor_bindings, oauth_refresh_tokens, oauth_access_tokens, oauth_narrowed_access_tokens,
+ 	enrollments, grants, requests, oauth_pod_sessions, oauth_pane_sessions, result_grants in exclusive mode`
+ 
+@@ -84,9 +84,6 @@
+ 	var err error
+ 	if ended.Ends, err = serviceends.StoreEnds(ctx, tx, since); err != nil {
+ 		return RestoredRights{}, fmt.Errorf("enroll: store the ends since the backup: %w", err)
 -	}
- 	var ended RestoredRights
+-	if _, err := tx.Exec(ctx, lockRestoredRights); err != nil {
+-		return RestoredRights{}, fmt.Errorf("enroll: lock the rights: %w", err)
+ 	}
  	for _, key := range revoked {
  		unknown, err := store.StoreRevokedSignInTx(ctx, tx, key.Person, key.Thumbprint)

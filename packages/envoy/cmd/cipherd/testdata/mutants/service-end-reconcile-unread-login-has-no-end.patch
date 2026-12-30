@@ -1,13 +1,13 @@
 # service-end-reconcile-unread-login-has-no-end: a login's database that cannot be read counts as one without an end.
 # package: ./cmd/cipherd/
-# must fail: TestReconcileServiceEndsNamesWhatItCannotUse/the_login_database_has_no_table
+# must fail: TestReconcileServiceEndsNamesWhatItCannotUse/the_login_database_lost_its_table
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -89,7 +89,7 @@
+@@ -143,7 +143,7 @@
  func (r reconciler) run(ctx context.Context) (changed reconciled, failed []error, err error) {
  	atLogin, err := r.login.Ends(ctx)
  	if err != nil {
--		return reconciled{}, nil, endsUnread("the login's database", err)
+-		return reconciled{}, nil, fmt.Errorf("the login's database: %w", err)
 +		atLogin = nil
  	}
  	atBroker, err := r.broker.Ends(ctx)

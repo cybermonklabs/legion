@@ -196,7 +196,7 @@ func newEndRouteStand(t *testing.T, onTwo bool) *endRouteStand {
 	return s
 }
 
-func (s *endRouteStand) operatorAt(t *testing.T, issued time.Time) string {
+func (s *endsStand) operatorAt(t *testing.T, issued time.Time) string {
 	t.Helper()
 	claims := s.google.Claims("1234567890", cutGoogle)
 	claims["email"], claims["email_verified"] = endOperator, true

@@ -11,4 +11,4 @@
 +	if stored == nil || !slices.Equal(holdRowLines(*stored)[:4], holdRowLines(asked)[:4]) {
  		return
  	}
- 	slog.Info(operatorActMessage, append([]any{"act", "hold_changed", "hold", stored.HoldID, "phase", stored.Phase,
+ 	slog.Info(OperatorActMessage, append([]any{ActField, ActHoldChanged, "hold", stored.HoldID, "phase", stored.Phase,

@@ -4,10 +4,10 @@
 # must fail: TestARestoredBackupGivesNoRight/the_key_of_an_ended_sign-in_is_refused
 --- a/packages/envoy/internal/cipher/enroll/restored_rights.go
 +++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
-@@ -92,7 +92,7 @@
+@@ -88,7 +88,7 @@
+ 	if _, err := tx.Exec(ctx, lockRestoredRights); err != nil {
  		return RestoredRights{}, fmt.Errorf("enroll: lock the rights: %w", err)
  	}
- 	var ended RestoredRights
 -	for _, key := range revoked {
 +	for _, key := range revoked[:0] {
  		unknown, err := store.StoreRevokedSignInTx(ctx, tx, key.Person, key.Thumbprint)

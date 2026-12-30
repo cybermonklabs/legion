@@ -14,4 +14,4 @@
 +	if stored == nil || asked.Sig == "" {
  		return
  	}
- 	slog.Info(operatorActMessage, append([]any{"act", "hold_changed", "hold", stored.HoldID, "phase", stored.Phase,
+ 	slog.Info(OperatorActMessage, append([]any{ActField, ActHoldChanged, "hold", stored.HoldID, "phase", stored.Phase,

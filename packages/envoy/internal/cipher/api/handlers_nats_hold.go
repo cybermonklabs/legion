@@ -303,8 +303,8 @@ func logHoldChange(asked natshold.Row, stored *natshold.Row, more ...any) {
 	if stored == nil || stored.Sig != asked.Sig || !slices.Equal(holdRowLines(*stored), holdRowLines(asked)) {
 		return
 	}
-	slog.Info(operatorActMessage, append([]any{"act", "hold_changed", "hold", stored.HoldID, "phase", stored.Phase,
-		"gen", stored.Gen, "by", stored.UpdatedBy, "at", pathTime(stored.UpdatedAt)}, more...)...)
+	slog.Info(OperatorActMessage, append([]any{ActField, ActHoldChanged, "hold", stored.HoldID, "phase", stored.Phase,
+		"gen", stored.Gen, ActByField, stored.UpdatedBy, ActAtField, pathTime(stored.UpdatedAt)}, more...)...)
 }
 
 // holdMoveBody is PUT /v1/nats-hold's body.

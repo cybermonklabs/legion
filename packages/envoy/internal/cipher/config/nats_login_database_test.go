@@ -39,3 +39,20 @@ func TestTheLoginsDatabaseSignsInByTheRulesOfTheBrokersOwn(t *testing.T) {
 		})
 	}
 }
+
+func TestTheTwoDatabasesAreRefusedByTheirOwnNames(t *testing.T) {
+	isolatePostgresDefaults(t)
+	const broker, login = "postgres://broker@db.internal.example:5432/broker", "postgres://login@db.internal.example:5432/login"
+	cfg, err := LoadDatabases(env(map[string]string{"BROKER_DATABASE_URL": broker, NATSLoginDatabaseVariable: login}))
+	require.NoError(t, err)
+	require.Equal(t, [2]string{broker, login}, [2]string{cfg.DatabaseURL, cfg.NATS.LoginDatabaseURL})
+	for name, row := range map[string]struct{ broker, login, names string }{
+		"no-broker":         {"", login, "BROKER_DATABASE_URL"},
+		"login-placeholder": {broker, "postgres://login:" + databasePasswordPlaceholder + "@db.internal.example:5432/login", NATSLoginDatabaseVariable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadDatabases(env(map[string]string{"BROKER_DATABASE_URL": row.broker, NATSLoginDatabaseVariable: row.login}))
+			require.ErrorContains(t, err, row.names)
+		})
+	}
+}
