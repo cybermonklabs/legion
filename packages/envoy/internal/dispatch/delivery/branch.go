@@ -157,6 +157,11 @@ type StoredBranchObservation struct {
 	answer BranchAnswer
 }
 
+// CarriesCommit reports whether the stored answer placed the commit on the branch.
+func (o StoredBranchObservation) CarriesCommit() bool {
+	return o.answer == BranchCarries
+}
+
 // StillCurrent compares with stored membership only; it does not refresh the answer via GitHub.
 func (o StoredBranchObservation) StillCurrent(ctx context.Context, q store.Queryer, repo, sha string, now time.Time) (bool, error) {
 	if o.branch == "" {
@@ -265,6 +270,11 @@ func (c *Branches) readCommitOnBranch(
 		answer, err = askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
 	}
 	if err != nil {
+		if errors.Is(err, githubapp.ErrCompareNotFound) && errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			if held, fresh := c.get(carry, repoFull, now); fresh && held.read == RepositoryReadable && held.branch != "" && held.branch != branch {
+				return branchRead{answer: BranchDoesNotCarry}
+			}
+		}
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit is on a branch", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
 			return branchRead{answer: BranchUnknown}
@@ -433,6 +443,19 @@ func readRepository(ctx context.Context, client *githubapp.Client, repoFull stri
 		return githubapp.RepositoryAnswer{}, err
 	}
 	return client.Repository(ctx, token, owner, repo)
+}
+
+// RepositoryHasBranch checks the exact branch in a repository already known to be readable.
+func RepositoryHasBranch(ctx context.Context, client *githubapp.Client, repoFull, branch string) (bool, error) {
+	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	if err != nil {
+		return false, err
+	}
+	_, err = client.Branch(ctx, token, owner, repo, branch)
+	if errors.Is(err, githubapp.ErrNoBranch) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repoFull, branch, sha string) (bool, error) {

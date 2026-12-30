@@ -41,6 +41,7 @@ type ComparisonReader struct {
 	server            *Server
 	words             CheckWordsMemo
 	readOnly          bool
+	resultBases       bool
 	at                string
 	repos             map[string]RepositoryAnswer
 	defaults          map[string]defaultBranchAnswer
@@ -61,6 +62,7 @@ type ComparisonReader struct {
 	readThroughs      map[[3]string]struct{}
 	commits           map[[3]string]comparedBranchCommit
 	exactCommits      map[[3]string]delivery.BranchAnswer
+	recordedBranches  map[[2]string]delivery.BranchAnswer
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
 	wholeReads        []delivery.CIWholeRead

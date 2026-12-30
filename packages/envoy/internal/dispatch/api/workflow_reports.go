@@ -215,10 +215,11 @@ func (s *server) readRunReportPull(ctx context.Context, read *runReportPullRead)
 	}
 	ctx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, "run-report"), 10*time.Second)
 	defer cancel()
-	if err := s.TakeResultsRead(ctx); err != nil {
+	release, err := s.TakeResultsRead(ctx)
+	if err != nil {
 		return
 	}
-	defer func() { <-s.ResultsReads }()
+	defer release()
 	if read.launch || read.resolve {
 		owner, repo, err := refs.SplitGitHubRepo(read.pull.Repository)
 		if err != nil {

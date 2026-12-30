@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch shows after-merge results on the recorded merge base and keeps the exact merge after a squash or branch deletion. Close checks still require delivery to the protected branch.
+time: 2026-12-30T04:45:06Z
+custom:
+  Issue: INFRA-1691

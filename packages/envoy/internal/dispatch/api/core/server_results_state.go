@@ -26,27 +26,37 @@ type ServerResultsState struct {
 	CommitPulls            delivery.CommitPullReads                                        `json:"-" dispatch:"private"`
 	CheckStatesSchedule    CheckStatesSchedule                                             `json:"-" dispatch:"private"`
 	CheckStatesHooks       CheckStatesHooks                                                `json:"-" dispatch:"private"`
-	ResultsReads           chan struct{}                                                   `json:"-" dispatch:"private"`
-	ResultsReadsOnce       sync.Once                                                       `json:"-" dispatch:"private"`
+	resultsReads           resultsReadLimit
+	checkReads             resultsReadLimit
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency
 
 const resultsComputationConcurrency = 8
 
-func (s *Server) TakeResultsRead(ctx context.Context) error {
-	s.ResultsReadsOnce.Do(func() {
-		s.ResultsReads = make(chan struct{}, resultsComputationConcurrency)
+type resultsReadLimit struct {
+	once  sync.Once
+	slots chan struct{}
+}
+
+func (s *Server) TakeResultsRead(ctx context.Context) (func(), error) {
+	return s.resultsReads.take(ctx)
+}
+
+func (l *resultsReadLimit) take(ctx context.Context) (func(), error) {
+	l.once.Do(func() {
+		l.slots = make(chan struct{}, resultsComputationConcurrency)
 	})
+	release := func() { <-l.slots }
 	select {
-	case s.ResultsReads <- struct{}{}:
+	case l.slots <- struct{}{}:
 		if err := ctx.Err(); err != nil {
-			<-s.ResultsReads
-			return err
+			release()
+			return nil, err
 		}
-		return nil
+		return release, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 

@@ -74,12 +74,15 @@ type IssueCheckResults struct {
 }
 
 type ResultsView struct {
-	Standing      bool   `json:"-" dispatch:"private"`
-	Check         string `json:"-" dispatch:"private"`
-	NoComparisons bool   `json:"-" dispatch:"private"`
+	Standing       bool   `json:"-" dispatch:"private"`
+	Check          string `json:"-" dispatch:"private"`
+	NoComparisons  bool   `json:"-" dispatch:"private"`
+	ExcludeResults bool   `json:"-" dispatch:"private"`
+	resultBases    bool
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *DisplayTreeReader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+	view.resultBases = at == NoCommitNamed && gate == nil && !view.ExcludeResults
 	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads); flushErr != nil {
@@ -145,12 +148,18 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	var reader *ComparisonReader
 	if !atCut {
 		if s.Deps.ResultsGitHubForAPI() != nil {
-			if err := s.TakeResultsRead(ctx); err != nil {
+			limit := &s.checkReads
+			if view.resultBases {
+				limit = &s.resultsReads
+			}
+			release, err := limit.take(ctx)
+			if err != nil {
 				return IssueCheckResults{}, nil, err
 			}
-			defer func() { <-s.ResultsReads }()
+			defer release()
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
+		reader.resultBases = view.resultBases
 		if gate != nil {
 			reader.gateHeads = gate.Heads
 		}
@@ -165,6 +174,9 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
+			}
+			if view.resultBases && checks[index].When == CheckWhenAfterMerge {
+				reader.placeAfterMergeResults(ctx, &checks[index])
 			}
 		}
 	}
@@ -186,6 +198,9 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		}
 		if atCut {
 			checkAtTheCut(ctx, check, index, ciAtCut)
+		}
+		if view.ExcludeResults {
+			check.Results = []displaymodel.CheckResult{}
 		}
 		if view.NoComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
