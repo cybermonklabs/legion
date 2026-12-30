@@ -68,7 +68,7 @@ Set `DISPATCH_NATS_DISABLED=1` only where one Dispatch process uses the database
 
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
 Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
-Dispatch waits up to five seconds to connect, then up to five seconds for a stream read.
+Dispatch waits up to five seconds in all for the connection and a read of the stream.
 If the stream exists, Dispatch starts.
 If NATS confirms it is missing, Dispatch exits with an error before binding a port, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream.
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
@@ -384,7 +384,9 @@ each step above is one `pulumi up` of the component's `signingKeyGenerations`, t
 of key generations `DISPATCH_SIGNING_KEY` holds. A deployment running one key is at `[0]`; step 1
 is `[0, 1]`, step 2 is `[1, 0]`, and step 3 is `[1]`. The component generates each generation's
 key, renders them in the list's order and replaces the app's pods on each apply, which is the
-restart each step needs. Its README (`packages/envoy/infra/README.md`) holds the rest of the
+restart each step needs. Where you keep the keys in Kubernetes Secrets of your own, the component's
+`signingKeys` holds the same ordered list by the Secrets' names, and each step is one `pulumi up`
+of it. Its README (`packages/envoy/infra/README.md`) holds the rest of the
 procedure: which pods roll, what a dropped generation costs, and the two lists the component
 refuses.
 
@@ -573,6 +575,7 @@ order:
   `pass issue-last-event-fill`, `pass version-counts-fill` and `pass person-answers-fill`
   (while this build's receipt is missing),
   `pass workflow-step-order-fill` (until the fill is done),
+  `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -1666,10 +1669,11 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the `person_answers` fill, the workflow step order fill, the decisions step's first phase,
-   the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
-   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
-   are outside the anchor artifact index, zero included. After the release passes, it builds the
+   the `person_answers` fill, the workflow step order fill, the workflow task attempt keys fill,
+   the decisions step's first phase, the parent status repair (with a project in
+   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the dashboard assets'
+   publication and pruning. It logs how many asks are outside the anchor artifact index, zero
+   included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new worker processes, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -1822,6 +1826,33 @@ What most of the release passes leave, and how some of them fail:
   cannot apply table changes to a view. Restore a data-only backup that contains the old tables
   at the schema version it was taken from, then migrate the restored database.
   See [the aggregate view migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261229230807_workflow_step_aggregate_views.up.sql).
+- The workflow task attempt keys fill prepares the metadata that issue lists use for steps.
+  The triggers update the metadata as earlier server versions continue serving.
+  The pass locks up to 256 source rows at a time and commits each batch with its cursor.
+  If `migrate` stops during the fill, run it again with the same database.
+  A step-on server names `pass workflow-task-attempt-keys-fill` in `/readyz` until the fill is done and its triggers are `ENABLE ALWAYS`.
+  A step-off server completes the pass before it listens.
+
+  On a logical replication publisher, include `workflow_task_attempts` and exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill`.
+  The subscriber's source triggers maintain its own projection, and `migrate` fills any older attempts on that database.
+
+  For a data-only restore, stop all Dispatch processes, release passes, and replication apply on the target before restoring.
+  Exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill` from the data dump with `pg_dump --exclude-table-data` for each table.
+  After restoring the authoritative source, run the following as the schema owner.
+  It also clears any derived rows or completion marker loaded from an existing dump.
+
+  ```sql
+  begin;
+  set local lock_timeout = '500ms';
+  alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_insert;
+  alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_update;
+  alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_delete;
+  truncate public.workflow_task_attempt_keys, public.workflow_task_attempt_keys_fill;
+  insert into public.workflow_task_attempt_keys_fill default values;
+  commit;
+  ```
+
+  Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build. The build is the name the build claims for itself: the stamped commit; in a build
   that was not stamped, its Go build ID, when the first note of the executable's ELF
