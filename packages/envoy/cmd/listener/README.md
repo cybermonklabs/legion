@@ -194,6 +194,7 @@ it fails with messages missing on v2.10.29.
   The server's last delivery stores the report because the server will not deliver it again after a NAK.
   A message on the broker's lane or the notice lane whose read fails on that delivery ends with no report.
   A message to a session with no record, or with a record past the gone horizon, waits.
+  Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default 60 s), counted from that delivery and not from the message's age in the stream, so a session that is only restarting registers again and gets the message from its consumer with no wake.
   A later delivery of a message younger than that wait is sent back for the rest of it, counted from when the stream stored the message: a pod that took the message over may be the first to handle it.
   So no message is due again while the subscription goes:
   the server pushes a message due at once at the deliver subject, and one that lands after the drain's unsubscribe and before the standby subscribes reaches no subscriber, so the server leaves it to its ack wait.

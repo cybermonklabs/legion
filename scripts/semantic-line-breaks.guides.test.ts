@@ -14,6 +14,7 @@ const REPO_ROOT = resolve(import.meta.dir, "..");
 const GUIDES = [
   "AGENTS.md",
   "CONTRIBUTING.md",
+  "scripts/e2e/README.md",
   "docs/kubernetes.md",
 ];
 const TESTING = "docs/testing";
