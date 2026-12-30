@@ -62,6 +62,7 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 		{"a PEM private key the cut ran through", []string{"printf", pemCut}, []string{"printf", "[redacted]"}},
 		{"a GitHub token the cut ran through", []string{"echo", strings.Repeat("a", 250) + classic[:6]}, []string{"echo", strings.Repeat("a", 250) + "[redac"}},
 		{"text that only begins like a credential", []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29", "tskey", "sk-ant"}, []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29", "tskey", "sk-ant"}},
+		{"text that only begins like a JWT", []string{"jq", ".publicKeyJwk.kty.value", "--cursor=eyJwYWdlIjozfQ"}, []string{"jq", ".publicKeyJwk.kty.value", "--cursor=eyJwYWdlIjozfQ"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := loggedCommand(row.command, nil); !reflect.DeepEqual(got, row.want) {
@@ -86,26 +87,38 @@ func argLengths(args []string) []int {
 	return lengths
 }
 
-// TestATailscaleTokenOfAnEarlierReleaseIsRedacted: a session that still holds a Tailscale token
-// runs a later release with it on its command line. That release hands out another value, so only
-// the token's shape tells that it is a secret. No part of it is recorded, in full or where the cut
-// of a long argument runs through it.
-func TestATailscaleTokenOfAnEarlierReleaseIsRedacted(t *testing.T) {
+// TestATokenOfAnEarlierReleaseIsRedacted: a session that still holds a token of an earlier release
+// runs a later one with it on its command line. That release hands out another value, so only the
+// token's shape tells that it is a secret. No part of it is recorded, in full or where the cut of a
+// long argument runs through it, and the text around it stays.
+func TestATokenOfAnEarlierReleaseIsRedacted(t *testing.T) {
 	t.Parallel()
 	const other = "not-a-secret-value-0001"
-	token := shaped("ts", "key-", "api-kNotASecret0CNTRL-NotASecret")
-	m, enr, key, _ := newFixture(t)
-	retag(t, m, policytest.Secret("OTHER_KEY", fixtureOperator, policy.TierAgent, other))
-	_, grantID := grantOf(t, m, enr, key, "read the devices", "OTHER_KEY")
-	command := []string{"curl", "-H", "Authorization: Bearer " + token, "--key=" + other,
-		strings.Repeat("a", 240) + token, strings.Repeat("a", 250) + token}
-	if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: command}); err != nil {
-		t.Fatalf("Values: %v", err)
-	}
-	want := []string{"curl", "-H", "Authorization: Bearer [redacted]", "--key=[redacted]",
-		strings.Repeat("a", 240) + "[redacted]", strings.Repeat("a", 250) + "[redac"}
-	if got := loggedCommandOf(t, m, grantID); !reflect.DeepEqual(got, want) {
-		t.Errorf("the row's command has argument lengths %v, want %v", argLengths(got), argLengths(want))
+	for _, row := range []struct{ name, token string }{
+		{"a Tailscale token", shaped("ts", "key-", "api-kNotASecret0CNTRL-NotASecret")},
+		{"a JWT", shaped("ey", "JhbGciOiJFUzI1NiJ9", ".", "eyJub3RlIjoiTm90QVNlY3JldCJ9", ".", strings.Repeat("NotA_Secret-", 8)[:86])},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, key, _ := newFixture(t)
+			retag(t, m, policytest.Secret("OTHER_KEY", fixtureOperator, policy.TierAgent, other))
+			_, grantID := grantOf(t, m, enr, key, "read the devices", "OTHER_KEY")
+			command := []string{"curl", "-H", "Authorization: Bearer " + row.token, "--key=" + other,
+				"https://example.com/v1.2/a?token=" + row.token + "&page=2"}
+			want := []string{"curl", "-H", "Authorization: Bearer [redacted]", "--key=[redacted]",
+				"https://example.com/v1.2/a?token=[redacted]&page=2"}
+			for _, left := range []int{60, 30, 16, 6} {
+				before := strings.Repeat("a", record.MaxCommandArgumentBytes-left)
+				command = append(command, before+row.token)
+				want = append(want, record.ClipArgument(before+"[redacted]"))
+			}
+			if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: command}); err != nil {
+				t.Fatalf("Values: %v", err)
+			}
+			if got := loggedCommandOf(t, m, grantID); !reflect.DeepEqual(got, want) {
+				t.Errorf("the row's command has argument lengths %v, want %v", argLengths(got), argLengths(want))
+			}
+		})
 	}
 }
 

@@ -47,14 +47,23 @@ var credentialTokens = []credentialToken{
 // argument first, to the argument's end, so it needs no form of its own at the cut.
 const pemPrivateKey = `-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?s:.*?)(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)`
 
+// signedToken matches a whole JWT: a header, which opens as every JSON object does in base64url,
+// the claims, and a signature of 32 bytes or more. The two lengths leave a dotted name that only
+// holds the three opening letters as written. signedTokenAtCut matches what a cut leaves of a JWT,
+// which can end in any of its parts.
+const (
+	signedToken      = `eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43,}`
+	signedTokenAtCut = `eyJ[A-Za-z0-9_.\-]*`
+)
+
 // knownCredential matches each whole credential of a known shape. knownCredentialAtCut matches
 // the start of a token shape running to an argument's end, which is what a cut leaves of a token
 // that crossed it: too short for the token's own length, and still its first bytes.
 var knownCredential, knownCredentialAtCut = credentialPatterns()
 
 func credentialPatterns() (whole, atCut *regexp.Regexp) {
-	wholes := []string{pemPrivateKey}
-	starts := make([]string, 0, len(credentialTokens))
+	wholes := []string{pemPrivateKey, signedToken}
+	starts := []string{signedTokenAtCut}
 	for _, token := range credentialTokens {
 		wholes = append(wholes, token.prefix+token.body+"{"+strconv.Itoa(token.least)+",}")
 		starts = append(starts, token.prefix+token.body+"*")
