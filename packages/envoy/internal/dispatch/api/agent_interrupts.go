@@ -83,12 +83,8 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := core.OutlivingTheClient(r)
-	sessionID, problem := agentStreamSessionID(r.PathValue("session_id"))
-	if problem == "" && len(sessionID) != 36 {
-		problem = "session_id must be a session uuid"
-	}
-	if problem != "" {
-		core.WriteError(w, r, apicode.SessionIDInput, problem)
+	sessionID, ok := agentSessionUUID(w, r)
+	if !ok {
 		return
 	}
 	input := core.V2Body[agentInterruptInput](r)
@@ -152,6 +148,18 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		response.Withdrawn = &withdrawn
 	}
 	core.WriteJSON(w, http.StatusOK, response)
+}
+
+func agentSessionUUID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	sessionID, problem := agentStreamSessionID(r.PathValue("session_id"))
+	if problem == "" && len(sessionID) != 36 {
+		problem = "session_id must be a session uuid"
+	}
+	if problem != "" {
+		core.WriteError(w, r, apicode.SessionIDInput, problem)
+		return "", false
+	}
+	return sessionID, true
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
@@ -245,6 +253,17 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 type withdrawalCounts struct{ recorded, skipped int }
 
 func (s *server) logAgentStop(ctx context.Context, message string, actor model.Actor, sessionID, turnID, outcome, cause string, elapsed time.Duration, counts withdrawalCounts, recordError bool) {
+	attrs := []slog.Attr{
+		slog.String("turn_id", turnID),
+		slog.Int("withdrawn_recorded", counts.recorded), slog.Int("withdrawn_skipped", counts.skipped),
+	}
+	if recordError {
+		attrs = append(attrs, slog.Bool("record_error", true))
+	}
+	s.logAgentRequest(ctx, message, actor, sessionID, outcome, cause, elapsed, attrs...)
+}
+
+func (s *server) logAgentRequest(ctx context.Context, message string, actor model.Actor, sessionID, outcome, cause string, elapsed time.Duration, attrs ...slog.Attr) {
 	callerKind, actingSession := "person", ""
 	if actor.Act != nil {
 		callerKind, actingSession = "agent", actor.Act.Session
@@ -262,22 +281,17 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 			pluginError = "registry read failed"
 		}
 	}
-	attrs := []slog.Attr{
+	attrs = append(attrs,
 		slog.String("session_id", sessionID), slog.String("caller_kind", callerKind),
 		slog.String("person", actor.ID), slog.String("acting_session", actingSession),
 		slog.String("session_plugin", plugin), slog.String("session_plugin_version", version),
-		slog.String("turn_id", turnID), slog.String("outcome", outcome),
-		slog.Int("withdrawn_recorded", counts.recorded), slog.Int("withdrawn_skipped", counts.skipped),
-		slog.Int64("elapsed_ms", elapsed.Milliseconds()),
-	}
+		slog.String("outcome", outcome), slog.Int64("elapsed_ms", elapsed.Milliseconds()),
+	)
 	if cause != "" {
 		attrs = append(attrs, slog.String("cause", cause))
 	}
 	if pluginError != "" {
 		attrs = append(attrs, slog.String("session_plugin_error", pluginError))
-	}
-	if recordError {
-		attrs = append(attrs, slog.Bool("record_error", true))
 	}
 	s.Log().LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }

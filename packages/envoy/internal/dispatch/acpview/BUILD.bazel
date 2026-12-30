@@ -32,6 +32,7 @@ go_test(
         "acpview_test.go",
         "launcher_test.go",
         "relay_test.go",
+        "settings_test.go",
     ],
     embed = [":acpview"],
     race = "on",

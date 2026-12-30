@@ -17,6 +17,7 @@ var (
 	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
 	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
+	SettingInvalid          = Condition{"setting neither model nor thinking, or its value empty"}
 )
 
 // The conditions of an earlier page of an agent's conversation.

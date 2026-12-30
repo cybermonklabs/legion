@@ -95,6 +95,9 @@ func TestASessionWithoutTheMarkIsNeverDialed(t *testing.T) {
 		if _, err := source.Replay(t.Context(), dispatchSession); !errors.Is(err, agentstream.ErrNoResponder) {
 			t.Errorf("%s: the replay answered %v, want %v", name, err, agentstream.ErrNoResponder)
 		}
+		if err := source.Set(t.Context(), dispatchSession, "model", "opus", ana); !errors.Is(err, agentstream.ErrNoResponder) {
+			t.Errorf("%s: the change of a setting answered %v, want %v", name, err, agentstream.ErrNoResponder)
+		}
 	}
 	if err := dispatch.Flush(); err != nil {
 		t.Fatal(err)
