@@ -26,6 +26,7 @@ type sample struct {
 	dead    bool
 	ending  string
 	down    bool
+	broke   bool
 	rand    *rand.Rand
 	events  int
 
@@ -327,7 +328,7 @@ func (c *sample) mayClaim() bool {
 }
 
 func (c *sample) heartbeat() {
-	if c.mute {
+	if c.mute || c.broke && c.breaks("sends no heartbeat after its first connection") {
 		return
 	}
 	if c.ended && !c.breaks("sends a heartbeat after the last one") {
@@ -414,10 +415,11 @@ func (h *held) sendClaim() {
 				return false
 			}
 			h.asking = nil
-			h.asked = false
+			lost := h.told == rolemailruns.ToldLost && !h.asked && !c.breaks("takes a lost role back with a late claim")
+			h.asked = h.asked && h.force
 			switch {
 			case a.Result == native.RoleClaimResultHeld:
-				h.gotHold(a.HolderEpoch)
+				h.gotHold(a.HolderEpoch, h.want && !lost)
 			case a.Reason == native.RoleClaimRefusalNotAllowed:
 				h.notAllowed()
 			case a.Holder != nil && a.Holder.ClientInstanceID != c.env.Process && a.Holder.Session == c.env.Session && !c.breaks("takes another process of its session for a stranger"):
@@ -449,6 +451,9 @@ func (h *held) claimAgain() {
 	if h.c.breaks("never claims again") {
 		return
 	}
+	if h.told == rolemailruns.ToldLost && !h.asked && !h.c.breaks("claims a role that it has just lost") {
+		return
+	}
 	if !h.c.breaks("claims at once at each claim_again") && (h.claim || h.asking != nil && h.asking.verb == native.RoleCallVerbClaim) || !h.want && !h.c.breaks("claims a role that the host gave up") {
 		return
 	}
@@ -466,10 +471,10 @@ func (h *held) claimAgain() {
 	h.claims++
 }
 
-func (h *held) gotHold(epoch uint64) {
+func (h *held) gotHold(epoch uint64, wanted bool) {
 	h.pendings = 0
 	h.previous, h.noLease = "", false
-	if !h.want && !h.c.breaks("keeps a role that nobody wants") {
+	if !wanted && !h.c.breaks("keeps a role that nobody wants") {
 		handBack := h.handBack && h.leaving && !h.c.breaks("frees at a late hold what the host handed back")
 		if !h.leaving || h.epoch != epoch {
 			if h.c.breaks("releases a new epoch without its receipts") {
@@ -673,7 +678,7 @@ func (h *held) learnWho(why string, a native.RoleLeaseRead) {
 					}
 					h.asking = nil
 					if a.Result == native.RoleClaimResultHeld {
-						h.gotHold(a.HolderEpoch)
+						h.gotHold(a.HolderEpoch, h.want)
 					}
 					return true
 				}
@@ -696,7 +701,9 @@ func (h *held) learnWho(why string, a native.RoleLeaseRead) {
 			h.tell(rolemailruns.ToldLost)
 		}
 	case mine && h.told == rolemailruns.ToldLost && !h.asked && !c.breaks("claims softly a lost role that a late claim brought"):
-		if !c.breaks("leaves the late claim of a lost role as it is") {
+		if c.breaks("takes a lost role back with a late claim") {
+			h.gotHold(a.HolderEpoch, h.want)
+		} else if !c.breaks("leaves the late claim of a lost role as it is") {
 			h.releaseEpoch(a.HolderEpoch, false)
 		}
 	case mine && h.want && !h.barred:
@@ -1178,7 +1185,7 @@ func (c *sample) Rights(rights string) {
 
 func (c *sample) Down() {
 	defer c.lock()()
-	c.down = true
+	c.down, c.broke = true, true
 	if !c.breaks("goes on with a page from before a reconnect") {
 		for _, h := range c.order {
 			h.fresh()

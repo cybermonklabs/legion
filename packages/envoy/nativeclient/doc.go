@@ -37,7 +37,9 @@
 //     the number. It keeps a refusal for good too, and the same item gets the same answer when it comes
 //     again.
 //   - It returns from Give and from Tell at once. While it does not, the role gets nothing more, and hears
-//     no word either.
+//     no word either. While a Tell about the session itself or Config.Presence does not return, no heartbeat
+//     goes out, and the session soon looks gone.
+//   - It forgets the number that answers gave it when it starts a new Session, which counts from 0.
 //   - It answers a gap that it has shown before with Handled.
 //   - It keeps the last word of each role itself. A Claim for a role that the session holds already brings
 //     no new one.

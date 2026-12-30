@@ -1,7 +1,9 @@
 package nativeclient_test
 
 import (
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
+//nolint:paralleltest // it reads the goroutines of the whole process
 func TestCloseWaitsForARoleThatStarts(t *testing.T) {
 	r := newRig(t)
 	r.config.Rights = nativeclient.Rights{}
@@ -25,7 +28,12 @@ func TestCloseWaitsForARoleThatStarts(t *testing.T) {
 		}
 		return time.Now()
 	})
+	resume := sync.OnceFunc(func() { close(goOn) })
 	r.start(t)
+	t.Cleanup(resume)
+	testwait.Eventually(t, "the session says that it has no rights", func() bool {
+		return slices.Contains(r.host.heard(nativeclient.Role{}), nativeclient.WordNoRights)
+	})
 
 	claimed, closed := make(chan error, 1), make(chan struct{})
 	go func() {
@@ -53,7 +61,7 @@ func TestCloseWaitsForARoleThatStarts(t *testing.T) {
 	if returned {
 		t.Error("Close returned while the loop of a role was starting")
 	}
-	close(goOn)
+	resume()
 	if err := testwait.Receive(t, "the claim", claimed); err != nil {
 		t.Errorf("the claim that began before Close: %v", err)
 	}

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
-// signIn is what a sign-in answers for a session with owner, where it is not empty, and binding.
 func signIn(t testing.TB, owner string, binding int) (text string, answer native.TokenAnswer) {
 	t.Helper()
 	if owner != "" {

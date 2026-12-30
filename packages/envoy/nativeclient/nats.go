@@ -21,24 +21,19 @@ import (
 	"github.com/sjawhar/envoy/natsdial"
 )
 
-// NATSConfig is what NATS dials the connections of a session with.
+// NATSConfig is what NATS dials the connections of a session with. Servers are the URLs of the NATS servers.
+// Session is the session's id, the same as in its Config. Name is the host's name for the connections: the
+// server lists each one by it, with this program's build behind it where the program names one. Resolver, Dialer
+// and Clock are those of natsdial.Options, the real ones where they are nil. Drops counts what the connections
+// drop, where it is not nil.
 type NATSConfig struct {
-	// Servers are the URLs of the NATS servers.
-	Servers []string
-	// Session is the session's id, the same as in its Config.
-	Session string
-	// Name is the host's name for the connections. The server lists each one by it, with this program's
-	// build behind it where the program names one.
-	Name string
-	// Plan bounds a dial. The zero Plan makes one try within DefaultTimes().Dial, since a Session dials
-	// again by itself.
-	Plan natsdial.Plan
-	// Resolver, Dialer and Clock are those of natsdial.Options, the real ones where they are nil.
+	Servers  []string
+	Session  string
+	Name     string
 	Resolver natsdial.Resolver
 	Dialer   natsdial.Dialer
 	Clock    clock.Clock
-	// Drops counts what the connections drop, where it is not nil.
-	Drops *NATSDrops
+	Drops    *NATSDrops
 }
 
 // NATSDrops counts the messages that the connections of a session took from NATS and dropped.
@@ -51,6 +46,9 @@ func (d *NATSDrops) Answers() uint64 { return d.answers.Load() }
 func (d *NATSDrops) Frames() uint64 { return d.frames.Load() }
 
 // NATS dials the connections of a session to NATS, under the options of each one's Rights.
+//
+// A dial is one try over all the servers, since a Session dials again by itself. It has
+// DefaultTimes().Dial to connect, or the time that its context leaves where that is shorter.
 //
 // A connection never reconnects. It has ended when it breaks, and also when a holder of the nats.Conn
 // forces a reconnect, since its subscriptions then missed what came meanwhile. Where that happens before
@@ -70,8 +68,6 @@ func NATS(c NATSConfig) Dial {
 	if build := buildversion.ConnectionBuild(); build != "" {
 		name += " " + build
 	}
-	once := DefaultTimes().Dial
-	c.Plan = cmp.Or(c.Plan, natsdial.Plan{DialBound: once, PassBudget: once, RedialWait: once})
 	if c.Drops == nil {
 		c.Drops = new(NATSDrops)
 	}
@@ -84,7 +80,7 @@ func NATS(c NATSConfig) Dial {
 		if err != nil {
 			return nil, fmt.Errorf("nativeclient: %w", err)
 		}
-		conn, err := natsdial.Connect(ctx, c.Servers, c.Plan, natsdial.Options{
+		conn, err := natsdial.Connect(ctx, c.Servers, DefaultTimes().Dial, natsdial.Options{
 			Clock: c.Clock, Resolver: c.Resolver, Dialer: c.Dialer,
 			NATS: slices.Concat(
 				[]nats.Option{

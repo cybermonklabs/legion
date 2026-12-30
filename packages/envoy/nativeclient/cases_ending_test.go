@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,8 +28,8 @@ func TestCase_E1(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
 		name     string
-		stuck    bool // one call of the host does not end
-		unheard  int  // so many answers to `end` are lost
+		stuck    bool
+		unheard  int
 		farewell time.Duration
 	}{
 		{"the open calls end", false, 1, 1500 * time.Millisecond},
@@ -87,8 +88,8 @@ func TestCase_E1(t *testing.T) {
 				default:
 					t.Fatal("the end does not end")
 				}
-				pushTexts(t, r, reviewer, texts[:16]...)
-				pushTexts(t, r, tester, "t1")
+				wantTexts(t, r, reviewer, texts[:16]...)
+				wantTexts(t, r, tester, "t1")
 				beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})
 				at := slices.IndexFunc(beats, func(q request) bool { return q.beat.End != "" })
 				if at < 0 {
@@ -135,7 +136,7 @@ func TestCase_E1(t *testing.T) {
 					if n := len(r.svc.sent(native.RoleCallVerbRelease, role)); n != 0 {
 						t.Errorf("%s was released %d times", role, n)
 					}
-					pushHeld(t, r, role, epoch)
+					wantHeld(t, r, role, epoch)
 					for _, verb := range []string{native.RoleCallVerbCatchup, native.RoleCallVerbClaim} {
 						for _, q := range r.svc.sent(verb, role) {
 							if !q.At.Before(asked) {
@@ -189,16 +190,16 @@ func TestASecondEndWaitsForTheFirst(t *testing.T) {
 	}
 }
 
-// E1 where something is in the way of the goodbye: a call of the host never ends in each run.
+// E1 where something is in the way of the goodbye: a call of the host is open in each run.
 func TestCase_E1_TheGoodbyeKeepsItsShare(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
-		name   string
-		bound  time.Duration // of the host, or 0
-		before func(*rig)
-		// treat is what the service does with a request once the end was asked for.
-		treat  func(r *rig, q request, ends int) *treatment
-		within time.Duration
+		name    string
+		bound   time.Duration
+		before  func(*rig)
+		treat   func(r *rig, q request, ends int) *treatment
+		answers time.Duration
+		within  time.Duration
 	}{
 		{name: "the host gives one second and the first end is lost", bound: time.Second, within: time.Second,
 			treat: func(_ *rig, q request, ends int) *treatment {
@@ -217,6 +218,7 @@ func TestCase_E1_TheGoodbyeKeepsItsShare(t *testing.T) {
 				}
 				return nil
 			}},
+		{name: "the host gives one second and the open call ends in it", bound: time.Second, answers: 200 * time.Millisecond, within: time.Second},
 		{name: "the connection breaks under the first end", within: endBound + endFarewell,
 			treat: func(r *rig, _ request, ends int) *treatment {
 				if ends == 1 {
@@ -272,6 +274,9 @@ func TestCase_E1_TheGoodbyeKeepsItsShare(t *testing.T) {
 					ctx, cancel = context.WithTimeout(ctx, run.bound)
 					defer cancel()
 				}
+				if run.answers > 0 {
+					time.AfterFunc(run.answers, func() { endHandlesAll(r, r.host.open(tester)) })
+				}
 				asked := time.Now()
 				r.End(ctx)
 				pushWithin(t, "the end", time.Since(asked), 0, run.within)
@@ -285,6 +290,35 @@ func TestCase_E1_TheGoodbyeKeepsItsShare(t *testing.T) {
 				for _, q := range r.svc.sent(native.RoleCallVerbClaim, reviewer) {
 					if !q.At.Before(asked) {
 						t.Errorf("a claim went %s after the end was asked for", q.At.Sub(asked))
+					}
+				}
+
+				beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})
+				at := slices.IndexFunc(beats, func(q request) bool { return q.beat.End != "" })
+				if at < 0 {
+					t.Fatal("no heartbeat said that the process ends")
+				}
+				var goodbyes []request
+				for _, q := range beats[at:] {
+					if q.beat.Presence != nil {
+						t.Errorf("a heartbeat with a presence went %s after the first end", q.At.Sub(beats[at].At))
+						continue
+					}
+					goodbyes = append(goodbyes, q)
+				}
+				if len(goodbyes) > 1 {
+					pushWithin(t, "the second end goes after the first", goodbyes[1].At.Sub(goodbyes[0].At), 3*lag, time.Second)
+				}
+				receipts, answered := r.svc.sent(native.RoleCallVerbReceipt, tester), 0
+				if run.answers > 0 {
+					answered = 1
+				}
+				if len(receipts) != answered {
+					t.Errorf("%d receipts went out for %d answers of the host before its bound", len(receipts), answered)
+				}
+				for _, q := range receipts {
+					if !q.At.Before(beats[at].At) {
+						t.Errorf("a receipt went %s after the first end", q.At.Sub(beats[at].At))
 					}
 				}
 			})
@@ -365,7 +399,7 @@ func TestCase_E2(t *testing.T) {
 					if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != 1 {
 						t.Errorf("the role was read %d times, want once at the start", n)
 					}
-					pushTexts(t, r, reviewer)
+					wantTexts(t, r, reviewer)
 					if s := r.Status()[0]; s.Held {
 						t.Errorf("a quarter of an hour later the library says %+v", s)
 					}
@@ -382,8 +416,8 @@ func TestCase_E3(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
 		name   string
-		stuck  bool // the last of the three open calls does not end
-		silent bool // the two receipts never have an answer
+		stuck  bool
+		silent bool
 	}{
 		{"all are answered", false, false},
 		{"one open call does not end", true, false},
@@ -393,8 +427,11 @@ func TestCase_E3(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
 				r.host.answers = func(g *given) *nativeclient.Answer {
-					if g.Text == "one" || g.Text == "two" {
+					switch g.Text {
+					case "one", "two":
 						return &nativeclient.Handled
+					case "six":
+						return &nativeclient.NotNow
 					}
 					return nil
 				}
@@ -408,7 +445,7 @@ func TestCase_E3(t *testing.T) {
 				for _, text := range []string{"one", "two"} {
 					owed = append(owed, r.svc.store(reviewer, text))
 				}
-				for _, text := range []string{"three", "four", "five"} {
+				for _, text := range []string{"three", "four", "five", "six"} {
 					r.svc.store(reviewer, text)
 				}
 				r.start(t)
@@ -424,13 +461,13 @@ func TestCase_E3(t *testing.T) {
 				released := time.Now()
 				r.Release(reviewer)
 				after(time.Second)
-				r.svc.store(reviewer, "six")
+				r.svc.store(reviewer, "seven")
 				for _, g := range open {
 					r.host.answer(g, nativeclient.Handled)
 					after(time.Second)
 				}
 				after(time.Minute)
-				pushTexts(t, r, reviewer, "one", "two", "three", "four", "five")
+				wantTexts(t, r, reviewer, "one", "two", "three", "four", "five", "six")
 				for _, q := range r.svc.sent(native.RoleCallVerbCatchup, reviewer) {
 					if q.At.After(released) {
 						t.Errorf("a read went %s after the release was asked for", q.At.Sub(released))
@@ -466,12 +503,12 @@ func TestCase_E3(t *testing.T) {
 				if last.After(at) {
 					t.Errorf("a receipt went %s after the release", last.Sub(at))
 				}
-				left := 1
+				left := 2
 				if run.stuck {
-					left = 2
+					left = 3
 				}
 				if run.silent {
-					left = 3
+					left = 4
 				}
 				if n := r.svc.unread(reviewer); n != left {
 					t.Errorf("%d messages are unread, want %d", n, left)
@@ -502,7 +539,7 @@ func TestCase_E3_AClaimIsOnItsWay(t *testing.T) {
 	for _, run := range []struct {
 		name    string
 		claim   func(r *rig, first *given)
-		another bool // another session gets the role before the claim is looked at
+		another bool
 	}{
 		{"it brings the same lease", func(r *rig, _ *given) { r.SetRights(rights("narrow")) }, false},
 		{"it brings another lease", loseTheLease, false},
@@ -543,10 +580,9 @@ func TestCase_E3_AClaimIsOnItsWay(t *testing.T) {
 				after(late)
 				releases := r.svc.sent(native.RoleCallVerbRelease, reviewer)
 				if run.another {
-					if len(releases) != 1 {
-						t.Fatalf("%d releases went out, want one", len(releases))
+					if len(releases) != 0 {
+						t.Errorf("the releases are %+v, want none for a lease that is gone", releases)
 					}
-					pushWithin(t, "the release goes after the claim", releases[0].At.Sub(claims[1].At), late, late+3*lag)
 					if l := r.svc.leaseOf(reviewer); l.session != otherSession || l.free {
 						t.Errorf("the lease is %+v, want the other session's", l)
 					}
@@ -562,16 +598,160 @@ func TestCase_E3_AClaimIsOnItsWay(t *testing.T) {
 				if n := r.svc.unread(reviewer); n != 0 {
 					t.Errorf("%d messages are unread, want none", n)
 				}
-				receipts := r.svc.sent(native.RoleCallVerbReceipt, reviewer)
+				last := r.svc.last(native.RoleCallVerbReceipt, reviewer).At
 				releases = r.svc.sent(native.RoleCallVerbRelease, reviewer)
 				if len(releases) != 1 || releases[0].release.Mode != native.RoleReleaseModeHandBack {
 					t.Fatalf("the releases are %+v, want one that hands the role back", releases)
 				}
-				pushWithin(t, "the release goes after the last receipt", releases[0].At.Sub(receipts[len(receipts)-1].At), 2*lag, 3*lag)
+				pushWithin(t, "the release goes after the last receipt", releases[0].At.Sub(last), 2*lag, 3*lag)
 				if l := r.svc.leaseOf(reviewer); !l.handedBack {
 					t.Errorf("the lease is %+v, want one that is handed back", l)
 				}
 			})
 		})
 	}
+}
+
+func TestNoClaimGoesOutOnceTheEndHasBegun(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer, tester)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(tester, "one")
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbClaim && q.Role == reviewer && n == 2 {
+				return &treatment{answer: unavailable(q.Verb, 4*time.Second)}
+			}
+			return nil
+		}
+		r.start(t)
+		after(time.Second)
+		pushReconnect(r)
+		after(time.Second)
+		claims := len(r.svc.sent(native.RoleCallVerbClaim, reviewer))
+		go r.End(t.Context())
+		after(time.Second)
+		if err := r.Claim(planner, false); err == nil {
+			t.Error("a claim while the session ends was taken")
+		}
+		after(20 * time.Second)
+		if n := len(r.svc.sent(native.RoleCallVerbClaim, reviewer)); n != claims {
+			t.Errorf("%d claims went out after the end began", n-claims)
+		}
+	})
+}
+
+func TestNoReleaseGoesForAnEpochThatIsOver(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name  string
+		how   treatment
+		again bool
+		heard []nativeclient.WordKind
+	}{
+		{"the release has no answer", treatment{loseAnswer: true}, false, []nativeclient.WordKind{nativeclient.WordHeld}},
+		{"its answer cannot be read", treatment{answer: []byte("{}")}, false, []nativeclient.WordKind{nativeclient.WordHeld}},
+		{"the host asks for the role again", treatment{loseAnswer: true}, true, []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordLost}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, n int) *treatment {
+					switch {
+					case q.Verb == native.RoleCallVerbCatchup && n == 2:
+						return &treatment{delay: 2 * time.Second}
+					case q.Verb == native.RoleCallVerbRelease:
+						return &run.how
+					}
+					return nil
+				}
+				r.start(t)
+				after(2 * time.Minute)
+				r.svc.push(reviewer)
+				after(time.Second)
+				taken := r.svc.take(reviewer)
+				r.Release(reviewer)
+				after(500 * time.Millisecond)
+				if run.again {
+					tenureClaim(t, r, reviewer, false)
+				}
+				after(3 * time.Minute)
+				tenureCount(t, r, native.RoleCallVerbCatchup, reviewer, 2)
+				tenureCount(t, r, native.RoleCallVerbRelease, reviewer, 1)
+				tenureOthers(t, r, reviewer, taken)
+				wantHeard(t, r, reviewer, run.heard...)
+			})
+		})
+	}
+}
+
+func TestARoleIsGivenUpAsTheHostAsked(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name string
+		gave func(*rig)
+		mode string
+	}{
+		{"it hands the role back", func(r *rig) { r.HandBack(planner) }, native.RoleReleaseModeHandBack},
+		{"it releases the role", func(r *rig) { r.Release(planner) }, native.RoleReleaseModeRelease},
+		{"it hands the role back and asks again, and then the rights do not reach the role", func(r *rig) {
+			r.HandBack(planner)
+			_ = r.Claim(planner, false)
+			r.SetRights(rights("narrow"))
+		}, native.RoleReleaseModeRelease},
+	} {
+		for _, late := range []time.Duration{3 * time.Second, 30 * time.Second} {
+			t.Run(fmt.Sprintf("%s, and the claim is answered after %s", run.name, late), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, planner)
+					r.svc.treat = func(q request, _ int) *treatment {
+						if q.Verb == native.RoleCallVerbClaim {
+							return &treatment{delay: late}
+						}
+						return nil
+					}
+					r.start(t)
+					after(time.Second)
+					run.gave(r)
+					after(3 * time.Minute)
+					releases := r.svc.sent(native.RoleCallVerbRelease, planner)
+					if len(releases) != 1 || releases[0].release.Mode != run.mode {
+						t.Errorf("the releases are %+v, want one by %s", releases, run.mode)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestCase_E4(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb != native.HeartbeatVerb || q.beat.End == "" {
+				return nil
+			}
+			return &treatment{answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{
+				RequestID: q.beat.RequestID, Refusal: &native.HeartbeatRefusal{Code: native.HeartbeatRefusalBadRequest},
+			}))}
+		}
+		r.start(t)
+		after(time.Second)
+		begun := time.Now()
+		r.End(t.Context())
+		pushWithin(t, "the end takes", time.Since(begun), 0, 3*lag)
+		if lines := r.logs.lines("WARN"); len(lines) != 1 || !strings.Contains(lines[0], string(native.HeartbeatRefusalBadRequest)) || !strings.Contains(lines[0], "300 seconds") {
+			t.Errorf("the warnings are %q, want one with the service's reason and how long the session can look alive", lines)
+		}
+		ends := 0
+		for _, q := range r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}) {
+			if q.beat.End != "" {
+				ends++
+			}
+		}
+		if ends != 1 {
+			t.Errorf("the end went out %d times, want once", ends)
+		}
+	})
 }

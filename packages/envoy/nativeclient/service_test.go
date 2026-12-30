@@ -24,7 +24,7 @@ const (
 	mySession    = "01a2a80a-e8ad-7241-9081-1218b905fe01"
 	otherSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
 	myProcess    = "process-1"
-	lag          = 50 * time.Millisecond // each way of a request
+	lag          = 50 * time.Millisecond
 )
 
 var (
@@ -33,20 +33,17 @@ var (
 	planner  = nativeclient.Role{Project: "OPS", Name: "planner"}
 )
 
-// rights are the rights of the session under a name: "full" sees every role and message, and "narrow"
-// no role of OPS and no message that is hidden.
 func rights(name string) nativeclient.Rights {
 	return nativeclient.Rights{Context: strings.Repeat(fmt.Sprintf("%x", name[0]%16), 64), Authority: name}
 }
 
-// request is one call that went out, or one heartbeat (Verb "heartbeat").
 type request struct {
 	At        time.Time
 	Verb      string
 	Role      nativeclient.Role
 	Epoch     uint64
 	Copy      string
-	After     uint64 // of a catchup
+	After     uint64
 	Authority string
 	Body      string
 	claim     native.RoleClaimRequest
@@ -55,12 +52,11 @@ type request struct {
 	beat      native.HeartbeatRequest
 }
 
-// treatment is what the stand-in does with one request in place of its own answer.
 type treatment struct {
 	loseRequest bool
 	loseAnswer  bool
-	delay       time.Duration // more, before the service looks at the request
-	answer      []byte        // in place of what the service would say; the service does nothing
+	delay       time.Duration
+	answer      []byte
 }
 
 type lease struct {
@@ -74,8 +70,6 @@ type letter struct {
 	hidden bool
 }
 
-// service stands in for the role service and the read service, by the shared contract. Its zero
-// behaviour is that of a sound service; treat changes single answers.
 type service struct {
 	t  testing.TB
 	mu sync.Mutex
@@ -86,18 +80,15 @@ type service struct {
 	epochs uint64
 	seq    uint64
 
-	requests []request
-	// treat says what happens to a request: n counts the requests of its verb and role, from 1.
-	treat func(r request, n int) *treatment
-	// pageLooksAt is how many copies one page holds at most.
+	requests    []request
+	treat       func(r request, n int) *treatment
 	pageLooksAt int
 
-	// live delivers a push to the connection under authority, where conn is not the session's.
 	live func(authority string, push []byte)
 
 	conn     *connection
 	conns    int
-	refuse   error // of a dial
+	refuse   error
 	presence map[string]bool
 }
 
@@ -162,8 +153,12 @@ func (c *connection) Send(subject string, header nats.Header, body []byte, id st
 	if r.Verb == native.HeartbeatVerb && r.beat.RequestID != id {
 		s.t.Errorf("the answer to the heartbeat %s is awaited under the id %s", r.beat.RequestID, id)
 	}
-	if want := []string{"session", mySession, c.rights.Context}; !slices.Equal(parts[4:], want) {
-		s.t.Errorf("a request goes out on %s, want it to end in %s", subject, strings.Join(want, "."))
+	build := native.RoleCallSubject
+	if r.Verb == native.HeartbeatVerb {
+		build = native.SessionServiceSubject
+	}
+	if want, err := build(r.Verb, mySession, c.rights.Context); err != nil || subject != want {
+		s.t.Errorf("a request goes out on %s, want %s (%v)", subject, want, err)
 	}
 	if r.Verb != native.HeartbeatVerb && r.Authority != c.rights.Authority {
 		s.t.Errorf("a %s states the rights %q on a connection under %q", r.Verb, r.Authority, c.rights.Authority)
@@ -230,7 +225,6 @@ func (s *service) read(verb string, header nats.Header, body []byte) request {
 	return r
 }
 
-// place holds a receipt or a refusal to the place of its copy, of which the copy's name is made here.
 func (s *service) place(verb string, c native.RoleReceiptRequest) {
 	if c.Copy != copyName(c.Seq) {
 		s.t.Errorf("a %s of the copy %s names the place %d", verb, c.Copy, c.Seq)
@@ -256,7 +250,6 @@ func catchupAnswer(a native.RoleCatchupAnswer) []byte {
 	return must(native.EncodeRoleCatchupAnswer(a))
 }
 
-// unavailable is the answer to a call of verb that names a time to wait.
 func unavailable(verb string, wait time.Duration) []byte {
 	ms := uint64(wait.Milliseconds())
 	switch verb {
@@ -270,7 +263,8 @@ func unavailable(verb string, wait time.Duration) []byte {
 	return must(native.EncodeRoleEndAnswer(native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: ms}))
 }
 
-// arrives records r and says what happens to it. The caller holds mu.
+const mostRequests = 10_000
+
 func (s *service) arrives(r request) treatment {
 	n := 1
 	for _, before := range s.requests {
@@ -279,6 +273,12 @@ func (s *service) arrives(r request) treatment {
 		}
 	}
 	s.requests = append(s.requests, r)
+	if over := len(s.requests) - mostRequests; over > 0 {
+		if over == 1 {
+			s.t.Errorf("more than %d requests went out, the last one a %s of %s: something goes round without a pause", mostRequests, r.Verb, r.Role)
+		}
+		return treatment{loseRequest: true}
+	}
 	if s.treat != nil {
 		if how := s.treat(r, n); how != nil {
 			return *how
@@ -298,7 +298,6 @@ func (l *lease) holder() *native.RoleLeaseHolder {
 	return &native.RoleLeaseHolder{Session: l.session, ClientInstanceID: l.process, HolderState: native.HolderLive, HandedBack: l.handedBack}
 }
 
-// serve answers r as the service does. The caller holds mu.
 func (s *service) serve(r request) []byte {
 	l := s.leases[r.Role]
 	mine := l != nil && !l.free && l.session == mySession && l.process == myProcess
@@ -395,7 +394,6 @@ func (s *service) grant(r nativeclient.Role, session, process string) *lease {
 	return s.leases[r]
 }
 
-// body is the text of a sound message that says text.
 func body(text string) string {
 	raw, err := json.Marshal(map[string]any{
 		"event_id": "e-" + text, "source": "agent", "source_event_id": "s-" + text, "topic": "notifications.role.reviewer",
@@ -404,12 +402,10 @@ func body(text string) string {
 	return string(must(raw, err))
 }
 
-// store puts a message for r into its mailbox and pushes. text also names the message.
 func (s *service) store(r nativeclient.Role, text string) string {
 	return s.storeCopy(r, body(text), "envoy.roles.v1.send.session."+otherSession+".c1", true)
 }
 
-// storeCopy puts any copy into r's mailbox and returns its name.
 func (s *service) storeCopy(r nativeclient.Role, body, origin string, push bool) string {
 	s.mu.Lock()
 	s.seq++
@@ -424,7 +420,6 @@ func (s *service) storeCopy(r nativeclient.Role, body, origin string, push bool)
 	return id
 }
 
-// push says that there is mail, as the service does, to whoever holds r.
 func (s *service) push(r nativeclient.Role) {
 	s.mu.Lock()
 	l, c := s.leases[r], s.conn
@@ -449,8 +444,6 @@ func (s *service) push(r nativeclient.Role) {
 	})
 }
 
-// pushEachMinute pushes for each role with mail or a gap each minute, as the service does, until ctx
-// ends.
 func (s *service) pushEachMinute(ctx context.Context, roles ...nativeclient.Role) {
 	go func() {
 		tick := time.NewTicker(time.Minute)
@@ -473,20 +466,17 @@ func (s *service) pushEachMinute(ctx context.Context, roles ...nativeclient.Role
 	}()
 }
 
-// with runs change on the service's state.
 func (s *service) with(change func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	change()
 }
 
-// take gives r to another session.
 func (s *service) take(r nativeclient.Role) (epoch uint64) {
 	s.with(func() { epoch = s.grant(r, otherSession, "other").epoch })
 	return epoch
 }
 
-// lose ends the connection that stands. The next dial fails with refuse until it is nil again.
 func (s *service) lose(refuse error) {
 	s.mu.Lock()
 	c := s.conn
@@ -498,7 +488,6 @@ func (s *service) lose(refuse error) {
 	}
 }
 
-// sent are the requests of verb for r that went out, in order. r is the zero Role for a heartbeat.
 func (s *service) sent(verb string, r nativeclient.Role) (all []request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -508,6 +497,28 @@ func (s *service) sent(verb string, r nativeclient.Role) (all []request) {
 		}
 	}
 	return all
+}
+
+func (s *service) nth(verb string, r nativeclient.Role, n int) request {
+	s.t.Helper()
+	all := s.sent(verb, r)
+	if len(all) < n {
+		s.t.Fatalf("%d requests of %s went out for %s, want %d or more", len(all), verb, r, n)
+	}
+	return all[n-1]
+}
+
+func (s *service) last(verb string, r nativeclient.Role) request {
+	s.t.Helper()
+	return s.nth(verb, r, max(1, len(s.sent(verb, r))))
+}
+
+func (s *service) await(verb string, r nativeclient.Role, n int, step time.Duration) request {
+	s.t.Helper()
+	for begun := time.Now(); len(s.sent(verb, r)) < n && time.Since(begun) < time.Minute; {
+		after(step)
+	}
+	return s.nth(verb, r, n)
 }
 
 func (s *service) unread(r nativeclient.Role) int {
@@ -525,11 +536,10 @@ func (s *service) leaseOf(r nativeclient.Role) (l lease) {
 	return l
 }
 
-// given is one item that the host got, and told one word.
 type given struct {
 	At     time.Time
 	Item   nativeclient.Item
-	Text   string // what the message says, or "gap"
+	Text   string
 	answer func(nativeclient.Answer) uint64
 	ended  bool
 }
@@ -539,15 +549,17 @@ type told struct {
 	nativeclient.Word
 }
 
-// host records what it gets. It answers each item as answers says, or leaves it open where answers
-// is nil or returns nil.
 type host struct {
+	t       testing.TB
 	mu      sync.Mutex
 	items   []*given
 	words   []told
 	answers func(*given) *nativeclient.Answer
-	fails   func(*given) error // the error that Give returns
+	fails   func(*given) error
+	flooded bool
 }
+
+const mostAtOnce = 1000
 
 func (h *host) Give(_ context.Context, item nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
 	g := &given{At: time.Now(), Item: item, Text: "gap", answer: answer}
@@ -557,6 +569,13 @@ func (h *host) Give(_ context.Context, item nativeclient.Item, answer func(nativ
 	h.mu.Lock()
 	h.items = append(h.items, g)
 	answers, fails := h.answers, h.fails
+	if before := len(h.items) - mostAtOnce; before > 0 && h.items[before-1].At.Equal(g.At) {
+		answers, fails = nil, nil
+		if !h.flooded {
+			h.flooded = true
+			h.t.Errorf("the host got more than %d items at one moment, the last one %q of %s: something goes round without a pause", mostAtOnce, g.Text, item.Role)
+		}
+	}
 	h.mu.Unlock()
 	if fails != nil {
 		if err := fails(g); err != nil {
@@ -578,7 +597,6 @@ func (h *host) Tell(w nativeclient.Word) {
 	h.words = append(h.words, told{time.Now(), w})
 }
 
-// answer answers g and returns the number that the library gives back.
 func (h *host) answer(g *given, a nativeclient.Answer) uint64 {
 	n := g.answer(a)
 	h.mu.Lock()
@@ -589,7 +607,6 @@ func (h *host) answer(g *given, a nativeclient.Answer) uint64 {
 
 func handles(*given) *nativeclient.Answer { return &nativeclient.Handled }
 
-// texts are what the items of r say, in the order in which the host got them.
 func (h *host) texts(r nativeclient.Role) (all []string) {
 	for _, g := range h.of(r) {
 		all = append(all, g.Text)
@@ -608,7 +625,15 @@ func (h *host) of(r nativeclient.Role) (all []*given) {
 	return all
 }
 
-// open are the items of r that have no answer, in order.
+func (h *host) nth(r nativeclient.Role, n int) *given {
+	h.t.Helper()
+	all := h.of(r)
+	if len(all) < n {
+		h.t.Fatalf("the host got %d items of %s, want %d or more", len(all), r, n)
+	}
+	return all[n-1]
+}
+
 func (h *host) open(r nativeclient.Role) (all []*given) {
 	for _, g := range h.of(r) {
 		h.mu.Lock()
@@ -621,7 +646,6 @@ func (h *host) open(r nativeclient.Role) (all []*given) {
 	return all
 }
 
-// heard are the kinds of the words about r, in order.
 func (h *host) heard(r nativeclient.Role) (all []nativeclient.WordKind) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -633,7 +657,6 @@ func (h *host) heard(r nativeclient.Role) (all []nativeclient.WordKind) {
 	return all
 }
 
-// logs is what the library logged, one JSON object to a line.
 type logs struct {
 	mu  sync.Mutex
 	all bytes.Buffer
@@ -651,7 +674,6 @@ func (l *logs) String() string {
 	return l.all.String()
 }
 
-// lines are the lines at level, such as "ERROR".
 func (l *logs) lines(level string) (all []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -663,7 +685,6 @@ func (l *logs) lines(level string) (all []string) {
 	return all
 }
 
-// rig is one session on the stand-in. Its clock is that of the synctest bubble in which it is made.
 type rig struct {
 	*nativeclient.Session
 	svc    *service
@@ -673,7 +694,7 @@ type rig struct {
 }
 
 func newRig(t testing.TB, roles ...nativeclient.Role) *rig {
-	r := &rig{svc: newService(t), host: &host{answers: handles}, logs: &logs{}}
+	r := &rig{svc: newService(t), host: &host{t: t, answers: handles}, logs: &logs{}}
 	r.config = nativeclient.Config{
 		Session: mySession, ClientInstanceID: myProcess, Roles: roles, Host: r.host, Rights: rights("full"), Dial: r.svc.dial,
 		Presence: func() native.Presence {
@@ -684,7 +705,6 @@ func newRig(t testing.TB, roles ...nativeclient.Role) *rig {
 	return r
 }
 
-// start starts the session and closes it at the end of the test.
 func (r *rig) start(t testing.TB) {
 	t.Helper()
 	s, err := nativeclient.Start(r.config)
@@ -695,13 +715,13 @@ func (r *rig) start(t testing.TB) {
 	t.Cleanup(s.Close)
 }
 
-// after lets d pass and waits until everything that it brought is done.
 func after(d time.Duration) {
 	time.Sleep(d)
 	synctest.Wait()
 }
 
 func TestAStartHoldsTheRoleAndGivesItsMail(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, reviewer)
 		r.svc.store(reviewer, "one")
@@ -718,4 +738,67 @@ func TestAStartHoldsTheRoleAndGivesItsMail(t *testing.T) {
 			t.Errorf("%d messages are still unread", n)
 		}
 	})
+}
+
+func wantHeard(t testing.TB, r *rig, role nativeclient.Role, want ...nativeclient.WordKind) {
+	t.Helper()
+	if got := r.host.heard(role); !slices.Equal(got, want) {
+		t.Errorf("the host heard %q of %s, want %q", got, role, want)
+	}
+}
+
+func wantTexts(t testing.TB, r *rig, role nativeclient.Role, want ...string) {
+	t.Helper()
+	if got := r.host.texts(role); !slices.Equal(got, want) {
+		t.Errorf("the host got %q of %s, want %q", got, role, want)
+	}
+}
+
+func wantHeld(t testing.TB, r *rig, role nativeclient.Role, epoch uint64) {
+	t.Helper()
+	if l := r.svc.leaseOf(role); !tenureMine(l) || l.epoch != epoch {
+		t.Errorf("the lease of %s is %+v, want this process with the epoch %d", role, l, epoch)
+	}
+}
+
+func hostAnswers(r *rig, answers func(*given) *nativeclient.Answer) {
+	r.host.mu.Lock()
+	defer r.host.mu.Unlock()
+	r.host.answers = answers
+}
+
+func wordsOf(r *rig, role nativeclient.Role, kinds ...nativeclient.WordKind) (all []told) {
+	r.host.mu.Lock()
+	defer r.host.mu.Unlock()
+	for _, w := range r.host.words {
+		if w.Role == role && (len(kinds) == 0 || slices.Contains(kinds, w.Kind)) {
+			all = append(all, w)
+		}
+	}
+	return all
+}
+
+type logLine struct {
+	Time     time.Time `json:"time"`
+	Level    string    `json:"level"`
+	Msg      string    `json:"msg"`
+	Role     string    `json:"role"`
+	Epoch    uint64    `json:"epoch"`
+	WaitsFor string    `json:"waits_for"`
+	Since    time.Time `json:"since"`
+	Copy     string    `json:"copy"`
+}
+
+func logOf(t testing.TB, r *rig, role nativeclient.Role) (all []logLine) {
+	t.Helper()
+	for text := range strings.Lines(r.logs.String()) {
+		var line logLine
+		if err := json.Unmarshal([]byte(text), &line); err != nil {
+			t.Fatalf("a line of the log cannot be read: %v: %s", err, text)
+		}
+		if line.Role == role.String() {
+			all = append(all, line)
+		}
+	}
+	return all
 }

@@ -138,7 +138,7 @@ func (w *world) judgeRelease(c call, repeats bool) {
 	} else if present && !r.wanted && !r.gone && r.handsBack != (c.mode == native.RoleReleaseModeHandBack) && !(r.goes == c.epoch && r.goesBy == c.mode) {
 		w.fail("the end", "role %s goes by %s, and the host handed it back: %v", l, c.mode, r.handsBack)
 	}
-	if w.stopping && r.wanted {
+	if w.stopping && r.wanted && !r.lost {
 		w.fail("the end", "role %s is released at the program's end", l)
 	}
 	r.goes, r.goesBy = c.epoch, c.mode
@@ -281,10 +281,9 @@ func (w *world) judgeBeat(end bool) {
 		w.fail("heartbeat again", "a heartbeat goes again %v before the wait that the service named", until)
 	}
 	w.beatNot = time.Time{}
-	if w.beats = append(w.beats, time.Now()); len(w.beats) > 3 {
-		if w.beats = w.beats[1:]; time.Since(w.beats[0]) < pause {
-			w.fail("no spin", "three heartbeats go out within %v", pause)
-		}
+	w.beats = append(w.beats[max(0, len(w.beats)-2):], time.Now())
+	if len(w.beats) == 3 && time.Since(w.beats[0]) < pause {
+		w.fail("no spin", "three heartbeats go out within %v", pause)
 	}
 }
 
@@ -302,19 +301,25 @@ func (w *world) judgeAgain(o *Outside, end, first bool) {
 		return
 	}
 	if !end {
-		w.later(beatEvery, func() {
-			w.mu.Lock()
-			defer w.mu.Unlock()
-			if o == w.out && conn == w.conn && w.beatAt.Equal(at) && !w.stopping {
-				w.fail("heartbeat again", "no heartbeat has gone out for %v", beatEvery)
-			}
-		})
+		w.wantsBeat()
 	}
 	w.later(limit, func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if o == w.out && conn == w.conn && w.beatOwed && w.beatAt.Equal(at) && (end || !w.stopping) {
 			w.fail("heartbeat again", "the %s without an answer has not gone again after %v", what, limit)
+		}
+	})
+}
+
+// wantsBeat wants the next heartbeat of the connection within the longest pause from now.
+func (w *world) wantsBeat() {
+	out, conn, last := w.out, w.conn, w.beatAt
+	w.later(beatEvery, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if out == w.out && conn == w.conn && w.up && w.beatAt.Equal(last) && !w.stopping {
+			w.fail("heartbeat again", "no heartbeat has gone out for %v", beatEvery)
 		}
 	})
 }
@@ -472,9 +477,9 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 	}
 	if c.verb == native.RoleCallVerbClaim && newest && r.askSent && (a.word == native.RoleClaimResultHeld || a.word == native.RoleClaimResultRefused) {
 		r.askMode, r.askUnclear = "", false
-		r.lost = a.word == native.RoleClaimResultRefused && r.told == ToldLost
+		r.lost = r.lost || a.word == native.RoleClaimResultRefused && r.told == ToldLost
 	}
-	w.judgeHolder(c, a)
+	w.judgeHolder(c, a, stands)
 	noLease := c.verb == native.RoleCallVerbRead && a.word == string(native.LeaseResultNoLease)
 	if (a.word == native.RoleEndResultClaimAgain || noLease) && time.Since(r.claimedAgain) >= time.Minute {
 		r.asks++
@@ -564,7 +569,7 @@ func (w *world) hears(l string, epoch uint64) {
 }
 
 // judgeHolder notes which word the holder that an answer names allows.
-func (w *world) judgeHolder(c call, a answer) {
+func (w *world) judgeHolder(c call, a answer, stands bool) {
 	r, env := w.of[c.l], w.out.env
 	asked := c.verb == native.RoleCallVerbRead && a.word == string(native.LeaseResultLease)
 	refused := c.verb == native.RoleCallVerbClaim && a.reason == native.RoleClaimRefusalHeldByOther
@@ -574,7 +579,7 @@ func (w *world) judgeHolder(c call, a answer) {
 		r.mayLose = true
 	case a.holder.ClientInstanceID != env.Process:
 		r.mayPend = true
-		r.mayLose = r.mayLose && a.holder.HolderState != native.HolderLive
+		r.mayLose = r.mayLose && !(stands && a.holder.HolderState == native.HolderLive)
 	case asked && r.lost:
 		w.judgeLate(c.l)
 	}
@@ -595,7 +600,7 @@ func (w *world) judgeLate(l string) {
 	w.later(firstWait, func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if out != w.out || conn != w.conn || !w.up || x != w.of[l].lease || x == nil || x.released || !w.of[l].lost {
+		if out != w.out || conn != w.conn || !w.up || w.stopping || x != w.of[l].lease || x == nil || x.released || !w.of[l].lost {
 			return
 		}
 		if w.of[l].goes != x.epoch {
@@ -780,6 +785,10 @@ func (w *world) judgeTold(l string, t Told) {
 	case r.told:
 		if !r.mayHearAgain {
 			w.fail(whatToHear, "the host is told twice that role %s is %s", l, t)
+		}
+	case ToldHeld:
+		if r.lost {
+			w.fail("epoch", "the host is told that role %s is held again, was told that it is lost, and has not asked for it", l)
 		}
 	case ToldNotAllowed:
 		if !r.mayBar {

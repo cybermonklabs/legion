@@ -27,38 +27,35 @@ const (
 )
 
 // RoleStatus is what a session knows of one role at a moment.
+//
+// Epoch and HeldSince are of the present hold. Reason says why the role gets no mail, and Since when that came
+// to hold. LastCall is the role's last call that ended, LastAnswer the result that it was answered, "none" or
+// "unreadable", and LastAt when. NextTry is when the next call goes, the zero time for none. WithHost is how
+// many items the host has, Unconfirmed how many answers of the host the service has not confirmed, and
+// NewerFormat how many messages wait for a newer release.
 type RoleStatus struct {
-	Role Role
-	// Held, Epoch and HeldSince are of the present hold.
-	Held      bool
-	Epoch     uint64
-	HeldSince time.Time
-	Reason    Reason
-	// Since is when Reason came to hold.
-	Since time.Time
-	// LastCall is the role's last call that ended, LastAnswer the result that it was answered, "none" or
-	// "unreadable", and LastAt when.
-	LastCall   string
-	LastAnswer string
-	LastAt     time.Time
-	// NextTry is when the next call goes, the zero time for none.
-	NextTry time.Time
-	// WithHost is how many items the host has, Unconfirmed how many answers of the host the service has
-	// not confirmed, and NewerFormat how many messages wait for a newer release.
+	Role        Role
+	Held        bool
+	Epoch       uint64
+	HeldSince   time.Time
+	Reason      Reason
+	Since       time.Time
+	LastCall    string
+	LastAnswer  string
+	LastAt      time.Time
+	NextTry     time.Time
 	WithHost    int
 	Unconfirmed int
 	NewerFormat int
 }
 
-// stillness is what was said of a role that does not move.
 type stillness struct {
-	service bool // the host was told that nothing is answered
-	host    bool // the log says that the host does not answer
+	service bool
+	at      time.Time
+	host    bool
 	next    time.Time
 }
 
-// unanswered is the call that has waited longest for an answer, or nil. A look at the lease that goes with
-// a heartbeat counts only once its answer is late.
 func (h *holder) unanswered(now time.Time) (oldest *call) {
 	look := func(c *call) {
 		if c != nil && c.why == atHeartbeat && now.Sub(c.since) < h.s.times.Repeat {
@@ -70,14 +67,14 @@ func (h *holder) unanswered(now time.Time) (oldest *call) {
 	}
 	look(h.asking)
 	look(h.reading)
-	for _, c := range h.ends {
-		look(c)
+	if h.held {
+		for _, c := range h.ends {
+			look(c)
+		}
 	}
 	return oldest
 }
 
-// watch says it once when the role has stood still for long, and once when it moves again. It also
-// writes the role's status.
 func (h *holder) watch(now time.Time) {
 	limit := h.s.times.Still
 	h.still.next = time.Time{}
@@ -105,14 +102,21 @@ func (h *holder) watch(now time.Time) {
 	switch {
 	case c != nil:
 		since, waitsFor = c.since, "an answer to "+c.verb
+		if waits := h.waitsForAConnection(); !waits.IsZero() && waits.Before(since) && !h.movedAt.After(waits) {
+			since = waits
+		}
 		if paused {
 			waitsFor = "a pause that the service named for " + c.verb
 		}
 	case !h.online && h.wanted && !h.forbidden:
-		since = h.offline
+		since = h.waitsForAConnection()
 	}
-	if still := over(since); still != h.still.service && !noRights {
-		h.still.service = still
+	still := over(since)
+	if h.still.service && !h.movedAt.After(h.still.at) {
+		still = true
+	}
+	if still != h.still.service && !noRights {
+		h.still.service, h.still.at = still, now
 		switch {
 		case !still:
 			h.log().Info("the role is answered again")
@@ -138,6 +142,13 @@ func (h *holder) watch(now time.Time) {
 	h.report(now, c, paused, asked)
 }
 
+func (h *holder) waitsForAConnection() time.Time {
+	if h.wantedAt.After(h.offline) && !h.offline.IsZero() {
+		return h.wantedAt
+	}
+	return h.offline
+}
+
 func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 	s := RoleStatus{
 		Role: h.role, Held: h.held, Epoch: h.epoch, HeldSince: h.heldSince, Reason: ReasonNothing, Since: now,
@@ -159,7 +170,7 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 	case c != nil && (c.tries > 1 || !h.online):
 		s.Reason, s.Since = ReasonNoAnswer, c.since
 	case !h.online && h.wanted && !h.forbidden:
-		s.Reason, s.Since = ReasonNoAnswer, h.offline
+		s.Reason, s.Since = ReasonNoAnswer, h.waitsForAConnection()
 	case !h.held && c == nil:
 		s.Reason = ReasonNotHeld
 	case !asked.IsZero() || h.row.holds():

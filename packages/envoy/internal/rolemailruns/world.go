@@ -469,6 +469,7 @@ func (w *world) breakConnection() {
 		}
 		w.say("== it is up again")
 		w.up, w.beaten, w.upAt = true, false, time.Now()
+		w.wantsBeat()
 		w.movesAll()
 		w.mu.Unlock()
 		client.Up()
@@ -624,6 +625,7 @@ func (w *world) start(previous string) {
 	w.say("== %s starts in session %d", env.Process, w.sessions+1)
 	o := &Outside{world: w, env: env}
 	w.out = o
+	w.wantsBeat()
 	w.mu.Unlock()
 	client := w.make(o, env)
 	w.mu.Lock()

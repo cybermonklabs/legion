@@ -1,6 +1,7 @@
 package natsdial
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math/rand/v2"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 var errAbandoned = errors.New("natsdial: the dial was abandoned")
@@ -20,7 +23,7 @@ type attempt struct {
 	resolver  Resolver
 	dialer    Dialer
 	randomize bool
-	clock     Clock
+	clock     clock.Timeouts
 	bound     time.Duration
 
 	mu     sync.Mutex
@@ -144,6 +147,38 @@ func (a *attempt) clearOpen(conn *handshakeConn) {
 		a.open = nil
 	}
 	a.mu.Unlock()
+}
+
+func (a *attempt) within(ctx context.Context, options nats.Options) (*nats.Conn, error) {
+	bounded, cancel := a.clock.WithTimeout(ctx, a.bound)
+	defer cancel()
+	a.ctx = bounded
+	type connected struct {
+		conn *nats.Conn
+		err  error
+	}
+	done := make(chan connected, 1)
+	go func() {
+		conn, err := a.connect(options)
+		done <- connected{conn: conn, err: err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			a.abandon()
+			return nil, cmp.Or(ctx.Err(), a.explained(got.err))
+		}
+		a.keep()
+		return got.conn, nil
+	case <-bounded.Done():
+		a.abandon()
+		go func() {
+			if late := <-done; late.conn != nil {
+				late.conn.Close()
+			}
+		}()
+		return nil, cmp.Or(ctx.Err(), ErrBound)
+	}
 }
 
 func (a *attempt) connect(options nats.Options) (*nats.Conn, error) {

@@ -209,6 +209,7 @@ func (w *world) step(s Step) {
 	case "rights":
 		w.rights, w.rightsAt = s.Rights, now
 		w.up, w.beaten, w.upAt = running, false, now
+		w.wantsBeat()
 		w.movesAll()
 		for _, r := range w.of {
 			r.barred, r.mayBar, r.mayHearAgain, r.toldToClaim = false, false, true, false

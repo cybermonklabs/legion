@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"fmt"
 	"iter"
 	"slices"
 	"testing"
@@ -45,10 +46,15 @@ func receiptCallsOf(r *rig, from time.Time, epoch uint64) (all []request) {
 }
 
 func receiptFree(r *rig, role nativeclient.Role) {
-	r.svc.with(func() { r.svc.leases[role].free = true })
+	r.svc.with(func() {
+		if l := r.svc.leases[role]; l != nil {
+			l.free = true
+		}
+	})
 }
 
 func TestCase_C1(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, reviewer)
 		record := map[string]bool{}
@@ -64,12 +70,12 @@ func TestCase_C1(t *testing.T) {
 		one := r.svc.store(reviewer, "one")
 		r.start(t)
 		after(30 * time.Second)
-		readingWants(t, r, reviewer, "one")
+		wantTexts(t, r, reviewer, "one")
 		receiptsAre(t, r, reviewer)
 
 		readingRestart(t, r)
 		after(2 * time.Second)
-		readingWants(t, r, reviewer, "one", "one")
+		wantTexts(t, r, reviewer, "one", "one")
 		if want := []string{"one"}; !slices.Equal(shown, want) {
 			t.Errorf("the agent saw %q, want %q", shown, want)
 		}
@@ -79,6 +85,7 @@ func TestCase_C1(t *testing.T) {
 }
 
 func TestCase_C2(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, reviewer)
 		one := r.svc.store(reviewer, "one")
@@ -97,11 +104,12 @@ func TestCase_C2(t *testing.T) {
 				t.Errorf("the receipt went again after %s, want 5s to 6.25s", waited)
 			}
 		}
-		readingWants(t, r, reviewer, "one")
+		wantTexts(t, r, reviewer, "one")
 	})
 }
 
 func TestCase_C3(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, reviewer)
 		var ids []string
@@ -115,7 +123,7 @@ func TestCase_C3(t *testing.T) {
 		r.start(t)
 		r.svc.pushEachMinute(t.Context(), reviewer)
 		after(2 * time.Second)
-		readingWants(t, r, reviewer, readingTexts(1, 5)...)
+		wantTexts(t, r, reviewer, readingTexts(1, 5)...)
 		readingUnread(t, r, reviewer, 1)
 		after(10 * time.Minute)
 		readingUnread(t, r, reviewer, 1)
@@ -123,11 +131,12 @@ func TestCase_C3(t *testing.T) {
 		r.svc.with(func() { lost = false })
 		after(7 * time.Minute)
 		readingUnread(t, r, reviewer, 0)
-		readingWants(t, r, reviewer, readingTexts(1, 5)...)
+		wantTexts(t, r, reviewer, readingTexts(1, 5)...)
 	})
 }
 
 func TestCase_C4(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T) (*rig, []string) {
 		r := newRig(t, reviewer)
 		r.host.answers = nil
@@ -137,7 +146,7 @@ func TestCase_C4(t *testing.T) {
 		}
 		r.start(t)
 		after(2 * time.Second)
-		readingWants(t, r, reviewer, "one", "two", "three")
+		wantTexts(t, r, reviewer, "one", "two", "three")
 		r.svc.with(func() { delete(r.svc.leases, reviewer) })
 		return r, ids
 	}
@@ -166,7 +175,7 @@ func TestCase_C4(t *testing.T) {
 			if last := readingLast(r, reviewer); last.After != 0 || last.Epoch != epoch {
 				t.Errorf("the last read was after %d with epoch %d, want one from the start with %d", last.After, last.Epoch, epoch)
 			}
-			readingWants(t, r, reviewer, "one", "two", "three")
+			wantTexts(t, r, reviewer, "one", "two", "three")
 			readingUnread(t, r, reviewer, 0)
 		})
 	})
@@ -183,7 +192,7 @@ func TestCase_C4(t *testing.T) {
 			})
 			handleAll(r)
 			after(time.Minute)
-			readingHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
 			receiptHolder(t, r, reviewer, otherSession)
 			receiptsAre(t, r, reviewer, ids...)
 			if n := len(r.svc.sent(native.RoleCallVerbClaim, reviewer)); n != 2 {
@@ -196,13 +205,14 @@ func TestCase_C4(t *testing.T) {
 			}
 			after(time.Minute)
 			receiptsAre(t, r, reviewer, ids...)
-			readingWants(t, r, reviewer, "one", "two", "three", "one", "two", "three")
+			wantTexts(t, r, reviewer, "one", "two", "three", "one", "two", "three")
 			readingUnread(t, r, reviewer, 3)
 		})
 	})
 }
 
 func TestCase_C5(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, reviewer)
 		r.host.answers = nil
@@ -211,20 +221,19 @@ func TestCase_C5(t *testing.T) {
 		r.svc.store(reviewer, "three")
 		r.start(t)
 		after(2 * time.Second)
-		readingWants(t, r, reviewer, "one", "two", "three")
+		wantTexts(t, r, reviewer, "one", "two", "three")
 		epoch := r.svc.leaseOf(reviewer).epoch
 		r.svc.take(reviewer)
 
-		open := r.host.of(reviewer)
-		r.host.answer(open[0], nativeclient.Handled)
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled)
 		after(time.Second)
-		readingHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
 		receiptHolder(t, r, reviewer, otherSession)
 
 		told := time.Now()
-		r.host.answer(open[1], nativeclient.Handled)
+		r.host.answer(r.host.nth(reviewer, 2), nativeclient.Handled)
 		after(time.Second)
-		r.host.answer(open[2], nativeclient.Never("too late"))
+		r.host.answer(r.host.nth(reviewer, 3), nativeclient.Never("too late"))
 		after(10 * time.Minute)
 		if late := receiptCallsOf(r, told, epoch); len(late) != 0 {
 			t.Errorf("the lost epoch still went out: %+v", late)
@@ -234,32 +243,34 @@ func TestCase_C5(t *testing.T) {
 			t.Errorf("%d claims went out, want the start's alone", n)
 		}
 		readingUnread(t, r, reviewer, 3)
-		readingHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
 	})
 }
 
 func TestCase_C6(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, reviewer)
 		r.host.answers = nil
 		r.svc.store(reviewer, "one")
 		r.start(t)
 		after(2 * time.Second)
-		readingWants(t, r, reviewer, "one")
+		wantTexts(t, r, reviewer, "one")
 		r.svc.with(func() { r.svc.grant(reviewer, mySession, "process-2") })
 
-		r.host.answer(r.host.of(reviewer)[0], nativeclient.Handled)
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled)
 		after(time.Second)
-		readingHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordPending)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordPending)
 		if n := len(r.svc.sent(native.RoleCallVerbRead, reviewer)); n != 1 {
 			t.Errorf("the library read the holder %d times, want once", n)
 		}
 		after(time.Minute)
-		readingHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordPending)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordPending)
 	})
 }
 
 func TestCase_C7(t *testing.T) {
+	t.Parallel()
 	const behind = 20
 	setup := func(t *testing.T, handledByOther bool) (r *rig, ids []string) {
 		r = newRig(t, reviewer)
@@ -267,16 +278,16 @@ func TestCase_C7(t *testing.T) {
 		r.svc.store(reviewer, "zero")
 		r.start(t)
 		after(2 * time.Second)
-		r.host.answer(r.host.open(reviewer)[0], nativeclient.NotNow)
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.NotNow)
 		after(6 * time.Second)
-		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		r.host.answer(r.host.nth(reviewer, 2), nativeclient.Handled)
 		ids = append(ids, r.svc.store(reviewer, "one"), r.svc.store(reviewer, "two"))
 		after(2 * time.Second)
-		readingWants(t, r, reviewer, "zero", "zero", "one", "two")
+		wantTexts(t, r, reviewer, "zero", "zero", "one", "two")
 
 		r.svc.take(reviewer)
 		after(100 * time.Second)
-		readingHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
 		if handledByOther {
 			r.svc.with(func() { r.svc.mail[reviewer] = r.svc.mail[reviewer][1:] })
 		}
@@ -292,7 +303,7 @@ func TestCase_C7(t *testing.T) {
 	beside := func(t *testing.T, r *rig) {
 		t.Helper()
 		after(2 * time.Second)
-		readingWants(t, r, reviewer, append([]string{"zero", "zero", "one", "two"}, readingTexts(1, 14)...)...)
+		wantTexts(t, r, reviewer, append([]string{"zero", "zero", "one", "two"}, readingTexts(1, 14)...)...)
 		if n := len(r.host.open(reviewer)); n != 16 {
 			t.Errorf("%d messages are open, want 16 with the two of the old hold", n)
 		}
@@ -309,10 +320,11 @@ func TestCase_C7(t *testing.T) {
 	}
 	ends := func(t *testing.T, r *rig, from int, number uint64, want ...string) {
 		t.Helper()
-		readingAnswers(r, handles)
+		hostAnswers(r, handles)
 		at := time.Now()
 		after(20 * time.Second)
-		again := r.host.of(reviewer)[from:]
+		all := r.host.of(reviewer)
+		again := all[min(from, len(all)):]
 		var texts []string
 		for _, g := range again {
 			texts = append(texts, g.Text)
@@ -340,7 +352,7 @@ func TestCase_C7(t *testing.T) {
 			r, ids := setup(t, false)
 			beside(t, r)
 			at := time.Now().Add(-time.Nanosecond)
-			readingAnswers(r, handles)
+			hostAnswers(r, handles)
 			for _, g := range r.host.open(reviewer) {
 				r.host.answer(g, nativeclient.Handled)
 			}
@@ -355,7 +367,7 @@ func TestCase_C7(t *testing.T) {
 			if !slices.Equal(confirmed, ids) {
 				t.Errorf("the receipts with the new epoch were for %q, want each once: %q", confirmed, ids)
 			}
-			readingWants(t, r, reviewer, append([]string{"zero", "zero", "one", "two"}, readingTexts(1, behind)...)...)
+			wantTexts(t, r, reviewer, append([]string{"zero", "zero", "one", "two"}, readingTexts(1, behind)...)...)
 			readingUnread(t, r, reviewer, 0)
 		})
 	})
@@ -382,7 +394,7 @@ func TestCase_C7(t *testing.T) {
 			if held, last := r.svc.leaseOf(reviewer).epoch, readingLast(r, reviewer); last.Epoch != held {
 				t.Fatalf("the last read names epoch %d, want one under way for %d", last.Epoch, held)
 			}
-			readingWants(t, r, reviewer, "zero", "zero", "one", "two")
+			wantTexts(t, r, reviewer, "zero", "zero", "one", "two")
 			putOff(r, slices.Backward(r.host.open(reviewer)))
 			ends(t, r, 4, 3, append([]string{"one", "two"}, readingTexts(1, behind)...)...)
 		})
@@ -390,6 +402,7 @@ func TestCase_C7(t *testing.T) {
 }
 
 func TestCase_C8(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T) (r *rig, broken string, answers func()) {
 		r = newRig(t, reviewer)
 		broken = r.svc.storeCopy(reviewer, `{"format":1}`, readingOrigin, true)
@@ -407,7 +420,7 @@ func TestCase_C8(t *testing.T) {
 	counted := func(t *testing.T, r *rig, broken string, want int) {
 		t.Helper()
 		n := 0
-		for _, line := range readingLog(t, r, reviewer) {
+		for _, line := range logOf(t, r, reviewer) {
 			if line.Copy == broken {
 				n++
 			}
@@ -420,11 +433,12 @@ func TestCase_C8(t *testing.T) {
 	t.Run("the connection breaks", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			r, broken, answers := setup(t)
-			lost := time.Now()
-			r.svc.lose(nil)
+			before := len(r.svc.sent(native.RoleCallVerbRefuse, reviewer))
+			pushReconnect(r)
+			up := time.Now()
 			after(time.Second)
 			refusals := r.svc.sent(native.RoleCallVerbRefuse, reviewer)
-			if len(refusals) != 2 || refusals[1].At.Sub(lost) > 100*time.Millisecond {
+			if len(refusals) != before+1 || refusals[before].At.Sub(up) > 100*time.Millisecond {
 				t.Errorf("the refusals were %+v, want one more at once on the new connection", refusals)
 			}
 			answers()
@@ -436,7 +450,7 @@ func TestCase_C8(t *testing.T) {
 				t.Errorf("%d refusals went out after the answer", n-ended)
 			}
 			counted(t, r, broken, 1)
-			readingWants(t, r, reviewer)
+			wantTexts(t, r, reviewer)
 		})
 	})
 	t.Run("the role is lost", func(t *testing.T) {
@@ -445,7 +459,7 @@ func TestCase_C8(t *testing.T) {
 			epoch := r.svc.leaseOf(reviewer).epoch
 			r.svc.take(reviewer)
 			after(100 * time.Second)
-			readingHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
 			answers()
 			lost := time.Now()
 			after(10 * time.Minute)
@@ -471,7 +485,7 @@ func TestCase_C8(t *testing.T) {
 			}
 			counted(t, r, broken, 2)
 			readingUnread(t, r, reviewer, 0)
-			readingWants(t, r, reviewer)
+			wantTexts(t, r, reviewer)
 		})
 	})
 }
@@ -506,6 +520,7 @@ func TestARefusalGoesOutWhateverItsReason(t *testing.T) {
 }
 
 func TestCase_C9(t *testing.T) {
+	t.Parallel()
 	run := func(t *testing.T, role nativeclient.Role, lose func(*rig), word nativeclient.WordKind) {
 		synctest.Test(t, func(t *testing.T) {
 			r := newRig(t, role)
@@ -515,11 +530,11 @@ func TestCase_C9(t *testing.T) {
 			r.svc.pushEachMinute(t.Context(), role)
 			r.start(t)
 			after(2 * time.Second)
-			readingWants(t, r, role, "one", "two")
+			wantTexts(t, r, role, "one", "two")
 
 			lose(r)
 			after(100 * time.Second)
-			readingHeard(t, r, role, nativeclient.WordHeld, word)
+			wantHeard(t, r, role, nativeclient.WordHeld, word)
 			if n := len(r.host.open(role)); n != 2 {
 				t.Errorf("%d calls are open at the word, want 2", n)
 			}
@@ -527,8 +542,8 @@ func TestCase_C9(t *testing.T) {
 				r.host.answer(g, nativeclient.NotNow)
 			}
 			after(10 * time.Minute)
-			readingWants(t, r, role, "one", "two")
-			readingHeard(t, r, role, nativeclient.WordHeld, word)
+			wantTexts(t, r, role, "one", "two")
+			wantHeard(t, r, role, nativeclient.WordHeld, word)
 			receiptsAre(t, r, role)
 			readingUnread(t, r, role, 2)
 		})
@@ -542,6 +557,7 @@ func TestCase_C9(t *testing.T) {
 }
 
 func TestCase_C10(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, reviewer)
 		h := newNumberedHost(r)
@@ -549,11 +565,11 @@ func TestCase_C10(t *testing.T) {
 		r.svc.store(reviewer, "two")
 		r.start(t)
 		after(2 * time.Second)
-		readingWants(t, r, reviewer, "one", "two")
+		wantTexts(t, r, reviewer, "one", "two")
 
 		r.svc.take(reviewer)
 		after(100 * time.Second)
-		readingHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
 		if n := len(r.host.open(reviewer)); n != 0 || h.lastNumber != 2 {
 			t.Errorf("%d calls are open and the host was given back %d, want none and 2", n, h.lastNumber)
 		}
@@ -568,7 +584,7 @@ func TestCase_C10(t *testing.T) {
 
 		r.svc.store(reviewer, "three")
 		after(time.Second)
-		readingWants(t, r, reviewer, "one", "two", "three")
+		wantTexts(t, r, reviewer, "one", "two", "three")
 		if got := h.numbers(2); !slices.Equal(got, []uint64{2}) {
 			t.Errorf("the message after the new claim carries %d, want 2", got)
 		}
@@ -577,4 +593,78 @@ func TestCase_C10(t *testing.T) {
 		after(time.Second)
 		readingUnread(t, r, reviewer, 0)
 	})
+}
+
+func TestAnAnswerToAnEarlierCallChangesNothing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(time.Second)
+		first := r.host.of(reviewer)[0]
+		first.answer(nativeclient.NotNow)
+		after(6 * time.Second)
+		if n := len(r.host.of(reviewer)); n != 2 {
+			t.Fatalf("the host got the message %d times, want it again after the pause", n)
+		}
+		first.answer(nativeclient.Handled)
+		after(time.Second)
+		if n := len(r.svc.sent(native.RoleCallVerbReceipt, reviewer)); n != 0 {
+			t.Errorf("%d receipts went out on a second answer to the first call, while the second call is open", n)
+		}
+	})
+}
+
+func TestCase_G4(t *testing.T) {
+	t.Parallel()
+	for _, breaks := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the connection breaks %t", breaks), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				toAGap := func(a nativeclient.Answer) {
+					hostAnswers(r, func(g *given) *nativeclient.Answer {
+						if g.Item.Copy != nil {
+							return new(nativeclient.Handled)
+						}
+						return &a
+					})
+				}
+				gaps := func() (all []*given) {
+					return slices.DeleteFunc(r.host.of(reviewer), func(g *given) bool { return g.Item.Copy != nil })
+				}
+				toAGap(nativeclient.Never("no room"))
+				r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Add(-time.Hour) })
+				r.svc.store(reviewer, "behind the gap")
+				r.start(t)
+				after(7 * time.Second)
+				if all := gaps(); len(all) != 2 || all[1].Item.PutOffs != 1 {
+					t.Fatalf("the gap was given as %+v, want it a second time with one put off", all)
+				}
+				if lines := r.logs.lines("ERROR"); len(lines) != 1 {
+					t.Errorf("the errors are %q, want one for the gap", lines)
+				}
+				if breaks {
+					pushReconnect(r)
+					after(7 * time.Second)
+				}
+				refused := len(gaps())
+				if n := len(r.host.of(reviewer)) - refused; n != 0 {
+					t.Errorf("the host got %d messages while it had not saved the gap before them", n)
+				}
+				toAGap(nativeclient.Handled)
+				after(time.Minute)
+				all := gaps()
+				if len(all) != refused+1 {
+					t.Fatalf("the gap was given %d times after its last refusal, want once and none after it was saved", len(all)-refused)
+				}
+				last := r.host.of(reviewer)[refused+1:]
+				if len(last) != 1 || last[0].Text != "behind the gap" {
+					t.Fatalf("after the gap the host got %+v, want the one message behind it", last)
+				}
+				pushWithin(t, "the message comes after the gap is saved", last[0].At.Sub(all[refused].At), 0, lag)
+			})
+		})
+	}
 }

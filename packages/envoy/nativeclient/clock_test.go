@@ -14,6 +14,7 @@ import (
 // The other tests run where time itself is simulated, so none of them sees a wait that passes the
 // session's clock by. Here the two part: time goes on while the session's clock stands.
 func TestEveryWaitIsOnTheSessionsClock(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, reviewer, tester)
 		c := clocktest.New(time.Now())
@@ -58,6 +59,8 @@ func TestEveryWaitIsOnTheSessionsClock(t *testing.T) {
 		stands("a second before the heartbeat's period ends", seen{1, 2, 0, 2})
 		c.Advance(time.Second)
 		stands("after the heartbeat's period", seen{2, 2, 1, 2})
+		c.Advance(90 * time.Second)
+		stands("after its second period", seen{3, 2, 2, 2})
 
 		ended := make(chan struct{})
 		go func() {

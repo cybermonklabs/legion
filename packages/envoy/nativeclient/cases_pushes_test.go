@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
@@ -20,9 +24,9 @@ import (
 type pushCall struct {
 	verb  string
 	role  nativeclient.Role
-	skip  int // requests of verb that go before the disturbed one
+	skip  int
 	cause func(r *rig)
-	mail  []string // what the host has got at the end, "last" aside
+	mail  []string
 }
 
 var pushRoleCalls = []pushCall{
@@ -75,47 +79,23 @@ func pushWithin(t testing.TB, what string, got, least, most time.Duration) {
 	}
 }
 
-func pushWords(h *host, role nativeclient.Role, kind nativeclient.WordKind) (all []told) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, w := range h.words {
-		if w.Role == role && w.Kind == kind {
-			all = append(all, w)
-		}
-	}
-	return all
-}
-
 func pushConnections(r *rig) (n int) {
 	r.svc.with(func() { n = r.svc.conns })
 	return n
+}
+
+func pushReconnect(r *rig) {
+	n := pushConnections(r)
+	r.svc.lose(nil)
+	for pushConnections(r) == n {
+		after(time.Millisecond)
+	}
 }
 
 func pushRaw(r *rig, name string, epoch uint64) {
 	var c *connection
 	r.svc.with(func() { c = r.svc.conn })
 	c.events.Push(must(native.EncodeRolePush(native.RolePush{Role: name, HolderEpoch: epoch})))
-}
-
-func pushHeard(t testing.TB, r *rig, role nativeclient.Role, want ...nativeclient.WordKind) {
-	t.Helper()
-	if got := r.host.heard(role); !slices.Equal(got, want) {
-		t.Errorf("the host heard %q of %s, want %q", got, role, want)
-	}
-}
-
-func pushTexts(t testing.TB, r *rig, role nativeclient.Role, want ...string) {
-	t.Helper()
-	if got := r.host.texts(role); !slices.Equal(got, want) {
-		t.Errorf("the host got %q of %s, want %q", got, role, want)
-	}
-}
-
-func pushHeld(t testing.TB, r *rig, role nativeclient.Role, epoch uint64) {
-	t.Helper()
-	if l := r.svc.leaseOf(role); l.session != mySession || l.epoch != epoch || l.free || l.handedBack {
-		t.Errorf("the lease of %s is %+v, want this session's with epoch %d", role, l, epoch)
-	}
 }
 
 func TestCase_P1(t *testing.T) {
@@ -129,7 +109,7 @@ func TestCase_P1(t *testing.T) {
 			before := len(r.svc.sent(native.RoleCallVerbCatchup, run.other))
 			r.svc.store(run.named, "for "+run.named.Project)
 			after(time.Second)
-			pushTexts(t, r, run.named, "for "+run.named.Project)
+			wantTexts(t, r, run.named, "for "+run.named.Project)
 			if n := len(r.svc.sent(native.RoleCallVerbCatchup, run.other)); n != before {
 				t.Errorf("a push for %s brought %d reads of %s", run.named, n-before, run.other)
 			}
@@ -174,7 +154,7 @@ func TestCase_P2(t *testing.T) {
 		if wait := reads[2].At.Sub(reads[1].At); wait < slow+2*lag {
 			t.Errorf("the read more went %s after the open one, which was answered after %s", wait, slow+2*lag)
 		}
-		pushTexts(t, r, reviewer, "one")
+		wantTexts(t, r, reviewer, "one")
 	})
 }
 
@@ -182,15 +162,17 @@ func TestCase_P3(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
 		name  string
-		again bool // the new connection brings no answer to these calls either
+		again bool
 	}{{"the repeats are answered", false}, {"the repeats have no answer", true}} {
 		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t, reviewer, tester)
+				writer := nativeclient.Role{Project: "OPS", Name: "writer"}
+				r := newRig(t, reviewer, tester, planner, writer)
 				silent := true
 				r.svc.treat = func(q request, n int) *treatment {
 					disturbed := q.Verb == native.RoleCallVerbClaim && q.Role == tester ||
-						q.Verb == native.RoleCallVerbCatchup && n > 1 || q.Verb == native.RoleCallVerbReceipt
+						q.Verb == native.RoleCallVerbCatchup && n > 1 || q.Verb == native.RoleCallVerbReceipt ||
+						q.Verb == native.RoleCallVerbRelease || q.Verb == native.RoleCallVerbRead && q.Role == writer
 					if silent && disturbed {
 						return &treatment{loseRequest: true}
 					}
@@ -200,7 +182,10 @@ func TestCase_P3(t *testing.T) {
 				r.start(t)
 				after(time.Second)
 				r.svc.store(reviewer, "three")
-				// The waits have grown to 80 seconds by then.
+				r.Release(planner)
+				if err := r.Claim(writer, true); err != nil {
+					t.Fatal(err)
+				}
 				after(100 * time.Second)
 
 				of := func(verb string, role nativeclient.Role, id string) []request {
@@ -216,6 +201,8 @@ func TestCase_P3(t *testing.T) {
 					{what: "the read", verb: native.RoleCallVerbCatchup, role: reviewer},
 					{what: "the first receipt", verb: native.RoleCallVerbReceipt, role: reviewer, id: copies[0]},
 					{what: "the second receipt", verb: native.RoleCallVerbReceipt, role: reviewer, id: copies[1]},
+					{what: "the release", verb: native.RoleCallVerbRelease, role: planner},
+					{what: "the read of the holder", verb: native.RoleCallVerbRead, role: writer},
 				}
 				for i, c := range calls {
 					sent := of(c.verb, c.role, c.id)
@@ -249,13 +236,17 @@ func TestCase_P3(t *testing.T) {
 
 				r.svc.with(func() { silent = false })
 				after(10 * time.Minute)
-				pushTexts(t, r, reviewer, "one", "two", "three")
+				wantTexts(t, r, reviewer, "one", "two", "three")
 				if n := r.svc.unread(reviewer); n != 0 {
 					t.Errorf("%d messages are still unread", n)
 				}
 				if l := r.svc.leaseOf(tester); l.session != mySession {
 					t.Errorf("the lease of %s is %+v, want this session's", tester, l)
 				}
+				if l := r.svc.leaseOf(planner); !l.free {
+					t.Errorf("the lease of %s is %+v, want a free one", planner, l)
+				}
+				wantHeld(t, r, writer, r.svc.leaseOf(writer).epoch)
 			})
 		})
 	}
@@ -263,30 +254,45 @@ func TestCase_P3(t *testing.T) {
 
 func TestCase_P4(t *testing.T) {
 	t.Parallel()
-	for _, c := range pushRoleCalls {
-		t.Run(c.verb, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				r := c.start(t, func(n int) *treatment {
-					if n == 1 {
-						return &treatment{answer: unavailable(c.verb, time.Minute)}
+	for _, run := range []struct {
+		name string
+		goes func(t *testing.T, r *rig, verb string)
+	}{
+		{"on a new connection", func(_ *testing.T, r *rig, _ string) { r.svc.lose(nil) }},
+		{"under new rights", func(t *testing.T, r *rig, verb string) {
+			r.SetRights(rights("other"))
+			if verb == native.RoleCallVerbRead {
+				if err := r.Claim(reviewer, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		for _, c := range pushRoleCalls {
+			t.Run(c.verb+" "+run.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := c.start(t, func(n int) *treatment {
+						if n == 1 {
+							return &treatment{answer: unavailable(c.verb, time.Minute)}
+						}
+						return nil
+					})
+					answered := c.sent(r)[0].At.Add(2 * lag)
+					after(time.Until(answered.Add(10 * time.Second)))
+					run.goes(t, r, c.verb)
+					after(time.Second)
+					if n := pushConnections(r); n != 2 {
+						t.Fatalf("%d connections were made, want 2", n)
 					}
-					return nil
+					after(90 * time.Second)
+					sent := c.sent(r)
+					if len(sent) < 2 {
+						t.Fatalf("the %s did not go again", c.verb)
+					}
+					pushWithin(t, "the next "+c.verb+" goes after", sent[1].At.Sub(answered), time.Minute, 75*time.Second)
 				})
-				answered := c.sent(r)[0].At.Add(2 * lag)
-				after(time.Until(answered.Add(10 * time.Second)))
-				r.svc.lose(nil)
-				after(time.Second)
-				if n := pushConnections(r); n != 2 {
-					t.Fatalf("%d connections were made, want 2", n)
-				}
-				after(90 * time.Second)
-				sent := c.sent(r)
-				if len(sent) < 2 {
-					t.Fatalf("the %s did not go again", c.verb)
-				}
-				pushWithin(t, "the next "+c.verb+" goes after", sent[1].At.Sub(answered), time.Minute, 75*time.Second)
 			})
-		})
+		}
 	}
 }
 
@@ -312,7 +318,7 @@ func TestCase_P5(t *testing.T) {
 				if all := pushLines(r); len(all) != 0 {
 					t.Errorf("these lines came before two minutes had passed: %q", all)
 				}
-				if n := len(pushWords(r.host, reviewer, nativeclient.WordStill)); n != 0 {
+				if n := len(wordsOf(r, reviewer, nativeclient.WordStill)); n != 0 {
 					t.Error("the host was told before two minutes had passed")
 				}
 
@@ -323,7 +329,7 @@ func TestCase_P5(t *testing.T) {
 				}
 				var least, most time.Duration
 				for i := 1; i < len(sent); i++ {
-					standard := min(5*time.Second<<(i-1), 5*time.Minute)
+					standard := min(5*time.Second<<min(i-1, 6), 5*time.Minute)
 					wait := sent[i].At.Sub(sent[i-1].At)
 					pushWithin(t, fmt.Sprintf("wait %d", i), wait, standard, standard+standard/4)
 					share := (wait - standard) * 1000 / standard
@@ -338,7 +344,7 @@ func TestCase_P5(t *testing.T) {
 				if n := len(r.logs.lines("ERROR")); n != 1 || len(pushLines(r)) != 1 {
 					t.Errorf("half an hour without an answer brought these lines, want one error: %q", pushLines(r))
 				}
-				still := pushWords(r.host, reviewer, nativeclient.WordStill)
+				still := wordsOf(r, reviewer, nativeclient.WordStill)
 				if len(still) != 1 {
 					t.Fatalf("the host was told %d times that the role stands still, want once", len(still))
 				}
@@ -366,10 +372,10 @@ func TestCase_P5(t *testing.T) {
 
 				r.svc.with(func() { silent = false })
 				after(time.Minute)
-				if n := len(pushWords(r.host, reviewer, nativeclient.WordStill)); n != 1 {
+				if n := len(wordsOf(r, reviewer, nativeclient.WordStill)); n != 1 {
 					t.Errorf("the host was told %d times that the role stands still, want once", n)
 				}
-				if n := len(pushWords(r.host, reviewer, nativeclient.WordMoves)); n != 1 {
+				if n := len(wordsOf(r, reviewer, nativeclient.WordMoves)); n != 1 {
 					t.Errorf("the host was told %d times that the role moves again, want once", n)
 				}
 				if n := len(r.logs.lines("ERROR")); n != 1 {
@@ -389,7 +395,7 @@ func TestCase_P5(t *testing.T) {
 				if n := len(c.sent(r)); n != 1 {
 					t.Errorf("the %s went %d times, want once: its answer came 3 seconds after it", c.verb, n)
 				}
-				pushTexts(t, r, reviewer, c.mail...)
+				wantTexts(t, r, reviewer, c.mail...)
 				if n := r.svc.unread(reviewer); n != 0 {
 					t.Errorf("%d messages are still unread", n)
 				}
@@ -417,8 +423,8 @@ func TestCase_P6(t *testing.T) {
 		}
 		r.start(t)
 		after(time.Second)
-		for len(r.host.of(reviewer)) < 60 {
-			r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		for i := 1; len(r.host.of(reviewer)) < 60; i++ {
+			r.host.answer(r.host.nth(reviewer, i), nativeclient.Handled)
 			after(lag)
 		}
 		after(time.Second)
@@ -428,11 +434,15 @@ func TestCase_P6(t *testing.T) {
 
 		r.svc.lose(errors.New("no server"))
 		after(time.Second)
-		for _, g := range r.host.open(reviewer)[:5] {
+		open := r.host.open(reviewer)
+		if len(open) != 16 {
+			t.Fatalf("the host has %d messages, want 16", len(open))
+		}
+		for _, g := range open[:5] {
 			r.host.answer(g, nativeclient.Handled)
 		}
 		after(time.Second)
-		pushTexts(t, r, reviewer, texts[:60]...)
+		wantTexts(t, r, reviewer, texts[:60]...)
 
 		r.svc.take(reviewer)
 		claims := len(r.svc.sent(native.RoleCallVerbClaim, reviewer))
@@ -442,9 +452,9 @@ func TestCase_P6(t *testing.T) {
 			r.host.answer(g, nativeclient.Handled)
 		}
 		after(time.Minute)
-		pushTexts(t, r, reviewer, texts[:60]...)
-		pushHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
-		lost := pushWords(r.host, reviewer, nativeclient.WordLost)
+		wantTexts(t, r, reviewer, texts[:60]...)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+		lost := wordsOf(r, reviewer, nativeclient.WordLost)
 		if len(lost) == 0 || lost[0].Holder == nil || lost[0].Holder.Session != otherSession {
 			t.Errorf("the host was told %+v, want that %s has the role", lost, otherSession)
 		}
@@ -479,27 +489,26 @@ func TestCase_P7(t *testing.T) {
 				t.Fatalf("%d claims of %s went out in the first second, want one", len(claims), role)
 			}
 			pushWithin(t, "the claim goes after", claims[0].At.Sub(begun), 0, lag)
-			pushHeard(t, r, role, nativeclient.WordHeld)
-			pushTexts(t, r, role, text)
+			wantHeard(t, r, role, nativeclient.WordHeld)
+			wantTexts(t, r, role, text)
 		}
 
 		after(8 * time.Minute)
 		r.svc.store(reviewer, "r2")
 		after(time.Second)
-		pushTexts(t, r, reviewer, "r1", "r2")
+		wantTexts(t, r, reviewer, "r1", "r2")
 
 		after(5 * time.Minute)
 		for _, role := range []nativeclient.Role{reviewer, tester} {
-			pushHeard(t, r, role, nativeclient.WordHeld)
+			wantHeard(t, r, role, nativeclient.WordHeld)
 			if n := r.svc.unread(role); n != 0 {
 				t.Errorf("%d messages of %s are still unread", n, role)
 			}
 		}
-		pushHeard(t, r, nativeclient.Role{}, nativeclient.WordStill, nativeclient.WordMoves)
+		wantHeard(t, r, nativeclient.Role{}, nativeclient.WordStill, nativeclient.WordMoves)
 	})
 }
 
-// pushUnavailable refuses the heartbeat q for now and names the wait.
 func pushUnavailable(q request, wait time.Duration) *treatment {
 	return &treatment{answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{
 		RequestID: q.beat.RequestID,
@@ -528,6 +537,7 @@ func TestCase_P8(t *testing.T) {
 					}
 					return nil
 				}
+				begun := time.Now()
 				r.start(t)
 				after(time.Second)
 				epochs := map[nativeclient.Role]uint64{reviewer: r.svc.leaseOf(reviewer).epoch, tester: r.svc.leaseOf(tester).epoch}
@@ -540,7 +550,7 @@ func TestCase_P8(t *testing.T) {
 					texts = append(texts, fmt.Sprintf("m%d", i))
 					r.svc.store(reviewer, texts[i])
 					after(time.Second)
-					pushTexts(t, r, reviewer, texts...)
+					wantTexts(t, r, reviewer, texts...)
 					if n := r.svc.unread(reviewer); n != 0 {
 						t.Fatalf("%d messages are not confirmed after %d minutes", n, 5*(i+1))
 					}
@@ -555,12 +565,13 @@ func TestCase_P8(t *testing.T) {
 							t.Fatalf("%d claims of the new role went out, want one", len(claims))
 						}
 						pushWithin(t, "the claim of the new role goes after", claims[0].At.Sub(asked), 0, lag)
-						pushHeard(t, r, planner, nativeclient.WordHeld)
+						wantHeard(t, r, planner, nativeclient.WordHeld)
 					}
 				}
 				for role, epoch := range epochs {
-					pushHeld(t, r, role, epoch)
-					pushHeard(t, r, role, nativeclient.WordHeld)
+					wantHeld(t, r, role, epoch)
+					wantHeard(t, r, role, nativeclient.WordHeld)
+					tenureLooks(t, r, native.RoleCallVerbRead, role, begun, time.Since(begun))
 				}
 
 				beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})[before:]
@@ -573,8 +584,8 @@ func TestCase_P8(t *testing.T) {
 				if len(beats) < 90 || longest <= 18*time.Second {
 					t.Errorf("%d heartbeats went in the hour and their longest wait is %s, want one that has grown", len(beats), longest)
 				}
-				pushHeard(t, r, nativeclient.Role{}, nativeclient.WordStill)
-				if still := pushWords(r.host, nativeclient.Role{}, nativeclient.WordStill); len(still) > 0 && len(beats) > 0 {
+				wantHeard(t, r, nativeclient.Role{}, nativeclient.WordStill)
+				if still := wordsOf(r, nativeclient.Role{}, nativeclient.WordStill); len(still) > 0 && len(beats) > 0 {
 					pushWithin(t, "the host is told of the time", still[0].Since.Sub(beats[0].At), 0, lag)
 				}
 				if n := len(r.logs.lines("ERROR")); n != 1 {
@@ -583,7 +594,7 @@ func TestCase_P8(t *testing.T) {
 
 				r.svc.with(func() { silent = false })
 				after(2 * time.Minute)
-				pushHeard(t, r, nativeclient.Role{}, nativeclient.WordStill, nativeclient.WordMoves)
+				wantHeard(t, r, nativeclient.Role{}, nativeclient.WordStill, nativeclient.WordMoves)
 			})
 		})
 	}
@@ -612,16 +623,16 @@ func TestCase_P9(t *testing.T) {
 		for i := 1; i < len(beats); i++ {
 			pushWithin(t, fmt.Sprintf("heartbeat %d goes after", i+1), beats[i].At.Sub(beats[i-1].At), 90*time.Second-lag, 90*time.Second+lag)
 		}
-		pushHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
-		if refused := pushWords(r.host, nativeclient.Role{}, nativeclient.WordHeartbeatRefused); len(refused) == 1 && refused[0].Reason != string(native.HeartbeatRefusalBadRequest) {
+		wantHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
+		if refused := wordsOf(r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused); len(refused) == 1 && refused[0].Reason != string(native.HeartbeatRefusalBadRequest) {
 			t.Errorf("the host was told the reason %q, want %q", refused[0].Reason, native.HeartbeatRefusalBadRequest)
 		}
 		r.svc.store(reviewer, "after")
 		after(time.Second)
-		pushTexts(t, r, reviewer, "after")
+		wantTexts(t, r, reviewer, "after")
 		for role, epoch := range epochs {
-			pushHeld(t, r, role, epoch)
-			pushHeard(t, r, role, nativeclient.WordHeld)
+			wantHeld(t, r, role, epoch)
+			wantHeard(t, r, role, nativeclient.WordHeld)
 			if n := len(r.svc.sent(native.RoleCallVerbClaim, role)); n != 1 {
 				t.Errorf("%s was claimed %d times, want once", role, n)
 			}
@@ -676,9 +687,9 @@ func TestCase_P10(t *testing.T) {
 		if reads[2].Authority != "narrow" || reads[2].After != 0 {
 			t.Errorf("the next read is %+v, want one under the new rights from the first copy", reads[2])
 		}
-		pushTexts(t, r, reviewer, "one")
-		pushHeld(t, r, reviewer, epoch)
-		pushHeard(t, r, reviewer, nativeclient.WordHeld)
+		wantTexts(t, r, reviewer, "one")
+		wantHeld(t, r, reviewer, epoch)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
 	})
 }
 
@@ -713,7 +724,7 @@ func TestCase_P11(t *testing.T) {
 				if c.verb == native.RoleCallVerbRelease {
 					mail, unread = c.mail, 1
 				}
-				pushTexts(t, r, reviewer, mail...)
+				wantTexts(t, r, reviewer, mail...)
 				if n := r.svc.unread(reviewer); n != unread {
 					t.Errorf("%d messages are unread, want %d", n, unread)
 				}
@@ -726,8 +737,8 @@ func TestCase_P11(t *testing.T) {
 				if all := pushLines(r); len(all) != 0 {
 					t.Errorf("a request that was dropped once brought these lines: %q", all)
 				}
-				pushHeard(t, r, reviewer, nativeclient.WordHeld)
-				pushHeard(t, r, nativeclient.Role{})
+				wantHeard(t, r, reviewer, nativeclient.WordHeld)
+				wantHeard(t, r, nativeclient.Role{})
 			})
 		})
 	}
@@ -752,8 +763,6 @@ func TestCase_P12(t *testing.T) {
 				r.config.Rights = rights("narrow")
 				r.host.answers = nil
 				paused := false
-				// The second page comes later than the 5 seconds for which the role rests, so a build that
-				// gives from memory has the time to do so.
 				r.svc.treat = func(q request, _ int) *treatment {
 					if q.Verb == native.RoleCallVerbCatchup && q.After != 0 && !paused {
 						paused = true
@@ -768,9 +777,9 @@ func TestCase_P12(t *testing.T) {
 				r.svc.store(reviewer, "first")
 				r.start(t)
 				after(time.Second)
-				pushTexts(t, r, reviewer, "first")
+				wantTexts(t, r, reviewer, "first")
 				r.svc.storeCopy(reviewer, body("second"), "envoy.roles.v1.send.session."+otherSession+".c1", false)
-				r.svc.lose(nil)
+				pushReconnect(r)
 				after(time.Second)
 				open := r.host.open(reviewer)
 				if len(open) != 2 || open[0].Text != "first" || open[1].Text != "second" {
@@ -793,7 +802,7 @@ func TestCase_P12(t *testing.T) {
 				r.host.mu.Unlock()
 				after(time.Minute)
 
-				pushTexts(t, r, reviewer, "first", "second", "first", "second")
+				wantTexts(t, r, reviewer, "first", "second", "first", "second")
 				reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)[before:]
 				if len(reads) < 3 || reads[0].After != 0 || reads[len(reads)-1].After != hidden {
 					t.Fatalf("%d reads went out, want one from the first copy whose second page is told to wait", len(reads))
@@ -820,8 +829,8 @@ func TestCase_P13(t *testing.T) {
 	for _, run := range []struct {
 		name        string
 		answer      func(q request) *treatment
-		least, most time.Duration // between two heartbeats
-		drawn       bool          // the wait is a random one that grows
+		least, most time.Duration
+		drawn       bool
 	}{
 		{"each answer is late", func(q request) *treatment {
 			late := pushUnavailable(q, time.Millisecond)
@@ -834,6 +843,9 @@ func TestCase_P13(t *testing.T) {
 		{"the service names a shorter wait than the drawn one", func(q request) *treatment {
 			return pushUnavailable(q, time.Millisecond)
 		}, time.Second, 30*time.Second + 2*lag, true},
+		{"the service names a wait that is shorter than the longest", func(q request) *treatment {
+			return pushUnavailable(q, 20*time.Second)
+		}, 20 * time.Second, 30*time.Second + 2*lag, false},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -863,8 +875,6 @@ func TestCase_P13(t *testing.T) {
 	}
 }
 
-// pushGrownAndDrawn checks waits that grow from least and are drawn at random: the ones after the first
-// few reach well past least, and do not stay at one value.
 func pushGrownAndDrawn(t *testing.T, waits []time.Duration, least time.Duration) {
 	t.Helper()
 	if len(waits) < 12 {
@@ -880,18 +890,294 @@ func pushGrownAndDrawn(t *testing.T, waits []time.Duration, least time.Duration)
 	}
 }
 
-func TestCase_P14(t *testing.T) {
+type droppedConnection struct{}
+
+func (droppedConnection) Send(string, nats.Header, []byte, string) (nativeclient.Pending, error) {
+	return droppedConnection{}, nil
+}
+
+func (droppedConnection) Answer(ctx context.Context) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (droppedConnection) Close() {}
+
+func TestCase_P5_OneKindOfCallStandsStill(t *testing.T) {
 	t.Parallel()
+	catchup, receipt := native.RoleCallVerbCatchup, native.RoleCallVerbReceipt
 	for _, run := range []struct {
-		name  string
-		hangs bool // an attempt has no answer, or is refused at once
+		name, verb, level string
+		how               treatment
+		changed, others   bool
 	}{
-		{"each attempt is refused", false},
-		{"each attempt hangs", true},
+		{"no answer to catchup", catchup, "ERROR", treatment{loseRequest: true}, false, false},
+		{"no answer to receipt", receipt, "ERROR", treatment{loseRequest: true}, false, false},
+		{"no answer to one receipt among others", receipt, "ERROR", treatment{loseRequest: true}, false, true},
+		{"a pause for catchup", catchup, "WARN", treatment{answer: unavailable(catchup, 10*time.Minute)}, false, false},
+		{"a pause for catchup, and the rights change", catchup, "WARN", treatment{answer: unavailable(catchup, 10*time.Minute)}, true, false},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
+				one := r.svc.store(reviewer, "one")
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == run.verb && (!run.others || q.Copy == one) {
+						return &run.how
+					}
+					return nil
+				}
+				r.start(t)
+				after(time.Second)
+				first := r.svc.sent(run.verb, reviewer)[0].At
+				if run.others {
+					go func() {
+						for range 9 {
+							time.Sleep(50 * time.Second)
+							r.svc.store(reviewer, "another")
+						}
+					}()
+				}
+				if run.changed {
+					r.SetRights(rights("other"))
+				}
+				after(time.Until(first.Add(2*time.Minute - time.Millisecond)))
+				if n := len(wordsOf(r, reviewer, nativeclient.WordStill)); n != 0 || len(pushLines(r)) != 0 {
+					t.Errorf("before two minutes had passed the host was told %d times, and the log has %q", n, pushLines(r))
+				}
+				after(8 * time.Minute)
+				still := wordsOf(r, reviewer, nativeclient.WordStill)
+				if len(still) != 1 || !still[0].Since.Equal(first) {
+					t.Errorf("the words are %+v, want one that names %s", still, first)
+				}
+				if all := pushLines(r); len(all) != 1 || len(r.logs.lines(run.level)) != 1 {
+					t.Errorf("the log has %q, want one line of the level %s", all, run.level)
+				}
+				looks := len(r.svc.sent(native.RoleCallVerbRead, reviewer))
+				if run.changed {
+					looks = len(r.svc.sent(native.RoleCallVerbClaim, reviewer)) - 2
+				}
+				if looks <= 0 {
+					t.Error("no look at the lease was answered meanwhile, so the case was not reached")
+				}
+			})
+		})
+	}
+}
+
+func TestAPushBeforeTheLastPageBringsNoFurtherRead(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name  string
+		at    time.Duration
+		reads int
+	}{
+		{"before the last page is asked for", lag / 2, 2},
+		{"after it", 3 * lag / 2, 3},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.pageLooksAt = 1
+				r.svc.store(reviewer, "one")
+				r.svc.with(func() { r.svc.mail[reviewer][0].hidden = true })
+				r.svc.storeCopy(reviewer, body("two"), "envoy.roles.v1.send.session."+otherSession+".c1", false)
+				r.start(t)
+				for len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)) == 0 {
+					after(time.Millisecond)
+				}
+				after(run.at)
+				r.svc.push(reviewer)
+				after(5 * time.Second)
+				if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n != run.reads {
+					t.Errorf("the mailbox was read %d times, want %d", n, run.reads)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_P14_AConnectionThatBringsNoAnswer(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name string
+		down time.Duration
+	}{
+		{"it comes before the two minutes are over", time.Minute},
+		{"it comes after them", 3 * time.Minute},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.refuse = errors.New("the server is not there")
+				silent := true
+				r.svc.treat = func(q request, _ int) *treatment {
+					return &treatment{loseRequest: silent && q.Verb == native.RoleCallVerbClaim}
+				}
+				began := time.Now()
+				r.start(t)
+				after(run.down)
+				r.svc.with(func() { r.svc.refuse = nil })
+				after(2*time.Minute + time.Second - run.down%(2*time.Minute))
+				if len(r.svc.sent(native.RoleCallVerbClaim, reviewer)) == 0 {
+					t.Fatal("no claim went out on the new connection, so the case was not reached")
+				}
+				still := wordsOf(r, reviewer, nativeclient.WordStill)
+				if len(still) != 1 || !still[0].Since.Equal(began) || still[0].At.Sub(began) != 2*time.Minute {
+					t.Errorf("the words are %+v, want one after two minutes that names the start, %s", still, began)
+				}
+				wantHeard(t, r, reviewer, nativeclient.WordStill)
+				r.svc.with(func() { silent = false })
+				after(6 * time.Minute)
+				wantHeard(t, r, reviewer, nativeclient.WordStill, nativeclient.WordHeld, nativeclient.WordMoves)
+			})
+		})
+	}
+}
+
+func TestNewRightsAreNoMoveOfARoleThatStandsStill(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		silent := true
+		r.svc.treat = func(q request, _ int) *treatment {
+			return &treatment{loseRequest: silent && q.Verb == native.RoleCallVerbClaim}
+		}
+		r.start(t)
+		after(3 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordStill)
+		r.SetRights(rights("other"))
+		after(3 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordStill)
+		r.svc.with(func() { silent = false })
+		after(6 * time.Minute)
+		wantHeard(t, r, reviewer, nativeclient.WordStill, nativeclient.WordHeld, nativeclient.WordMoves)
+	})
+}
+
+func TestCase_P16_TheHostPutsOffAMessageOfAnEarlierPage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const half, looksAt = 100, 10
+		r := newRig(t, reviewer)
+		r.config.Rights = rights("narrow")
+		r.svc.pageLooksAt = looksAt
+		hidden := func() {
+			for range half {
+				id := r.svc.store(reviewer, "hidden")
+				r.svc.with(func() {
+					for _, m := range r.svc.mail[reviewer] {
+						m.hidden = m.hidden || m.copy.Copy == id
+					}
+				})
+			}
+		}
+		hidden()
+		r.svc.store(reviewer, "in the middle")
+		hidden()
+		r.svc.store(reviewer, "at the end")
+		hostAnswers(r, func(*given) *nativeclient.Answer { return new(nativeclient.NotNow) })
+		r.svc.pushEachMinute(t.Context(), reviewer)
+		r.start(t)
+		after(150 * time.Second)
+		if texts := r.host.texts(reviewer); len(texts) < 2 || slices.Contains(texts, "at the end") {
+			t.Fatalf("the host got %q, want the message in the middle again and again", texts)
+		}
+		hostAnswers(r, func(*given) *nativeclient.Answer { return new(nativeclient.Handled) })
+		after(10 * time.Second)
+		if texts := r.host.texts(reviewer); texts[len(texts)-1] != "at the end" {
+			t.Fatalf("the host got %q, want the last message at the end", texts)
+		}
+		pages := 0
+		for i, q := range r.svc.sent(native.RoleCallVerbCatchup, reviewer) {
+			if q.After == 0 && i > 0 {
+				break
+			}
+			pages++
+		}
+		if pages < 2*half/looksAt {
+			t.Errorf("the first read was left after %d pages, want all %d", pages, 2*half/looksAt)
+		}
+	})
+}
+
+func TestCase_P16(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const pages, looksAt = 100, 10
+		r := newRig(t, reviewer)
+		r.config.Rights = rights("narrow")
+		r.svc.pageLooksAt = looksAt
+		for range pages * looksAt {
+			r.svc.store(reviewer, "hidden")
+		}
+		r.svc.with(func() {
+			for _, m := range r.svc.mail[reviewer] {
+				m.hidden = true
+			}
+			r.svc.treat = func(q request, _ int) *treatment {
+				if q.Verb == native.RoleCallVerbCatchup {
+					return &treatment{delay: 2*time.Second - lag}
+				}
+				return nil
+			}
+		})
+		r.svc.store(reviewer, "seen")
+		r.svc.pushEachMinute(t.Context(), reviewer)
+		r.start(t)
+		after((pages + 5) * 2 * time.Second)
+		wantTexts(t, r, reviewer, "seen")
+
+		after(20 * time.Minute)
+		var scans []int
+		for _, q := range r.svc.sent(native.RoleCallVerbCatchup, reviewer) {
+			if q.After == 0 {
+				scans = append(scans, 0)
+			}
+			scans[len(scans)-1]++
+		}
+		reads := r.svc.sent(native.RoleCallVerbCatchup, reviewer)
+		if len(scans) > 1 {
+			pushWithin(t, "the read for the pushes follows the last page after", reads[scans[0]].At.Sub(reads[scans[0]-1].At), 2*time.Second-lag, 2*time.Second+lag)
+		}
+		if len(scans) < 4 {
+			t.Fatalf("the mailbox was read %d times from the first copy in 20 minutes, want once for the pushes during each read", len(scans))
+		}
+		for i, n := range scans[:len(scans)-1] {
+			if n < pages {
+				t.Errorf("read %d from the first copy was left after %d pages, want all %d", i+1, n, pages)
+			}
+		}
+	})
+}
+
+func TestCase_P14(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name   string
+		stands time.Duration
+		dial   func(context.Context, nativeclient.Events) (nativeclient.Connection, error)
+	}{
+		{"each attempt is refused", 0, func(context.Context, nativeclient.Events) (nativeclient.Connection, error) {
+			return nil, errors.New("connection refused")
+		}},
+		{"each attempt hangs", 0, func(ctx context.Context, _ nativeclient.Events) (nativeclient.Connection, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}},
+		{"each connection is dropped", 0, func(_ context.Context, events nativeclient.Events) (nativeclient.Connection, error) {
+			events.Lost(errors.New("the server closed the connection"))
+			return droppedConnection{}, nil
+		}},
+		{"each connection is dropped after nine seconds", 9 * time.Second, func(_ context.Context, events nativeclient.Events) (nativeclient.Connection, error) {
+			time.AfterFunc(9*time.Second, func() { events.Lost(errors.New("the server closed the connection")) })
+			return droppedConnection{}, nil
+		}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				roles := []nativeclient.Role{reviewer, tester}
+				r := newRig(t, roles...)
 				type attempt struct{ begun, ended time.Time }
 				var mu sync.Mutex
 				var attempts []*attempt
@@ -900,6 +1186,7 @@ func TestCase_P14(t *testing.T) {
 					a := &attempt{begun: time.Now()}
 					mu.Lock()
 					attempts = append(attempts, a)
+					tooMany := len(attempts) > 100
 					mu.Unlock()
 					defer func() {
 						mu.Lock()
@@ -909,17 +1196,19 @@ func TestCase_P14(t *testing.T) {
 					if !a.begun.Before(back) {
 						return r.svc.dial(ctx, rights, events)
 					}
-					if run.hangs {
+					if tooMany {
 						<-ctx.Done()
-						return nil, ctx.Err()
 					}
-					return nil, errors.New("connection refused")
+					return run.dial(ctx, events)
 				}
 				r.start(t)
 				after(11 * time.Minute)
 
 				mu.Lock()
 				defer mu.Unlock()
+				if len(attempts) > 100 {
+					t.Fatalf("%d attempts were made in ten minutes, want a pause of seconds before each", len(attempts))
+				}
 				var pauses []time.Duration
 				for i, a := range attempts {
 					if a.ended.IsZero() {
@@ -927,7 +1216,7 @@ func TestCase_P14(t *testing.T) {
 					}
 					pushWithin(t, fmt.Sprintf("attempt %d takes", i+1), a.ended.Sub(a.begun), 0, 20*time.Second)
 					if i > 0 {
-						pauses = append(pauses, a.begun.Sub(attempts[i-1].ended))
+						pauses = append(pauses, a.begun.Sub(attempts[i-1].ended)-run.stands)
 						pushWithin(t, fmt.Sprintf("the pause before attempt %d", i+1), pauses[i-1], time.Second, 30*time.Second)
 					}
 				}
@@ -938,14 +1227,81 @@ func TestCase_P14(t *testing.T) {
 					t.Fatal("no heartbeat went on the new connection")
 				}
 				pushWithin(t, "the heartbeat after the connection stands", beats[0].At.Sub(attempts[len(attempts)-1].ended), 0, lag)
-				pushHeard(t, r, reviewer, nativeclient.WordStill, nativeclient.WordMoves, nativeclient.WordHeld)
-				if still := pushWords(r.host, reviewer, nativeclient.WordStill); len(still) == 1 {
-					pushWithin(t, "the role is said to stand still from the start on", still[0].Since.Sub(attempts[0].begun), 0, 0)
+				for _, role := range roles {
+					wantHeard(t, r, role, nativeclient.WordStill, nativeclient.WordHeld, nativeclient.WordMoves)
+					if still := wordsOf(r, role, nativeclient.WordStill); len(still) == 1 {
+						pushWithin(t, role.String()+" is said to stand still from the start on", still[0].Since.Sub(attempts[0].begun), 0, 0)
+						pushWithin(t, role.String()+" is said to stand still after", still[0].At.Sub(attempts[0].begun), 2*time.Minute, 2*time.Minute+time.Second)
+					}
+					logged := slices.DeleteFunc(logOf(t, r, role), func(l logLine) bool { return l.Level != "ERROR" })
+					if len(logged) != 1 {
+						t.Errorf("%d errors were logged of %s, want one: %+v", len(logged), role, logged)
+					}
+					wantHeld(t, r, role, r.svc.leaseOf(role).epoch)
 				}
-				if n := len(r.logs.lines("ERROR")); n != 1 {
-					t.Errorf("%d errors were logged, want one: %q", n, r.logs.lines("ERROR"))
+				if n := len(r.logs.lines("ERROR")); n != len(roles) {
+					t.Errorf("%d errors were logged, want one for each role: %q", n, r.logs.lines("ERROR"))
 				}
-				pushHeld(t, r, reviewer, r.svc.leaseOf(reviewer).epoch)
+			})
+		})
+	}
+}
+
+type pushNetwork struct {
+	lookup func(context.Context) ([]string, error)
+	dial   func(context.Context) (net.Conn, error)
+	dials  int32
+}
+
+func (n *pushNetwork) LookupHost(ctx context.Context, _ string) ([]string, error) {
+	return n.lookup(ctx)
+}
+
+func (n *pushNetwork) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	atomic.AddInt32(&n.dials, 1)
+	return n.dial(ctx)
+}
+
+func TestCase_P14_ADialThroughNATSIsOneAttempt(t *testing.T) {
+	t.Parallel()
+	finds := func(context.Context) ([]string, error) { return []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}, nil }
+	for _, run := range []struct {
+		name    string
+		network pushNetwork
+		lasts   time.Duration
+		dials   int32
+	}{
+		{"the lookup hangs", pushNetwork{lookup: func(ctx context.Context) ([]string, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}, 20 * time.Second, 0},
+		{"the addresses hang", pushNetwork{lookup: finds, dial: func(ctx context.Context) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}, 20 * time.Second, 1},
+		{"each address refuses", pushNetwork{lookup: finds, dial: func(context.Context) (net.Conn, error) {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+		}}, 0, 3},
+		{"the server closes the connection", pushNetwork{lookup: finds, dial: func(context.Context) (net.Conn, error) {
+			end, server := net.Pipe()
+			return end, server.Close()
+		}}, 0, 1},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dial := nativeclient.NATS(nativeclient.NATSConfig{
+					Servers: []string{"nats://hub.example:4222"}, Session: mySession, Name: "test", Resolver: &run.network, Dialer: &run.network,
+				})
+				begun := time.Now()
+				c, err := dial(t.Context(), rights("full"), nativeclient.Events{})
+				if err == nil {
+					c.Close()
+					t.Fatal("the dial made a connection")
+				}
+				pushWithin(t, "the dial fails after", time.Since(begun), run.lasts, run.lasts)
+				if dials := atomic.LoadInt32(&run.network.dials); dials != run.dials {
+					t.Errorf("the dial tried %d addresses, want %d", dials, run.dials)
+				}
 			})
 		})
 	}
@@ -964,12 +1320,14 @@ func TestCase_P15(t *testing.T) {
 	for _, run := range []struct {
 		name  string
 		spoil func(p *native.Presence)
-		title string // as the heartbeats show it
+		title string
 		place *native.TmuxPlace
 		field string
 		bytes int
 	}{
 		{"a title that is too long", titled(private + strings.Repeat("\u00e9", 1000)), private + strings.Repeat("\u00e9", (most-len(private))/2), nil, "title", len(private) + 2000},
+		{"a title of characters of four bytes that is too long", titled(private + strings.Repeat("\U0001F600", 1000)), private + strings.Repeat("\U0001F600", (most-len(private))/4), nil, "title", len(private) + 4000},
+		{"a title with half a character that is too long", titled(private + "\xc3" + strings.Repeat("w", 2000)), private + "\uFFFD" + strings.Repeat("w", most-len(private)-len("\uFFFD")), nil, "title", len(private) + 2001},
 		{"a title of two lines", titled(private + "\nand more"), private + " and more", nil, "title", len(private) + 9},
 		{"a title in colour", titled("\x1b[31m" + private), " [31m" + private, nil, "title", len(private) + 5},
 		{"half a character in the title", titled(private + "\xc3"), private + "\uFFFD", nil, "title", len(private) + 1},
@@ -994,7 +1352,7 @@ func TestCase_P15(t *testing.T) {
 					after(10 * time.Minute)
 					beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})
 					if len(beats) < 7 {
-						t.Fatalf("%d heartbeats went out in eleven minutes", len(beats))
+						t.Fatalf("%d heartbeats went out in eleven minutes, want one every 90 seconds whatever describes the session", len(beats))
 					}
 					for i, b := range beats {
 						title, place := run.title, run.place
@@ -1005,8 +1363,8 @@ func TestCase_P15(t *testing.T) {
 							t.Fatalf("heartbeat %d says the title %q and the place %+v, want %q and %+v", i+1, got.Title, got.TmuxPlace, title, place)
 						}
 					}
-					pushHeard(t, r, nativeclient.Role{})
-					pushHeard(t, r, reviewer, nativeclient.WordHeld)
+					wantHeard(t, r, nativeclient.Role{})
+					wantHeard(t, r, reviewer, nativeclient.WordHeld)
 					pushLogged(t, r, "WARN", run.field, run.bytes)
 					if strings.Contains(r.logs.String(), private) {
 						t.Errorf("the log holds the text of the field: %s", r.logs)
@@ -1050,16 +1408,16 @@ func TestCase_P15_AFieldThatIsNeverChanged(t *testing.T) {
 					if later {
 						after(90 * time.Second)
 					}
-					pushHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
-					if refused := pushWords(r.host, nativeclient.Role{}, nativeclient.WordHeartbeatRefused); len(refused) == 1 && refused[0].Reason != run.field {
+					wantHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
+					if refused := wordsOf(r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused); len(refused) == 1 && refused[0].Reason != run.field {
 						t.Errorf("the host heard the reason %q, want %q", refused[0].Reason, run.field)
 					}
 					after(10 * time.Minute)
 					if n := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})); n != before {
 						t.Errorf("%d heartbeats went out with a field that does not fit", n-before)
 					}
-					pushHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
-					pushHeard(t, r, reviewer, nativeclient.WordHeld)
+					wantHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
+					wantHeard(t, r, reviewer, nativeclient.WordHeld)
 					pushLogged(t, r, "ERROR", run.field, run.bytes)
 					if strings.Contains(r.logs.String(), private) {
 						t.Errorf("the log holds the text of the field: %s", r.logs)
@@ -1096,7 +1454,6 @@ func TestStartRefusesAProcessIDThatNoPresenceTakes(t *testing.T) {
 	}
 }
 
-// pushPresence has the session's presence changed by with each time that it is asked for.
 func pushPresence(r *rig, with func(p *native.Presence)) {
 	given := r.config.Presence
 	r.config.Presence = func() native.Presence {
@@ -1106,8 +1463,6 @@ func pushPresence(r *rig, with func(p *native.Presence)) {
 	}
 }
 
-// pushLogged checks that the log holds one line of the level, which names the field and its length, and no
-// warning or error beside it. With no field it holds none at all.
 func pushLogged(t *testing.T, r *rig, level, field string, bytes int) {
 	t.Helper()
 	lines := append(r.logs.lines("WARN"), r.logs.lines("ERROR")...)

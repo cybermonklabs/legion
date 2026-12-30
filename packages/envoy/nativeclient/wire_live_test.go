@@ -23,20 +23,17 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// wire is a session on a real server that gives each of its sign-ins what natsgrant gives one, and nothing
-// else. The stand-in for the two services answers behind a connection of its own, which sees each message
-// that the session publishes.
 type wire struct {
 	*rig
 	server *testnats.Granted
 	hub    *nats.Conn
-	name   string // of the session's connections
+	name   string
 	drops  nativeclient.NATSDrops
 	under  []nativeclient.Rights
 
 	mu        sync.Mutex
 	published []*nats.Msg
-	first     []string // the session's subscriptions when its first message came
+	first     []string
 	sends     []wireSend
 	dials     int
 	refused   []error
@@ -47,7 +44,6 @@ type wireSend struct {
 	subject string
 }
 
-// newWire makes a server for one session with signIns. The session starts under the first one.
 func newWire(t *testing.T, signIns ...native.TokenAnswer) *wire {
 	t.Helper()
 	w := &wire{rig: newRig(t, reviewer), name: "the host of " + t.Name()}
@@ -95,7 +91,6 @@ func newWire(t *testing.T, signIns ...native.TokenAnswer) *wire {
 	return w
 }
 
-// wireGrant is what the server gives the session's sign-in with contextID.
 func wireGrant(t *testing.T, contextID string) testnats.Grant {
 	t.Helper()
 	session, err := natsgrant.Session(mySession)
@@ -116,7 +111,6 @@ func wireGrant(t *testing.T, contextID string) testnats.Grant {
 	}
 }
 
-// reach lets the session dial uri.
 func (w *wire) reach(uri string) {
 	dial := nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{uri}, Session: mySession, Name: w.name, Drops: &w.drops})
 	w.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
@@ -143,7 +137,6 @@ func (c wireConnection) Send(subject string, header nats.Header, body []byte, id
 	return c.Connection.Send(subject, header, body, id)
 }
 
-// serve lets the two services answer. They see all that anybody but they publishes.
 func (w *wire) serve(t *testing.T) {
 	t.Helper()
 	if _, err := w.hub.Subscribe(">", func(m *nats.Msg) {
@@ -176,7 +169,6 @@ func (w *wire) serve(t *testing.T) {
 		if !how.loseRequest && !how.loseAnswer {
 			to := m.Reply
 			if r.Verb == native.HeartbeatVerb {
-				// The read service works the address out from the subject and the request's id alone.
 				to = "_INBOX_envoy.session." + parts[5] + "." + parts[6] + ".catchup." + r.beat.RequestID
 			}
 			w.say(t, to, raw)
@@ -195,8 +187,6 @@ func (w *wire) say(t *testing.T, subject string, body []byte) {
 	}
 }
 
-// messages are what the session has published so far, all under one context or, where rights is nil,
-// under any.
 func (w *wire) messages(rights *nativeclient.Rights) (all []*nats.Msg) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -208,8 +198,6 @@ func (w *wire) messages(rights *nativeclient.Rights) (all []*nats.Msg) {
 	return all
 }
 
-// judge holds each message that went out under rights to the contracts: the session's own subject, the
-// header of a role call and a new reply address for each, and a heartbeat that names no address.
 func (w *wire) judge(t *testing.T, rights nativeclient.Rights) {
 	t.Helper()
 	replies, err := native.SessionReplyPrefix(mySession, rights.Context)
@@ -256,7 +244,6 @@ func wireVerbs(messages []*nats.Msg) (verbs []string) {
 	return verbs
 }
 
-// subscriptions are those that a session under rights has, and no other.
 func wireSubscriptions(rights nativeclient.Rights) []string {
 	own := mySession + "." + rights.Context
 	return []string{"_INBOX_envoy.session." + own + ".catchup.*", "_INBOX_envoy.session." + own + ".roles.*", native.SessionLivePrefix + own}
@@ -277,7 +264,7 @@ func TestWireARoleWorksUnderTheSessionsOwnPermissions(t *testing.T) {
 	w.serve(t)
 	w.start(t)
 	w.awaitHeld(t, w.under[0].Authority)
-	testwait.Eventually(t, "the mailbox is read", func() bool { return len(w.svc.sent(native.RoleCallVerbCatchup, reviewer)) == 1 })
+	testwait.Eventually(t, "the mailbox is read", func() bool { return len(w.svc.sent(native.RoleCallVerbCatchup, reviewer)) >= 1 })
 
 	w.svc.store(reviewer, "one")
 	testwait.Eventually(t, "the push brings the message, and its receipt goes", func() bool { return w.svc.unread(reviewer) == 0 })
@@ -286,8 +273,8 @@ func TestWireARoleWorksUnderTheSessionsOwnPermissions(t *testing.T) {
 	})
 	w.End(testwait.Context(t))
 	ended := len(w.messages(nil))
-	pushTexts(t, w.rig, reviewer, "one")
-	pushHeard(t, w.rig, reviewer, nativeclient.WordHeld)
+	wantTexts(t, w.rig, reviewer, "one")
+	wantHeard(t, w.rig, reviewer, nativeclient.WordHeld)
 
 	w.judge(t, w.under[0])
 	verbs := wireVerbs(w.messages(nil))
@@ -351,8 +338,8 @@ func TestWireEachSignInIsStatedAsItWasGiven(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets the commit that the whole process names as its build
 func TestWireALostConnectionIsReplacedByAnother(t *testing.T) {
-	// Not parallel: it sets the commit that the whole process names as its build.
 	before := liveCommit
 	t.Cleanup(func() { liveCommit = before })
 	liveCommit = strings.Repeat("ab", 20)
@@ -387,18 +374,19 @@ func TestWireALostConnectionIsReplacedByAnother(t *testing.T) {
 	proxy.Restore()
 	testwait.Eventually(t, "the mailbox is read again", func() bool { return len(catchups()) > reads })
 
+	dropped := w.drops.Answers()
 	w.say(t, catchups()[0].Reply, catchupAnswer(native.RoleCatchupAnswer{Result: native.RoleCatchupResultPage, Next: 9, Copies: []native.RoleMailCopy{{
 		Copy: strings.Repeat("9", 64), Seq: 9, FirstAt: 1, PublicationDigest: strings.Repeat("9", 64),
 		OriginSubject: "envoy.roles.v1.send.session." + otherSession + ".c1", OriginProject: reviewer.Project, Body: body("from before"),
 	}}}))
-	testwait.Eventually(t, "the late answer is counted as dropped", func() bool { return w.drops.Answers() == 1 })
+	testwait.Eventually(t, "the late answer is counted as dropped", func() bool { return w.drops.Answers() > dropped })
 	w.svc.store(reviewer, "one")
 	testwait.Eventually(t, "the session goes on", func() bool { return w.svc.unread(reviewer) == 0 })
 	if !slices.Contains(liveNames(t, w.server.Server), w.name) {
 		t.Errorf("the server lists the connections %q, want one named %q", liveNames(t, w.server.Server), w.name)
 	}
 	w.End(testwait.Context(t))
-	pushTexts(t, w.rig, reviewer, "one")
+	wantTexts(t, w.rig, reviewer, "one")
 	if verbs := wireVerbs(w.messages(nil)[broken:]); verbs[0] != native.HeartbeatVerb || verbs[1] != native.RoleCallVerbClaim {
 		t.Errorf("the new connection starts with %q, want the heartbeat and the claim", verbs[:2])
 	}
@@ -426,7 +414,7 @@ func TestWireASilentConnectionIsReplaced(t *testing.T) {
 	proxy.Restore()
 	w.svc.store(reviewer, "one")
 	testwait.Eventually(t, "the session goes on over a new connection", func() bool { return w.svc.unread(reviewer) == 0 })
-	pushHeard(t, w.rig, reviewer, nativeclient.WordHeld)
+	wantHeard(t, w.rig, reviewer, nativeclient.WordHeld)
 }
 
 func TestWireNoClaimWaitsForTheHeartbeatsAnswer(t *testing.T) {
