@@ -524,6 +524,15 @@ fn answers() {
     unsafe { _exit(0) };
 }
 
+/// Writes its number to each file that a line names, by another thread than its first one. It ends with its input.
+fn writes() {
+    for line in std::io::stdin().lines() {
+        std::fs::write(line.expect("a line"), std::process::id().to_string()).expect("a file");
+        println!("ok");
+    }
+    unsafe { _exit(0) };
+}
+
 /// Answers the first line, and with the second one it makes one look, which signals try to end, and ends. No call of it
 /// stops but that look. It writes to `said` whether the look was ended. A signal comes with each byte of its input.
 ///
@@ -1072,6 +1081,7 @@ pub fn main() {
         },
         "loses" => unsafe { loses(s(1), s(2)) },
         "answers" => unsafe { by_another_thread(answers) },
+        "writes" => unsafe { by_another_thread(writes) },
         "waits-for" => unsafe { waits(s(1), s(2)) },
         "moves" => unsafe { moves(s(1) == "restart") },
         "hears" => unsafe { hears(s(1)) },

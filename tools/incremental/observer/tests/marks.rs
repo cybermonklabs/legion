@@ -175,6 +175,46 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     worker.end();
 }
 
+/// What a unit leaves running can still change what the unit made, and by another thread than its first one as well. By the
+/// first answer that one has ended, and so has the shell that started the process in the second scene.
+#[test]
+fn a_process_that_writes_after_its_unit_by_its_second_thread_is_named() {
+    const ODD: &str = env!("CARGO_BIN_EXE_odd");
+    let its_number = |at: &std::path::Path| {
+        let begin = std::time::Instant::now();
+        loop {
+            match std::fs::read_to_string(at).ok().and_then(|text| text.parse::<i32>().ok()) {
+                Some(pid) => return pid,
+                None => assert!(begin.elapsed().as_secs() < 20, "nobody wrote {at:?}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    for (by_a_child, name) in [(false, "writes-late"), (true, "writes-late-below")] {
+        let (scratch, settings) = ready(name);
+        // It has both ends of its input, so that has no end of its own.
+        scratch.write("starts.sh", &format!("mkfifo in; {ODD} writes <>in &\n"));
+        let mut worker = start(&settings, &scratch.at);
+        let writes = |worker: &mut Worker, file: &str| {
+            match by_a_child {
+                false => assert_eq!(worker.ask(&format!("ask {file}")), "ok"),
+                true => std::fs::write(scratch.at.join("in"), format!("{file}\n")).unwrap(),
+            }
+            its_number(&scratch.at.join(file))
+        };
+        let starts = if by_a_child { "runs /bin/sh starts.sh".to_owned() } else { format!("starts {ODD} writes") };
+        assert_eq!((worker.ask("begin one"), worker.ask(&starts)), ("ok".to_owned(), "ok".to_owned()));
+        let pid = writes(&mut worker, "early.txt");
+        assert_eq!(worker.ask("end one"), "ok");
+        assert_eq!(writes(&mut worker, "late.txt"), pid, "{name}: it is at work after the unit");
+        let gaps = worker.watched.seen("one", &[], &[]).gaps;
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        let left = format!("left the process {pid} running");
+        assert!(gaps.iter().any(|gap| gap.contains(&left)), "{name}: {pid} is not named in {gaps:?}");
+        worker.end();
+    }
+}
+
 /// No process of the work is left, also none whose maker and whose first thread have ended.
 #[test]
 fn who_ends_the_work_ends_each_orphan_of_it() {
