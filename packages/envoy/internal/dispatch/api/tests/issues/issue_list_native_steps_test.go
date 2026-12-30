@@ -608,13 +608,20 @@ func TestIssueListsKeepNativeAttemptsBehindTheTeamSightRule(t *testing.T) {
 
 type nativeStepViewerReadKey struct{}
 
-type nativeStepViewerRead struct{ apitest.AfterTheViewerRead }
+type nativeStepViewerRead struct{ testserver.AfterTheViewerRead }
 
 func (h *nativeStepViewerRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if ctx.Value(nativeStepViewerReadKey{}) != h {
 		return ctx
 	}
 	return h.AfterTheViewerRead.TraceQueryStart(ctx, conn, data)
+}
+
+func (h *nativeStepViewerRead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if ctx.Value(nativeStepViewerReadKey{}) != h {
+		return ctx
+	}
+	return h.AfterTheViewerRead.TraceBatchStart(ctx, conn, data)
 }
 
 func TestNativeStepsHideLaunchAfterExecutingProjectGrantRevocation(t *testing.T) {
