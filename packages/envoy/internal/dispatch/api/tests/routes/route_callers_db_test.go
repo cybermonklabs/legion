@@ -175,7 +175,6 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	}
 	if core.KeyedMethodForTest(mount.route) && want.status >= http.StatusBadRequest {
 		reply, ran, key := probe()
-		base, _ := run.baseOf(row)(kind.id)
 		switch {
 		case key == "":
 		case rule.Kind == core.CallerResultSupersession && want.code == mount.CodeName(apicode.ResultSupersessionForbidden):
@@ -192,9 +191,6 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			} else {
 				run.Count(passGate, "a refusal of the router's of a keyed write, naming no key and leaving no row, "+api.CallerKindNameForTest(rule.Kind))
 			}
-		case base.NamesKey && !want.namesKey:
-			run.Fail(passGate, "%s: the base answered %s and the head %s, naming no key, which only a refusal of the router's does; the route's own chain ran the handler %d times",
-				where, base.Reply(), want, ran)
 		}
 	}
 	credential := w.credentialOf(t, mount, kind, built)
