@@ -847,7 +847,7 @@ jobs:
           # them. The other runs build first, because the merge bot reads the failed targets of a staging
           # run from one of the two event files. The merge train runs this step with no event name.
           phases=(build test)
-          test_sizes=small
+          test_sizes=small,medium,large,enormous
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
@@ -855,7 +855,7 @@ jobs:
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
-            keep_going=0
+            keep_going=1
           fi
           if [[ -n $collect_parts ]]; then phases=(); fi
           result=0
@@ -875,7 +875,7 @@ jobs:
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
             else
-              bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
+              bazel test "${bazel_flags[@]}" "$patterns" --jobs=64 --build_tests_only \
                 --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
