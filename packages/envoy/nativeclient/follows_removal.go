@@ -89,13 +89,14 @@ func (c followChange) isMarked() bool { return !c.ends && c.wasFollowed }
 
 func (f *follows) endedBy(removals []*followRemoval) (ended []followAnswer) {
 	for _, r := range removals {
-		c := f.pending(r.topic)
-		if c == nil {
-			continue
-		}
-		for _, wish := range append(slices.Clone(c.before), *c) {
-			if wish.isMarked() {
-				ended = append(ended, followAnswer{topic: wish.topic, number: wish.number})
+		for _, c := range f.changes {
+			if c.topic != r.topic {
+				continue
+			}
+			for _, wish := range append(slices.Clone(c.before), *c) {
+				if wish.isMarked() {
+					ended = append(ended, followAnswer{topic: wish.topic, number: wish.number})
+				}
 			}
 		}
 	}

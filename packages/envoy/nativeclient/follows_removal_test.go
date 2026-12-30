@@ -491,14 +491,17 @@ func TestFollows_FO17_AFollowThatANoticeEndsIsNone(t *testing.T) {
 			r.hears(a)
 			r.brings()
 			r.saves()
-			made := map[bool]string{false: "", true: ", makes c"}[isMarked]
-			r.brings("save l1:12 [b], followed b #41" + made)
+			r.brings("save l1:12 [b], followed b #41")
 			r.saves()
 			r.now = r.now.Add(30 * time.Second)
+			if isMarked {
+				r.brings()
+				return
+			}
 			r.brings("list add c, on l1:12")
 			r.hears(storedList("l1", 13, topicB, topicC))
-			if n := r.f.next(r.now).news; n == nil || len(n.answered) != 1 || n.answered[0].topic != topicC || (n.answered[0].number == 40) == isMarked {
-				t.Fatalf("the answer to the follow of c is saved as %+v, want one of the library's own %t", n, isMarked)
+			if n := r.f.next(r.now).news; n == nil || len(n.answered) != 1 || n.answered[0].topic != topicC || n.answered[0].number != 40 {
+				t.Fatalf("the answer to the follow of c is saved as %+v, want the host's", n)
 			}
 			r.saves()
 			if r.f.pending(topicC) != nil {
@@ -725,9 +728,8 @@ func TestFollows_FO12_ATopicThatCameBackIsRefusedOnceMore(t *testing.T) {
 	r.brings("list on l1:12")
 	r.hears(noList())
 	r.saves()
-	r.brings("save l1:12 [c], on c changed_elsewhere")
+	r.brings("save l1:12 [c], on c changed_elsewhere", "list start, whole [c], on l1:12")
 	r.saves()
-	r.brings("list start, whole [c], on l1:12")
 	r.hears(refuses(13))
 	r.brings("save l1:13 [], " + refused)
 }

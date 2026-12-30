@@ -13,6 +13,7 @@ import (
 type followAdoption struct {
 	result *native.SessionListResult
 	news   followNews
+	isLeft bool
 }
 
 type followContexts struct{ own, other string }
@@ -71,7 +72,7 @@ func (f *follows) isChanged(number uint64, r *native.SessionListResult, now time
 	isGiven := f.sent.isWhole && f.remembered == nil && f.stay == r.List.CameBy
 	if addsBack && !isGiven {
 		f.hasWhole, f.whole = false, nil
-		f.adoption = &followAdoption{r, n}
+		f.adoption = &followAdoption{result: r, news: n}
 		f.asksHost, f.asked = true, false
 		return
 	}
@@ -100,10 +101,7 @@ func (f *follows) hasSavedList() bool { return f.known.at != nil || f.known.topi
 func (f *follows) hadOnceSaved(topic string, cameBy uint64) bool {
 	known, isNone := f.known, f.followsNone
 	for _, n := range f.news {
-		switch {
-		case n.gone:
-			known.topics, isNone = nil, true
-		case n.list != nil:
+		if n.list != nil {
 			known, isNone = *n.list, false
 		}
 	}
@@ -216,7 +214,7 @@ func (f *follows) dropsEnds(isOld func(*followNews) bool) (wasNext bool) {
 }
 
 func (f *follows) recoveryOpen() bool {
-	return f.reconcile.is || f.hasWhole || f.asksHost || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.listWasAsked || n.gone })
+	return f.reconcile.is && (f.call.number != 0 || !f.isPassive()) || f.hasWhole || f.asksHost || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.listWasAsked || n.gone })
 }
 
 func (f *follows) foreignRights() bool {
@@ -224,7 +222,8 @@ func (f *follows) foreignRights() bool {
 }
 
 func (f *follows) activeObligation() bool {
-	return f.signs.is || f.owes.is || len(f.changes) > 0 || len(f.saved) > 0
+	return f.signs.is || f.owes.is || len(f.saved) > 0 ||
+		slices.ContainsFunc(f.changes, func(c *followChange) bool { return len(f.standing(c.topic)) > 0 })
 }
 
 func (f *follows) isPassive() bool { return !f.ending && f.foreignRights() && !f.activeObligation() }
