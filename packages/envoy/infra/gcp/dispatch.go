@@ -123,6 +123,7 @@ type DispatchArgs struct {
 	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
 	VerificationRepos                  []string          `pulumi:"verificationRepos,optional"`
 	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
+	MergeWindowRunningHolderLimits     map[string]string `pulumi:"mergeWindowRunningHolderLimits,optional"`
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
@@ -498,6 +499,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for repo := range args.MergeWindowQueueCaps {
 		if bus.HoldsSeed(repo) {
 			return "mergeWindowQueueCaps", true
+		}
+	}
+	for repo, limit := range args.MergeWindowRunningHolderLimits {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(limit) {
+			return "mergeWindowRunningHolderLimits", true
 		}
 	}
 	for repo, mode := range args.MergeBotModes {
@@ -1063,6 +1069,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"verificationRepos", len(args.VerificationRepos) > 0},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
+		{"mergeWindowRunningHolderLimits", len(args.MergeWindowRunningHolderLimits) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
@@ -1871,6 +1878,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeWindowRunningHolderLimits(args.MergeWindowRunningHolderLimits, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeBotModes(args.MergeBotModes, args.MergeWindowRepos); err != nil {

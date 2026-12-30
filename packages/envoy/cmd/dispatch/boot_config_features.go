@@ -90,6 +90,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
 	if mergeWindowReposValid {
+		boot.MergeWindowRunningHolderLimits, err = mergeWindowRunningHolderLimits(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowRunningHolderLimitsWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", err)
+	if mergeWindowReposValid {
 		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
 	} else {
 		err = mergeBotModesWithoutRepos(env)
@@ -252,6 +258,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 	}
 	collectResultsGitHub(env, &boot, problems)
+	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")
+	problems.invalid("DISPATCH_CONVERSATION_TREE", err)
 	boot.InvocationsDeclared, err = strictOnOffSetting(env, "DISPATCH_INVOCATIONS")
 	problems.invalid("DISPATCH_INVOCATIONS", err)
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
