@@ -222,18 +222,18 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 				defer tx.Rollback(ctx)
 				return site.read(tx, caller, key)
 			}
-			var refused, missing *apiError
+			var refused, missing *apicode.Refused
 			if err := answer(brokerTestProject, private); !errors.As(err, &refused) {
 				t.Fatalf("%s of the private key %s answered %v, want the error of a key that no issue holds", site.name, private, err)
 			}
 			if err := answer(brokerTestProject, missingIssue); !errors.As(err, &missing) {
 				t.Fatalf("%s of the missing key %s answered %v, want its 400 %s", site.name, missingIssue, err, site.code)
 			}
-			want := strings.ReplaceAll(missing.message, missingIssue, private)
-			if refused.code.Status() != http.StatusBadRequest || refused.code.V1Name() != site.code ||
-				refused.code != missing.code || refused.message != want {
+			want := strings.ReplaceAll(missing.Message, missingIssue, private)
+			if refused.Code.Status() != http.StatusBadRequest || refused.Code.V1Name() != site.code ||
+				refused.Code != missing.Code || refused.Message != want {
 				t.Errorf("%s answers %d %s %q for the private key and %d %s %q for a missing key, want one 400 %s",
-					site.name, refused.code.Status(), refused.code.V1Name(), refused.message, missing.code.Status(), missing.code.V1Name(), missing.message, site.code)
+					site.name, refused.Code.Status(), refused.Code.V1Name(), refused.Message, missing.Code.Status(), missing.Code.V1Name(), missing.Message, site.code)
 			}
 			if err := answer(privateTestProject, private); err != nil {
 				t.Errorf("%s for a caller that names %s answered %v, want the key taken", site.name, privateTestProject, err)

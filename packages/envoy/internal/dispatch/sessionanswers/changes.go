@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -240,7 +241,7 @@ const cursorCheckQuery = `
 // through a row: a follow-up under a command's waiting notice decides the command's outcome, so
 // a message the session writes names its parent's in_reply_to too, read through messages; a
 // comment the session writes in an ask's thread makes the session a follower of the ask
-// (asks.PlanFollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
+// (asks.FollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
 // a session that renews another session's approval request hands it back (ask.handed_back) and
 // follows it with no ask.follower_added either, so each of the session's own events of an ask
 // names the ask's thread; and a session's reply to a mention brings the mentioned comment into
@@ -407,11 +408,11 @@ func renderStatement(commandOutcomes bool) string {
 func reachStatement(commandOutcomes bool) string {
 	return touchedSources(commandOutcomes) + `
 	select 'answer' as kind, x.id
-	from answer_ids x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	from answer_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
 	where x.answer_at::timestamptz >= $2 and ` + readablePost("$8", false) + `
 	union all
 	select 'declined', x.id
-	from decline_ids x join asks a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	from decline_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
 	where (x.resolution->>'at')::timestamptz >= $2 and ` + readablePost("$8", false) + `
 	union all
 	select 'comment', x.id

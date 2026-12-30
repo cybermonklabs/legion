@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -135,7 +136,7 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 		return true, nil
 	}
 	var sees bool
-	err := q.QueryRow(ctx, `select `+access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2")+` from asks a where a.id::text = $1`,
+	err := q.QueryRow(ctx, `select a.sees from `+askrows.Sight("$2")+` a where a.id::text = $1`,
 		id, access.VisibilityArgument(viewer)).Scan(&sees)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -151,8 +152,8 @@ func asksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, ids []s
 	if len(ids) == 0 {
 		return seen, nil
 	}
-	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join asks a on a.id = `+store.CastableUUID("named.id")+`
-		where `+access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), ids, access.VisibilityArgument(reader))
+	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join `+askrows.Sight("$2")+` a on a.id = `+store.CastableUUID("named.id")+`
+		where a.sees`, ids, access.VisibilityArgument(reader))
 	if err != nil {
 		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
 	}
@@ -416,7 +417,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
 			}
 		}
-		notFound, noun := sightNotFound(route.ProjectOf, route.IDs)
+		notFound, message := sightNotFound(route.ProjectOf, route.IDs)
 		browserLate := callerKindFactsOf(route.Caller.Kind).browserLate
 		return func(w http.ResponseWriter, r *http.Request) {
 			caller, human, _ := admittedCallerOf(r)
@@ -443,12 +444,12 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if !found && credentialProvesSession(caller) && slices.Contains(laterPostRoutes, name) {
+			if !found && route.SendsOnLaterPost && credentialProvesSession(caller) {
 				s.refuseMissingMessage(w, r, s.deps.Store.Pool, errMessageMissing)
 				return
 			}
 			if !found || !sees {
-				writeError(w, r, notFound, noun)
+				writeError(w, r, notFound, message)
 				return
 			}
 			next(w, r)
@@ -517,7 +518,6 @@ var (
 	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
 	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
-	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2") + ` from asks a where a.id = $1`
 	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
@@ -528,7 +528,7 @@ var sightStatements = map[projectPath]sightRow{
 	projectPathIssue:    {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
 	projectPathProject:  {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
 	projectPathArtifact: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
-	projectPathAsk:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
+	projectPathAsk:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: seenAskStatement},
 	projectPathComment:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
 	projectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
 	projectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},

@@ -7,13 +7,19 @@ import type {
   AgentStreamSubagentsFrame,
 } from "@legion/contracts";
 import { Status, type StatusValue } from "@legion/design/forms";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useContext, useEffect, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { TruncatedText } from "../../components/TruncatedText";
-import { inlineWarningText, textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { inlineWarningText, surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
+import {
+  dangerText,
+  focusVisibleRing,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
 import { openEntriesFirst, ranWords, splitSubagents } from "./activity";
+import { SubagentOpener, sendsTranscripts } from "./subagent-opener";
 
 interface StateLook {
   readonly mark: StatusValue;
@@ -137,7 +143,7 @@ export function TodoList({ plan }: { plan: AgentStreamPlanFrame }): ReactNode {
 
 const CLOCK_MS = 1_000;
 
-function useNow(ticking: boolean): number {
+export function useNow(ticking: boolean): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!ticking) return;
@@ -148,8 +154,18 @@ function useNow(ticking: boolean): number {
   return now;
 }
 
-function SubagentRow({ now, subagent }: { now: number; subagent: AgentStreamSubagent }): ReactNode {
-  const { activity, agent, state, title, toolCount } = subagent;
+function SubagentRow({
+  now,
+  sends,
+  subagent,
+}: {
+  now: number;
+  sends: boolean;
+  subagent: AgentStreamSubagent;
+}): ReactNode {
+  const opener = useContext(SubagentOpener);
+  const open = sends ? opener : null;
+  const { activity, agent, state, title, toolCount, transcriptCursor } = subagent;
   const look = SUBAGENT_LOOKS[state];
   const facts = [
     ranWords(subagent, now),
@@ -158,8 +174,8 @@ function SubagentRow({ now, subagent }: { now: number; subagent: AgentStreamSuba
       : `${toolCount} ${toolCount === 1 ? "tool call" : "tool calls"}`,
     agent,
   ].filter((fact) => fact !== undefined);
-  return (
-    <li className="flex items-start gap-2" data-state={state} data-testid="agent-subagent">
+  const body = (
+    <>
       <StateMark mark={look.mark} />
       <div className="flex min-w-0 flex-1 flex-col">
         <TruncatedText className={`text-sm ${textPrimaryOnCanvas}`} title={title}>
@@ -174,7 +190,26 @@ function SubagentRow({ now, subagent }: { now: number; subagent: AgentStreamSuba
             {activity}
           </TruncatedText>
         )}
+        {open !== null && transcriptCursor === undefined ? (
+          <span className={`text-xs ${textMutedOnCanvas}`}>No transcript is recorded</span>
+        ) : null}
       </div>
+    </>
+  );
+  return (
+    <li className="flex items-start gap-2" data-state={state} data-testid="agent-subagent">
+      {open === null || transcriptCursor === undefined ? (
+        body
+      ) : (
+        // biome-ignore lint/plugin/native-control: the design's buttons take only a string child, so none can draw this subagent's mark and two lines as one control
+        <button
+          className={`-m-1 flex min-w-0 flex-1 items-start gap-2 rounded-md p-1 text-left focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${surfaceMutedHoverBg}`}
+          onClick={(event) => open(subagent, event.currentTarget)}
+          type="button"
+        >
+          {body}
+        </button>
+      )}
     </li>
   );
 }
@@ -189,13 +224,14 @@ export function SubagentList({
   const [finishedOpen, setFinishedOpen] = useState(finishedShown);
   const finishedId = useId();
   const { finished, unfinished } = splitSubagents(frame.subagents);
+  const sends = sendsTranscripts(frame);
   const now = useNow(unfinished.some(({ startedAt }) => startedAt !== undefined));
   return (
     <div className="flex flex-col gap-2" data-testid="agent-subagent-list">
       {unfinished.length === 0 ? null : (
         <ul className="flex flex-col gap-2">
           {unfinished.map((subagent) => (
-            <SubagentRow key={subagent.id} now={now} subagent={subagent} />
+            <SubagentRow key={subagent.id} now={now} sends={sends} subagent={subagent} />
           ))}
         </ul>
       )}
@@ -210,7 +246,7 @@ export function SubagentList({
           />
           <ul className="flex flex-col gap-2" hidden={!finishedOpen} id={finishedId}>
             {finished.map((subagent) => (
-              <SubagentRow key={subagent.id} now={now} subagent={subagent} />
+              <SubagentRow key={subagent.id} now={now} sends={sends} subagent={subagent} />
             ))}
           </ul>
         </div>

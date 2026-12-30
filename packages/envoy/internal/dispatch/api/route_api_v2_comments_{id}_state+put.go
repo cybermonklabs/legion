@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -37,7 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"rejected": commentStateInput{},
 		}},
 		Shape: routeShape{
-			Status: http.StatusOK, Response: shapedComment{},
+			Status: http.StatusOK, Response: displaymodel.ShapedComment{},
 			Also:     []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func memberOf(doc any, path ...string) (any, bool) {
@@ -195,7 +196,7 @@ func (w *asOfThreadWorld) readTreesAt(t *testing.T, target string, cut asof.Cut)
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, withAsOf(t, target, cut), nil)
 	request.Header.Set("X-Dispatch-User", "alice")
-	request.Header.Set(displayTreesHeader, "1")
+	request.Header.Set(texttrees.Header, "1")
 	response := httptest.NewRecorder()
 	w.handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -219,7 +220,7 @@ func elementWhere(list any, value string, key ...string) int {
 
 func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	t.Parallel()
-	documentService, handler, database, served := browserDocumentServer(t)
+	_, handler, database, served := browserDocumentServer(t)
 	world := &asOfThreadWorld{handler: handler, served: served}
 	takeCut := func() asof.Cut {
 		t.Helper()
@@ -249,6 +250,10 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the rewording's options: %v", err)
 	}
+	decided, err := json.Marshal(answered.Options)
+	if err != nil {
+		t.Fatalf("encode the decided options: %v", err)
+	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		update asks set question = $2, options = $3, edited_at = now() where id = $1::uuid
 	`, ask.ID, reworded.Question, options); err != nil {
@@ -256,8 +261,10 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	}
 	appendAskEventAsAnEarlierRelease(t, database, issue.Key, "ask.edited", model.NewAskEditEventPayload(
 		reworded, model.NewAskEditPrevious(answered), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
-	if restored, _, err := documentService.RestoreDecidedWordings(context.Background()); err != nil || restored != 1 {
-		t.Fatalf("the restoration restored %d asks (%v), want the one ask", restored, err)
+	if _, err := database.Pool.Exec(context.Background(), `
+		update asks set (question, options) = (select $2::text, $3::jsonb) where id = $1::uuid
+	`, ask.ID, answered.Question, decided); err != nil {
+		t.Fatalf("restore the decided wording as an earlier release did, with no event: %v", err)
 	}
 	afterRestore := takeCut()
 
@@ -427,7 +434,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			"question": "Is this passage right?", "anchor": map[string]any{"artifact": "spec", "quote": askQuote},
 		}))
 		for _, anchor := range []*model.Anchor{comment.Anchor, ask.Anchor} {
-			if anchor == nil || anchorNamesNoBlock(anchor) {
+			if anchor == nil || anchor.NamesNoBlock() {
 				t.Fatalf("a create pinned no block of the anchor %+v, so the backfill would have nothing to write", anchor)
 			}
 		}
@@ -447,14 +454,20 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 		return comment, ask
 	}
-	backfill := func(t *testing.T) {
+	backfill := func(t *testing.T, askBlock string) {
 		t.Helper()
 		settleSpec(t)
 		world.settle(t)
 		before := lastEventID(t, database)
 		report, err := documentService.BackfillAnchorBlocks(context.Background())
-		if err != nil || report.Comments != 1 || report.Asks != 1 {
-			t.Fatalf("the backfill pinned %+v (%v), want the one comment and the one ask that name no block", report, err)
+		if err != nil || report.Comments != 1 {
+			t.Fatalf("the backfill pinned %+v (%v), want the one comment that names no block", report, err)
+		}
+		if tag, err := database.Pool.Exec(context.Background(), `
+			update asks set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text), true)
+			where issue_key = $1 and anchor is not null and anchor->>'block_id' is null
+		`, issue.Key, askBlock); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("pin the one ask that names no block as an earlier release did, with no event: %v, %v", tag, err)
 		}
 		if after := lastEventID(t, database); after != before {
 			t.Fatalf("the backfill appended the events %d to %d, want none", before+1, after)
@@ -564,7 +577,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 
 	comment, ask := legacy(t, "Alpha passage", "Bravo passage")
 	beforeThePin := takeCut()
-	backfill(t)
+	backfill(t, *ask.Anchor.BlockID)
 	commentAnchor := presentAnchor(t, "/api/v1/comments/"+comment.ID, "comment")
 	askAnchor := presentAnchor(t, "/api/v1/asks/"+ask.ID, "ask")
 	if commentAnchor["block_id"] != *comment.Anchor.BlockID || askAnchor["block_id"] != *ask.Anchor.BlockID {
@@ -630,7 +643,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 	asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/asks/"+secondAsk.ID+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
 	eventBlockID(t, second.ID, "comment.resolved", "")
 	eventBlockID(t, secondAsk.ID, "ask.resolved", "")
-	backfill(t)
+	backfill(t, *secondAsk.Anchor.BlockID)
 	secondAnchor := presentAnchor(t, "/api/v1/comments/"+second.ID, "comment")
 	secondAskAnchor := presentAnchor(t, "/api/v1/asks/"+secondAsk.ID, "ask")
 	if secondAnchor["block_id"] != *second.Anchor.BlockID || secondAskAnchor["block_id"] != *secondAsk.Anchor.BlockID {

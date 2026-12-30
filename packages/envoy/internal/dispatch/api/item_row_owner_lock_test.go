@@ -86,14 +86,14 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the ask create route",
-		file:     "internal/dispatch/api/asks.go",
-		function: "openAsk",
+		file:     "internal/dispatch/asks/open.go",
+		function: "Open",
 		ready:    readyAskCreate,
 	},
 	{
 		name:     "the ask edit route",
-		file:     "internal/dispatch/api/asks.go",
-		function: "writeAskEdit",
+		file:     "internal/dispatch/asks/reword.go",
+		function: "Reword",
 		ready:    readyAskEdit,
 	},
 	{
@@ -104,20 +104,20 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the ask hand-on route",
-		file:     "internal/dispatch/api/ask_asked_of.go",
-		function: "handAskOn",
+		file:     "internal/dispatch/asks/handto.go",
+		function: "HandTo",
 		ready:    readyAskHandOn,
 	},
 	{
 		name:     "the approval request route",
-		file:     "internal/dispatch/api/reviews.go",
-		function: "openApprovalAsk",
+		file:     "internal/dispatch/asks/open.go",
+		function: "Open",
 		ready:    readyApprovalRequest,
 	},
 	{
 		name:     "the approval hand-back",
-		file:     "internal/dispatch/api/reviews.go",
-		function: "handBackApprovalAsk",
+		file:     "internal/dispatch/asks/approval.go",
+		function: "HandBack",
 		ready:    readyApprovalHandBack,
 	},
 	{
@@ -172,8 +172,7 @@ var itemRowLockTable = []itemRowLockCase{
 // the lock go; what the writer does next says whether it read the row under the lock or before
 // it. Waiting proves the lock is taken; only this proves the lock is worth taking.
 //
-// The census is the other half of this: it names every writer, and this proves the lock of the
-// writers it lists.
+// It holds the writers itemRowLockTable lists. Nothing finds a writer the table leaves out.
 func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testing.T) {
 	t.Parallel()
 	for _, writer := range itemRowLockTable {
