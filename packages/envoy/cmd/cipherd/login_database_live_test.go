@@ -102,7 +102,7 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	}
 
 	if _, err := login.Exec(t.Context(), `insert into session_paths (session, path, link, set_at, used_at) values
-		('ses_away', 'legacy', repeat('ab', 32), now() - interval '40 days', now() - interval '32 days'),
+		('ses_away', 'legacy', repeat('ab', 32), now() - interval '40 days', now() - interval '34 days'),
 		('ses not usable', 'native', repeat('cd', 32), now(), now())`); err != nil {
 		t.Fatal(err)
 	}
@@ -644,8 +644,9 @@ func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testin
 	loginURL := storetest.DatabaseURL(t)
 	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
 	ownTables := config.NATSLoginDatabaseVariable + "=" + loginURL
-	s.start(t, []string{offersNative, startsOnNative, ownTables})
-	alone := s.startWithoutAHub(t, offersNative, startsOnNative, namesPrograms, ownTables)
+	namesTheHub := "BROKER_EXCHANGE_INTROSPECTORS=" + listedAccount + "=" + listenerAccount + "," + config.NATSAuthReaderWord
+	s.start(t, []string{offersNative, startsOnNative, ownTables, namesTheHub})
+	alone := s.startWithoutAHub(t, offersNative, startsOnNative, namesPrograms, ownTables, namesTheHub)
 	fresh, stored, moved := s.session(t, "ses_new"), s.session(t, "ses_with_a_stored_path"), s.session(t, "ses_moved")
 	if status, answer := s.ask(t, stored.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK {
 		t.Fatalf("the operator's step = %d %v, want 200", status, answer)
@@ -657,10 +658,14 @@ func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testin
 	for _, row := range []struct {
 		name, want string
 		session    pathSession
-	}{{"new", "native", fresh}, {"with-a-stored-path", "legacy", stored}, {"moved", "legacy", moved}} {
+	}{
+		{"new", "native", fresh}, {"with-a-stored-path", "legacy", stored}, {"moved", "legacy", moved},
+		{"whose-entry-names-the-hub", "native", s.sessionOf(t, listedAccount, "ses_whose_entry_names_the_hub")},
+	} {
 		t.Run(row.name, func(t *testing.T) {
-			tokens := row.session.requireToldAlike(t, row.want, "", alone, s.brokers[0])
-			row.session.admitted(t, tokens[0], row.want).Close()
+			for _, token := range row.session.requireToldAlike(t, row.want, "", alone, s.brokers[0]) {
+				row.session.admitted(t, token, row.want).Close()
+			}
 			if got := rowsOf(t, own, "session_paths"); got != 0 {
 				t.Errorf("the auth service's own database holds %d paths, want none", got)
 			}
@@ -670,6 +675,16 @@ func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testin
 		})
 	}
 
+	t.Run("that-a-listener-serves", func(t *testing.T) {
+		p := s.session(t, "ses_that_a_listener_serves")
+		if got, want := s.storedPathOf(t, alone, p.releasedToken(t, alone), oauthwire.FormServesLegacy), (storedPathAnswer{path: "legacy"}); got != want {
+			t.Errorf("the listener that serves the session is answered %+v, want %+v", got, want)
+		}
+		stored := countRows(t, login, `select count(*) from session_paths where session = $1 and path = 'legacy'`, p.name)
+		if inOwn := rowsOf(t, own, "session_paths"); stored != 1 || inOwn != 0 {
+			t.Errorf("the login's database holds %d rows and the auth service's own %d, want 1 and none", stored, inOwn)
+		}
+	})
 	t.Run("with-a-held-list", func(t *testing.T) {
 		p := s.session(t, "ses_with_a_held_list")
 		p.holdListForAnHour(t, login)

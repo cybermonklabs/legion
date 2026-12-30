@@ -376,8 +376,8 @@ func (l *logLines) naming(text string) []string {
 	return slices.DeleteFunc(slices.Clone(l.lines), func(line string) bool { return !strings.Contains(line, text) })
 }
 
+//nolint:paralleltest // it captures the process's default logger (logtest.SetDefault)
 func TestThePreparationOfAPoolEndsInTimeAndSaysWhatItLeft(t *testing.T) {
-	// Not parallel: it captures the process's default logger (logtest.SetDefault).
 	said := &logLines{}
 	logtest.SetDefault(t, slog.NewTextHandler(said, nil))
 	login := open(t, storetest.URL(t))
