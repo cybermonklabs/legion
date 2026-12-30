@@ -188,7 +188,7 @@ func TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable(t *testing.T) {
 	ready := envelopeJSON(t, "listener-ready-sweep", "envoy", fmt.Sprintf(`{"kind":%q,"session":"session-sweep","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli()))
 	failing := map[string]uint64{
 		dispatchConsumerName(spec.Project): publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence,
-		WakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
+		wakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
 		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body)).Sequence,
 	}
 	for logical, seq := range failing {

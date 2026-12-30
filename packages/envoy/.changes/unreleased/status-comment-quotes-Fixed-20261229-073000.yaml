@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A reply cannot quote a block of a generated status comment that names an issue its writer may not see.
+  It can still answer the whole block, and quote every other block.
+time: 2026-12-29T07:30:00.000000000Z
+custom:
+    Issue: status-comment-quotes

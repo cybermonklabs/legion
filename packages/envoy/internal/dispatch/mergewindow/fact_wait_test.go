@@ -178,7 +178,7 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 		}
 	}
 	r.later(mergewindow.GitHubReadBound - 10*time.Minute)
-	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: the checks of #5")
+	r.requireRun(t, "one fact missing for the bound", subject, "failure", "Not judged: whether #5 holds it; the checks of #5")
 }
 
 // The time a fact has been missing from is the repository's, not a process's: replicas take the

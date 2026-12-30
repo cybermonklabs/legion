@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `topology.WithMarkOwners` joins the three readers of each mark owner to the rows of a topology table,
+  sorted by owner whatever the order of the input. It refuses an invalid or a repeated owner, and an owner
+  that reads a store without a row in that table. `topology.Declared` has no row for
+  `envoy_session_marks`, `envoy_fanout` or `envoy_role_succession` yet, so it takes no owner. No program
+  calls the function yet.
+time: 2026-12-30T02:45:00Z
+custom:
+  Issue: INFRA-7052

@@ -359,7 +359,7 @@ func mergingTask(task, issue string, comment, native bool) string {
 		freshReview +
 		"If a required CI check also fails on the base, fix it in a separate pull request against the base from a branch of your tree. " +
 		"Link that pull request to no issue. Send its link to the architect to merge. Wait for the architect to confirm the merge. " +
-		"If a job fails outside the repository after the one allowed retry, send both logs to the architect."
+		"If a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) repeats after the one allowed retry, send both logs to the architect."
 }
 
 func MergerRulesApply(role claim.Role, at phase.Phase) bool {

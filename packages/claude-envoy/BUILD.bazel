@@ -149,6 +149,7 @@ _CODEX_ARTIFACT_TESTS = [
 
 _CODEX_SHARED_TESTS = [
     "tests/codex-shared-faults.test.ts",
+    "tests/codex-shared-pod.test.ts",
     "tests/codex-shared-server.test.ts",
     "tests/codex-shared.test.ts",
 ]
@@ -485,15 +486,6 @@ exports_files(
 exports_files(
     ["codex/.codex-plugin/plugin.json"],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
-)
-
-filegroup(
-    name = "owner_client",
-    srcs = glob(
-        ["src/**"],
-        exclude = ["**/*.test.ts"],
-    ) + ["package.json"],
-    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
