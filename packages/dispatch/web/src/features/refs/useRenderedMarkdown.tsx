@@ -273,15 +273,21 @@ function focusKeys(node: Element): readonly string[] {
   const picture = node.getAttribute("data-dispatch-picture");
   const reference = node.getAttribute("data-dispatch-ref");
   const kind = [node.tagName, node.getAttribute("data-dispatch-bare"), picture, reference];
-  const address =
-    picture === null && reference === null
-      ? [node.getAttribute("href"), node.getAttribute("type")]
-      : [];
-  const words = referenceWords.get(node) ?? node.textContent;
-  return [
-    JSON.stringify([...kind, ...address, words]),
-    JSON.stringify(address.length === 0 ? kind : [...kind, ...address, words]),
-  ];
+  if (picture === null && reference === null) {
+    return [
+      JSON.stringify([
+        ...kind,
+        node.getAttribute("href"),
+        node.getAttribute("type"),
+        node.textContent,
+      ]),
+    ];
+  }
+  const words =
+    picture === null
+      ? (referenceWords.get(node) ?? node.textContent)
+      : node.getAttribute("data-picture-caption");
+  return [JSON.stringify([...kind, words]), JSON.stringify(kind)];
 }
 
 function focusMatches(
@@ -298,15 +304,18 @@ function focusMatches(
 interface FocusedNode {
   readonly keys: readonly string[];
   readonly node: HTMLElement;
-  readonly occurrences: readonly number[];
+  readonly matches: readonly (readonly HTMLElement[])[];
 }
 
 function focusTwin(
   element: HTMLElement,
-  { keys, node, occurrences }: FocusedNode
+  { keys, node, matches }: FocusedNode
 ): HTMLElement | undefined {
   for (const [rank, key] of keys.entries()) {
-    const twin = focusMatches(element, node.tagName, rank, key)[occurrences[rank] ?? -1];
+    const found = focusMatches(element, node.tagName, rank, key);
+    const was = matches[rank] ?? [];
+    if (rank > 0 && (was.length !== 1 || found.length !== 1)) continue;
+    const twin = found[was.indexOf(node)];
     if (twin !== undefined) return twin;
   }
   return undefined;
@@ -329,35 +338,42 @@ function focusedNode(element: HTMLElement, node: HTMLElement): FocusedNode {
   const keys = focusKeys(node);
   return {
     keys,
+    matches: keys.map((key, rank) => focusMatches(element, node.tagName, rank, key)),
     node,
-    occurrences: keys.map((key, rank) =>
-      focusMatches(element, node.tagName, rank, key).indexOf(node)
-    ),
   };
 }
 
-function holdFocus(element: HTMLElement, carried: FocusedNode | undefined): FocusHold {
+function holdFocus(
+  element: HTMLElement,
+  carried: FocusedNode | undefined,
+  acrossTasks: boolean
+): FocusHold {
   const page = element.ownerDocument;
   let held = carried;
   let released = false;
+  const drop = (): void => {
+    held = undefined;
+  };
   const sample = (): void => {
     if (released) return;
     const now = page.activeElement;
     if (now instanceof HTMLElement && now !== element && element.contains(now)) {
-      held = focusedNode(element, now);
+      if (now !== held?.node) held = focusedNode(element, now);
     } else if (
       held?.node.isConnected === true ||
       (now !== null && now !== page.body && now.isConnected)
     ) {
-      held = undefined;
+      drop();
     }
   };
   sample();
+  if (acrossTasks) page.addEventListener("pointerdown", drop, true);
   return {
     focused: () => held,
     release: () => {
       released = true;
-      held = undefined;
+      drop();
+      page.removeEventListener("pointerdown", drop, true);
     },
     restore: () => {
       if (held === undefined) return false;
@@ -716,9 +732,9 @@ export function useRenderedMarkdown(
       setIsSource(shows);
     }
 
-    function holdTheFocus(carried?: FocusedNode): FocusHold {
+    function holdTheFocus(carried: FocusedNode | undefined, acrossTasks: boolean): FocusHold {
       focusHold.current?.hold.release();
-      const hold = holdFocus(element, carried);
+      const hold = holdFocus(element, carried, acrossTasks);
       focusHold.current = { hold };
       return hold;
     }
@@ -730,11 +746,16 @@ export function useRenderedMarkdown(
     ): void {
       if (focusHold.current?.hold !== hold) return;
       const portals = anchors.references.length + anchors.pictures.length + asks.length > 0;
-      focusHold.current = hold.restore() && portals ? { anchors, asks, hold } : undefined;
+      if (hold.restore() && portals) {
+        focusHold.current = { anchors, asks, hold };
+        return;
+      }
+      hold.release();
+      focusHold.current = undefined;
     }
 
     function showSource(carried?: FocusedNode): void {
-      const hold = holdTheFocus(carried);
+      const hold = holdTheFocus(carried, false);
       element.replaceChildren(document.createTextNode(markdown));
       markSource(true);
       setAskHosts(NO_ASK_HOSTS);
@@ -841,12 +862,12 @@ export function useRenderedMarkdown(
       };
       if (retained === undefined) {
         blockPaint.current = undefined;
-        const hold = holdTheFocus(carried);
-        focus = hold;
         const replaceInSlices =
           first && paintInSlices !== undefined && paintsAcrossTasks(parsed)
             ? paintInSlices
             : undefined;
+        const hold = holdTheFocus(carried, replaceInSlices !== undefined);
+        focus = hold;
         if ((replacesPending || replaceInSlices !== undefined) && keepsTheirPlace.current) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
@@ -880,6 +901,7 @@ export function useRenderedMarkdown(
             hold.sample();
             stop();
             const unmatched = hold.restore() ? hold.focused() : undefined;
+            hold.release();
             if (focusHold.current?.hold === hold) focusHold.current = undefined;
             releasePlace();
             markSource(restoresSource);

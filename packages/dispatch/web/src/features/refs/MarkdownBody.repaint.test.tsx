@@ -459,6 +459,47 @@ test("a body that paints anew keeps focus on the words of a reference link when 
   }
 });
 
+test("a body that paints anew leaves the focus off when an edit deletes the focused one of two links to a reference", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+  const view = mountPaint("[one](dispatch://CORE-1) and [two](dispatch://CORE-1).", MarkdownBody);
+  const links = () =>
+    Array.from(view.body.querySelectorAll<HTMLElement>('a[data-dispatch-ref="dispatch://CORE-1"]'));
+  try {
+    await view.waitForPaint(0);
+    await waitFor(() => expect(links()).toHaveLength(2));
+    links()[0]?.focus();
+    await view.waitForPaint(view.rerender("Only [two](dispatch://CORE-1)."));
+    await waitFor(() => expect(links().map((link) => link.textContent?.trim())).toEqual(["two"]));
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
+test("a body that paints anew keeps focus on a picture's caption when an edit swaps two pictures of one artifact", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(CORE_ONE);
+  const shot = (caption: string) => `![${caption}](dispatch://CORE-1/artifact/shot-png@v1)`;
+  const view = mountPaint(`${shot("a.png")} and ${shot("b.png")}.`, MarkdownBody);
+  const pictures = () =>
+    Array.from(view.body.querySelectorAll<HTMLElement>("a[data-dispatch-picture]"));
+  const captions = () => pictures().map((link) => link.getAttribute("data-picture-caption"));
+  try {
+    await view.waitForPaint(0);
+    await waitFor(() => {
+      expect(captions()).toEqual(["a.png", "b.png"]);
+      expect(view.body.querySelectorAll("a[data-dispatch-picture] img")).toHaveLength(2);
+    });
+    pictures()[1]?.focus();
+    await view.waitForPaint(view.rerender(`${shot("b.png")} and ${shot("a.png")}.`));
+    await waitFor(() => expect(captions()).toEqual(["b.png", "a.png"]));
+    expect(document.activeElement).toBe(pictures()[0]);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
 test("a large body that paints anew across tasks keeps a focused link focused when its text grows", async () => {
   const text = (tail: string) =>
     `${list(300)}\n\nRead [a page elsewhere](https://example.com/a).${tail}`;
@@ -635,6 +676,25 @@ test("a paint across tasks that a newer paint replaces passes on the focus of a 
       inBody: true,
       text: "second",
     });
+  } finally {
+    body.unmount();
+  }
+});
+
+test("a paint across tasks leaves the focus off a link the reader clicked away from after it was taken down", async () => {
+  const paints = gatedPaints();
+  const body = mountGated(paints);
+  try {
+    await body.painted("second");
+    body.link(FIRST)?.focus();
+    paints.opened[1] = 1;
+    body.rerender(" More.");
+    await body.reach(1, "detached");
+    expect(document.activeElement).toBe(document.body);
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    paints.opened[1] = OPEN;
+    await body.painted("More.");
+    expect(document.activeElement).toBe(document.body);
   } finally {
     body.unmount();
   }
