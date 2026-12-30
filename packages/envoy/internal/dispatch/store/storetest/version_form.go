@@ -29,12 +29,14 @@ func OpenBeforeVersionForm(t testing.TB) *store.Store {
 }
 
 // OpenWithoutVersionForm is OpenBeforeVersionForm with this tree's later migrations too, but for
-// those that grant the read role its columns, which name the version form's: a reader of the later
-// tables runs there on a document version with no form.
+// those that name the version form's tables, to grant the read role its columns or to add columns to
+// them: a reader of the later tables runs there on a document version with no form.
 func OpenWithoutVersionForm(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, "every migration of this tree but the version form's (storetest.OpenWithoutVersionForm)", func(databaseURL string) error {
-		set, err := beforeVersionFormSet(func(name string) bool { return strings.Contains(name, "_dispatch_reader_") })
+		set, err := beforeVersionFormSet(func(name string) bool {
+			return strings.Contains(name, "_dispatch_reader_") || strings.HasSuffix(name, "_artifact_version_forms.up.sql") || strings.HasSuffix(name, "_artifact_version_forms.down.sql")
+		})
 		if err != nil {
 			return err
 		}

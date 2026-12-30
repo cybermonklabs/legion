@@ -231,7 +231,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			proofCtx, cancel := s.Clock().WithTimeout(ctx, DirectSendReceiptWait)
-			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, comment.ID, number, claim.Key, receipt.token)
+			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, comment.ID, number, claim.Logical, receipt.token)
 			cancel()
 			if err != nil || at.IsZero() || eventID == "" {
 				stale()

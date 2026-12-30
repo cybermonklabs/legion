@@ -148,7 +148,7 @@ func Unaddressed(err error) bool {
 // nothing, to a caller whose credential names the one project covers. It names that project and
 // nothing of the credential itself. It names no project of the target, since there is none to
 // name and an invented one would say something about what exists. withinProjectScope answers it
-// (refuseRetractionOfUncoveredCheck), and planStatusChangeUnderLocks answers it for a named issue
+// (refuseRetractionOfUncoveredCheck), and planStatusChangeOn answers it for a named issue
 // whose project turned private after withinProjectScope, so each answers as for a target that does
 func OutsideProjectScopeError(covers string) *apicode.Refused {
 	return Errorf(apicode.ProjectScope,

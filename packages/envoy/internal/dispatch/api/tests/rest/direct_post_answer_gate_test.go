@@ -586,6 +586,7 @@ func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 					t.Fatal(err)
 				}
 				request := httptest.NewRequest(route.Method, route.Path(row.post, 1), bytes.NewReader(sent))
+				request.Header.Set("Content-Type", "application/json")
 				request.SetPathValue("id", row.post)
 				request = core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor}))
 				request = testserver.VersionedRequest(route.ApiRouteForTest, request.WithContext(core.WithHeldViewerForTest(request.Context(), core.RuleCallerViewerForTest(&caller))))
