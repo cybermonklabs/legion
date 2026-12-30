@@ -76,22 +76,30 @@ func (v RowSecurityViewer) seesProjects(keys string) string {
 }
 
 // seesDecidedProjects is seesProjects for a list that can hold marks of undecided sessions. A reader passes the marks of
-// its own entries, and a reader of every project passes each mark, but no other reserved key.
+// its own entries, and a reader of every project passes each mark, but no other reserved key. An anonymous viewer calls no
+// helper, so it passes no mark.
 func (v RowSecurityViewer) seesDecidedProjects(keys string) string {
 	projects, marks := "("+v.Projects+")::text[]", v.Marks
 	if marks == "" {
 		marks = "'{}'"
 	}
 	marks = "(" + marks + ")::text[]"
+	var listed, everyListed string
 	if v.FewRows {
-		return v.whileAllPublic(keys) + keys + " <@ (" + projects + " || " + marks + ") or ('" + EveryProjectTarget + "' = any(" + projects +
-			") and public.session_use_unmarked(" + keys + ") <@ " + projects + ")"
+		listed = keys + " <@ (" + projects + " || " + marks + ")"
+		everyListed = "('" + EveryProjectTarget + "' = any(" + projects + ") and public.session_use_unmarked(" + keys + ") <@ " + projects + ")"
+	} else {
+		held := func(keys string) string {
+			return "(select coalesce(jsonb_object_agg(k, 1), '{}') from unnest(" + keys + ") k)"
+		}
+		listed = "(" + held(projects+" || "+marks) + " ?& " + keys + " and array_position(" + keys + ", null) is null)"
+		everyListed = "((select '" + EveryProjectTarget + "' = any(" + projects + ")) and " + held(projects) +
+			" ?& public.session_use_unmarked(" + keys + ") and array_position(" + keys + ", null) is null)"
 	}
-	held := func(keys string) string {
-		return "(select coalesce(jsonb_object_agg(k, 1), '{}') from unnest(" + keys + ") k)"
+	if v.Anonymous {
+		return v.whileAllPublic(keys) + listed
 	}
-	return v.whileAllPublic(keys) + "(" + held(projects+" || "+marks) + " ?& " + keys + " and array_position(" + keys + ", null) is null) or ((select '" +
-		EveryProjectTarget + "' = any(" + projects + ")) and " + held(projects) + " ?& public.session_use_unmarked(" + keys + ") and array_position(" + keys + ", null) is null)"
+	return v.whileAllPublic(keys) + listed + " or " + everyListed
 }
 
 // RowSecurityColumns describes the stored protection columns from the canonical inventory.

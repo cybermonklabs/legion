@@ -74,8 +74,8 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	events.EveryProjectWhen = "(" + events.EveryProjectWhen + ") or " + groupRecorded
 	events.PullRequests = "case when " + eventOfType(pullRequestEventTypes...) + " then jsonb_build_array(t.payload -> 'number') when " +
 		lendingChanged + " then " + lendingPullRequests + " else '[]'::jsonb end"
-	events.EveryProjectStops = "the expiry of a role's copy and a person's question about a word take their targets from their event alone, and the note of an undelivered event has " +
-		"one other source, a document, which is filled before a project can turn private"
+	events.EveryProjectStops = "the expiry of a role's copy takes its targets from its event alone, a person's question about a word takes them from its event or from " +
+		"a definition, which is never unfilled, and the note of an undelivered event has one other source, a document, which is filled before a project can turn private"
 	classes["events"] = events
 }
 

@@ -210,7 +210,7 @@ language sql stable security definer set search_path = pg_catalog, public, pg_te
   select case
     when since <= facts.closed_at or not facts.entered or not facts.sealed then cause
     when cause = 'old' then null
-    when facts.projects_unknown or not public.session_use_complete() then cause
+    when facts.projects_unknown or not (select public.session_use_complete()) then cause
     when not facts.origin_known then 'origin' end
   from public.session_use_facts(named_session) facts
 $$;
