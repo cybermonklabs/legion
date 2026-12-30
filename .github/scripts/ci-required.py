@@ -52,6 +52,8 @@ GAZELLE_INPUTS = (
 
 DEMOTION_EXCEPTIONS = set()
 
+CIPHER = 'packages/envoy/internal/cipher'
+BROKER_COMMANDS = {'packages/envoy/cmd/' + name for name in ('cipher', 'cipher-helper', 'cipherd', 'cipher-refgen')}
 DISPATCH = 'packages/envoy/internal/dispatch'
 FENCE = DISPATCH + '/legion/fencemodel'
 OUTBOX = DISPATCH + '/outbox'
@@ -152,6 +154,8 @@ def related_targets(changed, definitions, script_tests):
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
+    if changed & BROKER_COMMANDS or any(name == CIPHER or name.startswith(CIPHER + '/') for name in changed):
+        targets['docs/site'] = {'broker_refusals_test'}
     if 'packages/envoy/natsgrant' in changed:
         targets['packages/envoy/infra/core'] = {'core_test'}
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}

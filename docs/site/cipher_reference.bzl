@@ -60,7 +60,10 @@ def _cipher_refusals_test_impl(ctx):
 set -eu
 want="$TEST_SRCDIR/{workspace}/{want}"
 got="$TEST_TMPDIR/refusals.json"
-"$TEST_SRCDIR/{workspace}/{refgen}" --refusals "$TEST_SRCDIR/{root}" >"$got"
+refgen="$TEST_SRCDIR/{workspace}/{refgen}"
+root="$TEST_SRCDIR/{root}"
+"$refgen" "$root" "$TEST_TMPDIR/reference"
+"$refgen" --refusals "$root" >"$got"
 if ! cmp -s "$want" "$got"; then
     echo "{want} is not what cipher-refgen prints for the broker's source:" >&2
     diff -u "$want" "$got" >&2 || true
@@ -78,7 +81,7 @@ fi
 
 cipher_refusals_test = rule(
     implementation = _cipher_refusals_test_impl,
-    doc = "Compare a committed refusal inventory with what refgen prints for the broker's source.",
+    doc = "Generate the broker reference and compare the refusal inventory with the committed copy.",
     attrs = dict(_SOURCE_ATTRS, refusals = attr.label(mandatory = True, allow_single_file = [".json"]), _refgen = attr.label(
         default = "//packages/envoy/cmd/cipher-refgen",
         cfg = "target",

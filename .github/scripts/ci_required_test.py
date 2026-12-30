@@ -482,6 +482,24 @@ service_test rule {target}
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
 
+    def test_broker_config_selects_the_reference_check_not_the_whole_site(self):
+        config = 'packages/envoy/internal/cipher/config'
+        self.write(config + '/BUILD.bazel')
+        self.write('docs/site/BUILD.bazel')
+        self.base = self.commit()
+        self.write(config + '/config.go')
+        head = self.commit()
+        build = f'source file //{config}:BUILD.bazel\n'
+        target = '//docs/site:broker_refusals_test'
+        rows = (build + f'go_test rule //{config}:config_test\nsource file //docs/site:BUILD.bazel\n'
+                f'cipher_refusals_test rule {target}\nsh_test rule //docs/site:other_test\n')
+        self.comparison(rows)
+        result = self.select(head, rows)
+        self.assertEqual(sorted([f'//{config}:config_test', target, '//packages/envoy:go_vet_darwin',
+                                 '//packages/envoy:go_vet_linux']), result.stdout.splitlines())
+        self.assertNotIn('Changed package: //docs/site', result.stderr)
+        self.assertEqual('', self.select(head, build, mode=('larger',)).stdout)
+
     def test_grant_changes_select_the_core_and_gcp_render_tests(self):
         grant = 'packages/envoy/natsgrant'
         core = 'packages/envoy/infra/core'
