@@ -826,8 +826,16 @@ func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 }
 
 func TestTheBackfillWantsAContextHeldBehindAReceipt(t *testing.T) {
-	for _, page := range []int{1, 2} {
-		t.Run(fmt.Sprintf("receipt context on page %d", page), func(t *testing.T) {
+	for _, row := range []struct {
+		receiptContext string
+		page           int
+		wantPages      []string
+	}{
+		{"ci/held", 1, []string{"1"}},
+		{"ci/held", 2, []string{"1"}},
+		{"CI/HELD", 2, []string{"1", "2"}},
+	} {
+		t.Run(fmt.Sprintf("receipt %s, status on page %d", row.receiptContext, row.page), func(t *testing.T) {
 			rig := newBackfillRig(t, backfillStart)
 			rig.startIntake()
 			rig.github.installation("acme", 7, 15000)
@@ -840,11 +848,20 @@ func TestTheBackfillWantsAContextHeldBehindAReceipt(t *testing.T) {
 			}
 			rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
 				stream_epoch, raw_seq, received_at, raw_stream, status_created_at, status_id)
-				select $1, 1, $2, 'status', 0, 'ci/held', 0, 'held-delivery', stream_epoch, 1, now(), $3, $4, 1
+				select $1, 1, $2, 'status', 0, $6, 0, 'held-delivery', stream_epoch, 1, now(), $3, $4, 1
 				from ci_event_positions where durable = $5 and worker = 0`,
-				backfillRepo, sha, "ENVOY_CI_COPIES", time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), envoybustest.DispatchCICopiesPosition)
+				backfillRepo, sha, "ENVOY_CI_COPIES", time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), envoybustest.DispatchCICopiesPosition, row.receiptContext)
+			before, err := cievents.Read(t.Context(), rig.db.Pool, backfillRepo, sha)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, status := range before.Statuses {
+				if status.Context == "ci/held" {
+					t.Errorf("the served head exposes ci/held behind a receipt for %s", row.receiptContext)
+				}
+			}
 			statuses := statusContexts(101, func(n int) string {
-				if n == 100*(page-1)+1 {
+				if n == 100*(row.page-1)+1 {
 					return "ci/held"
 				}
 				return "ci/shown"
@@ -854,16 +871,16 @@ func TestTheBackfillWantsAContextHeldBehindAReceipt(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("the backfill exited %d:\n%s", code, out)
 			}
-			if got := statusPages(rig.github.seen(), sha); !slices.Equal(got, []string{"1"}) {
-				t.Errorf("status-list requests reached pages %v, want [1]", got)
+			if got := statusPages(rig.github.seen(), sha); !slices.Equal(got, row.wantPages) {
+				t.Errorf("status-list requests reached pages %v, want %v", got, row.wantPages)
 			}
 			head, err := cievents.Read(t.Context(), rig.db.Pool, backfillRepo, sha)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if slices.ContainsFunc(head.Missing, func(g cievents.Gap) bool {
+			if row.receiptContext == "ci/held" && slices.ContainsFunc(head.Missing, func(g cievents.Gap) bool {
 				return g.Reason == cievents.GapCICopyNotApplied && g.Name == "ci/held"
-			}) != (page == 2) {
+			}) != (row.page == 2) {
 				t.Errorf("after the read, missing = %+v, want receipt debt only when ci/held was on page 2", head.Missing)
 			}
 		})

@@ -191,7 +191,7 @@ func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.Notif
 
 const rangeReceipts = `with page as materialized (
 	select r.* from ci_receipt_debts r
-	where r.stream_epoch = $1 and coalesce(nullif(r.copy_seq, 0), r.raw_seq) between $2 and $3 and r.raw_stream = $8
+	where r.stream_epoch = $1 and coalesce(r.copy_seq, r.raw_seq) between $2 and $3 and r.raw_stream = $8
 		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
 		and (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6)
 	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7

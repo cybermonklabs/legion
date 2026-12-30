@@ -115,6 +115,83 @@ func withFixtureCICopies() GitHubOption {
 	return WithCICopies(true, func() int64 { return 12345 }, copyEpochAt(12345))
 }
 
+const (
+	fixtureCopyLastSequence = 20
+	fixtureCopyAckSequence  = 27
+
+	fixtureCreatedCheckHead      = "ec26c3e57ca3a959ca5aad62de7213c562f8c821"
+	fixtureCreatedCheckReadiness = "notifications.github.scrubbed-login-2.Hello-World.readiness"
+	fixtureCreatedCheckCopy      = "envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created"
+	fixtureCreatedCheckReceipt   = "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"
+)
+
+type receiptOrderPublisher struct {
+	mockPublisher
+	copyErr error
+}
+
+func (p *receiptOrderPublisher) CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
+	state, err := p.mockPublisher.CIStreamInfo(ctx, stream)
+	state.LastSeq = fixtureCopyLastSequence
+	return state, err
+}
+
+func (p *receiptOrderPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, published func(string, bool, bool, int)) (uint64, error) {
+	if stream != "ENVOY_CI_COPIES" {
+		return p.mockPublisher.PublishStoredEachWithin(ctx, item, stream, key, published)
+	}
+	if p.copyErr != nil {
+		_ = p.mockPublisher.PublishEachWithin(ctx, item, nil)
+		return 0, p.copyErr
+	}
+	_, err := p.mockPublisher.PublishStoredEachWithin(ctx, item, stream, key, published)
+	return fixtureCopyAckSequence, err
+}
+
+func requireWebhookTopics(t *testing.T, items []contracts.Envelope, want []string) {
+	t.Helper()
+	var topics []string
+	for _, item := range items {
+		topics = append(topics, item.Topic)
+	}
+	if !slices.Equal(topics, want) {
+		t.Fatalf("published %q in order, want %q", topics, want)
+	}
+}
+
+func requireFixtureCopyReceipt(t *testing.T, item contracts.Envelope, want contracts.GitHubCIReceipt, accepted bool) {
+	t.Helper()
+	want.RawStream, want.RawEpoch, want.ReceiptFirst = "ENVOY_CI_COPIES", 12345, true
+	want.CopyAccepted = accepted
+	want.RawSequence = fixtureCopyLastSequence + 1
+	if accepted {
+		want.RawSequence = fixtureCopyAckSequence
+	}
+	got, err := contracts.DecodeGitHubCIReceipt(item.Topic, item)
+	if err != nil || got != want {
+		t.Fatalf("receipt on %s = %+v (%v), want %+v", item.Topic, got, err, want)
+	}
+}
+
+func requireFixtureCopyReceipts(t *testing.T, items []contracts.Envelope, want contracts.GitHubCIReceipt) {
+	t.Helper()
+	requireFixtureCopyReceipt(t, items[0], want, false)
+	if copy := items[1]; copy.Source != "github" || copy.SourceEventID != want.DeliveryGUID || copy.DedupeKey != "github-ci."+want.DeliveryGUID {
+		t.Fatalf("raw copy on %s does not identify delivery %s", copy.Topic, want.DeliveryGUID)
+	}
+	requireFixtureCopyReceipt(t, items[2], want, true)
+}
+
+func createdCheckReceipt(delivery, head string) contracts.GitHubCIReceipt {
+	return contracts.GitHubCIReceipt{
+		Repository:   contracts.GitHubCIReceiptRepository{FullName: "scrubbed-login-2/Hello-World", ID: 1000004},
+		HeadSHA:      head,
+		Kind:         "check_run",
+		ObjectID:     1000001,
+		DeliveryGUID: delivery,
+	}
+}
+
 // copyEpochRead answers each read of the copy stream's identity with *epoch, the value the
 // test's cache holds: the tests that use it never replace the copy stream.
 func copyEpochRead(epoch *int64) func(context.Context) (int64, error) {
@@ -885,23 +962,20 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *testing.T) {
 	t.Parallel()
 	head := githubFixtureBody(t, "recorded/check_run-created.json")
+	const mergeHead = "0123456789abcdef0123456789abcdef01234567"
 	merge := bodyVariant(t, head, func(body map[string]any) {
 		run := body["check_run"].(map[string]any)
-		run["head_sha"] = "0123456789abcdef0123456789abcdef01234567"
+		run["head_sha"] = mergeHead
 		run["pull_requests"] = []any{}
 		run["check_suite"].(map[string]any)["head_branch"] = "refs/pull/2/merge"
 	})
-	const repository = "notifications.github.scrubbed-login-2.Hello-World"
-	const readiness = repository + ".readiness"
-	const copy = "envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created"
-	const receipt = "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"
 	for _, run := range []struct {
-		name     string
-		body     []byte
-		recorded int
+		name, head string
+		body       []byte
+		recorded   int
 	}{
-		{"pull_request_head", head, 1},
-		{"test_merge_without_pull_request", merge, 0},
+		{"pull_request_head", fixtureCreatedCheckHead, head, 1},
+		{"test_merge_without_pull_request", mergeHead, merge, 0},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
@@ -910,28 +984,36 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 				copies         bool
 				topics         []string
 			}{
-				{"authorized", ciCopyStatusApp, true, []string{readiness, receipt, copy}},
-				{"other_webhook", "5341240", true, []string{receipt, copy}},
+				{"authorized", ciCopyStatusApp, true, []string{fixtureCreatedCheckReadiness, fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}},
+				{"other_webhook", "5341240", true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}},
 				{"copies_off", ciCopyStatusApp, false, nil},
 			} {
 				t.Run(setting.name, func(t *testing.T) {
-					publisher, recorder := &mockPublisher{}, &mockRecorder{}
+					publisher, recorder := &receiptOrderPublisher{}, &mockRecorder{}
 					handler := GitHubHandler("s", "@legion", "", publisher, recorder,
 						bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(setting.copies, func() int64 { return 12345 }, copyEpochAt(12345)), WithStatusApp(ciCopyStatusApp))
-					rec := serveSigned(handler, "check_run", uuid.NewString(), run.body, "integration", setting.targetID)
+					delivery := uuid.NewString()
+					rec := serveSigned(handler, "check_run", delivery, run.body, "integration", setting.targetID)
 					if rec.Code != http.StatusOK {
 						t.Fatalf("signed check run returned %d, want 200: %s", rec.Code, rec.Body.String())
 					}
 					if got := len(recorder.calls); got != run.recorded {
-						t.Errorf("recorded %d CI observations, want %d", got, run.recorded)
+						t.Fatalf("recorded %d CI observations, want %d", got, run.recorded)
 					}
-					var topics []string
-					for _, item := range publisher.published {
-						topics = append(topics, item.Topic)
+					if run.recorded != 0 && (recorder.calls[0].Number != "2" || recorder.calls[0].SHA != run.head) {
+						t.Errorf("recorded %+v, want pull request #2 at %s", recorder.calls[0], run.head)
 					}
-					if !slices.Equal(topics, setting.topics) {
-						t.Errorf("published %q in order, want %q", topics, setting.topics)
+					requireWebhookTopics(t, publisher.published, setting.topics)
+					if !setting.copies {
+						return
 					}
+					if setting.targetID == ciCopyStatusApp {
+						var readiness map[string]string
+						if err := json.Unmarshal([]byte(publisher.published[0].Payload), &readiness); err != nil || readiness["sha"] != run.head {
+							t.Errorf("readiness payload = %v (%v), want head %s", readiness, err, run.head)
+						}
+					}
+					requireFixtureCopyReceipts(t, publisher.published[len(publisher.published)-3:], createdCheckReceipt(delivery, run.head))
 				})
 			}
 		})

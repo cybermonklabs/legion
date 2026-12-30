@@ -147,7 +147,7 @@ type receiptDebt struct {
 	statusID      *int64
 }
 
-func applyReceiptGaps(records []headRecord) {
+func applyReceiptGaps(records []headRecord, sameContext func(string, string) bool) {
 	for i := range records {
 		record := &records[i]
 		for j, name := range record.lane.receiptContexts {
@@ -157,7 +157,7 @@ func applyReceiptGaps(records []headRecord) {
 				FromStatus: record.lane.receiptFromStatus[j],
 			})
 			if name != "" {
-				record.Statuses = slices.DeleteFunc(record.Statuses, func(st cievidence.Status) bool { return strings.EqualFold(st.Context, name) })
+				record.Statuses = slices.DeleteFunc(record.Statuses, func(st cievidence.Status) bool { return sameContext(st.Context, name) })
 			}
 		}
 	}
@@ -186,7 +186,13 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	if err := SettleReceiptsByStatusVersion(ctx, tx); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
+	tag, err := tx.Exec(ctx, `update ci_receipt_debts
+		set answered_through = greatest(answered_through, $8),
+			answered_status_created_at = greatest(answered_status_created_at, $15::timestamptz),
+			answered_status_id = case
+				when $15 is not null and (answered_status_created_at is null or answered_status_created_at < $15) then $16::bigint
+				when answered_status_created_at = $15 then greatest(answered_status_id, $16)
+				else answered_status_id end
 		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
 			and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or

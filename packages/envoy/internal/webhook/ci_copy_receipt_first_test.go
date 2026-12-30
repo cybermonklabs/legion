@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -360,5 +361,58 @@ func TestACopyStreamReplacedBetweenTheReceiptAndTheCopyIsAnswered503(t *testing.
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
 	if len(copies) != 1 || len(receipts) != 3 || !bounds(receipts, copies[0], epoch) || receipts[0].RawEpoch != original {
 		t.Fatalf("the redelivery left %d copies and receipts %+v, want a receipt of the replaced stream %d and one naming the replacement %d", len(copies), receipts, original, epoch)
+	}
+}
+
+func TestCICopyRebindsAfterItsFenceIsPurged(t *testing.T) {
+	t.Parallel()
+	rig := newCILaneRig(t, nil)
+	epoch := addCopyStream(t, rig.js, 12*time.Hour)
+	handler := receiptFirstHandler(rig.client, func() int64 { return epoch })
+	body := recordedJob(t, "completed")
+	if result := serveSigned(handler, "workflow_job", uuid.NewString(), body, "", ""); result.Code != http.StatusOK {
+		t.Fatalf("establish the stream's fence: HTTP %d: %s", result.Code, result.Body)
+	}
+	if err := rig.js.PurgeStream(receiptFirstCopies, &nats.StreamPurgeRequest{Subject: cievidence.CopiesFenceSubjectPrefix + ">"}); err != nil {
+		t.Fatal(err)
+	}
+	delivery := uuid.NewString()
+	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
+		t.Fatalf("copy after the fence was purged: HTTP %d: %s", result.Code, result.Body)
+	}
+	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
+	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], epoch) {
+		t.Fatalf("the delivery left %d copies and receipts %+v, want one copy and two receipts of epoch %d", len(copies), receipts, epoch)
+	}
+}
+
+func TestCICopyKeepsTheBodyAtTheRelayLimit(t *testing.T) {
+	t.Parallel()
+	rig := newCILaneRig(t, nil)
+	epoch := addCopyStream(t, rig.js, 12*time.Hour)
+	body := recordedJob(t, "completed")
+	example := uuid.NewString()
+	handler := receiptFirstHandler(rig.client, func() int64 { return epoch })
+	if result := serveSigned(handler, "workflow_job", example, body, "", ""); result.Code != http.StatusOK {
+		t.Fatalf("measure an uncapped copy: HTTP %d: %s", result.Code, result.Body)
+	}
+	copies := rig.copiesOf(t, example)
+	if len(copies) != 1 || envelopeOf(t, copies[0]).Payload != string(body) {
+		t.Fatalf("the uncapped delivery stored %d copies, want one with the whole body", len(copies))
+	}
+	limit := len(copies[0].Data) + bus.RelayFrameHeaderBytes(copies[0].Subject)
+	client, err := bus.Connect([]string{rig.client.Connection().ConnectedUrl()}, bus.WithMaxPayloadCap(int64(limit)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	delivery := uuid.NewString()
+	handler = receiptFirstHandler(client, func() int64 { return epoch })
+	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
+		t.Fatalf("copy with payload limit %d: HTTP %d: %s", limit, result.Code, result.Body)
+	}
+	copies = rig.copiesOf(t, delivery)
+	if len(copies) != 1 || envelopeOf(t, copies[0]).Payload != string(body) {
+		t.Fatalf("at the relay's byte limit %d the delivery stored %d copies, want one with the whole body", limit, len(copies))
 	}
 }

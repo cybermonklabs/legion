@@ -1469,10 +1469,11 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 		{"permanent refusal", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), http.StatusOK},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			recorder, publisher, lane := &mockRecorder{eventErr: row.foldErr}, &mockPublisher{}, &recordingLane{}
+			recorder, publisher, lane := &mockRecorder{eventErr: row.foldErr}, &receiptOrderPublisher{}, &recordingLane{}
 			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 				withFixtureCICopies(), WithCILane(lane, metrics.New().NewCounter(ciLaneCounter, "test")))
-			rec := serveSigned(handler, "workflow_run", uuid.NewString(), raw, "", "")
+			delivery := uuid.NewString()
+			rec := serveSigned(handler, "workflow_run", delivery, raw, "", "")
 			if len(recorder.eventCalls) != 1 || rec.Code != row.wantStatus {
 				t.Fatalf("folds = %d, status = %d %q; want one fold and status %d", len(recorder.eventCalls), rec.Code, rec.Body.String(), row.wantStatus)
 			}
@@ -1482,14 +1483,20 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 				}
 				return
 			}
-			var topics []string
-			for _, item := range publisher.published {
-				topics = append(topics, item.Topic)
+			const receiptTopic = "envoy.ci.receipts.example-org.example-repo.workflow_run.completed"
+			const copyTopic = "envoy.ci.copies.example-org.example-repo.workflow_run.completed"
+			if len(lane.published) != 1 {
+				t.Fatalf("after refusal: published %d legacy CI-lane messages, want one", len(lane.published))
 			}
-			want := []string{"envoy.ci.receipts.example-org.example-repo.workflow_run.completed", "envoy.ci.copies.example-org.example-repo.workflow_run.completed"}
-			if !slices.Equal(topics, want) || len(lane.published) != 1 {
-				t.Fatalf("after refusal: CI copy-path topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
-			}
+			requireWebhookTopics(t, publisher.published, []string{receiptTopic, copyTopic, receiptTopic})
+			requireFixtureCopyReceipts(t, publisher.published, contracts.GitHubCIReceipt{
+				Repository:   contracts.GitHubCIReceiptRepository{FullName: "example-org/example-repo"},
+				HeadSHA:      "2222222222222222222222222222222222222222",
+				Kind:         "workflow_run",
+				ObjectID:     3001,
+				Attempt:      1,
+				DeliveryGUID: delivery,
+			})
 		})
 	}
 }

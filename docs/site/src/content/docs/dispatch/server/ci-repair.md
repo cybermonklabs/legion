@@ -45,7 +45,9 @@ Another version of the same context within that boundary cannot trigger another 
 An unsettled status receipt keeps the context incomplete until an applied answer or delivery settles it.
 A receipt of an earlier release names no creation time and settles as before.
 A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.
-An answer applied before the row named a version proved nothing about it, so learning the version opens the debt again, to the loss scan as well; the coverage an applied copy gives is not a debt and stays.
+Dispatch saves the greatest status version proved by the GitHub answer when it advances a receipt's coverage, even for an unversioned receipt.
+The proof keeps an absent numeric ID empty and is separate from the version the webhook receipt names.
+Learning the receipt's version opens the debt again so the loss scan can apply the version rule. Coverage from an applied copy stays.
 The database moves the answer of a receipt row that names a status version only in a transaction that says it settles by the status version, which this release's settle and prune do; a Dispatch rolled back past this release leaves such a row unanswered, its context reading `ci_copy_not_applied`, until this release reads it again.
 Such a Dispatch can still claim the row, and its claim would keep the row out of every loss scan, so a claim written outside such a transaction is marked as not this release's (`claim_versioned` false), and each loss pass takes such claims back from rows that name a status version and reads them again.
 A `ci-backfill --statuses-only` answer can settle a same-second receipt when it names a sufficient status ID and its copy boundary reaches the receipt in the same copy stream incarnation.

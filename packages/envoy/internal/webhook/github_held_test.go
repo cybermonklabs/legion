@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -282,46 +281,57 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 	const topic = "envoy.ci.copies.example-org.example-repo.check_run.completed"
 	const receiptTopic = "envoy.ci.receipts.example-org.example-repo.check_run.completed"
 	for _, row := range []struct {
-		name            string
-		heldErr         error
-		copyErr         error
-		wantCode        int
-		wantCopyAttempt bool
+		name      string
+		heldErr   error
+		intentErr error
+		copyErr   error
+		wantCode  int
 	}{
-		{"written", nil, nil, http.StatusOK, true},
-		{"one record over bounds", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), nil, http.StatusOK, true},
-		{"copy unavailable", nil, fmt.Errorf("copy unavailable"), http.StatusServiceUnavailable, true},
-		{"store unavailable", fmt.Errorf("store unavailable"), nil, http.StatusServiceUnavailable, false},
+		{name: "written", wantCode: http.StatusOK},
+		{name: "one record over bounds", heldErr: fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), wantCode: http.StatusOK},
+		{name: "intent unavailable", intentErr: fmt.Errorf("intent unavailable"), wantCode: http.StatusServiceUnavailable},
+		{name: "copy unavailable", copyErr: fmt.Errorf("copy unavailable"), wantCode: http.StatusServiceUnavailable},
+		{name: "store unavailable", heldErr: fmt.Errorf("store unavailable"), wantCode: http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
 			recorder := &mockRecorder{heldRecords: held, heldErr: row.heldErr}
-			publisher := &mockPublisher{err: row.copyErr}
+			publisher := &receiptOrderPublisher{mockPublisher: mockPublisher{err: row.intentErr}, copyErr: row.copyErr}
 			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies())
 			response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
 			if response.Code != row.wantCode || len(recorder.heldCalls) != 1 {
 				t.Fatalf("status = %d, held calls = %d; want %d and one held call", response.Code, len(recorder.heldCalls), row.wantCode)
 			}
 			outcomes := linesStarting(lines, "github delivery outcome ")
-			if !row.wantCopyAttempt {
+			if row.heldErr != nil && row.wantCode != http.StatusOK {
 				if len(publisher.published) != 0 || len(outcomes) != 0 {
 					t.Fatalf("store failure attempted %d publishes and logged %q", len(publisher.published), outcomes)
 				}
 				return
 			}
-			wantTopics, failedTopic := []string{receiptTopic, topic}, receiptTopic
-			if row.copyErr != nil {
-				wantTopics = wantTopics[:1]
-			}
-			var topics []string
-			for _, item := range publisher.published {
-				topics = append(topics, item.Topic)
-			}
-			if !slices.Equal(topics, wantTopics) {
-				t.Fatalf("publishes = %q, want %q: the receipt before the copy", topics, wantTopics)
+			want := contracts.GitHubCIReceipt{
+				Repository:   contracts.GitHubCIReceiptRepository{FullName: "example-org/example-repo"},
+				HeadSHA:      heldSHA,
+				Kind:         "check_run",
+				ObjectID:     500,
+				DeliveryGUID: "d-held",
 			}
 			copyLine := "github published "
-			if row.copyErr != nil {
+			var failedTopic string
+			switch {
+			case row.intentErr != nil:
+				failedTopic = receiptTopic
+				requireWebhookTopics(t, publisher.published, []string{receiptTopic})
+				requireFixtureCopyReceipt(t, publisher.published[0], want, false)
+			case row.copyErr != nil:
+				failedTopic = topic
+				requireWebhookTopics(t, publisher.published, []string{receiptTopic, topic})
+				requireFixtureCopyReceipt(t, publisher.published[0], want, false)
+			default:
+				requireWebhookTopics(t, publisher.published, []string{receiptTopic, topic, receiptTopic})
+				requireFixtureCopyReceipts(t, publisher.published, want)
+			}
+			if failedTopic != "" {
 				copyLine = "github publish failed: "
 			}
 			recorded, copied := strings.Index(lines, "github recorded "), strings.Index(lines, copyLine)
@@ -329,9 +339,9 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				t.Fatalf("held write must be logged before copy: %s", lines)
 			}
 			switch {
-			case row.copyErr != nil:
+			case failedTopic != "":
 				if len(outcomes) != 0 || !strings.Contains(lines, `delivery="d-held" event="check_run" topic=`+failedTopic) {
-					t.Fatalf("copy failure must name its delivery and topic without an outcome: %s", lines)
+					t.Fatalf("publish failure must name its delivery and topic without an outcome: %s", lines)
 				}
 			case len(outcomes) != 1 || !strings.Contains(outcomes[0], `effect="ci-recorded" records=1`):
 				t.Fatalf("outcomes = %q, want one ci-recorded outcome with one held record", outcomes)

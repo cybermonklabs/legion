@@ -330,7 +330,7 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		order = in.order(held, newest)
 	}
 	sameSecondWithoutID := carries && in.idlessAtHeldSecond(held, newest)
-	if sameSecondWithoutID && in.bodyOmittedRepair && in.readsAfterMarker(held.rowFacts) {
+	if held.BodyOmitted && sameSecondWithoutID && in.bodyOmittedRepair && in.readsAfterMarker(held.rowFacts) {
 		newest.StatusID, order = held.StatusID, cievidence.Newer
 	}
 	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) &&

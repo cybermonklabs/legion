@@ -322,22 +322,23 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 	for i, setting := range []struct {
 		name, targetID      string
 		copies              bool
-		wantPublished       int
+		topics              []string
 		result, observation string
 	}{
-		{"readiness_and_copy", ciCopyStatusApp, true, 3, "stored", "redelivery"},
-		{"copy_only", "5341240", true, 2, "stored", "redelivery"},
-		{"copies_off", ciCopyStatusApp, false, 0, "duplicate", "redelivery"},
+		{"readiness_and_copy", ciCopyStatusApp, true, []string{fixtureCreatedCheckReadiness, fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}, "stored", "redelivery"},
+		{"copy_only", "5341240", true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}, "stored", "redelivery"},
+		{"copies_off", ciCopyStatusApp, false, nil, "duplicate", "redelivery"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {
 			hook := fmt.Sprintf("%d", 93000+i)
-			publisher := &mockPublisher{}
+			delivery := "d-" + hook
+			publisher := &receiptOrderPublisher{}
 			recorder := &perPRCIRecorder{decisions: map[string]cistore.Decision{"2": cistore.DecisionRepeat}}
 			handler := GitHubHandler("s", "@legion", "", publisher, recorder,
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 				WithCICopies(setting.copies, func() int64 { return 12345 }, copyEpochAt(12345)), WithStatusApp(ciCopyStatusApp))
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(head)))
-			req.Header.Set("X-GitHub-Delivery", "d-"+hook)
+			req.Header.Set("X-GitHub-Delivery", delivery)
 			req.Header.Set("X-GitHub-Event", "check_run")
 			req.Header.Set("X-GitHub-Hook-ID", hook)
 			req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
@@ -351,8 +352,9 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 			if len(recorder.calls) != 1 || recorder.calls[0].Number != "2" {
 				t.Fatalf("Record calls = %+v, want one call for PR #2", recorder.calls)
 			}
-			if len(publisher.published) != setting.wantPublished {
-				t.Fatalf("published %d messages, want %d", len(publisher.published), setting.wantPublished)
+			requireWebhookTopics(t, publisher.published, setting.topics)
+			if setting.copies {
+				requireFixtureCopyReceipts(t, publisher.published[len(publisher.published)-3:], createdCheckReceipt(delivery, fixtureCreatedCheckHead))
 			}
 			var got []map[string]any
 			for _, entry := range lines.Entries(t) {

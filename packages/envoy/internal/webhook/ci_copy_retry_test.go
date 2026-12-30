@@ -226,6 +226,10 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 	retry := GitHubHandler("s", "@legion", "", rig.client, recorder,
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), options...)
 	histogramBefore := registry.Text(copyBytesMetric)
+	initialReceipts := 1
+	if row.subject == copyAckReferenceTopic || row.subject == copyRetryReceiptTopic {
+		initialReceipts = 2
+	}
 	for attempt, want := range []string{row.result, "duplicate"} {
 		before := len(lines.Entries(t))
 		logged.Reset()
@@ -267,10 +271,9 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 		}
 		for _, stream := range streams {
 			messages := rig.streamMessages(t, stream)
-			// Each attempt stores one receipt of its own, with no Nats-Msg-Id, before the copy.
 			wantMessages := 1
 			if stream == "ENVOY_CI_RECEIPTS" {
-				wantMessages = attempt + 2
+				wantMessages = initialReceipts + 2*(attempt+1)
 			}
 			if stream != bus.Stream && len(messages) != wantMessages {
 				t.Fatalf("after retry want %d messages on %s, got %d", wantMessages, stream, len(messages))

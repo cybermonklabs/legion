@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -306,6 +307,21 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	return heads[0], nil
 }
 
+// ReadStatusBackfillContexts keeps the status-list paging set that the backfill
+// used before served statuses began hiding receipt gaps with another spelling.
+func ReadStatusBackfillContexts(ctx context.Context, q store.Queryer, repo, sha string) (map[string]bool, error) {
+	heads, err := readHeadsInSnapshot(ctx, q, []HeadRef{{Repo: repo, SHA: sha}},
+		func(held, owed string) bool { return held == owed })
+	if err != nil {
+		return nil, err
+	}
+	want := make(map[string]bool, len(heads[0].Statuses))
+	for _, held := range heads[0].Statuses {
+		want[held.Context] = true
+	}
+	return want, nil
+}
+
 type headRecord struct {
 	Head
 	lane         laneState
@@ -337,22 +353,26 @@ type beginner interface {
 // ReadHeads' own snapshot is read-only and leaves out the steps that a request takes before a commit (store.WithoutBeforeCommit).
 // The one that marks a request's key is an UPDATE, which PostgreSQL refuses in a read-only transaction even where it matches no row.
 func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+	return readHeadsInSnapshot(ctx, q, refs, strings.EqualFold)
+}
+
+func readHeadsInSnapshot(ctx context.Context, q store.Queryer, refs []HeadRef, sameReceiptContext func(string, string) bool) ([]Head, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
 	db, begins := q.(beginner)
 	if !begins {
-		return readHeads(ctx, q, refs)
+		return readHeads(ctx, q, refs, sameReceiptContext)
 	}
 	var heads []Head
 	err := pgx.BeginTxFunc(store.WithoutBeforeCommit(ctx), db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
-		heads, err = readHeads(ctx, tx, refs)
+		heads, err = readHeads(ctx, tx, refs, sameReceiptContext)
 		return err
 	})
 	return heads, err
 }
 
-func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef, sameReceiptContext func(string, string) bool) ([]Head, error) {
 	asked := askHeads(refs)
 	lanes, err := lanesOf(ctx, q, asked)
 	if err != nil {
@@ -393,7 +413,7 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 	if err := readGaveUp(ctx, q, asked, records); err != nil {
 		return nil, fmt.Errorf("cievents: read the given-up repairs of %s: %w", asked, err)
 	}
-	applyReceiptGaps(records)
+	applyReceiptGaps(records, sameReceiptContext)
 	heads := make([]Head, len(records))
 	for i := range records {
 		heads[i] = records[i].finish()

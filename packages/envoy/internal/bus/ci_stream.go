@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -43,47 +45,122 @@ func WithCICopyEpoch(ctx context.Context, epoch int64) context.Context {
 }
 
 type ciCopyFence struct {
-	epoch    int64
+	epoch int64
+	mu    sync.Mutex
+	idle  []ciCopyFenceMarker
+}
+
+type ciCopyFenceMarker struct {
 	subject  string
 	sequence uint64
 }
 
-func (c *Client) fenceCICopy(ctx context.Context, epoch int64) (*ciCopyFence, error) {
-	if held := c.ciCopyFence.Load(); held != nil && held.epoch == epoch {
-		return held, nil
+func (f *ciCopyFence) take() ciCopyFenceMarker {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	last := len(f.idle) - 1
+	if last < 0 {
+		return ciCopyFenceMarker{}
 	}
+	marker := f.idle[last]
+	f.idle[last] = ciCopyFenceMarker{}
+	f.idle = f.idle[:last]
+	return marker
+}
+
+func (f *ciCopyFence) put(marker ciCopyFenceMarker) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.idle = append(f.idle, marker)
+}
+
+func (c *Client) checkoutCICopyFence(ctx context.Context, epoch int64, refresh bool) (*ciCopyFence, ciCopyFenceMarker, error) {
+	pool := c.ciCopyFence.Load()
+	if !refresh && pool != nil && pool.epoch == epoch {
+		if marker := pool.take(); marker.sequence != 0 {
+			return pool, marker, nil
+		}
+	}
+	marker, err := c.newCICopyFenceMarker(ctx, epoch)
+	if err != nil {
+		return nil, ciCopyFenceMarker{}, err
+	}
+	if pool == nil || pool.epoch != epoch {
+		next := &ciCopyFence{epoch: epoch}
+		if c.ciCopyFence.CompareAndSwap(pool, next) {
+			pool = next
+		} else {
+			pool = c.ciCopyFence.Load()
+		}
+	}
+	return pool, marker, nil
+}
+
+func (c *Client) newCICopyFenceMarker(ctx context.Context, epoch int64) (ciCopyFenceMarker, error) {
 	key := id.New()
-	subject := cievidence.CopiesSubjectPrefix + "_fence." + key
+	subject := cievidence.CopiesFenceSubjectPrefix + key
 	seq, err := c.PublishStoredOnceWithin(ctx, contracts.Envelope{
 		EventID: key, Source: "envoy", SourceEventID: key, Topic: subject, Payload: "{}",
 	}, ciCopyStream)
 	if err != nil {
-		return nil, err
+		return ciCopyFenceMarker{}, err
 	}
 	data, err := json.Marshal(nats.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
-		return nil, err
+		return ciCopyFenceMarker{}, err
 	}
 	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+ciCopyStream, data)
 	if err != nil {
-		return nil, err
+		return ciCopyFenceMarker{}, err
 	}
 	var info nats.StreamInfo
 	if err := json.Unmarshal(reply.Data, &info); err != nil {
-		return nil, err
+		return ciCopyFenceMarker{}, err
 	}
 	if StreamEpoch(info.Created) != epoch || info.State.Subjects[subject] != 1 {
-		return nil, fmt.Errorf("CI copy stream did not confirm a write fence in epoch %d", epoch)
+		return ciCopyFenceMarker{}, fmt.Errorf("CI copy stream did not confirm a write fence in epoch %d", epoch)
 	}
-	fence := &ciCopyFence{epoch: epoch, subject: subject, sequence: seq}
-	c.ciCopyFence.Store(fence)
-	return fence, nil
+	return ciCopyFenceMarker{subject: subject, sequence: seq}, nil
 }
 
-func wrongCICopyFence(err error) bool {
+func (c *Client) publishFencedCICopy(ctx context.Context, item contracts.Envelope, msgID string, epoch int64) (StoredAck, error) {
+	// The sequence check uses a subject observed in this stream, so the publish
+	// can omit Nats-Expected-Stream and fit within the original relay limit.
+	header := nats.Header{}
+	for attempt := 0; ; attempt++ {
+		pool, marker, err := c.checkoutCICopyFence(ctx, epoch, attempt > 0)
+		if err != nil {
+			return StoredAck{}, err
+		}
+		header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(marker.sequence, 10))
+		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, marker.subject)
+		ack, err := c.publishAckOnAs(ctx, item, true, header, msgID)
+		if ciCopyFenceErrorCode(err) == jetstream.JSErrCodeStreamWrongLastSequenceConstant {
+			if pause := c.ownClock().Sleep(ctx, time.Millisecond); pause != nil {
+				return StoredAck{}, err
+			}
+			ack, err = c.publishAckOnAs(ctx, item, true, header, msgID)
+		}
+		switch ciCopyFenceErrorCode(err) {
+		case jetstream.JSErrCodeStreamWrongLastSequence, jetstream.JSErrCodeStreamWrongLastSequenceConstant:
+		default:
+			if pool.epoch == epoch && !errors.Is(err, ErrUnacknowledged) {
+				pool.put(marker)
+			}
+			return ack, err
+		}
+		if attempt > 0 {
+			return StoredAck{}, err
+		}
+	}
+}
+
+func ciCopyFenceErrorCode(err error) jetstream.ErrorCode {
 	var apiErr *nats.APIError
-	return errors.As(err, &apiErr) && (jetstream.ErrorCode(apiErr.ErrorCode) == jetstream.JSErrCodeStreamWrongLastSequence ||
-		jetstream.ErrorCode(apiErr.ErrorCode) == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
+	if errors.As(err, &apiErr) {
+		return jetstream.ErrorCode(apiErr.ErrorCode)
+	}
+	return 0
 }
 
 // StreamEpochFromLeader asks the leader of stream for its epoch, StreamEpoch of its creation

@@ -1347,6 +1347,22 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 		t.Errorf("an answer with no id at the held status's created_at, begun at the marker, left gap %+v (%t) and statuses %+v; want cleared and %+v",
 			gap, ok, statusesOf(head, "ci/legacy"), want)
 	}
+
+	marker = seq.take()
+	applyEach(t, pool, statusMarker(t, sha, "ci/legacy", marker))
+	fullCopy := testStatus{sha, "ci/legacy", "success", 34, stamp(60), accountB}
+	copySeq := seq.take()
+	applyEach(t, pool, fullCopy.delivery(t, copySeq))
+	applyEach(t, pool, repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
+		Reason: contracts.RepairBodyOmitted, Boundary: copySeq, BoundaryEpoch: testEpoch, ReadAt: stamp(70), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{noID}),
+	}, seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{fullCopy.served()}) {
+		t.Errorf("a repair for a superseded marker left gap %+v (%t) and statuses %+v; want %+v",
+			gap, ok, statusesOf(head, "ci/legacy"), fullCopy.served())
+	}
 }
 
 // A status answer the intake parked counts as a read of its context (plan D6, D7): RecordParkedRead

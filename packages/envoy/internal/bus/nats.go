@@ -2238,22 +2238,16 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
+	msgID := ForwardMsgID(privateKey, item.Topic)
 	epoch, _ := ctx.Value(ciCopyEpochKey{}).(int64)
-	var fence *ciCopyFence
+	var ack StoredAck
+	var err error
 	if epoch > 0 && stream == ciCopyStream {
-		var err error
-		fence, err = c.fenceCICopy(ctx, epoch)
-		if err != nil {
-			return 0, err
-		}
-		header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(fence.sequence, 10))
-		header.Set("Nats-Expected-Last-Subject-Sequence-Subject", fence.subject)
+		ack, err = c.publishFencedCICopy(ctx, item, msgID, epoch)
+	} else {
+		ack, err = c.publishAckOnAs(ctx, item, true, header, msgID)
 	}
-	ack, err := c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(privateKey, item.Topic))
 	if err != nil {
-		if fence != nil && wrongCICopyFence(err) {
-			c.ciCopyFence.CompareAndSwap(fence, nil)
-		}
 		return 0, err
 	}
 	if published != nil {
@@ -2353,7 +2347,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 		return StoredAck{}, err
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
-	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
+	if err == nil && expectedPublishStream(ctx, header) == ciCopyStream {
 		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
 	}
 	return ack, err
@@ -2385,6 +2379,14 @@ func unacknowledged(err error, mayHold bool) error {
 }
 
 var errHandleReplaced = errors.New("bus: the send's JetStream context is of a connection the client has replaced")
+
+func expectedPublishStream(ctx context.Context, header nats.Header) string {
+	stream := header.Get(nats.ExpectedStreamHdr)
+	if stream == "" && header.Get(nats.ExpectedLastSubjSeqHdr) != "" && ctx.Value(ciCopyEpochKey{}) != nil {
+		return ciCopyStream
+	}
+	return stream
+}
 
 func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
 	once := msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" || msg.Header.Get(nats.MsgIdHdr) == ""
@@ -2425,8 +2427,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 			}
 		}
 	}
-	expected := msg.Header.Get(nats.ExpectedStreamHdr)
-	if expected == "" {
+	expected := expectedPublishStream(ctx, msg.Header)
+	verifyStream := expected != ""
+	if !verifyStream {
 		expected = Stream
 	}
 	willNotTake := func(ctx context.Context) bool {
@@ -2498,7 +2501,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}
-	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
+	if verifyStream && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
 		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
 	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
