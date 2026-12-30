@@ -3,7 +3,7 @@
 # must fail: TestContactCannotBeUsedBeforeCutsBegin
 --- a/packages/envoy/internal/login/people/access.go
 +++ b/packages/envoy/internal/login/people/access.go
-@@ -80,7 +80,7 @@
+@@ -81,7 +81,7 @@
  		return &State{Unread: ErrNoState}
  	}
  	at, left := r.at, r.left
@@ -11,4 +11,4 @@
 +	if false && r.access.CutOn {
  		at, left = r.begunAt, r.begunLeft
  	}
- 	state := &State{Generation: *r.generation, Epoch: *r.epoch, Hash: *r.hash}
+ 	state := &State{Epoch: *r.epoch, Hash: *r.hash}

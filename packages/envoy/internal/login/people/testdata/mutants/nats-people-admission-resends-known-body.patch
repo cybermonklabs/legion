@@ -9,6 +9,6 @@
  func SelectReading(schema, known string) string {
 -	other := `nullif(` + countedHash + `, '') <> ` + known + `::text`
 +	other := `nullif(` + countedHash + `, '') <> ` + known + `::text or true`
- 	return `select generation, epoch, ` + countedHash + ` as hash,
+ 	return `select epoch, ` + countedHash + ` as hash,
  			signed_record, case when ` + other + ` then body end as body,
  			lost, contact_at, begun_contact_at, contact_at + ` + contactLasts + ` - clock_timestamp() as contact_left,

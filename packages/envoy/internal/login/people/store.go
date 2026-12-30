@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/accesswire"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 )
@@ -52,9 +53,9 @@ const (
 
 const contactLasts = `interval '600 seconds'`
 
-// CutWriter writes the row of an end in the transaction that makes the end (ends.Store).
+// CutWriter writes the rows of ends in the transaction that makes the ends (ends.Store).
 type CutWriter interface {
-	Write(ctx context.Context, tx pgx.Tx, kind, record, cause string) (number int64, err error)
+	WriteAll(ctx context.Context, tx pgx.Tx, rows []ends.End) (numbers []int64, err error)
 }
 
 // Store holds Dispatch's applied access list in the login's database, in the table of Schema. CutOn is
@@ -83,17 +84,16 @@ type Pending struct {
 //
 // ContactAt is when the question was sent that the newest usable answer is to. With the cut on, that is
 // no answer whose list brought cuts that nothing has begun with. Left is what is left of its ten minutes,
-// by the database's clock, and Usable whether anything is. Generation is another one after each applied
-// answer, and Epoch after each loss and each return of the contact.
+// by the database's clock, and Usable whether anything is. Epoch is another one after each loss and each
+// return of the contact.
 type State struct {
-	Source     Source
-	Hash       string
-	Unread     error
-	Generation int64
-	Epoch      int64
-	ContactAt  time.Time
-	Left       time.Duration
-	Usable     bool
+	Source    Source
+	Hash      string
+	Unread    error
+	Epoch     int64
+	ContactAt time.Time
+	Left      time.Duration
+	Usable    bool
 }
 
 // Check judges a session's authority by the applied list. Without a list it refuses every session but a
@@ -156,28 +156,24 @@ func (s Store) BeginRead(ctx context.Context) (Pending, error) {
 	return Pending{Question: accesswire.NewQuestion(heldRecord(signed, hash)), SentAt: sent, ContactAt: contact}, nil
 }
 
-// Read answers the applied list as a sign-in reads it (Access). Its error is ErrNoState where the row is
-// missing, and ErrSource where the list cannot be read or no configured key has signed its record.
-func (s Store) Read(ctx context.Context, keys accesswire.Keys) (State, error) {
-	reading := (&Access{Keys: keys, CutOn: s.CutOn}).Reading()
-	if err := s.Pool.QueryRow(ctx, SelectReading(s.Schema, "$1"), reading.Known()).Scan(reading.Into()...); err != nil {
-		return State{}, unread(err)
+// RequireFresh stores that the login's database was restored, unless its state is from seen or later. The
+// list of a restored database can be older than the one that was applied last, so no list counts until
+// Dispatch has answered a question that is sent after this. A nil seen is a state that nobody has seen
+// before, which counts as a restored one.
+//
+// It answers the time that the state is from now, which is the seen of the next call: that of the newest
+// answer or of this mark. Only a restore moves that time back, to nothing where no answer was applied yet.
+// One statement compares and marks, so an answer that another process stores meanwhile stays.
+func (s Store) RequireFresh(ctx context.Context, seen *time.Time) (from *time.Time, marked bool, err error) {
+	if err := s.Pool.QueryRow(ctx, `with marked as (
+			update `+s.table()+` set fresh_after = clock_timestamp(), generation = generation + 1
+			where $1::timestamptz is null or coalesce(greatest(contact_at, fresh_after), '-infinity') < $1
+			returning fresh_after)
+		select coalesce(marked.fresh_after, greatest(state.contact_at, state.fresh_after, $1)), marked.fresh_after is not null
+		from `+s.table()+` state left join marked on true`, seen).Scan(&from, &marked); err != nil {
+		return seen, false, unread(err)
 	}
-	state := *reading.State()
-	return state, state.Unread
-}
-
-// RequireFresh stores that the login's database was restored. The list in it can be older than the one
-// that was applied last, so no list counts until Dispatch has answered a question that is sent after this.
-func (s Store) RequireFresh(ctx context.Context) error {
-	tag, err := s.Pool.Exec(ctx, `update `+s.table()+` set fresh_after = clock_timestamp(), generation = generation + 1`)
-	switch {
-	case err != nil:
-		return fmt.Errorf("people: store that Dispatch has to answer again: %w", err)
-	case tag.RowsAffected() == 0:
-		return ErrNoState
-	}
-	return nil
+	return from, marked, nil
 }
 
 // ResumeCuts has StartCuts begin with the stored cuts that nothing has begun with, and stores that they
@@ -223,11 +219,9 @@ func (s Store) ExpireContact(ctx context.Context) ([]int64, error) {
 		if err != nil {
 			return false, unread(err)
 		}
-		number, err := s.Cuts.Write(ctx, tx, KindContact, strconv.FormatInt(epoch, 10), causeContact)
-		if err != nil {
+		if cuts, err = s.Cuts.WriteAll(ctx, tx, []ends.End{{Kind: KindContact, Record: strconv.FormatInt(epoch, 10), Cause: causeContact}}); err != nil {
 			return false, err
 		}
-		cuts = []int64{number}
 		if _, err := tx.Exec(ctx, `update `+s.table()+` set lost = true, epoch = $1, pending_cuts = pending_cuts || $2::bigint[]`, epoch, cuts); err != nil {
 			return false, fmt.Errorf("people: store that the contact with Dispatch is lost: %w", err)
 		}

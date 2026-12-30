@@ -238,9 +238,7 @@ func TestAStatementSendsTheListOnlyWhereItHasChanged(t *testing.T) {
 	if err := sent("after a change", true).Check(bothProjects); !errors.Is(err, rights.ErrRenew) {
 		t.Fatalf("a sign-in after the change is judged by the list that was kept: %v", err)
 	}
-	if err := a.store.RequireFresh(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	countAsRestored(t, a)
 	if state := sent("after a restore", false); state.Hash != "" || !errors.Is(state.Check(bothProjects), rights.ErrNoList) {
 		t.Fatalf("after a restore the list that was kept still counts: %+v", state)
 	}

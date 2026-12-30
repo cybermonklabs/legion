@@ -12,21 +12,29 @@ import (
 func TestApplyQueuesSemanticLossesWithoutScanningCommittedSessions(t *testing.T) {
 	t.Parallel()
 	a := applyFixture(t, false)
-	body, err := accesswire.Encode(accesswire.List{Projects: []accesswire.Project{{Key: "P", State: accesswire.Public}, {Key: "GONE", State: accesswire.Public}}})
+	body, err := accesswire.Encode(accesswire.List{Projects: []accesswire.Project{
+		{Key: "P", State: accesswire.Public}, {Key: "GONE", State: accesswire.Public},
+		{Key: "NAMES-FEWER", State: accesswire.Private, Named: []string{"leaves@example.com", "stays@example.com"}},
+		{Key: "NAMES-MORE", State: accesswire.Private, Named: []string{"stays@example.com"}},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	apply(t, a, 10, body)
 	after := accesswire.List{
-		Projects: []accesswire.Project{{Key: "P", State: accesswire.Preparing, Revision: 17, Named: []string{"named@example.com"}}},
-		OnHold:   []string{"held@example.com"}, Limited: []string{"limited@example.com"},
+		Projects: []accesswire.Project{
+			{Key: "P", State: accesswire.Preparing, Revision: 17, Named: []string{"named@example.com"}},
+			{Key: "NAMES-FEWER", State: accesswire.Private, Named: []string{"stays@example.com"}},
+			{Key: "NAMES-MORE", State: accesswire.Private, Named: []string{"comes@example.com", "stays@example.com"}},
+		},
+		OnHold: []string{"held@example.com"}, Limited: []string{"limited@example.com"},
 	}
 	body, err = accesswire.Encode(after)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := apply(t, a, 11, body)
-	rows, err := a.store.Pool.Query(t.Context(), `select kind, record from nats_cuts where number = any($1) order by kind`, got.Cuts)
+	rows, err := a.store.Pool.Query(t.Context(), `select kind, record from nats_cuts where number = any($1) order by kind, record`, got.Cuts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,8 +53,8 @@ func TestApplyQueuesSemanticLossesWithoutScanningCommittedSessions(t *testing.T)
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(kinds, []string{people.KindHold, people.KindMember, people.KindPreparation, people.KindProject}) ||
-		!slices.Equal(records, []string{"held@example.com", "limited@example.com", "P 17", "GONE"}) {
+	if !slices.Equal(kinds, []string{people.KindHold, people.KindMember, people.KindPreparation, people.KindProject, people.KindProject}) ||
+		!slices.Equal(records, []string{"held@example.com", "limited@example.com", "P 17", "GONE", "NAMES-FEWER"}) {
 		t.Fatalf("semantic events = %q %q", kinds, records)
 	}
 	if got := apply(t, a, 12, body); len(got.Cuts) != 0 {

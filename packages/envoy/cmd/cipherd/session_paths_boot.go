@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
@@ -186,6 +187,14 @@ func (p sessionPaths) log() {
 		newSessions = sessionpath.Legacy
 	}
 	slog.Info("session mail paths", "profiles", offers[p.rules.Offer], "named_sessions", len(p.rules.OfferedTo), "new_sessions", string(newSessions))
+}
+
+func (p sessionPaths) startMarkingRestores(ctx context.Context, login *loginDatabase) {
+	if p.rules.Offer != sessionpath.Restoring {
+		return
+	}
+	restores := &people.Restores{Store: people.Store{Pool: login.Pool, Schema: login.Schema}, Clock: clock.Real(), Log: slog.Default()}
+	go restores.Run(ctx)
 }
 
 func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {

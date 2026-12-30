@@ -8,6 +8,7 @@ go_library(
         "cuts.go",
         "follower.go",
         "metrics.go",
+        "restores.go",
         "source.go",
         "store.go",
     ],
@@ -44,8 +45,10 @@ go_test(
         "pending_contact_test.go",
         "restart_test.go",
         "restore_confirmation_test.go",
+        "restores_test.go",
         "resume_test.go",
         "source_test.go",
+        "trips_test.go",
     ],
     data = ["//packages/envoy/accesswire:testdata/signed-example.json"] + glob(["testdata/**"]),  # keep
     services = ["postgres"],

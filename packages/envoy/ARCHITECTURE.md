@@ -934,8 +934,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Native admission stores its held authority only if that statement still sees the hash by which it was judged.
   A changed hash is judged again within the same admission budget and counted as a changed read, not a refused connection.
   A dependent login uses only the database contact's remaining time, less the server margin, on the hub's request clock.
-  Each process keeps decoded bytes by hash, but every statement returns its own current record and contact.
+  Each process keeps the decoded list by hash, but every statement returns its own current record and contact.
   A restored database needs an answer to a question sent after restore before any stored source authority counts.
+  A process with `BROKER_NATS_SESSION_PROFILES=restore` marks such a database, with or without Dispatch's keys: the state that it finds at its start, and each later one that is from before the one that it saw last.
+  It compares the time of the newest answer or mark, since the `generation` of a database that was loaded from a backup can be higher than the last one seen.
   Dispatch losses are semantic events rather than permanently ended credentials, since current rights permit a lifted hold or regained project.
   Resolution reads current retained authority and rights in one repeatable-read snapshot; only a matching list id identifies the admitted authority.
   Each connection's keyed member label supplies its full or limited kind; absent kind counts as full, and the shared held row supplies no connection's kind.

@@ -150,7 +150,7 @@ func TestAQuestionWithoutAUsableAnswerWaitsAndMovesNoDeadline(t *testing.T) {
 	t.Parallel()
 	a, stranger := applyFixture(t, true), applyFixture(t, true)
 	apply(t, a, 10, accessList(t, true))
-	before := readApplied(t, a)
+	before, applies := readApplied(t, a), generation(t, a)
 	f := follow(t, a)
 	for _, row := range []struct {
 		name   string
@@ -168,7 +168,7 @@ func TestAQuestionWithoutAUsableAnswerWaitsAndMovesNoDeadline(t *testing.T) {
 		}},
 	} {
 		f.round(t, accesswire.MaxWait, row.answer)
-		if state := readApplied(t, a); !state.ContactAt.Equal(before.ContactAt) || state.Generation != before.Generation || state.Source.Record.Number() != 10 {
+		if state := readApplied(t, a); !state.ContactAt.Equal(before.ContactAt) || generation(t, a) != applies || state.Source.Record.Number() != 10 {
 			t.Fatalf("%s: the state is %+v, want list 10 and the contact of %s untouched", row.name, state, before.ContactAt)
 		}
 		f.clock.Advance(accesswire.MaxWait)
@@ -196,10 +196,10 @@ func TestTheFollowerAsksAgainAfterAnAnswerThatAnotherCopyOvertook(t *testing.T) 
 			f := follow(t, a)
 			first := f.question(t)
 			apply(t, a, row.stored, accessList(t, false))
-			before := readApplied(t, a)
+			before, applies := readApplied(t, a), generation(t, a)
 			f.answers <- f.list(row.answered, asked)
 			f.waits(t, accesswire.MaxWait)
-			if state := readApplied(t, a); state.Generation != before.Generation || !state.ContactAt.Equal(before.ContactAt) {
+			if state := readApplied(t, a); generation(t, a) != applies || !state.ContactAt.Equal(before.ContactAt) {
 				t.Fatalf("%s: the state is %+v, want %+v untouched", row.name, state, before)
 			}
 			f.clock.Advance(accesswire.MaxWait)
@@ -293,12 +293,11 @@ func TestAnAnswerThatContradictsIsToldAtOnceAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	a := applyFixture(t, true)
 	apply(t, a, 10, accessList(t, true))
-	before := readApplied(t, a)
+	before, applies := readApplied(t, a), generation(t, a)
 	f := follow(t, a)
 	f.round(t, accesswire.MaxWait, f.list(9, accessList(t, false)))
-	state, err := a.store.Read(testwait.Context(t), a.keys)
-	if err != nil || state.Generation != before.Generation || state.Hash != before.Hash || !state.ContactAt.Equal(before.ContactAt) {
-		t.Fatalf("contradiction-applied: the state is %+v, %v, want %+v untouched", state, err, before)
+	if state := readApplied(t, a); generation(t, a) != applies || state.Hash != before.Hash || !state.ContactAt.Equal(before.ContactAt) {
+		t.Fatalf("contradiction-applied: the state is %+v, want %+v untouched", state, before)
 	}
 	if !slices.ContainsFunc(f.log.Records(), func(line slog.Record) bool { return line.Level == slog.LevelError }) {
 		t.Fatal("contradiction-told: no error was logged for an answer that an operator has to learn of")
