@@ -3,6 +3,7 @@
 //! The engine knows no language. A plug-in, which is a program that speaks [`message`], tells it which units of work there
 //! are, runs them, and answers the questions that only the plug-in understands.
 
+pub mod accept;
 pub mod apart;
 pub mod aside;
 pub mod clock;
