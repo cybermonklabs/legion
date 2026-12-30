@@ -2078,7 +2078,8 @@ func TestTheReplayActsAsTheCopysSessionsAndPeople(t *testing.T) {
 			var events []callersEvent
 			for replica := range 3 {
 				for _, e := range []callersEvent{{"session", "ses-a", to.Add(-time.Hour)}, {"session", "ses-b", to.Add(-2 * time.Hour)},
-					{"session", "ses-b", to.Add(-3 * time.Hour)}, {"session", "ses-c", from.Add(-time.Hour)}, {"user", "dave", to.Add(-time.Hour)}} {
+					{"session", "ses-b", to.Add(-3 * time.Hour)}, {"session", "ses-c", from.Add(-time.Hour)}, {"user", "dave", to.Add(-time.Hour)},
+					{"session", "legion-daemon:ACME", to.Add(-time.Hour)}} {
 					if c.renamed && e.kind == "session" && replica > 0 {
 						e.id += "-r" + strconv.Itoa(replica)
 					}

@@ -256,7 +256,8 @@ func readMixSessions(ctx context.Context, pgURL string, from, to time.Time, mult
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	rows, err := conn.Query(ctx, `select distinct actor->>'id' from public.events
-		where actor->>'kind' = 'session' and actor->>'id' is not null and created_at >= $1 and created_at < $2 order by 1`, from, to)
+		where actor->>'kind' = 'session' and actor->>'id' is not null and not starts_with(actor->>'id', $3)
+			and created_at >= $1 and created_at < $2 order by 1`, from, to, brokerLegionDaemonSessionPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("mix sessions: %w", err)
 	}
