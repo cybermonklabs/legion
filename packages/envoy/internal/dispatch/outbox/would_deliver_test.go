@@ -96,8 +96,9 @@ func TestWouldDeliverNamesTheEventsThatReachAnAgentSession(t *testing.T) {
 
 // TestWouldDeliverStoredJudgesTheEventsATransactionStored: the events a write stores in its open
 // transaction, whose ids its batches give the context's observer (store.WithStoredEvents), are
-// judged as WouldDeliver judges them before they are written, with their owner subjects; once the
-// transaction rolls back, their ids name nothing.
+// judged as WouldDeliver judges them before they are written, with their owner subjects. An event
+// with no owner is sent to the session it targets, so it reaches one. Once the transaction rolls
+// back, their ids name nothing.
 func TestWouldDeliverStoredJudgesTheEventsATransactionStored(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -142,6 +143,14 @@ func TestWouldDeliverStoredJudgesTheEventsATransactionStored(t *testing.T) {
 	}
 	if reaches, owners, err := WouldDeliverStored(ctx, tx, stored); err != nil || !reaches || len(owners) != 4 {
 		t.Errorf("both stored changes: reaches %t, owners %v, %v; want a session reached and 4 owner subjects", reaches, owners, err)
+	}
+	ownerless, err := broker.Append(observed, tx, model.Event{Type: "user_agent_state.updated", Actor: alice,
+		Payload: model.UserAgentStateEventPayload{Login: "alice", SessionID: "session-read"}})
+	if err != nil || len(stored) != 3 || stored[2] != ownerless.ID {
+		t.Fatalf("store an event with no owner: %v, observed %v", err, stored)
+	}
+	if reaches, _, err := WouldDeliverStored(ctx, tx, stored[1:]); err != nil || !reaches {
+		t.Errorf("a stored event with no owner beside one nobody hears: reaches %t, %v; want its session reached", reaches, err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)

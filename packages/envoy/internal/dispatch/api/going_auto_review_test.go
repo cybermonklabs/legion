@@ -363,14 +363,15 @@ func TestAutoReviewPutsARowBackWhenAnAgentSessionWouldBeToldBeforeItsWrite(t *te
 // TestAutoReviewWaitsForAChangeASessionWouldHear: a row whose write would tell an agent session
 // waits for the person, also where no route, claim or recipient names the session. A close of an
 // issue resolves its open asks, and a session that follows one of them hears it; a session that
-// subscribed to an issue's topic hears every change of it. A rename of an issue nobody listens to
-// passes, and the listener was asked about the subjects it is sent on.
+// subscribed to an issue's topic hears every change of it, which only the listener knows. A rename
+// of an issue nobody listens to passes once the listener was asked about the subjects it is sent on.
 func TestAutoReviewWaitsForAChangeASessionWouldHear(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		change func(t *testing.T, w commandWitness, listener *autoReviewListener, issue string) agentwire.PlanChange
-		want   string
+		name     string
+		change   func(t *testing.T, w commandWitness, listener *autoReviewListener, issue string) agentwire.PlanChange
+		want     string
+		listened bool
 	}{
 		{"a close of an issue whose ask a session follows", func(t *testing.T, w commandWitness, _ *autoReviewListener, issue string) agentwire.PlanChange {
 			res := dispatchRequest(t, w.alice, http.MethodPost, "/api/v2/issues/"+issue+"/asks",
@@ -379,14 +380,14 @@ func TestAutoReviewWaitsForAChangeASessionWouldHear(t *testing.T) {
 			ask := decodeBody[struct{ ID string }](t, res).ID
 			seedExec(t, w.db, "a session follows the ask", `insert into ask_followers (ask_id, session_id) values ($1::uuid, 's-paint')`, ask)
 			return goingClose(t, issue)
-		}, reviewAgentSession},
+		}, reviewAgentSession, false},
 		{"a rename of an issue a session subscribed to", func(t *testing.T, _ commandWitness, listener *autoReviewListener, issue string) agentwire.PlanChange {
 			listener.watch(issue, "s-watcher")
 			return autoReviewRename(t, issue, "Renamed while watched")
-		}, reviewAgentSession},
+		}, reviewAgentSession, true},
 		{"a rename of an issue nobody listens to", func(t *testing.T, _ commandWitness, _ *autoReviewListener, issue string) agentwire.PlanChange {
 			return autoReviewRename(t, issue, "Renamed unheard")
-		}, reviewAsked},
+		}, reviewAsked, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -397,7 +398,7 @@ func TestAutoReviewWaitsForAChangeASessionWouldHear(t *testing.T) {
 			if review := reviewOf(t, w.readPlan(t, r.path).Rows[0]); review.Reason != tc.want {
 				t.Fatalf("the change's review is %+v, want %s", review, tc.want)
 			}
-			if !slices.ContainsFunc(judge.listener.asked(), func(subject string) bool { return strings.Contains(subject, "."+issue+".") }) {
+			if tc.listened && !slices.ContainsFunc(judge.listener.asked(), func(subject string) bool { return strings.Contains(subject, "."+issue+".") }) {
 				t.Fatalf("the listener was asked about %v, none a subject of %s", judge.listener.asked(), issue)
 			}
 		})
@@ -438,7 +439,9 @@ func TestAutoReviewPutsARowBackWhenAnEventItsWriteStoredWouldBeHeard(t *testing.
 		{"a close of an issue a subscribed issue waits on", func(t *testing.T, issue string) agentwire.PlanChange {
 			return goingClose(t, issue)
 		}, func(t *testing.T, w commandWitness, listener *autoReviewListener, issue string) {
-			waiting := createTestIssue(t, w.alice, commandWitnessProject, "Install the winch")
+			created := dispatchRequest(t, w.alice, http.MethodPost, "/api/v1/issues", map[string]string{"project": commandWitnessProject, "title": "Install the winch"}, "alice")
+			requireCommandStatus(t, "create the waiting issue", created, http.StatusCreated)
+			waiting := decodeBody[struct{ Key string }](t, created).Key
 			seedExec(t, w.db, "an issue waits on the closed one", `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiting, issue)
 			listener.watch(waiting, "s-installer")
 		}, autoReviewClosed, false},
