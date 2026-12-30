@@ -107,7 +107,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `owner-lock/issue`
 - `owner-lock/project`
 - `issue-rank`
-- `conditional-edit-queue`
 - `project-copies`
 - `decision-step`
 - `decision-restore`

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Edits, uploads, named versions, rebuilds, renames and deletions of a document no longer take Dispatch's database connections while they wait for a busy issue, document or project, and they take their turns with the comments and asks on it in the order in which they came. An edit that names the text it was read from (`precondition`) waits like every other edit: Dispatch no longer refuses the 33rd of them on one document with `429 EDIT_QUEUE_FULL`. A write to a plan that a team on another issue holds waits while that issue is busy, and is no longer refused with `409 STATE_STALE` for that.
+time: 2026-12-29T09:20:25Z
+custom:
+  Issue: INFRA-7423

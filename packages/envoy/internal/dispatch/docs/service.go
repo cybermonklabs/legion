@@ -246,7 +246,6 @@ type Service struct {
 	suppressMu                  sync.Mutex
 	suppressed                  map[string][]*suppressSlot
 	serviceOrigins              sync.Map
-	conditionalGates            sync.Map
 	rebuilding                  sync.Map
 	preloads                    sync.Map
 	schemaAdmissions            schemaAdmissions
@@ -283,8 +282,6 @@ type Service struct {
 	hostname                    string
 	logger                      *slog.Logger
 	beforePeerApply             func(room string)
-
-	afterConditionalEditAdmission func(artifactID string)
 }
 
 func (s *Service) log() *slog.Logger {

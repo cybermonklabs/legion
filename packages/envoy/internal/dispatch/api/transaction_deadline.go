@@ -5,10 +5,12 @@ import (
 	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func boundedTransaction(ctx context.Context) (context.Context, context.CancelFunc) {
 	bounded, cancel := context.WithTimeoutCause(ctx, core.ServerTransactionBound, core.ErrTransactionPastBound)
+	bounded = store.WithTurnRequest(store.WithTurnWait(bounded, core.ServerTransactionBound))
 	return context.WithValue(bounded, core.TransactionBoundKey{}, struct{}{}), cancel
 }
 
