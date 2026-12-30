@@ -490,7 +490,7 @@ Prefer an environment variable when the URL holds a password; a caller's CLI arg
 Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
 It refuses any `service` or `sslpassword` key, including an empty or percent-encoded key, without printing connection-string values.
 `pg_url_run` (`lib/pg-url.sh`) moves the URL's password into `PGPASSWORD`, and reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped, so `password ` is the password too.
-The SSL-key passphrase is refused because psql takes one in its URL alone, so it would stand in psql's arguments.
+The SSL-key passphrase is refused because libpq reads one from no environment variable, so it would stand in psql's arguments.
 
 Dispatch's migrations need `vector` and `btree_gin`.
 `pg_textsearch` is optional in a database that does not hold it: preload it in `shared_preload_libraries` to rank search by BM25; without it Dispatch uses PostgreSQL's built-in ranking.

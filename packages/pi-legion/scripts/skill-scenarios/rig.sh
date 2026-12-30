@@ -368,7 +368,7 @@
 #                                 no sslpassword parameter, a client key's passphrase, its key
 #                                 percent-decoded (`%73slpassword=` is `sslpassword=`):
 #                                 services_up refuses one, as pg-url.sh does,
-#                                 since psql takes a passphrase in its URL alone, and every user
+#                                 since libpq reads one from no environment variable, and every user
 #                                 of this machine can read psql's arguments. It must be the
 #                                 Postgres on this machine: services_up reads the URL with
 #                                 require_loopback_env (scripts/e2e/lib/loopback-dsn.sh) before
@@ -1774,7 +1774,7 @@ services_up() {
       key=${param%%=*}
       printf -v key '%b' "${key//%/\\x}"
       [ "$key" != sslpassword ] ||
-        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: psql takes a passphrase in its URL alone, so psql's arguments, which every user of this machine can read, would hold it"
+        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: libpq reads one from no environment variable, so psql's arguments, which every user of this machine can read, would hold it"
     done
     for tool in psql python3; do
       command -v "$tool" >/dev/null ||
