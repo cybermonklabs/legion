@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type ClaimedIssue struct {
@@ -77,6 +79,13 @@ func ClaimListener(t *testing.T, live *LiveRegistry, gate func(lookup int)) *htt
 	}))
 	testcleanup.Add(t, listener.Close)
 	return listener
+}
+
+func AwaitLookup(t *testing.T, lookups <-chan int, want int) {
+	t.Helper()
+	if got := testwait.Receive(t, fmt.Sprintf("the request's listener lookup %d", want), lookups); got != want {
+		t.Fatalf("listener lookup %d, want lookup %d", got, want)
+	}
 }
 
 func ClaimActorBody(id, title string) map[string]any {
