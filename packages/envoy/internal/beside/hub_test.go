@@ -40,7 +40,7 @@ type hub struct {
 	writers      map[string]string
 	waiting      []string
 	states       map[string]string
-	held         map[string]bool // what a person's stop holds back, until a turn ends without one
+	held         map[string]bool // what a stop or a failed turn holds back, until a turn ends well
 	never        map[string]string
 	sources      string
 	refuses      map[string]bool
@@ -330,7 +330,7 @@ func (h *hub) shortTurn() {
 
 func (h *hub) endLocked(reason acp.StopReason) {
 	h.turn = ""
-	if reason != acp.StopReasonCancelled {
+	if endsWell(reason) {
 		clear(h.held)
 	} else {
 		for _, message := range h.waiting {

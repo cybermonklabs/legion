@@ -167,6 +167,31 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 	}
 }
 
+func TestATurnThatFailsDoesNotStartAnother(t *testing.T) {
+	for _, reason := range []acp.StopReason{legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
+		for _, noSteering := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, without steering %t", reason, noSteering), func(t *testing.T) {
+				h := startHub(t)
+				h.noSteering = noSteering
+				r := join(t, h)
+				r.put("m1")
+				h.waitFor("m1")
+				h.end(reason)
+				testwait.Span(t, 500*time.Millisecond, "the message would start the next turn at once, and nothing says that it does not")
+				h.waitFor()
+				require.Equal(t, 1, h.turns)
+				h.begin()
+				if noSteering {
+					h.end(acp.StopReasonEndTurn)
+				}
+				h.waitFor("m1")
+				h.save()
+				r.wantSettled("m1")
+			})
+		}
+	}
+}
+
 func TestAStopEndsWhileTheProgramIsAway(t *testing.T) {
 	h := startHub(t)
 	h.begin()
