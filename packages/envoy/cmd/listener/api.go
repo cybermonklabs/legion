@@ -1203,8 +1203,8 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
 			return
 		}
-		if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
+		if strings.HasPrefix(request.DedupeKey, contracts.TakeoverKeyPrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+contracts.TakeoverKeyPrefix, "dedupe_key")
 			return
 		}
 		if contracts.IsLegionDaemonKey(request.DedupeKey) {
