@@ -8,7 +8,7 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 - Grant the listener's App Merge queues read and subscribe it to `merge_group`: GitHub sends the event only to an App with both.
   Without them, the window learns of a merge group only from its own queue reads.
 
-- Check that the deployed App can read `mergeQueue`, `stack`, `reviewDecision`, the branch rules and the check rollup, since a refused read fails or leaves its facts unread at every pass.
+- Check that the deployed App can read `mergeQueue`, `stack`, `reviewDecision`, the repository's rulesets and the check rollup, since a refused read fails or leaves its facts unread at every pass.
   Use the deployed App's own installation token for this check, not a `gh` credential, which can hold other permissions.
 
 - Grant the App Checks write, so the evaluator can post the `merge-window` check run.
