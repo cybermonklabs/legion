@@ -39,7 +39,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
-- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`) and the agent's records on the disk (`journal`). The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_start_task` and `launcher_turn_ended` go out on it and their answers come back past the command loop.
+- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`) and the agent's records on the disk (`journal`).
+  The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_start_task` and `launcher_turn_ended` go out on it and their answers come back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
   The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
@@ -56,7 +57,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
 
-- A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them. Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out. A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.
+- A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
+  Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
+  A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 
@@ -101,7 +104,47 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - `internal/claim` imports no Legion package but `fault` and Envoy's `listenerwire`, whose generated `LegionProjectToken` turns a project key into a claim's project token, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
 
-- `internal/stateevent` holds the state event shape, since `record`'s tests import `store`, so `store` cannot import `record`.
+- `internal/stateevent` holds the state event shape, since `record` and `api` both use it and `api` imports `record`, so `record` cannot take it from `api`.
+
+- The role-keyed claim state in the state lane is the claim selected by the whole-state projection, not the claim whose process wrote last.
+  The daemon injects publication at the pool's transaction-final boundary, after every source mutation and before commit.
+  The same dispatcher maintains every affected enabled lane in the source transaction, including a peer lane whose claim a foreign issue write changes.
+  Change marks retain actual old and new owner identities; retained membership comes from stored project rows, never an issue-key prefix.
+  Transaction-local marks are append-only exact values with no unique text key, so publication adds no composite-key width limit to source writes.
+  Each owning lane consolidates its marks by issue, preserving descendant intent from any write.
+  The marks of changed issues, the selected-state baselines and the queued events roll back with their transaction or savepoint.
+
+- A linger deadline changes which claims the state shows with no write of its own, so `state_publication` holds the instant up to which the lane has published them, and each published state read shows claims as of that instant and never as of its own clock.
+  The state source chooses its mode when it is composed: without a workflow it uses its own clock for claim visibility and publishes no state events, even when an earlier run left a publication cutoff.
+  It disables only its own lane and still maintains an enabled peer affected by its writes.
+  A publishing workflow commits its cutoff before serving, and a published state read fails if that cutoff is missing.
+  Publication only moves that instant forward, and refreshes in the same transaction every issue that a deadline it passes can change: a snapshot taken after a deadline and before its timer agrees with its own sequence number.
+
+- Publication takes all candidate claim-project token locks before the complete sorted set of state counters, then sorted project/issue baseline locks.
+  The counter set includes pending ordinary state rows, so the deferred sequencer cannot invert the order.
+  An immediate insert trigger records pending state intent separately from claim marks, so state-only writes join the same counter order without a mark heap.
+  Discovery reads transaction settings before any table, and commits that enqueue no state row, publish no change and have no eligible linger timer need no outbox relation lock.
+  A project-only candidate takes its counter even before a binding exists and rereads that binding there, without acquiring a token lock afterward.
+  Write transactions run at read committed, so selection reads after the counter lock see the preceding publisher's committed source changes and baseline.
+  That counter lock alone keeps one baseline for each exact project and issue: the publisher that holds it updates the baselines its lane already has and inserts only the absent ones, so no write may make a baseline without it.
+  The baseline table has no unique key for this, because an index over both texts refuses the longest issue key that `issues` stores.
+  A baseline is the state lane's record of what it published, not tree state, so the tree write fence leaves its table open as it leaves `state_publication`: one root's change can rewrite the baseline of an issue in another tree.
+  The finalizer permits project reads only within derived publication; each underlying project-wide query retains its read fence for other callers.
+
+- A boot commits its event first, its exact project-token/run binding and its full claim rebaseline in one transaction before serving.
+  The dispatcher is installed before post-migration startup writes, so those writes can maintain a peer before the local run is bound.
+  Peer publication uses the lane's bound run for all its pending state rows and preserves its visibility cutoff; only that lane's own publisher advances its clock boundary.
+  Rebinding uses the exact pending-lane set discovered before the locks; state rows created by the publisher already carry that lane's run.
+
+- The same baseline records synthetic issue presence from non-controller shown claims, including roles with no displayed worker.
+  Only a key with no retained issue row in this project has that synthetic phase; initialization and removal never overwrite a recorded phase.
+  A lifecycle outbox timer refreshes selection at each linger deadline without changing a claim or polling.
+  The timer's outbox row ends only when the instant that `state_publication` holds has reached that deadline.
+  A claim of this project on another project's issue goes on this project's lane, selected with no phase or run, since those rows are the other project's.
+  The same rule applies when another daemon maintains this lane: retained keys use this lane's own phase/run inputs, and unretained keys use none.
+  The pool hook covers daemon writes made through its supported transaction boundary, not arbitrary external SQL.
+  The migration does not exclude older daemon writers that lack this finalizer; their writes have no same-source publication guarantee.
+  Removing the binding and baseline schema requires stopping every daemon that shares the database; live schema removal is unsupported.
 
 - Under `runtime.tmux.pane_user`, each pane's own command starts its shim as the pane user, and every act the daemon may no longer make in its own process crosses to the pane user through one bounded protocol: `paneuser.Switch` runs `sudo -n -E -H -u <pane user> -- <legion> worker-shim host <op>`, and each op and each answer line has a bound.
   Both run under the one sudo rule the operator writes, which admits `<legion> worker-shim` and nothing else; the daemon never installs it.
@@ -154,6 +197,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
   A stopped root needs a person's own `todo` or one the daemon writes for a person's approval of its primary spec.
+  An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
+  Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
@@ -451,6 +496,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Each Go write of a session's row also writes the row of its id and the references of its blobs, by the rules of Oh My Pi's store and in the same transaction, where the database holds those tables (`keys` in `internal/ompsessions/ompsessions.go`).
   Oh My Pi and Legion find a session by the first, and Oh My Pi keeps a blob by the second.
+  The references name every blob that the content names, also one that the blob table does not hold.
+  Oh My Pi can store that blob after the write, and a `gc` that reads the references in place of the transcripts can delete a stored blob that none of them names.
+  The write locks the stored blobs that the session names or named before, since a `gc` locks a blob before it reads whether a reference names it.
 
 ### Credentials, the controller and prompts
 
@@ -543,8 +591,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Repository role files cannot remove that text.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails;
   the controller reads its repository's skills at the same commit as its role files.
-  A launch reads the commit the default branch's head names and its role file at that commit;
-  a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
+  A launch reuses a role file held at the branch head the daemon knows.
+  The listener sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
+  The daemon receives only these cache notifications on its GitHub subscription.
+  Both checks run on demand and also run after their time bounds when notifications are unavailable.
+  A 404 saying GitHub knows no such commit is read once more and then fails the read.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
 - Legion holds a configured Claude Code role's model destination and proxy to the host's route.
