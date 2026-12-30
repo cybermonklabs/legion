@@ -472,6 +472,12 @@ func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 			change.NoBody = &is.NoBody
 		}
 		change.AddKeyPaths, change.RemoveKeyPaths = setDifferences(was.KeyPaths, is.KeyPaths)
+		if answer == AnswerState && at.Contract < entryNumber(projectReleaseActivityContract) {
+			change.RemoveKeyPaths = slices.DeleteFunc(change.RemoveKeyPaths, func(path string) bool {
+				return strings.HasPrefix(path, "projectRelease.result.sandboxes.*.") &&
+					optionalKeyNoLongerWritten(AnswerState, path)
+			})
+		}
 		for _, path := range keysOfEither(was.Domains, is.Domains) {
 			added, removed := setDifferences(was.Domains[path], is.Domains[path])
 			if len(added) > 0 {
@@ -487,7 +493,7 @@ func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 				change.RemoveValues[path] = removed
 			}
 		}
-		if change.Change != "" || change.NoBody != nil || change.AddKeyPaths != nil || change.RemoveKeyPaths != nil ||
+		if change.Change != "" || change.NoBody != nil || change.AddKeyPaths != nil || len(change.RemoveKeyPaths) != 0 ||
 			change.AddValues != nil || change.RemoveValues != nil {
 			fixture.Answers = append(fixture.Answers, change)
 		}
