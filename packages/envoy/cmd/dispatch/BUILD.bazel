@@ -701,18 +701,6 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
-    dict(
-        cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
-        rule = dict(
-            name = "dispatch_ci_repair_wiring_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            data = ["//packages/envoy:go_tree"],
-            deadline = 60,
-            shared = True,
-        ),
-    ),
 ] + [
     dict(
         cases = _LIVE_TESTS["deploys_test"],
@@ -904,7 +892,6 @@ go_test(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",

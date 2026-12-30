@@ -457,8 +457,6 @@ var SettingsScopeForTest = SettingsScope
 
 type StatusChangeMoveForTest = StatusChangeMove
 
-type StatusChangeRecoveryForTest = StatusChangeRecovery
-
 const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 
 var StatusGroupForTest = StatusGroup
