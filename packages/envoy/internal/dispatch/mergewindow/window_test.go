@@ -703,6 +703,138 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 	})
 }
 
+// TestADraftIsJudgedAndHoldsNobody: a draft gets a verdict as any other pull request does, so its
+// author learns of a conflict early, and it holds nobody. Each row runs with the merge bot off,
+// and on with the bot taking each ready pull request.
+//
+//   - Draft #2 conflicts with ready #1 above it: #2 is Held by #1.
+//   - Draft #2 conflicts with nothing: #2 is Free.
+//   - Ready #2 conflicts with draft #1 above it: the window does not ask about #1, and both are
+//     Free.
+//   - Draft #1 is the lower layer of ready #2's stack, under a queue cap with a place for each:
+//     #2 waits for #1, and the list frees neither. A cap that gives a draft a place frees #2.
+//   - Under a cap of 3 with #1 and #2 in the queue, draft #5 shares queued #1's head, and ready
+//     #10 takes the one free place. A cap that charges #5 a place makes #10 wait.
+//   - Under a cap of 3 with #1 and #50 in the queue, the cap keeps #50, on its way in, at its
+//     published head, which draft #52 shares, and ready #51 takes the one free place. A cap that
+//     charges #52 a place makes #51 wait.
+//   - Ready #1 and draft #2 share a head, and #2's rank is unread: the head's check succeeds, both
+//     are Free and #1 is admitted. A draft that keeps its own Not judged verdict at a shared head
+//     fails #1's check.
+//
+// One row runs with the bot on alone: draft #1 is in a merge group the bot has in flight and
+// conflicts with ready #2 below it, and #2 is Free. A draft counted in flight holds #2.
+//
+// A window that judges no draft gives the first three rows no verdict of the draft. In every row
+// the list holds no entry of the draft: a list that offers a Free draft admits it.
+func TestADraftIsJudgedAndHoldsNobody(t *testing.T) {
+	t.Parallel()
+	draft := func(p *mergewindow.PullRequest) { p.Draft = true }
+	notAdmitted := func(t *testing.T, e mergewindow.Evaluation, n int) {
+		t.Helper()
+		if k := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == n }); k >= 0 {
+			t.Fatalf("draft #%d is in the admission list: %+v", n, e.Admissions[k])
+		}
+	}
+	for _, bot := range []bool{false, true} {
+		mode := "the merge bot off"
+		if bot {
+			mode = "the merge bot on"
+		}
+		withBot := func(s mergewindow.Snapshot, ready ...int) mergewindow.Snapshot {
+			if bot {
+				s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{}}
+				for _, n := range ready {
+					s.Bot.Takes[n] = mergewindow.BotTake{Take: true}
+				}
+			}
+			return s
+		}
+		t.Run(mode+", a draft below a ready pull request it conflicts with", func(t *testing.T) {
+			t.Parallel()
+			s := withBot(window(pull(1, issueAt("ACME", 10)), pull(2, issueAt("ACME", 20), draft)), 1)
+			e := evaluate(s, conflictEdges(headOf(1), headOf(2))...)
+			requireKind(t, e.Heads, 2, mergewindow.Held, "Held by #1", 1)
+			notAdmitted(t, e, 2)
+		})
+		t.Run(mode+", a draft that conflicts with nothing", func(t *testing.T) {
+			t.Parallel()
+			s := withBot(window(pull(1, issueAt("ACME", 10)), pull(2, issueAt("ACME", 20), draft)), 1)
+			e := evaluate(s)
+			requireKind(t, e.Heads, 2, mergewindow.Free, freeTitle(2))
+			notAdmitted(t, e, 2)
+		})
+		t.Run(mode+", a ready pull request below a draft it conflicts with", func(t *testing.T) {
+			t.Parallel()
+			s := withBot(window(pull(1, issueAt("ACME", 10), draft), pull(2, issueAt("ACME", 20))), 2)
+			if asks(s, headOf(2), headOf(1)) {
+				t.Fatal("the window asks whether #2 adds a conflict to draft #1")
+			}
+			e := evaluate(s, conflictEdges(headOf(1), headOf(2))...)
+			requireKind(t, e.Heads, 2, mergewindow.Free, freeTitle(2))
+			requireKind(t, e.Heads, 1, mergewindow.Free, freeTitle(1))
+			notAdmitted(t, e, 1)
+		})
+		t.Run(mode+", a draft lower layer of a ready stack under a queue cap", func(t *testing.T) {
+			t.Parallel()
+			s := withBot(capped(2, nil, pull(1, issueAt("ACME", 30), layerOf(5, "main"), draft), pull(2, issueAt("ACME", 10), layerOf(5, "b1"))), 2)
+			e := evaluate(s)
+			requireKind(t, e.Heads, 2, mergewindow.WaitsForLayer, "")
+			if _, v := verdictOf(t, e.Heads, 2); v.LowerLayer != 1 {
+				t.Fatalf("#2 waits for #%d; want draft #1", v.LowerLayer)
+			}
+			if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Kind == mergewindow.Free }) {
+				t.Fatalf("the list frees a pull request above or at draft #1: %+v", e.Admissions)
+			}
+			notAdmitted(t, e, 1)
+		})
+		t.Run(mode+", a draft whose rank is unread at a ready pull request's head", func(t *testing.T) {
+			t.Parallel()
+			s := withBot(window(pull(1, issueAt("ACME", 10)),
+				pull(2, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2"}, atHead(headOf(1)), draft)), 1)
+			e := evaluate(s)
+			if head, _ := verdictOf(t, e.Heads, 1); head.Conclusion != "success" {
+				t.Fatalf("the check at #1's head = %q, title %q; want success\nsummary:\n%s", head.Conclusion, head.Title, head.Summary)
+			}
+			requireKind(t, e.Heads, 1, mergewindow.Free, freeTitle(1))
+			if !slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 && a.Kind == mergewindow.Free }) {
+				t.Fatalf("the list does not free #1: %+v", e.Admissions)
+			}
+			requireKind(t, e.Heads, 2, mergewindow.Free, freeTitle(1))
+			notAdmitted(t, e, 2)
+		})
+		t.Run(mode+", a draft at a queued pull request's head under a queue cap", func(t *testing.T) {
+			t.Parallel()
+			prs := append(queuedPulls(1, 2), pull(5, issueAt("ACME", 35), atHead(headOf(1)), draft), pull(10, issueAt("ACME", 25)))
+			e := evaluate(withBot(capped(3, inQueue(1, 2), prs...), 10))
+			requireKind(t, e.Heads, 10, mergewindow.Free, freeTitle(10))
+			notAdmitted(t, e, 5)
+		})
+		t.Run(mode+", a draft at the head the queue cap keeps for a pull request on its way in", func(t *testing.T) {
+			t.Parallel()
+			moving := pull(50, issueAt("ACME", 35), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} })
+			prs := append(queuedPulls(1), moving, pull(51, issueAt("ACME", 25)), pull(52, issueAt("ACME", 30), atHead(headOf(50)), draft))
+			s := withBot(capped(3, inQueue(1, 50), prs...), 50, 51)
+			s.Published = []string{headOf(50)}
+			e := evaluate(s)
+			requireKind(t, e.Heads, 51, mergewindow.Free, freeTitle(51))
+			notAdmitted(t, e, 52)
+		})
+	}
+	t.Run("the merge bot on, a draft in a merge group in flight above a ready pull request it conflicts with", func(t *testing.T) {
+		t.Parallel()
+		s := window(pull(1, issueAt("ACME", 10), draft), pull(2, issueAt("ACME", 20)))
+		s.Bot = &mergewindow.BotFacts{
+			Takes:    map[int]mergewindow.BotTake{2: {Take: true}},
+			InFlight: []mergewindow.HeadRef{{Number: 1, Head: headOf(1)}},
+		}
+		e := evaluate(s, conflictEdges(headOf(1), headOf(2))...)
+		requireKind(t, e.Heads, 2, mergewindow.Free, freeTitle(2))
+		requireKind(t, e.Heads, 1, mergewindow.Free, freeTitle(1))
+		notAdmitted(t, e, 1)
+	})
+}
+
 // The window ranks two projects' issues in the one board order, and a start prerequisite at the
 // rank of each unfinished issue that waits on it: each row's #1 and #2 are ready and conflict both
 // ways, and #1 holds #2, which holds nothing of #1.
