@@ -1,0 +1,326 @@
+//go:build testhooks
+
+package documents_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+func storedBodyTreeOf(t *testing.T, database *store.Store, text string) (json.RawMessage, bool) {
+	t.Helper()
+	return testserver.StoredTreeIn(t, database, pmdoc.DisplayBody, text)
+}
+
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
+func TestACommentListAfterARestartMakesNoDisplayTree(t *testing.T) {
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	commentBody := apitest.UnshownText("The **restart** read's own body: stored once, read back as bytes.")
+	key := apitest.CommentingIssue(t, handler, "RSTRT", commentBody)
+	if _, held := storedBodyTreeOf(t, database, commentBody); !held {
+		t.Fatalf("the write stored no display tree of %q, so the read has nothing to copy", commentBody)
+	}
+
+	builds := pmdoc.DisplayTreeBuilds()
+	response := apitest.TreesRequest(t, handler, "/api/v1/issues/"+key+"/comments", true)
+	if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
+		t.Errorf("the comment list built %d display trees with every tree stored, want none", built)
+	}
+	apitest.RequireAnsweredTree(t, response, "0.body_tree", commentBody)
+}
+
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
+func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	commentBody := apitest.UnshownText("A body *no* row holds a tree of yet, read the long way.")
+	key := apitest.CommentingIssue(t, handler, "UNSTR", commentBody)
+	testserver.AwaitBackgroundWrites(t, served)
+	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
+		t.Fatalf("drop the stored trees: %v", err)
+	}
+
+	builds := pmdoc.DisplayTreeBuilds()
+	response := apitest.TreesRequest(t, handler, "/api/v1/issues/"+key+"/comments", true)
+	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
+		t.Errorf("the comment list built %d display trees for one unstored body, want 1", built)
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	stored, held := storedBodyTreeOf(t, database, commentBody)
+	if !held {
+		t.Fatalf("the read answered %q and stored no tree of it", commentBody)
+	}
+
+	builds = pmdoc.DisplayTreeBuilds()
+	again := apitest.TreesRequest(t, handler, "/api/v1/issues/"+key+"/comments", true)
+	if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
+		t.Errorf("a second read of the same body built %d display trees, want none", built)
+	}
+	apitest.RequireAnsweredTree(t, response, "0.body_tree", commentBody)
+	apitest.RequireAnsweredTree(t, again, "0.body_tree", commentBody)
+	if want := pmdoc.DisplayJSON(commentBody, pmdoc.DisplayBody); !bytes.Equal(stored, want) {
+		t.Errorf("the tree the read stored is\n\t%s\nwant the one it answered\n\t%s", stored, want)
+	}
+}
+
+func countedTreesRead(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
+	t.Helper()
+	ctx := context.WithValue(context.Background(), apitest.CountedRead{}, true)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set("Dispatch-Trees", "1")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	return response
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	counter := &testserver.RoundTrips{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Store:    traced,
+		Identity: apitest.HeaderIdentity(database),
+		Settle:   apitest.PastTheRun,
+	})
+	bodies := []string{
+		apitest.UnshownText("The **first** of several bodies this list answers."),
+		apitest.UnshownText("The *second*, with a `code span` in it."),
+		apitest.UnshownText("The third, which [links](https://example.test) somewhere."),
+		apitest.UnshownText("The fourth, whose body is plain words."),
+		apitest.UnshownText("The fifth and last, ending the page."),
+	}
+	issue := apitest.CreateInteractionIssue(t, handler, "ONEQ", "One query for the whole page", "A spec")
+	for _, body := range bodies {
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+			map[string]any{"body": body}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create the comment %q: status=%d body=%s", body, created.Code, created.Body.String())
+		}
+	}
+	testserver.AwaitQuietDatabase(t, database, false)
+	if err := texttrees.For(database).Store(context.Background(), pmdoc.DisplayBody, bodies...); err != nil {
+		t.Fatalf("store the comment bodies' display trees: %v", err)
+	}
+	for _, body := range bodies {
+		if _, held := storedBodyTreeOf(t, database, body); !held {
+			t.Fatalf("the stored-tree fixture holds no display tree of %q", body)
+		}
+	}
+	counter.Take()
+
+	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
+	trips, batched := counter.TakeBatched()
+	counted := append(trips, batched...)
+	var reads, writes int
+	for _, statement := range counted {
+		switch {
+		case strings.Contains(statement, "from text_trees"):
+			reads++
+		case strings.Contains(statement, "insert into text_trees"):
+			writes++
+		}
+	}
+	if reads != 1 || writes != 0 {
+		t.Fatalf("the list of %d comments made %d reads and %d writes of text_trees, want 1 and 0:\n%s",
+			len(bodies), reads, writes, strings.Join(apitest.RoundTripLines(counted), "\n"))
+	}
+	for index, body := range bodies {
+		apitest.RequireAnsweredTree(t, response, strconv.Itoa(index)+".body_tree", body)
+	}
+}
+
+func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
+	t.Parallel()
+	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	served := testserver.DirectServer(deps)
+	const body = "A body shaped inside a **read-only** transaction."
+
+	held := poolguard.WithTransactionTracking(context.Background())
+	tx, err := database.Pool.BeginTx(held, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("open the read-only transaction: %v", err)
+	}
+	reader := api.ServerReadDisplayTreesForTest(served, held, true)
+	read := core.ShapedCommentForTest{Comment: model.Comment{Body: body}}
+	core.ShapedCommentShapeForTest(&read, reader)
+	core.DisplayTreeReaderResolveForTest(reader)
+	if read.BodyTree == nil {
+		t.Errorf("the shaping inside the read-only transaction answered no tree of %q", body)
+	}
+	if _, stored := storedBodyTreeOf(t, database, body); stored {
+		t.Errorf("the read inside the read-only transaction stored a tree of %q", body)
+	}
+	if err := tx.Rollback(context.Background()); err != nil {
+		t.Fatalf("roll the read-only transaction back: %v", err)
+	}
+
+	api.ServerStoreBodyDisplayTreesForTest(served, context.Background(), "the same texts outside it", body)
+	api.ServerDetachedForTest(served).Wait()
+	if _, stored := storedBodyTreeOf(t, database, body); !stored {
+		t.Errorf("the same store outside the transaction stored no tree of %q", body)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
+func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
+	storedBody := apitest.UnshownText("The **deploy** is held: send status, please.")
+	unstoredBody := apitest.UnshownText("The *rollback* is rehearsed: carry on, all of you.")
+	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	send := func(body string) string {
+		t.Helper()
+		sent := apitest.PostBroadcast(t, handler, map[string]any{
+			"body": body, "delivery": "steer", "session_ids": []string{"planner", "tester"},
+		}, "alice")
+		if sent.Code != http.StatusCreated {
+			t.Fatalf("send the broadcast %q: status=%d body=%s", body, sent.Code, sent.Body.String())
+		}
+		created := apitest.DecodeBody[apitest.BroadcastResponse](t, sent)
+		testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
+		return created.ID
+	}
+	stored, unstored := send(storedBody), send(unstoredBody)
+	if _, held := storedBodyTreeOf(t, database, storedBody); !held {
+		t.Fatalf("the send stored no display tree of %q, so the read has nothing to copy", storedBody)
+	}
+
+	builds := pmdoc.DisplayTreeBuilds()
+	response := apitest.TreesRequest(t, handler, "/api/v1/broadcasts/"+stored, true)
+	if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
+		t.Errorf("the broadcast read made %d display trees with its body's tree stored, want none", built)
+	}
+	apitest.RequireAnsweredTree(t, response, "body_tree", storedBody)
+
+	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
+		t.Fatalf("drop the stored trees: %v", err)
+	}
+	builds = pmdoc.DisplayTreeBuilds()
+	answered := apitest.TreesRequest(t, handler, "/api/v1/broadcasts/"+unstored, true)
+	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
+		t.Errorf("the broadcast read made %d display trees for one unstored body, want 1", built)
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	if _, held := storedBodyTreeOf(t, database, unstoredBody); !held {
+		t.Fatalf("the read answered %q and stored no tree of it", unstoredBody)
+	}
+	apitest.RequireAnsweredTree(t, answered, "body_tree", unstoredBody)
+	apitest.RequireAnsweredTree(t, answered, "recipients.0.message.body_tree", unstoredBody)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "VRTR", "A version's own tree", apitest.UnshownText("# Head\n\nIts *own* text."))
+	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"
+
+	first := apitest.TreesRequest(t, handler, target, true)
+	version := apitest.DecodeBody[struct {
+		Markdown string `json:"markdown"`
+	}](t, first)
+	if version.Markdown == "" {
+		t.Fatalf("the version read answered no markdown:\n\t%s", first.Body.String())
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	stored, held := testserver.StoredTreeIn(t, database, pmdoc.DisplayVersion, version.Markdown)
+	if !held {
+		t.Fatalf("the first read of the version stored no tree of %q", version.Markdown)
+	}
+	if want := apitest.SameShape(t, pmdoc.DisplayJSON(version.Markdown, pmdoc.DisplayVersion)); !bytes.Equal(apitest.SameShape(t, stored), want) {
+		t.Errorf("the stored version tree is\n\t%s\nwant the version mode's reading\n\t%s", stored, want)
+	}
+}
+
+func TestACutAReadAnswersCarriesItsTreeAndStoresNone(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "CUTS", "A cut stores no tree", "A spec")
+	question := strings.Repeat("Should the *cut* be stored? ", 12)
+	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	}, "alice")
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("create the ask: status=%d body=%s", asked.Code, asked.Body.String())
+	}
+	askRef := "dispatch://" + issue.Key + "/ask/" + apitest.DecodeBody[model.Ask](t, asked).ID
+	cited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
+		map[string]any{"body": "Decided in " + askRef}, "alice")
+	if cited.Code != http.StatusCreated {
+		t.Fatalf("create the message: status=%d body=%s", cited.Code, cited.Body.String())
+	}
+	messageRef := "dispatch://" + issue.Key + "/message/" + apitest.DecodeBody[model.Message](t, cited).ID
+	root := strings.Repeat("A **long** first line of the thread. ", 6)
+	rooted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": root}, "alice")
+	if rooted.Code != http.StatusCreated {
+		t.Fatalf("create the thread's root: status=%d body=%s", rooted.Code, rooted.Body.String())
+	}
+	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "A reply, so alice's Inbox has the thread.", "reply_to": apitest.DecodeBody[model.Comment](t, rooted).ID,
+	})
+	testserver.AwaitBackgroundWrites(t, served)
+	rowsOf := func() int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from text_trees`).Scan(&count); err != nil {
+			t.Fatalf("count the stored trees: %v", err)
+		}
+		return count
+	}
+	before := rowsOf()
+
+	references := apitest.TreesRequest(t, handler, "/api/v1/references?from="+url.QueryEscape(messageRef), true)
+	replies := apitest.TreesRequest(t, handler, "/api/v1/me/replies", true)
+	testserver.AwaitBackgroundWrites(t, served)
+	if after := rowsOf(); after != before {
+		t.Errorf("the two reads left %d text_trees rows, want the %d before them", after, before)
+	}
+	for _, read := range []struct {
+		name, textPath, treePath, whole string
+		response                        *httptest.ResponseRecorder
+	}{
+		{"a backlink's excerpt", "edges.0.excerpt.text", "edges.0.excerpt.text_tree", question, references},
+		{"an Inbox row's subject", "rows.0.subject", "rows.0.subject_tree", strings.TrimSpace(root), replies},
+	} {
+		raw, held := apitest.ValueAt(t, read.response, read.textPath)
+		var text string
+		if !held || json.Unmarshal(raw, &text) != nil || text == "" || text == read.whole {
+			t.Fatalf("%s is %s, want a cut of a longer text:\n\t%s", read.name, raw, read.response.Body.String())
+		}
+		if _, stored := testserver.StoredTreeOf(t, database, text); stored {
+			t.Errorf("%s %q has a text_trees row; a cut is read where it stands", read.name, text)
+		}
+		apitest.RequireAnsweredTree(t, read.response, read.treePath, text)
+	}
+}
