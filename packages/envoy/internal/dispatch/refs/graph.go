@@ -529,11 +529,6 @@ func PrepareEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	}), nil
 }
 
-func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
-	rows, err := prepareEdges(ctx, q, who, query)
-	return slices.DeleteFunc(rows, func(row resolvedEdge) bool { return !row.recipient.allowed(nil) || !row.blockRecipient.allowed(nil) }), err
-}
-
 func prepareEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
 	rows, err := readEdgeRows(ctx, q, who, query)
 	if err != nil {

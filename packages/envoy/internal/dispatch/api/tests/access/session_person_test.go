@@ -545,9 +545,15 @@ func TestAnAdmittedSessionReadsADirectMessageThatCitesADocument(t *testing.T) {
 		map[string]any{"body": note + "\n\nSee dispatch://" + document.RefKey, "delivery": "btw"}, apitest.BrokerTestPerson),
 		http.StatusCreated)
 	message := apitest.DecodeBody[model.Message](t, sent).ID
+	// Direct sends do not index citations. Seed a whole-message edge to exercise both readers.
+	apitest.SeedExec(t, p.rig.Database, "a direct message backlink", `
+		insert into refs (from_kind, from_id, to_kind, to_id)
+		values ('message', $1, 'artifact', $2)
+	`, message, document.RefKey)
 	bob, alice := p.tokens(t, []string{})
 	authorized := apitest.BearerCaller("alice naming her session", alice.Token, apitest.BrokerTestSession)
 	foreign := apitest.BearerCaller("bob naming alice's session", bob.Token, apitest.BrokerTestSession)
+	outsider := apitest.BearerCaller("bob without a session", bob.Token, "")
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/artifacts/" + document.ID + "/references"
 		for _, trees := range []bool{false, true} {
@@ -564,10 +570,12 @@ func TestAnAdmittedSessionReadsADirectMessageThatCitesADocument(t *testing.T) {
 			}) {
 				t.Errorf("%s (trees %t) did not return the recipient's citing message %s: %+v", path, trees, message, visible)
 			}
-			response, hidden := probe(foreign)
-			if slices.ContainsFunc(hidden, func(row model.ReferencedBy) bool { return row.ID == message }) ||
-				strings.Contains(response.Body.String(), "review note") {
-				t.Errorf("%s (trees %t) returned the citing message to the wrong person: %s", path, trees, response.Body)
+			for _, caller := range []apitest.DirectReadCaller{foreign, outsider} {
+				response, hidden := probe(caller)
+				if slices.ContainsFunc(hidden, func(row model.ReferencedBy) bool { return row.ID == message }) ||
+					strings.Contains(response.Body.String(), "review note") {
+					t.Errorf("%s (trees %t) returned the citing message to the wrong person (%s): %s", path, trees, caller.Name, response.Body)
+				}
 			}
 		}
 	}

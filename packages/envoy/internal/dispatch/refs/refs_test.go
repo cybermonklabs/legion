@@ -528,10 +528,11 @@ func TestReferencedByIncludesArtifactSources(t *testing.T) {
 		t.Fatalf("commit fixture: %v", err)
 	}
 
-	got, err := ReferencedBy(ctx, database.Pool, model.ServerReader, d2RefKey, text.Origins{})
+	citers, err := PrepareReferencedBy(ctx, database.Pool, model.ServerReader, d2RefKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read artifact sources: %v", err)
 	}
+	got := citers.complete(nil)
 	issueKey := "CORE-1"
 	want := []model.ReferencedBy{
 		{Kind: "artifact", ID: d1ID, Project: "CORE", Excerpt: "d1", RefKey: d1RefKey},
@@ -553,10 +554,11 @@ func TestReferencedByListsAnAskCitingFromItsParts(t *testing.T) {
 	writeAskAnswer(t, tx, &ask, "bob", []string{"gRPC"}, "Ship it, as dispatch://"+refKey+" says.")
 	indexAskPartsAt(t, tx, ask, 1)
 
-	got, err := ReferencedBy(ctx, tx, model.ServerReader, refKey, text.Origins{})
+	citers, err := PrepareReferencedBy(ctx, tx, model.ServerReader, refKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read the citers of %s: %v", refKey, err)
 	}
+	got := citers.complete(nil)
 	issueKey := "CORE-1"
 	want := []model.ReferencedBy{{Kind: "ask", ID: ask.ID, IssueKey: &issueKey, Project: "CORE", Excerpt: "Which transport?"}}
 	if !reflect.DeepEqual(got, want) {

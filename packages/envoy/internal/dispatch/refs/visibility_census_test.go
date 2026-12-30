@@ -285,9 +285,9 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			return err
 		})
 	})
-	family("ReferencedBy", func(recorder *recordingQueryer, record recordCall) {
-		record("ReferencedBy", "ReferencedBy of CORE-1/spec", func() error {
-			_, err := ReferencedBy(ctx, recorder, who, "CORE-1/spec", text.Origins{})
+	family("PrepareReferencedBy", func(recorder *recordingQueryer, record recordCall) {
+		record("PrepareReferencedBy", "PrepareReferencedBy of CORE-1/spec", func() error {
+			_, err := PrepareReferencedBy(ctx, recorder, who, "CORE-1/spec", text.Origins{})
 			return err
 		})
 	})

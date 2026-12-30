@@ -271,10 +271,11 @@ func TestAnItemBlocksLinkReachesItsItem(t *testing.T) {
 	if want := []Member{documentMember(t, tx, handbook, model.ReferenceVia{Kind: "comment", ID: comment})}; !reflect.DeepEqual(references.Members, want) {
 		t.Errorf("closure = %#v; want %#v", references.Members, want)
 	}
-	citers, err := ReferencedBy(ctx, tx, model.ServerReader, handbook, text.Origins{})
+	read, err := PrepareReferencedBy(ctx, tx, model.ServerReader, handbook, text.Origins{})
 	if err != nil {
 		t.Fatalf("read referenced-by: %v", err)
 	}
+	citers := read.complete(nil)
 	if len(citers) != 1 || citers[0].Kind != "comment" || citers[0].ID != comment {
 		t.Errorf("referenced-by = %#v; want the comment alone", citers)
 	}

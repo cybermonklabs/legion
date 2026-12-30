@@ -150,7 +150,7 @@ func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
 	}
 }
 
-// The edges a reference read lists (readEdgeRows, through Edges and ReferencedBy) are read under
+// The edges a reference read lists (readEdgeRows, through Edges and PrepareReferencedBy) are read under
 // edgesStatementTimeout, not the role's default, and the statements after that read - the node
 // loaders, a caller's - run under the bound in force before it. The bound is read in the read's own
 // pipeline, just after the statement (boundProbe), on the pool and in a caller's transaction with a
@@ -172,7 +172,7 @@ func TestTheEdgesReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T)
 	}
 
 	inTransaction := &boundProbe{BatchQueryer: storetest.BoundedTransaction(t, database, callersStatementTimeout)}
-	if _, err := ReferencedBy(ctx, inTransaction, model.ServerReader, "BOUND-1/spec", text.Origins{}); err != nil {
+	if _, err := PrepareReferencedBy(ctx, inTransaction, model.ServerReader, "BOUND-1/spec", text.Origins{}); err != nil {
 		t.Fatalf("read what references a document in a caller's transaction: %v", err)
 	}
 	if !slices.Equal(inTransaction.seen, []time.Duration{edgesStatementTimeout}) {
