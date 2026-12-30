@@ -1605,23 +1605,26 @@ export function yieldMarkPressTo(landingOwed: () => boolean): void {
 }
 
 interface Spot {
-  readonly followers: readonly Node[];
+  readonly next: Node | null;
   readonly node: Node;
   readonly parent: Node;
   readonly previous: Node | null;
 }
 
-function followersOf(node: Node): Node[] {
-  const followers: Node[] = [];
-  for (let next = node.nextSibling; next !== null; next = next.nextSibling) followers.push(next);
-  return followers;
+const POPOVER_STOP = "[data-base-ui-focus-guard], span[aria-owns]";
+
+function besideNode(node: Node, side: "nextSibling" | "previousSibling"): Node | null {
+  let beside = node[side];
+  while (beside instanceof Element && beside.matches(POPOVER_STOP)) beside = beside[side];
+  return beside;
 }
 
 function spotsOf(element: Element, within: Element): Spot[] {
   const spots: Spot[] = [];
   let node: Node = element;
   for (let parent = node.parentNode; parent !== null && node !== within; parent = node.parentNode) {
-    spots.push({ followers: followersOf(node), node, parent, previous: node.previousSibling });
+    const next = besideNode(node, "nextSibling");
+    spots.push({ next, node, parent, previous: besideNode(node, "previousSibling") });
     node = parent;
   }
   return spots;
@@ -1650,14 +1653,12 @@ function rowControls(row: Element): Element[] {
 }
 
 function placeOfRemoval(controls: readonly Element[], spot: Spot): number {
-  const { followers, parent, previous } = spot;
-  const beside = followers[0]?.isConnected === true || previous?.isConnected !== true;
-  const next = beside ? followers.find(({ isConnected }) => isConnected) : undefined;
-  const through = previous?.isConnected ? previous : parent;
+  const next = spot.next?.isConnected ? spot.next : null;
+  const through = spot.previous?.isConnected ? spot.previous : spot.parent;
   let index = 0;
   for (const control of controls) {
     const before =
-      next === undefined
+      next === null
         ? through.contains(control) ||
           control.compareDocumentPosition(through) & Node.DOCUMENT_POSITION_FOLLOWING
         : control.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING;
