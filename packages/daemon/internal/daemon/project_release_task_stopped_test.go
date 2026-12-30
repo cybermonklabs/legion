@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -345,6 +346,33 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 	want.ReleaseGeneration = 1
 	if starts := startRequestsOf(t, rig.pool, keys[1]); len(starts) != 1 || starts[0] != want {
 		t.Errorf("boot queued %+v for %s, want one retained architect restart %+v", starts, keys[1], want)
+	}
+}
+
+func TestProjectReleaseKeepsTheRecordedEndWhenTheForecastFails(t *testing.T) {
+	t.Parallel()
+	rig := newReleaseDeliveryRig(t)
+	owner := stoppedByRelease(t, claim.RoleArchitect)
+	rig.supervise(t, owner)
+	stopped := store.ProjectReleaseClaim{Token: owner.Token, Tree: owner.Tree, Issue: owner.Issue,
+		Role: owner.Role, Session: owner.Session, State: supervise.StateWorking}
+	released := &releaseRecord{claims: rig.sup.deps.Store.(*outboxClaimStore),
+		finished: make(chan json.RawMessage, 1), stop: []store.ProjectReleaseClaim{stopped}}
+	const fault = "the task roster forecast was unavailable"
+	result := runRelease(t, released, rig.sup, &releasePods{}, func(r *projectReleaser) {
+		r.bootLeaves = func(context.Context, []store.ProjectReleaseClaim) (map[claim.Token]bool, error) {
+			return nil, errors.New(fault)
+		}
+	})
+	if len(result.Claims) != 1 {
+		t.Fatalf("release recorded %+v, want exactly the stopped architect", result.Claims)
+	}
+	got := result.Claims[0]
+	if got.Token != owner.Token || got.Session != owner.Session || got.Ended != api.ReleasedClaimStopped {
+		t.Errorf("release lost the recorded end of %s in session %s after a forecast failure: %+v", owner.Token, owner.Session, got)
+	}
+	if got.BootStarts || !strings.Contains(got.Detail, fault) {
+		t.Errorf("release did not report the unread forecast separately: %+v", got)
 	}
 }
 
