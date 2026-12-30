@@ -1,0 +1,14 @@
+# nats-proof-asks-for-the-name-after-alone: the file that a server names before its first answer is not looked at.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAServerThatLeavesTheFileAreRefused/before_the_first_answer
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -146,6 +146,7 @@
+ 			missing(name, map[bool]string{true: "gave no id", false: "did not answer"}[ok])
+ 			continue
+ 		}
++		before = d.entry
+ 		r.files[name] = ""
+ 		if after != d.entry {
+ 			r.complete = false

@@ -1,0 +1,34 @@
+# nats-proof-writes-before-the-comparison: the proof is written before the comparison.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -25,6 +25,7 @@
+ 
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/natscensus"
++	"github.com/sjawhar/envoy/natslayout"
+ )
+ 
+ const (
+@@ -161,10 +162,17 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
++	file, err := hub.File(ctx)
++	if err != nil {
++		return "", err
++	}
++	if digest, err = natslayout.DeclaredGraphDigestOf(file); err != nil {
++		return "", err
++	}
++	if err := Write(ctx, hub.Proofs, version, digest); err != nil {
++		return "", err
++	}
+ 	if digest, err = Compare(ctx, hub); err != nil {
+-		return "", err
+-	}
+-	if err := Write(ctx, hub.Proofs, version, digest); err != nil {
+ 		return "", err
+ 	}
+ 	return digest, nil

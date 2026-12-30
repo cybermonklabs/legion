@@ -1,0 +1,115 @@
+package natscensus
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/nats-io/nats.go"
+)
+
+// ServerIdentity is what one answer says of the server that gave it. ID is drawn at each start of the
+// server. Metadata is the server_metadata of the configuration that the server runs.
+type ServerIdentity struct {
+	ID, Version string
+	Metadata    map[string]string
+}
+
+// Equal is whether two answers say the same of the server.
+func (i ServerIdentity) Equal(other ServerIdentity) bool {
+	return i.ID == other.ID && i.Version == other.Version && maps.Equal(i.Metadata, other.Metadata)
+}
+
+// ServerAccounts is every account of one server, as the server runs them, and what the server said of
+// itself around them: Before with its first answer about accounts, After with its last. Where an answer
+// between the two said anything else than Before, After is that answer's. So the accounts are those of
+// one configuration only where After is Equal to Before, and may be incomplete where it is not.
+//
+// Accounts holds, for each account that the server lists, $SYS and $G among them, the account_detail
+// of nats-server's ACCOUNTZ, whole.
+type ServerAccounts struct {
+	Name          string
+	Before, After ServerIdentity
+	Accounts      map[string]json.RawMessage
+}
+
+// ReadAccounts is the accounts of each server that o declares, in the order of o.Servers, read on nc
+// as Read reads it, and no connection. It judges neither the accounts nor what a server says of
+// itself, and does not read o.Accounts: whoever compares them judges both. It refuses, as Read does, a
+// declared server that does not answer or answers twice, an answer from a server that is not declared,
+// and one about another account than the one asked for.
+//
+// It asks three times, each time waiting out o.Wait: every server's account list, then every listed
+// account of every server at the same time, then the lists again.
+func ReadAccounts(ctx context.Context, nc *nats.Conn, o Options) ([]ServerAccounts, error) {
+	o, err := o.withDefaults()
+	if err != nil {
+		return nil, err
+	}
+	r := reader{nc: nc, o: o, anyAccount: true}
+	first, err := r.accountLists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.o.seam.beforeEveryAccount()
+	read, errs := make([]ServerAccounts, len(o.Servers)), make([]error, len(o.Servers))
+	var asks sync.WaitGroup
+	for i, server := range o.Servers {
+		asks.Go(func() { read[i], errs[i] = r.details(ctx, server, first[server]) })
+	}
+	asks.Wait()
+	if err := refusalOf(errs); err != nil {
+		return nil, err
+	}
+	r.o.seam.beforeLastList()
+	last, err := r.accountLists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range read {
+		if server := &read[i]; server.After.Equal(server.Before) {
+			server.After = last[server.Name].identity
+		}
+	}
+	return read, nil
+}
+
+func refusalOf(errs []error) error {
+	if !slices.ContainsFunc(errs, func(err error) bool { return err != nil && !errors.Is(err, ErrServerSilent) }) {
+		return errors.Join(errs...)
+	}
+	named := slices.Clone(errs)
+	for i, err := range named {
+		if unanswered, ok := errors.AsType[silent](err); ok {
+			named[i] = unanswered.error
+		}
+	}
+	return errors.Join(named...)
+}
+
+func (r reader) details(ctx context.Context, server string, p pass) (ServerAccounts, error) {
+	read := ServerAccounts{Name: server, Before: p.identity, After: p.identity, Accounts: map[string]json.RawMessage{}}
+	err := r.eachAccount(ctx, server, p.accounts, func(account string, a answer) error {
+		if identity := a.identity(); !identity.Equal(p.identity) {
+			read.After = identity
+			return nil
+		}
+		detail, err := decodeAccountDetail(server, account, a)
+		if err != nil {
+			return err
+		}
+		read.Accounts[account] = detail
+		return nil
+	})
+	if err != nil {
+		return ServerAccounts{}, err
+	}
+	return read, nil
+}
+
+func (a answer) identity() ServerIdentity {
+	return ServerIdentity{ID: a.Server.ID, Version: a.Server.Version, Metadata: a.Server.Metadata}
+}

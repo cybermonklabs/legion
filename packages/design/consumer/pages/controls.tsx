@@ -135,6 +135,24 @@ export function Page() {
           <Switch label="Live" />
         </div>
       </Section>
+      <Section heading="Row check boxes">
+        <table className="text-sm">
+          <tbody>
+            {["INFRA-1", "INFRA-2"].map((name) => (
+              <tr data-table-row={name} key={name}>
+                <td className="px-2 py-2">
+                  <Checkbox label={`Select ${name}`} labelHidden />
+                </td>
+                <td className="px-2 py-2">
+                  {name}
+                  <br />
+                  Open
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Section>
       <Section heading="Radios">
         <RadioGroup data-row="radios" defaultValue="low" label="Urgency">
           <Radio label="Low" value="low" />

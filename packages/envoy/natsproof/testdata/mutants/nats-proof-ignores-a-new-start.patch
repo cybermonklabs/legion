@@ -1,0 +1,14 @@
+# nats-proof-ignores-a-new-start: a server that started anew between two of its answers is compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -153,7 +153,6 @@
+ 		}
+ 		switch {
+ 		case server.Before.ID != server.After.ID:
+-			missing(name, "started anew between two of its answers")
+ 		case after != d.entry:
+ 		case before != d.entry:
+ 			missing(name, "took the hub's file while it was read: before its first answer it named "+fileNamed(before))

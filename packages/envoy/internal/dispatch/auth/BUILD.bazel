@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/redact",
     ],
 )
 

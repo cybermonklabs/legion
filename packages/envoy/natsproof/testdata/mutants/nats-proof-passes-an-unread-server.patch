@@ -1,0 +1,29 @@
+# nats-proof-passes-an-unread-server: a server of the hub that a reader leaves out is passed over.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_left_out
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -142,7 +142,10 @@
+ 	for _, name := range servers {
+ 		server, ok := answered[name]
+ 		before, after := server.Before.Metadata[natslayout.FileEntryKey], server.After.Metadata[natslayout.FileEntryKey]
+-		if !ok || server.Before.ID == "" || server.After.ID == "" {
++		if !ok {
++			continue
++		}
++		if server.Before.ID == "" || server.After.ID == "" {
+ 			missing(name, map[bool]string{true: "gave no id", false: "did not answer"}[ok])
+ 			continue
+ 		}
+@@ -163,7 +166,9 @@
+ 	}
+ 	if r.complete {
+ 		for _, name := range servers {
+-			causes = append(causes, r.compare(answered[name], d.accounts)...)
++			if server, ok := answered[name]; ok {
++				causes = append(causes, r.compare(server, d.accounts)...)
++			}
+ 		}
+ 	}
+ 	if len(causes) > 0 {

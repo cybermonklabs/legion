@@ -51,7 +51,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   A custom static grant passes the hub check when its denies cover what its allow admits.
 
 - One function reads a hub's `auth.conf` that the caller did not render itself, for the deny digest, the barrier reads and the login level alike.
-  It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes, because nats-server has other names for some keys and keeps one of two equal ones.
+  It takes only a text that `natslayout.PrepareConf` takes, with only the keys that the render writes and the entry `envoy-file` that the component adds, because nats-server has other names for some keys and keeps one of two equal ones.
   A file of another form is refused, so no reader takes a rule for absent that nats-server enforces.
 
 - The deny digest has one input, the static users' names and nonempty deny sets read from the hub's `auth.conf` with the NATS server parser.

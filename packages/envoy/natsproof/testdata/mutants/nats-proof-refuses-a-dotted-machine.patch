@@ -1,0 +1,14 @@
+# nats-proof-refuses-a-dotted-machine: the subject of a machine whose name has a dot is refused.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfEachRenderedFileAreCompared
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -14,7 +14,7 @@
+ )
+ 
+ const (
+-	word       = `(?:(?:[A-Za-z0-9_-]|%[0-9A-Fa-f]{2})+|\$[A-Z]+)`
++	word       = `(?:[A-Za-z0-9_-]+|\$[A-Z]+)`
+ 	globalName = "$G"
+ 	systemName = "$SYS"
+ )

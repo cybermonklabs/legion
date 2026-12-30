@@ -1,0 +1,17 @@
+# nats-proof-takes-an-export-for-everyone: an export without accounts is compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_export_for_everyone
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/an_export_for_nobody
+# must fail: TestLiveAccountsRefuseEveryFormAtOnce
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -118,9 +118,6 @@
+ 		}
+ 		exported[export] = true
+ 		importers, _ := row["accounts"].([]any)
+-		if len(importers) == 0 {
+-			o.add(where + ": no accounts")
+-		}
+ 		for _, importer := range importers {
+ 			o.text(where, "the name of an account", importer, nameForm)
+ 		}

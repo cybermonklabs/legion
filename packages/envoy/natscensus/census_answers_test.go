@@ -1,6 +1,7 @@
 package natscensus
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"slices"
@@ -24,10 +25,15 @@ type capturedAnswers struct {
 	graphOf map[string]string
 	mute    string
 	hold    int
+	another string
 	ended   func(alone bool)
 }
 
-const capturedWait = 250 * time.Millisecond
+const (
+	capturedWait = 250 * time.Millisecond
+	capturedID   = "NBFSQOKJUU43LIE3MATDWX4JL4TTXWP6UOC7AZMXWIZIURJLIZGYHHNM"
+	anotherID    = "NDANOTHERSTART"
+)
 
 func (given capturedAnswers) owed() func(server, subject string, answers int) bool {
 	due := int64(4)
@@ -51,6 +57,12 @@ func whole(data map[string]any) { data["total"] = 3 }
 
 func readCaptured(t *testing.T, given capturedAnswers) (Census, error) {
 	t.Helper()
+	nc, options := given.serve(t)
+	return Read(testwait.Context(t), nc, options)
+}
+
+func (given capturedAnswers) serve(t *testing.T) (*nats.Conn, Options) {
+	t.Helper()
 	list := captured(t, "accountz-list.json")
 	page := captured(t, "connz-page.json")
 	if given.connz != nil {
@@ -61,6 +73,9 @@ func readCaptured(t *testing.T, given capturedAnswers) (Census, error) {
 		graphs[account] = rewritten(t, captured(t, "accountz-account.json"), func(data map[string]any) {
 			data["account_detail"].(map[string]any)["account_name"] = cmp.Or(given.graphOf[account], account)
 		})
+	}
+	if given.another != "" {
+		graphs[given.another] = bytes.ReplaceAll(graphs[given.another], []byte(capturedID), []byte(anotherID))
 	}
 
 	srv, err := server.NewServer(&server.Options{Host: testport.LoopbackIP().String(), Port: server.RANDOM_PORT, NoLog: true, NoSigs: true, NoSystemAccount: true})
@@ -104,7 +119,7 @@ func readCaptured(t *testing.T, given capturedAnswers) (Census, error) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, responder.Flush())
-	return Read(testwait.Context(t), dial("census"), Options{Servers: []string{"n-1"}, Accounts: []string{"SYS", "ALPHA", "BETA"}, Wait: capturedWait, seam: seam{Owed: given.owed()}})
+	return dial("census"), Options{Servers: []string{"n-1"}, Accounts: []string{"SYS", "ALPHA", "BETA"}, Wait: capturedWait, seam: seam{Owed: given.owed()}}
 }
 
 // A page that ends below its total, a page that lists fewer connections than it counts and the graph
@@ -153,6 +168,20 @@ func TestAnAccountThatGetsNoAnswerRefusesAsSilent(t *testing.T) {
 	require.ErrorIs(t, err, ErrPartial)
 	require.ErrorIs(t, err, ErrServerSilent)
 	require.ErrorContains(t, err, strconv.Quote("n-1"))
+}
+
+// A server whose lists name one start, and which answers about one account between them from another, is
+// read with that start after its answers, and without that account.
+func TestLiveAccountsThatOneAnswerGivesFromAnotherStart(t *testing.T) {
+	t.Parallel()
+	nc, options := capturedAnswers{another: "BETA"}.serve(t)
+	read, err := ReadAccounts(testwait.Context(t), nc, options)
+	require.NoError(t, err)
+	require.Len(t, read, 1)
+	require.Equal(t, capturedID, read[0].Before.ID)
+	require.Equal(t, anotherID, read[0].After.ID)
+	require.NotContains(t, read[0].Accounts, "BETA")
+	require.Len(t, read[0].Accounts, 3)
 }
 
 // A server that answers no account before all four are asked is read in full, so the accounts share

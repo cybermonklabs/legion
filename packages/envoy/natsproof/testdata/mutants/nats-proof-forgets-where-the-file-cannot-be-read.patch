@@ -1,0 +1,14 @@
+# nats-proof-forgets-where-the-file-cannot-be-read: a hub whose file cannot be read again is not said to differ, whatever two looks showed.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatDifferStayNamedWhereTheFileCannotBeRead
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -135,7 +135,7 @@
+ 			now, err := hub.File(ctx)
+ 			if err != nil {
+ 				next.cause = beside(next.cause, fmt.Errorf("read the hub's file again: %w", err))
+-				return "", standingAfter(append(readings, next)).err
++				return "", standingAfter([]reading{next}).err
+ 			}
+ 			if !bytes.Equal(now, file) {
+ 				return "", errors.New("natsproof: could not compare: the hub's file changed while the servers were read")
