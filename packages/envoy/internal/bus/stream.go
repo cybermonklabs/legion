@@ -417,9 +417,9 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // (contracts.GithubFiltersWithoutNamedOnly), then of Event Streams merge_conflict alone, and
 // readiness by its own subject, a fresh slice on each call.
 func DispatchDeliveryFilters() []string {
-	return append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
-		contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
-		contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
+	return append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubFilter("*.*")),
+		contracts.GithubFilter("*.*.stream.*.merge_conflict"),
+		contracts.GithubFilter("*.*."+contracts.GithubReadinessKind))
 }
 
 // DispatchDeliveryFallbackFilter is the one filter of the delivery durable's fallback form, all of
@@ -463,11 +463,6 @@ func DispatchJobConsumer() nats.ConsumerConfig {
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
 
-// DispatchLegionStateFilter is the subject Dispatch's Legion state intake consumes: every Legion
-// daemon's state lane, from the generated contract the daemon's publish names too
-// (contracts.LegionStateSubject).
-const DispatchLegionStateFilter = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix
-
 // DispatchLegionStateConsumer is the shape of Dispatch's Legion state intake's durable, as
 // DispatchDeliveryConsumer is the delivery intake's: one push consumer over every daemon's state
 // lane, starting at new messages, acknowledged one message at a time. The intake adds its reply
@@ -476,7 +471,7 @@ const DispatchLegionStateFilter = contracts.LegionNoticeTopicPrefix + "*" + cont
 func DispatchLegionStateConsumer() nats.ConsumerConfig {
 	return nats.ConsumerConfig{
 		Durable:       DispatchLegionStateDurable,
-		FilterSubject: DispatchLegionStateFilter,
+		FilterSubject: contracts.LegionStateSubject("*"),
 		DeliverPolicy: nats.DeliverNewPolicy,
 		AckPolicy:     nats.AckExplicitPolicy,
 	}
@@ -727,6 +722,11 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // (cmd/listener's durableNeedsDelivery). A reader of one of its notice families reads that family
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
+
+// KeptFilter names the whole kept lane, including role copies, cursors and notices.
+func KeptFilter() string {
+	return KeptTopicPrefix + ">"
+}
 
 // ListTopicPrefix begins each session's list of topics and rights, which the read service stores and
 // services alone read. A list is no message, so no session may register a topic under it, its own list
