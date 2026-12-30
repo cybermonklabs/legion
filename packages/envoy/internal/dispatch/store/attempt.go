@@ -212,14 +212,14 @@ func (a *Attempt) RefusedWith(err error) bool {
 }
 
 func conflictOf(err error) *pgconn.PgError {
-	if state := ReadSQLState(err); state.conflict() {
+	if state := ReadSQLState(err); isConflict(state) {
 		return state.PgError()
 	}
 	return nil
 }
 
-func (s SQLState) conflict() bool {
-	return s.Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected)
+func isConflict(state SQLState) bool {
+	return state.Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected)
 }
 
 func (a *Attempt) holdsRefusal(refused *pgconn.PgError) bool {

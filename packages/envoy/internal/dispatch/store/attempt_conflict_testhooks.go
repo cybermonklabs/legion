@@ -45,7 +45,7 @@ type ConflictFault struct {
 // Validate refuses a fault that could strike nowhere.
 func (f ConflictFault) Validate() error {
 	switch {
-	case !SQLStateOf(f.SQLState).conflict():
+	case !isConflict(SQLStateOf(f.SQLState)):
 		return errors.New("sqlstate must be 40001 or 40P01")
 	case f.Place != BeforeFirstWrite && f.Place != BeforeStatement && f.Place != CommitConflict:
 		return errors.New("place must be before_first_write, before_statement or commit")
