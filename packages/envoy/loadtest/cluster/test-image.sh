@@ -8,7 +8,7 @@ tenfold_seed_setup
 loadtest_image_tree "$image" || fail "could not lay out the files of docker/loadtest.Dockerfile in $image"
 (
   source "$image/usr/local/bin/cluster.sh"
-  [ -n "$COPY_READY_GRAPHS_SQL" ] && [ -n "$COPY_READY_RESIDENCY_SQL" ] && [ -n "$COPY_READY_SEARCH_SQL" ] &&
+  [ -n "$COPY_READY_GRAPHS_SQL" ] && [ -n "$COPY_READY_OWED_SQL" ] && [ -n "$COPY_READY_RESIDENCY_SQL" ] && [ -n "$COPY_READY_SEARCH_SQL" ] &&
     [ -s "$image/usr/local/bin/readiness-retirement.sql" ]
 ) || fail "the image's file list omits a readiness query the shell and Go gates share"
 reset_fake
