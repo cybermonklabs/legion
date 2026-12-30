@@ -19,7 +19,7 @@ import (
 )
 
 func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried {
+	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried && listed != "" {
 		core.HoldListed(lazy, viewer, listed)
 	}
 }
@@ -61,19 +61,19 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		listed, scoped, err := s.CallerProject(r)
+		listed, err := s.CallerProject(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if scoped {
+		if listed.Tied() {
 			r, viewer, resolved, err := s.RequestViewerOf(r)
 			if err != nil {
 				s.WriteAuthenticationError(w, r, err)
 				return
 			}
 			if resolved {
-				holdListedProject(r.Context(), viewer, listed)
+				holdListedProject(r.Context(), viewer, listed.Key())
 			}
 			next(w, r)
 			return
