@@ -333,6 +333,26 @@ func (r *issueReconcileRig) onTheTaskPath() {
 	r.w.taskIssues = &taskIssueQueue{work: r.w}
 }
 
+// payOwedAsTheDaemon pays each admission pass the rig owes as the daemon's owed-pass loop pays it
+// (wakeForOwedPasses, applyOwedAdmissionPass): that pass settles the retained listing that holds the
+// listed status of an issue whose record shows another.
+func (r *issueReconcileRig) payOwedAsTheDaemon(t *testing.T, id string) {
+	t.Helper()
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	for paid := 0; ; paid++ {
+		owed, settled, last := r.w.admission.OwedPasses()
+		if owed <= settled {
+			return
+		}
+		if paid == 3 {
+			t.Fatalf("the owed passes after %s did not settle: owed %d, paid %d", id, owed, settled)
+		}
+		if _, err := r.w.applyOwedAdmissionPass(ctx, fmt.Sprintf("owed-pass:%s:%d", id, paid), intake.OwedPass{Since: last.Began}); err != nil {
+			t.Fatalf("pay the owed pass %d after %s: %v", paid, id, err)
+		}
+	}
+}
+
 type reconcileView struct {
 	Phase           phase.Phase
 	Status          string
@@ -549,9 +569,9 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		rig := newIssueReconcileRig(t)
 		rig.onTheTaskPath()
 		rig.client.move(t, reconcileRunning, "status", todo)
-		for range 3 {
+		for pass := range 3 {
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-			settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+			rig.payOwedAsTheDaemon(t, fmt.Sprintf("reconcile-%d", pass))
 		}
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
 		if _, _, logReads := rig.client.reads(); logReads[reconcileRunning] != 1 {
@@ -565,7 +585,7 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 			t.Fatalf("the boot's listing: %v", err)
 		}
-		settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+		rig.payOwedAsTheDaemon(t, "boot")
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
 	})
 }
