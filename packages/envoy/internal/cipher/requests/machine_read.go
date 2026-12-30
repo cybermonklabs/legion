@@ -673,12 +673,6 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		}
 		release.Airlock.RequirePodProof = managed
 	}
-	if managed || !legacyUntil.IsZero() {
-		if _, _, err := m.verifyReleaseRecipient(ctx, checked.enr, call.PodToken); err != nil {
-			m.giveBack(ctx, read)
-			return Release{}, err
-		}
-	}
 	// A release with no command, every release from a client from before the field among them,
 	// collects and parses nothing for a redaction it would not make.
 	command := []string{}
@@ -686,13 +680,9 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		command = loggedCommand(call.Command, handedOut(read, release.Airlock))
 	}
 	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
-	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
+	if err := m.auditRelease(ctx, grantID, checked, use, read, call.PodToken, legacyUntil); err != nil {
 		m.giveBack(ctx, read)
 		return Release{}, err
-	}
-	if m.legacyOwnerEnded(legacyUntil) {
-		m.giveBack(ctx, read)
-		return Release{}, ErrGrantNotLive
 	}
 	// A value the release minted for a check that must mint goes to this pod's proxy as the
 	// grant's next value generation, and back to its upstream where no proxy takes it.
@@ -701,6 +691,27 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, m.principalOf(checked.enr), checked.enr, *narrowing, "grant", grantID)
 	}
 	return release, nil
+}
+
+func (m *Machine) auditRelease(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, podToken string, legacyUntil time.Time) error {
+	checkRecipient := func() error {
+		if checked.enr.managedRecipient || (podToken != "" && !legacyUntil.IsZero()) {
+			if _, _, err := m.verifyReleaseRecipient(ctx, checked.enr, podToken); err != nil {
+				return err
+			}
+		}
+		if m.legacyOwnerEnded(legacyUntil) {
+			return ErrGrantNotLive
+		}
+		return nil
+	}
+	if err := checkRecipient(); err != nil {
+		return err
+	}
+	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
+		return err
+	}
+	return checkRecipient()
 }
 
 // grantLocations is the target granted names recorded, as the request signed it
