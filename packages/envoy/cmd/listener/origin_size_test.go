@@ -898,28 +898,39 @@ func TestADeadLetterThatTheBusRefusesEndsItsMessageAndHoldsBackNoneBehindIt(t *t
 
 func TestTheRoleLaneEndsAndTellsOnAnAcceptedPublisherCopy(t *testing.T) {
 	t.Parallel()
-	rig := newSizedRig(t)
-	const role = "accepted-end-lane"
-	const origin = "notifications.github.acme.private.push"
-	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
-	deliver := func(length int) contracts.Envelope {
-		item := listenerCopy(role, sizedSender, "the message")
-		item.Payload = sizedPayload(length)
-		coreNATSDeliveryHandler(rig.cfg)(&natsgo.Msg{Subject: origin, Data: marshalListenerEnvelope(t, item)})
-		rig.cfg.roleForwards.settled(t)
-		return item
+	const role, origin = "accepted-end-lane", "notifications.github.acme.private.push"
+	for _, row := range []struct{ name, holder, copies string }{
+		{"held_role", sizedHolder, contracts.LegacyAgentSubject(sizedHolder)},
+		{"role_nobody_holds", "", bus.KeptRoleSubject(role)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSizedRig(t)
+			if row.holder != "" {
+				claimRoleFor(t, rig.harness.registry, rig.harness.sessions, row.holder, role, nil)
+			}
+			followStopped(t, rig.harness, "ses_sized_follower", origin)
+			deliver := func(length int) contracts.Envelope {
+				item := listenerCopy(role, sizedSender, "the message")
+				item.Payload = sizedPayload(length)
+				jetStreamDeliveryHandler(rig.cfg)(t.Context(), &natsgo.Msg{Subject: origin, Data: marshalListenerEnvelope(t, item)})
+				rig.cfg.roleForwards.settled(t)
+				return item
+			}
+			first := deliver(300)
+			raw := rawCopy(t, rig.harness.client, row.copies, first.EventID)
+			large := deliver(sizedCap - storedBytes(raw.Header, raw.Data) + 300 + sizedMargin)
+			if copies := copiesOf(storedEnvelopes(t, rig.harness.client, row.copies), large.EventID); copies != 0 {
+				t.Errorf("accepted end-and-tell input produced %d copies, want none", copies)
+			}
+			requireOriginCopiesEnded(t, rig.harness, "WARN", originCopyLane, large.EventID, 1)
+			letters := sentTo(t, rig.harness.client, sizedSender)
+			if len(letters) != 1 {
+				t.Fatalf("accepted end-and-tell input produced %d letters, want one: %s", len(letters), rig.harness.logs.String())
+			}
+			requireLetterText(t, letters[0], letterText{role: true, shorter: true})
+		})
 	}
-	first := deliver(300)
-	raw := rawCopy(t, rig.harness.client, contracts.LegacyAgentSubject(sizedHolder), first.EventID)
-	large := deliver(sizedCap - storedBytes(raw.Header, raw.Data) + 300 + sizedMargin)
-	if copies := copiesOf(storedEnvelopes(t, rig.harness.client, contracts.LegacyAgentSubject(sizedHolder)), large.EventID); copies != 0 {
-		t.Errorf("accepted end-and-tell input produced %d copies, want none", copies)
-	}
-	letters := sentTo(t, rig.harness.client, sizedSender)
-	if len(letters) != 1 {
-		t.Fatalf("accepted end-and-tell input produced %d letters, want one: %s", len(letters), rig.harness.logs.String())
-	}
-	requireLetterText(t, letters[0], letterText{role: true, shorter: true})
 }
 
 func TestAnAcceptedKeptRepeatThatOutgrowsItsKeyTellsItsSender(t *testing.T) {
@@ -951,7 +962,10 @@ func TestAnAcceptedKeptRepeatThatOutgrowsItsKeyTellsItsSender(t *testing.T) {
 	if !errors.Is(err, errRepeatTooLarge) || !originCopyTooLarge(err) {
 		t.Fatalf("accepted repeat past its key's bound: %v; want errRepeatTooLarge and an origin-size refusal", err)
 	}
-	endLaneMessage(rig.cfg, role, origin, item, err)
+	followStopped(t, rig.harness, "ses_sized_follower", origin)
+	jetStreamDeliveryHandler(rig.cfg)(t.Context(), &natsgo.Msg{Subject: origin, Data: marshalListenerEnvelope(t, item)})
+	rig.cfg.roleForwards.settled(t)
+	requireOriginCopiesEnded(t, rig.harness, "WARN", originCopyLane, item.EventID, 1)
 	letters := sentTo(t, rig.harness.client, sizedSender)
 	if len(letters) != 1 {
 		t.Fatalf("accepted repeated copy produced %d letters, want one", len(letters))

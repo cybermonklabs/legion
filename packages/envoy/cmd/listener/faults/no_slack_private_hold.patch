@@ -3,7 +3,7 @@
 @@ -91,7 +91,7 @@
  
  func privateListVerdict(originFamily string, present func() bool) frameVerdict {
- 	if originFamily != eventline.OtherFamily && !present() {
+ 	if originFamily != otherOrigin && !present() {
 -		return frameGivesBack()
 +		return framePasses()
  	}
