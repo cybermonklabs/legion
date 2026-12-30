@@ -45,9 +45,11 @@ jobs:
       TESTED_SHA: ${{ inputs.tested_sha }}
     steps:
       - name: Name the evidence directory
+        id: name-evidence
         run: printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: Check out workflow runner
+        id: checkout-runner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -59,9 +61,11 @@ jobs:
           persist-credentials: false
 
       - name: Preserve workflow checkout outside tested workspace
+        id: preserve-runner
         run: mv "$GITHUB_WORKSPACE/workflow-runner" "$RUNNER_TEMP/test-target-runner"
 
       - name: Validate exact request
+        id: validate-request
         env:
           WORKFLOW_SHA: ${{ github.sha }}
           BASE_SHA: ${{ inputs.base_sha }}
@@ -75,9 +79,40 @@ jobs:
             --request-id="$REQUEST_ID" --evidence="$EVIDENCE" --output "$BEP_DIR"
 
       - name: Verify repository provenance of the tested commit
+        id: verify-provenance
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" cache --output "$BEP_DIR"
+
+      - name: Record why the job stopped
+        if: cancelled()
+        timeout-minutes: 2
+        env:
+          STOP_DIR: ${{ runner.temp }}/bazel-bep
+          STOP_STEPS: ${{ toJSON(steps) }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          BASE_SHA: ${{ inputs.base_sha }}
+          REQUESTED_LABELS: ${{ inputs.labels }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          EVIDENCE: ${{ inputs.evidence }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$STOP_DIR"
+          stopped_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          printf 'cancelled at %s in run %s attempt %s\n' \
+            "$stopped_at" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            > "$STOP_DIR/stop-reason.txt"
+          runner="$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py"
+          if [[ ! -f "$runner" ]]; then
+            printf '%s\n' "$STOP_STEPS" > "$RUNNER_TEMP/stop-steps.json.part"
+            mv "$RUNNER_TEMP/stop-steps.json.part" "$STOP_DIR/stop-steps.json"
+            echo '::warning::The job stopped before its workflow checkout; stop-reason.txt and stop-steps.json are the whole record.'
+            exit 0
+          fi
+          python3 "$runner" stopped --reason=cancelled --steps-env=STOP_STEPS \
+            --workflow-sha "$WORKFLOW_SHA" --tested-sha="$TESTED_SHA" --base-sha="$BASE_SHA" \
+            --labels="$REQUESTED_LABELS" --request-id="$REQUEST_ID" --evidence="$EVIDENCE" \
+            --output "$STOP_DIR"
 
       - name: Upload the request and the decision
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
