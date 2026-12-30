@@ -5,7 +5,9 @@ A role's shim built before that read sends the `workspace-work` frame on to Oh M
 The daemon knows by the type of that frame, and never by its words, that the shim cannot read the workspace (`Conn.WorkspaceWork`, `internal/stream/conn.go`).
 It sends that connection no second `workspace-work` frame, at a later act or an hour later.
 A new connection of the role, after a relaunch, is asked once.
-A refusal inside a `workspace-work-result` frame comes from a shim that knows the read, and it is a read that failed, whatever its words.
+A refusal inside a `workspace-work-result` frame comes from a shim that knows the read, and it is a read that failed, whatever its words, except for two compatibility cases on older readers.
+When a first read carries a 64-digit merged head and that reader refuses that exact head by index, the daemon asks the same reader once more without 64-digit merged heads while keeping every 40-digit head, the pod, the issue, the read budget and every side-head or all-head guard; a timeout, malformed answer, generic error or any other refusal is not retried.
+When an ordinary read is refused for a 64-digit side head, the daemon falls back to the pod launcher's all-head read.
 After a shim's refusal in a `response` frame, the daemon reads through the pod's launcher, where its hello says `readsWorkspace`, sent the same merged heads as the shim (`WorkspaceWork`, `internal/runtime/sandbox/sandbox.go`).
 All roles of a pod run one image, so one shim's refusal speaks for every shim of the pod, and the daemon asks the shim of no other role.
 A read through the reviewer, whose shim reads only its own clone, goes to that launcher, or else to the shim of another role whose process runs in the pod.
