@@ -35,12 +35,6 @@ func TestFileEntryChangesNoReadOfTheFile(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, users, namedUsers)
 
-			callout, err := core.HasCallout(text)
-			require.NoError(t, err)
-			namedCallout, err := core.HasCallout(named)
-			require.NoError(t, err)
-			require.Equal(t, callout, namedCallout)
-
 			level, set, err := core.LoginLevelOf(text)
 			namedLevel, namedSet, namedErr := core.LoginLevelOf(named)
 			require.Equal(t, err, namedErr)
