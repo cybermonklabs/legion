@@ -18,8 +18,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -28,13 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/webhooktest"
 )
 
 func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
@@ -154,27 +155,27 @@ func (r refusingRecorder) refuse(kind string) error {
 	return nil
 }
 
-func (r refusingRecorder) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, r.refuse("check")
+func (r refusingRecorder) Record(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, r.refuse("check")
 }
 
-func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, r.refuse("suite")
+func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
+	return cirecord.DecisionNew, r.refuse("suite")
 }
 
-func (r refusingRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
+func (r refusingRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cirecord.Decision, error) {
 	return "", r.refuse("suite event")
 }
 
-func (r refusingRecorder) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+func (r refusingRecorder) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cirecord.HeldRecord, error) {
 	return nil, r.refuse("suite event")
 }
 
-func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]cirecord.HeldRecord, error) {
 	return nil, r.refuse("held")
 }
 
-func (r refusingRecorder) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+func (r refusingRecorder) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cirecord.HeldRecord, error) {
 	return nil, r.refuse("status")
 }
 
@@ -184,9 +185,9 @@ func hmacHex(secret, message string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func streamDedupeKeys(t *testing.T, client *bus.Client, subject string) []string {
+func streamDedupeKeys(t *testing.T, client *envoybustest.Client, subject string) []string {
 	t.Helper()
-	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	info, err := client.JS().StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 	if err != nil {
 		t.Fatalf("stream info for %s: %v", subject, err)
 	}
@@ -195,7 +196,7 @@ func streamDedupeKeys(t *testing.T, client *bus.Client, subject string) []string
 	if held == 0 {
 		return keys
 	}
-	sub, err := client.JS().SubscribeSync(subject, natsgo.BindStream(bus.Stream), natsgo.OrderedConsumer(), natsgo.DeliverAll())
+	sub, err := client.JS().SubscribeSync(subject, natsgo.BindStream(testnatsstream.NotificationsStream), natsgo.OrderedConsumer(), natsgo.DeliverAll())
 	if err != nil {
 		t.Fatalf("read %s: %v", subject, err)
 	}

@@ -1,0 +1,49 @@
+{
+  "properties": {
+    "deployment": {
+      "type": "string"
+    },
+    "headers": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "idle_us": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "other_headers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "outcome": {
+      "enum": [
+        "ok",
+        "failed",
+        "canceled",
+        "timed_out"
+      ],
+      "type": "string"
+    },
+    "taken": {
+      "type": "boolean"
+    },
+    "us": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "deployment",
+    "us",
+    "outcome",
+    "taken",
+    "idle_us"
+  ],
+  "type": "object"
+}

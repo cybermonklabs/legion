@@ -20,7 +20,9 @@ esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 
+modcache=$work/cache
 if [ "$mode" = graph ]; then
+  modcache=$out
   download_args=(all)
   if [ -n "$skeleton" ]; then
     mkdir "$work/pristine"
@@ -43,9 +45,12 @@ else
     xargs -0 -r cat) > "$work/sums"
 fi
 
-export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
-  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB= GONOPROXY= GOPRIVATE= \
-  GOINSECURE= GOENV=off GOWORK= HOME="$work/home" GOPATH="$work/path"
+export GOROOT="${go%/bin/go}" GOMODCACHE="$modcache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
+  GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
+  GOINSECURE='' GOENV=off GOWORK='' HOME="$work/home" GOPATH="$work/path"
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
+echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 
 cd "$tree"
 if [ "$mode" = sums ]; then
@@ -125,16 +130,37 @@ else
   fi
 fi
 
-mkdir -p "$out"
+mkdir -p "$download"
+if [ "$mode" = graph ]; then
+  rm -f -- "$GOMODCACHE/cache/lock"
+  rm -rf -- "$download/sumdb"
+  partial=$(find "$download" -type f -name '*.partial' -print -quit)
+  if [ -n "$partial" ]; then
+    printf '%s: incomplete module extraction at %s\n' "$who" "${partial#"$download/"}" >&2
+    exit 1
+  fi
+  find "$download" -type f ! \( -name '*.mod' -o -name '*.zip' -o -name '*.ziphash' -o -name '*.info' -o -name list \) -delete
+  info_out=$download
+else
+  mkdir -p "$out"
+  (cd "$download" && find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
+    xargs -0 -r cp --parents -t "$out")
+  info_out=$out
+fi
 cd "$download"
-find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
-  xargs -0 -r cp --parents -t "$out"
 find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
   version=$(sed -n 's/^{"Version":"\([^"]*\)".*/\1/p' "$info")
   [ -n "$version" ] || {
     echo "$who: $info names no Version" >&2
     exit 1
   }
-  mkdir -p "$out/${info%/*}"
-  printf '{"Version":"%s"}\n' "$version" > "$out/$info"
+  mkdir -p "$info_out/${info%/*}"
+  if [ "$mode" = graph ]; then
+    printf '{"Version":"%s","Time":"0001-01-01T00:00:00Z"}' "$version" > "$info_out/$info"
+  else
+    printf '{"Version":"%s"}\n' "$version" > "$info_out/$info"
+  fi
 done
+if [ "$mode" = graph ]; then
+  : > "$out/legion-module-cache"
+fi
