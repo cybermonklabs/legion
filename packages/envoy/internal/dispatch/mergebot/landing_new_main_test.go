@@ -255,6 +255,7 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		}
 		moveMergeCallsBack(t, r, 16)
 		r.step(t)
+		r.step(t)
 		requireLanded(t, r, g, "merge #1 head-1", "merge-async #3 head-3", "merge-async #3 head-3", "merge #4 head-4")
 	})
 	t.Run("unknown_answer_settled_before_next_merge", func(t *testing.T) {
