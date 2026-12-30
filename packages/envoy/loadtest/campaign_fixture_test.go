@@ -1057,6 +1057,13 @@ type fakeCampaignTools struct {
 	imageTags   []string
 	images      map[string]fakeCampaignImage
 	flags       func() (map[string]string, error)
+	hours       []fakeHoursReading
+	hoursHold   func(r fakeHoursReading) bool
+}
+
+type fakeHoursReading struct {
+	job, file, releases string
+	at                  time.Time
 }
 
 type fakeCampaignImage struct {
@@ -1182,6 +1189,8 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 			return 1, nil
 		}
 		return write(argAfter(args, "-out"), neighbourCPUFile{Meets: true})
+	case "neighbour-hours":
+		return f.neighbourHours(args)
 	case "shape-price":
 		st, err := readCampaignState(f.cluster.state)
 		if err != nil {
@@ -1238,6 +1247,37 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 		f.plans = append(f.plans, slices.Clone(args))
 	}
 	return podCampaignTools{}.Loadgen(ctx, args)
+}
+
+func (f *fakeCampaignTools) neighbourHours(args []string) (int, error) {
+	st, err := readCampaignState(f.cluster.state)
+	if err != nil {
+		return 0, err
+	}
+	cfg := st.Config
+	if argAfter(args, "-profile") != cfg.NeighbourProfile || argAfter(args, "-project") != "example-project" || argAfter(args, "-instance") != "example-production" ||
+		argAfter(args, "-tier") != cfg.NeighbourTier || slices.Contains(args, "-api") {
+		f.cluster.t.Errorf("neighbour-hours %v does not read production with the campaign's own profile and tier", args)
+	}
+	releases, err := os.ReadFile(argAfter(args, "-releases"))
+	if err != nil {
+		return 0, err
+	}
+	at, err := time.Parse(time.RFC3339, argAfter(args, "-at"))
+	if err != nil {
+		return 0, err
+	}
+	out := argAfter(args, "-out")
+	r := fakeHoursReading{job: filepath.Base(filepath.Dir(out)), file: filepath.Base(out), releases: string(releases), at: at}
+	f.hours = append(f.hours, r)
+	read := testNeighbourHours(at)
+	if f.hoursHold != nil && !f.hoursHold(r) {
+		read.Holds, read.Why = false, "the example hour does not hold"
+	}
+	if err := writeIndentedJSON(out, read); err != nil || read.Holds {
+		return 0, err
+	}
+	return neighbourHoursNotHeld, nil
 }
 
 func (f *fakeCampaignTools) RunRequests(_ context.Context, clusterSh string, args []string) (campaignAsk, error) {
@@ -1746,6 +1786,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-prepare-args", file("prepare-args.json", []string{"--private-projects", "none"}),
 		"-aprime-sql", file("aprime.sql", []byte("select 1;\n")), "-neighbour-profile", writeTestNeighbourProfile(t, filepath.Join(root, "profile.json"), testNeighbourProfile(older, newer)),
 		"-neighbour-tier", file("neighbour-cpu.json", map[string]any{"tier": map[string]any{"name": "db-custom-8-32768"}}),
+		"-neighbour-releases", file("neighbour-releases.json", []any{}),
 		"-copy-tier", "db-custom-96-638976", "-hyperdisk-copy-tier", "db-custom-N4-80-655360",
 		"-copy-time", "2h", "-clone", "10m", "-warmup", "30m", "-window", "1h", "-scope-bytes", "3.6e12", "-cold-read-rate", "2e9",
 		"-prewarm-duration", "20m", "-prewarm-at", "5m", "-harness-loadgen", filepath.Join(root, "loadgen"),
