@@ -173,6 +173,9 @@ def related_targets(changed, definitions, script_tests, census):
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
         targets[FENCE] = {FENCE_TEST}
+    if 'packages/envoy/natsgrant' in changed:
+        targets['packages/envoy/infra/core'] = {'core_test'}
+        targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
     if census:
         targets[CENSUS] = {CENSUS_TEST}
     for package in targets.keys() & definitions.keys():
