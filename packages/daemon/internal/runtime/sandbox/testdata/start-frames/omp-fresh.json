@@ -87,13 +87,11 @@
     "ENVOY_TOKEN_FILE=/var/run/legion/private/g1/ENVOY_TOKEN",
     "OMP_SESSION_STORAGE=sql",
     "OMP_SESSION_SQL_DSN_FILE=/var/run/legion/providers/OMP_SESSION_SQL_DSN",
-    "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g1/LEGION_BOOT_TOKEN",
-    "PI_CONFIG_FILES=/var/run/legion/private/g1/omp-worker-settings.yml"
+    "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g1/LEGION_BOOT_TOKEN"
   ],
   "files": {
     "ENVOY_TOKEN": "envoy-bearer",
     "LEGION_BOOT_TOKEN": "boot-legion-legion-legion-208-tester-g1",
-    "omp-worker-settings.yml": "bash:\n  autoBackground:\n    enabled: true\neval:\n  autoBackground:\n    enabled: true\n",
     "system-prompt.md": "You are the tester.\n\nLegion addressing: your role topic is `notifications.role.legion-legion-legion-208-tester`.\n\nDeployment instructions."
   },
   "agentExecutable": "/opt/omp/bin/omp"

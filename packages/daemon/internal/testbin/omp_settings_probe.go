@@ -2,19 +2,25 @@ package testbin
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// The value of retry.maxRetries in each of the probe's settings files.
+const (
+	OperatorMaxRetries = 11
+	RoleMaxRetries     = 12
 )
 
 // OMPSettingsProbe runs a real worker shim against a test daemon connection.
@@ -48,16 +54,13 @@ func NewOMPSettingsProbe(t *testing.T, runfileEnv string, scratchVariables ...st
 		Legion: legion, Addr: "unix://" + socket, Dir: dir, listener: listener,
 		Script: filepath.Join(dir, "probe"), Operator: filepath.Join(dir, "operator.yml"), Role: filepath.Join(dir, "role.yml"),
 	}
-	for _, file := range []string{p.Operator, p.Role} {
-		if err := os.WriteFile(file, []byte("eval:\n  autoBackground:\n    enabled: false\n"), 0o600); err != nil {
+	for file, retries := range map[string]int{p.Operator: OperatorMaxRetries, p.Role: RoleMaxRetries} {
+		if err := os.WriteFile(file, fmt.Appendf(nil, "retry:\n  maxRetries: %d\n", retries), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := os.WriteFile(p.Script, []byte(`#!/bin/sh
-set -eu
-for name in async.enabled bash.autoBackground.enabled eval.autoBackground.enabled; do
-  "$LEGION_PROBE_OMP" config get "$name" --json > "$LEGION_PROBE_OUTPUT/$name"
-done
+exec "$LEGION_PROBE_OMP" config get retry.maxRetries --json > "$LEGION_PROBE_OUTPUT"
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -73,18 +76,10 @@ done
 	return p
 }
 
-func (p *OMPSettingsProbe) WithoutRuntimeOverlay(env []string, configured ...string) []string {
-	const variable = "PI_CONFIG_FILES"
-	files := filepath.SplitList(shimwire.EnvValue(env, variable))
-	files = slices.DeleteFunc(files, func(file string) bool { return !slices.Contains(configured, file) })
-	return append(shimwire.WithoutEnv(env, variable), variable+"="+strings.Join(files, string(filepath.ListSeparator)))
-}
-
-func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantPython, wantBash bool, wantOverlays ...string) {
+func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantRetries int, wantOverlays ...string) {
 	t.Helper()
-	overlays := filepath.SplitList(shimwire.EnvValue(env, "PI_CONFIG_FILES"))
-	if len(overlays) < len(wantOverlays) || !slices.Equal(overlays[:len(wantOverlays)], wantOverlays) {
-		t.Errorf("launch overlays = %q, want the configured files first: %q", overlays, wantOverlays)
+	if overlays := filepath.SplitList(shimwire.EnvValue(env, "PI_CONFIG_FILES")); !slices.Equal(overlays, wantOverlays) {
+		t.Errorf("launch overlays = %q, want the configured files alone: %q", overlays, wantOverlays)
 	}
 	ctx := testwait.Context(t)
 	deadline, _ := ctx.Deadline()
@@ -112,7 +107,7 @@ func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantPython, w
 			return err
 		}()
 	}()
-	output := t.TempDir()
+	output := filepath.Join(t.TempDir(), "setting.json")
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = p.Dir
 	cmd.Env = slices.Concat(p.env, env, p.dirs, []string{"LEGION_PROBE_OUTPUT=" + output})
@@ -122,16 +117,12 @@ func (p *OMPSettingsProbe) Check(t *testing.T, argv, env []string, wantPython, w
 	if err := testwait.Receive(t, "the worker shim to use the daemon connection", acked); err != nil {
 		t.Fatalf("worker shim connection: %v", err)
 	}
-	for name, want := range map[string]bool{"async.enabled": true, "bash.autoBackground.enabled": wantBash, "eval.autoBackground.enabled": wantPython} {
-		raw, err := os.ReadFile(filepath.Join(output, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var setting struct{ Value *bool }
-		if err := json.Unmarshal(raw, &setting); err != nil || setting.Value == nil || *setting.Value != want {
-			t.Errorf("wrapped Oh My Pi: %s = %s, want %t (%v)", name, raw, want, err)
-			continue
-		}
-		t.Logf("wrapped Oh My Pi: %s = %t", name, *setting.Value)
+	raw, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var setting struct{ Value int }
+	if err := json.Unmarshal(raw, &setting); err != nil || setting.Value != wantRetries {
+		t.Errorf("wrapped Oh My Pi: retry.maxRetries = %s, want %d (%v)", raw, wantRetries, err)
 	}
 }

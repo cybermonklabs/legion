@@ -346,10 +346,7 @@ each issue's pod (every role of it alike) and the image probe's.
   It uses the recorded entries in order, followed by the unit's arm files the pod holds, subject to the mount checks below.
   The current configuration may name files under mounts that the pod was created too early to have.
   Passing those paths would prevent Oh My Pi from starting because it refuses a missing overlay.
-  The daemon then sends the worker settings file with each Oh My Pi issue role's launch, including a relaunch in a kept pod whose image predates the setting.
-  The launcher stages the file in the role's private generation directory.
-  When no configured entry survives filtering, the worker settings file is the only entry.
-  The controller can still receive an empty list.
+  When no configured entry survives filtering, the list is empty.
   Three things follow until the pod is replaced, as an issue pod is at its idle release, when the issue's next pod is made from the configuration as it then reads.
   An entry of `pod.env` or `role_config_files` that the configuration added after the pod was made does not reach the pod, even where the pod holds a file at its path.
   A recorded entry that the operator drops from the configuration keeps reaching it.
@@ -437,7 +434,6 @@ each issue's pod (every role of it alike) and the image probe's.
 - **What a memory-group role is given.**
   Memory overlays follow the operator and role files.
   In a kept pod, the launcher includes only the configured overlays the pod has.
-  The runtime's worker settings file follows the memory overlays.
   The system prompt, the file `--append-system-prompt` names, ends with the memory instructions, after the deployment's own.
   The controller is in no memory group whatever the mode says, since a memory group is a tree's and the controller runs in none;
   a role of a tree drawn `none` is told exactly what it was told before the block existed; and a block with no `instructions` appends nothing.
@@ -561,7 +557,6 @@ each issue's pod (every role of it alike) and the image probe's.
 - **What a role of a drawn unit is given.**
   An arm's `config_files` follow the operator and role files in the order the project declares its experiments.
   A kept pod receives the configured overlays it has.
-  The runtime lists the worker settings file last.
   Its system prompt, the file its one `--append-system-prompt` names, ends with each such arm's `instructions`, in that same order, after the deployment's own.
   The daemon reads every declared arm's `instructions` at boot, refuses a file it cannot read or that holds nothing, and keeps its own copy under the state directory, so no pod reads the operator's file;
   it reads each file into that copy again before every launch, so an edit reaches the next launch with no restart and replaces no pod, where the file is in a directory mount rather than a `subPath` one.
@@ -902,11 +897,8 @@ If the volume fills, a new key write can fail for any slot without deleting the 
   Oh My Pi reads `PI_CONFIG_FILES` in order.
   Later files take precedence over earlier files and all overlay files take precedence over a repository's `.omp/config.yml`.
   The list starts with the operator's files, then the role's own files, then the unit's experiment or memory overlays.
-  For Oh My Pi issue roles, the runtime stages a worker settings file and lists it last, even on a launch in a kept pod.
-  The file sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`, overriding any earlier values.
   The shim passes the list through.
-  The controller and Claude Code launches receive no worker settings file.
-  Oh My Pi's defaults still govern other unset keys, including `async.enabled`.
+  Oh My Pi's defaults govern the keys that no file sets.
   The pod sets `PI_CONFIG_DIR=.omp` and `OMP_SESSION_STORAGE=file` on the agent where the pod leaves them unset, which an operator's pod may not set, since they decide where Oh My Pi keeps the session a resume reads.
   `OMP_CONFIG_ROOT` decides it too, and outranks `PI_CONFIG_DIR`:
   an operator's pod may not set it either, but the pod does not set it, so a repository's `.env` that sets it moves the config root (read from Oh My Pi's source, `env.ts` and `dirs.ts`; not run).

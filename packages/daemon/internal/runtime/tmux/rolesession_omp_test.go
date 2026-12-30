@@ -3,6 +3,7 @@ package tmux
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +26,7 @@ func TestOhMyPiStartsWithBarePaneVariables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "eval.autoBackground.enabled", "--json")
+	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "retry.modelFallback", "--json")
 	cmd.Dir = dir
 	cmd.Env = append(testbin.OMPEnviron(home), variables...)
 	cmd.Env = append(cmd.Env, "TMPDIR="+dir)
@@ -46,28 +47,23 @@ func TestOhMyPiStartsWithBarePaneVariables(t *testing.T) {
 
 //nolint:paralleltest // testbin.OMPDir sets the process TMPDIR for the fixture.
 func TestPaneLaunchSettingsReachOhMyPiThroughTheWorkerShim(t *testing.T) {
+	const armMaxRetries = 13
 	for _, tc := range []struct {
 		role claim.Role
-		want bool
+		want int
 	}{
-		{claim.RoleImplementer, true},
-		{claim.RoleArchitect, true},
-		{claim.RoleController, false},
+		{claim.RoleImplementer, armMaxRetries},
+		{claim.RoleArchitect, armMaxRetries},
+		{claim.RoleController, testbin.RoleMaxRetries},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			probe := testbin.NewOMPSettingsProbe(t, standinLegionRunfile, podsafety.ScratchVariables...)
 			configured := []string{probe.Operator, probe.Role}
 			armFile := filepath.Join(probe.Dir, "arm.yml")
-			if err := os.WriteFile(armFile, []byte(`eval:
-  autoBackground:
-    enabled: false
-bash:
-  autoBackground:
-    enabled: false
-`), 0o600); err != nil {
+			if err := os.WriteFile(armFile, fmt.Appendf(nil, "retry:\n  maxRetries: %d\n", armMaxRetries), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			arm := runtime.Variant{Experiment: "tool-settings", Name: "foreground", ConfigFiles: []string{armFile}}
+			arm := runtime.Variant{Experiment: "tool-settings", Name: "retries", ConfigFiles: []string{armFile}}
 			tmuxPath := filepath.Join(probe.Dir, "tmux")
 			if err := os.WriteFile(tmuxPath, []byte("#!/bin/sh\ntest \"$1\" = set-option\n"), 0o700); err != nil {
 				t.Fatal(err)
@@ -91,10 +87,7 @@ bash:
 			}
 			_, env := newWindow(t, f, spec)
 			argv := []string{"/bin/sh", "-c", f.paneCommand(t)}
-			t.Run("launch", func(t *testing.T) { probe.Check(t, argv, env, tc.want, true, configured...) })
-			t.Run("without runtime overlay", func(t *testing.T) {
-				probe.Check(t, argv, probe.WithoutRuntimeOverlay(env, configured...), false, !tc.want, configured...)
-			})
+			probe.Check(t, argv, env, tc.want, configured...)
 		})
 	}
 }

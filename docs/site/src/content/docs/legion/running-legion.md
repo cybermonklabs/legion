@@ -1416,12 +1416,8 @@ What each part is for:
   file for the controller when it is not mid-turn; no issue role loses a turn to it. The
   repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
 
-  The runtime stages a settings file for each Oh My Pi issue role launch and lists it last, after the operator, role, experiment and memory overlays.
-  It sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`, overriding earlier values.
-  This also applies in a kept pod.
-  The controller keeps its configured settings.
-
-  Oh My Pi returns a job ID when it backgrounds a managed Bash command or Python cell, then delivers the output under that ID when the job completes.
+  Oh My Pi backgrounds a managed Bash command or Python cell that runs for 60 seconds, in every role and with no setting for it.
+  It returns a job ID, then delivers the output under that ID when the job completes.
   A Bash call's own timeout still applies.
   Tools that run outside Oh My Pi's job manager can stay in the foreground.
 
