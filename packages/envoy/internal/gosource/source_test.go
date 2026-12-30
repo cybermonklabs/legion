@@ -75,6 +75,14 @@ func main() {
 	wg.Go(pump)
 	wg.Go(func() { defer cleanup(); drain() })
 	go callbacks[name]()
+	go func() {
+		select {
+		case <-done:
+			close(ended)
+		case <-closed:
+			cancel(errClosed)
+		}
+	}()
 }
 `})
 	fset := token.NewFileSet()
@@ -91,7 +99,7 @@ func main() {
 		keys = append(keys, start.Key)
 	}
 	slices.Sort(keys)
-	if want := []string{"main: callbacks[name]", "main: drain", "main: fill", "main: pump"}; !slices.Equal(keys, want) {
+	if want := []string{"main: callbacks[name]", "main: cancel", "main: drain", "main: fill", "main: pump"}; !slices.Equal(keys, want) {
 		t.Errorf("starts = %q, want %q", keys, want)
 	}
 }
