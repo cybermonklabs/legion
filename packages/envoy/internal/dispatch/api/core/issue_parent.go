@@ -15,13 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err error) {
-	return DecodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var key string
 		if err := json.Unmarshal(raw, &key); err != nil {
 			return nil, Errorf(apicode.ParentInput, "parent must be an issue key or null")
@@ -106,7 +107,7 @@ func needsAddWaits(adds []string) IssueWaitsInput {
 	return IssueWaitsInput{targets: adds, Provided: true, field: blockedByMember}
 }
 
-func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
+func LockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
 	if err := store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`, project); err != nil {
@@ -139,7 +140,7 @@ func LockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 		return err
 	}
 	for _, p := range ordered {
-		if err := lockProjectIssueDependencies(ctx, tx, p); err != nil {
+		if err := LockProjectIssueDependencies(ctx, tx, p); err != nil {
 			return err
 		}
 	}
@@ -559,7 +560,7 @@ func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
 		}
 	}
 	if count := len(held) + len(change.Added) - len(change.Removed); count > contracts.MaxIssueBlockers {
-		return issueNeedsChange{}, CountExceededError(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
+		return issueNeedsChange{}, apiform.CountExceeded(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
 	}
 	return change, nil
 }
