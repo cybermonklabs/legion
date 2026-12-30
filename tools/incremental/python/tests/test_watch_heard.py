@@ -259,6 +259,22 @@ _heard.heard.begin(Told())
     assert (done.returncode, done.stderr) == (0, "")
 
 
+def test_nobody_is_told_after_the_end(heard: _heard.Heard) -> None:
+    """Python runs code until its very end, when no module has its names any more."""
+    own, told = made("def one():\n    a = 1\n    return a\ndef late(): return 1"), Told()
+    heard.begin(told)
+    own["one"]()
+    heard.hears_lines(own["one"].__code__)
+    heard.stops()
+    events = sys.monitoring.events
+    for tool in (heard._new, heard._known):
+        for event in (events.PY_START, events.PY_RESUME, events.PY_THROW, events.LINE):
+            assert sys.monitoring.register_callback(tool, event, None) is None
+    own["one"](), own["late"]()
+    assert told.started == ["one"]
+    assert not heard.begin(told), "a stage that begins now is not heard"
+
+
 def test_what_runs_most_often_is_not_heard_most_often(heard: _heard.Heard) -> None:
     own, told = made("def one(): return 1"), Told()
     for most in (2, 1, 1):  # in its first stage it is new, and the project's

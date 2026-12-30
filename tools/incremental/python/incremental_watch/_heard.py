@@ -7,6 +7,7 @@ code of a library is heard once and never again, and that of the project once in
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import types
 import weakref
@@ -40,7 +41,7 @@ class Heard:
     def __init__(self) -> None:
         self._new = self._known = -1  # the tool for all code, and that for the project's
         self._told: Listener | None = None
-        self._is_on = False
+        self._is_on = self._is_over = False
         # The project's code that ran, so that it is not heard now, by its address: a copy of some
         # code is equal to it.
         self._again: dict[int, weakref.ref[types.CodeType]] = {}
@@ -48,7 +49,7 @@ class Heard:
     def begin(self, told: Listener) -> bool:
         """From now on `told` hears what runs, and not again each time. False where nobody can say
         that, since others have the tools or somebody lets nobody listen."""
-        if self._known < 0 and not self._takes_tools():
+        if self._is_over or (self._known < 0 and not self._takes_tools()):
             return False
         if told is not self._told:  # for this one other code can be the project's
             self._told = told
@@ -66,8 +67,14 @@ class Heard:
         self._is_on = False
 
     def stops(self) -> None:
-        """For good: nobody is told any more, and nothing is held."""
+        """For good: nobody is told any more, and nothing is held. Python calls what listens until its
+        very end, when this module can have no names any more, and then the code that ran fails."""
         self._is_on, self._told, self._again = False, None, {}
+        self._is_over = True
+        for tool in {self._new, self._known} - {-1}:
+            for event in (_EVENTS.PY_START, _EVENTS.PY_RESUME, _EVENTS.PY_THROW, _EVENTS.LINE):
+                with contextlib.suppress(Exception):  # an audit hook of somebody else refuses it
+                    sys.monitoring.register_callback(tool, event, None)
 
     def hears_lines(self, code: types.CodeType) -> None:
         self._hears(code, _STARTS | _EVENTS.LINE)
