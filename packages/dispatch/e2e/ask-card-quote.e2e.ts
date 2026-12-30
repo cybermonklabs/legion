@@ -1335,3 +1335,65 @@ test("the shortcut help lists q on the ask card and on the page", async ({ page 
   await expect(help).toBeVisible();
   await expect(helpKey(help, "Issue", "Quote selected words in a reply")).toHaveText("q");
 });
+
+for (const slow of [1, 4]) {
+  test(`PROBE-QUOTE the reply on the Agents page is drawn once, slowed ${slow}`, async ({ page }) => {
+    test.setTimeout(400_000);
+    await page.setViewportSize(WIDE);
+    await setLiveSessions([THREAD_SESSION]);
+    await seedProject();
+    await seedAgentThread({
+      body: "Which checks have you read?",
+      replies: ["Both hold: the mirror keeps **one lease per shard**."],
+    });
+    await page.addInitScript(() => {
+      const draws: { at: number; what: string }[] = [];
+      Object.assign(window, { probeDraws: draws });
+      const nameOf = (node: Node) =>
+        `${node.nodeName.toLowerCase()} "${(node.textContent ?? "").slice(0, 24)}"`;
+      new MutationObserver((records) => {
+        for (const record of records) {
+          const at = record.target instanceof Element ? record.target : record.target.parentElement;
+          const own = at?.closest(".dispatch-markdown")?.textContent?.includes("Both hold") === true;
+          const gone = [...record.removedNodes].filter((node) => (node.textContent ?? "").includes("Both hold"));
+          const came = [...record.addedNodes].filter((node) => (node.textContent ?? "").includes("Both hold"));
+          if (!own && gone.length + came.length === 0) continue;
+          draws.push({
+            at: Math.round(performance.now()),
+            what: `${record.type} in ${at?.className.toString().slice(0, 40)} -${[...record.removedNodes].map(nameOf).join(",")} +${[...record.addedNodes].map(nameOf).join(",")}`,
+          });
+        }
+      }).observe(document, { characterData: true, childList: true, subtree: true });
+    });
+    if (slow > 1) await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: slow });
+    let lost = 0;
+    for (let turn = 0; turn < 20; turn += 1) {
+      await page.goto("/agents");
+      const row = page.locator(`[data-agent-row="${THREAD_SESSION.session_id}"]`);
+      await row.locator("[data-agent-toggle]").click();
+      const reply = row.locator(".dispatch-markdown").filter({ hasText: "Both hold" });
+      await expect(reply).toBeVisible();
+      await releaseFocus(page);
+      await selectAcross(reply, "Both hold", reply, ".");
+      const selected = await page.evaluate(() => Math.round(performance.now()));
+      await page.waitForTimeout(2_500);
+      const read = await page.evaluate(() => ({
+        draws: (window as unknown as { probeDraws: { at: number; what: string }[] }).probeDraws,
+        reads: performance
+          .getEntriesByType("resource")
+          .filter((one) => one.name.includes("/api/") || one.name.includes("/worker"))
+          .map((one) => ({ at: Math.round((one as PerformanceResourceTiming).responseEnd), url: one.name.split("/").slice(3).join("/").slice(0, 60) })),
+        words: getSelection()?.toString() ?? "",
+      }));
+      const kept = read.words.includes("Both hold");
+      if (!kept) lost += 1;
+      const late = read.draws.filter((one) => one.at > (read.draws[0]?.at ?? 0));
+      process.stdout.write(
+        `PROBE-QUOTE slowed ${slow} | ${turn} | selected at ${selected} | ${kept ? "kept" : "LOST"} | ${read.draws.map((one) => `${one.at}: ${one.what}`).join(" ;; ").slice(0, 900)}\n`
+      );
+      if (turn === 0 || !kept || late.length > 0)
+        process.stdout.write(`PROBE-QUOTE   reads ${read.reads.filter((one) => one.at > (read.draws[0]?.at ?? 0) - 150).map((one) => `${one.at} ${one.url}`).join(" ;; ").slice(0, 900)}\n`);
+    }
+    process.stdout.write(`PROBE-QUOTE slowed ${slow} lost ${lost} of 20\n`);
+  });
+}
