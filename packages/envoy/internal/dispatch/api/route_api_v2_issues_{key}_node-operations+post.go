@@ -36,7 +36,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"sessions of one person are two writers, an act at the browser is no token's, and the shared bearer is nobody; " +
 			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. An edit of a settled node by a credential that holds " +
 			"approve keeps it settled and names that writer as the one who settled it. delete and " +
-			"restore act on the node alone, and restore brings back the state the node held before its delete. A restore " +
+			"restore act on the node alone, and restore brings back the state the node held before its delete. These four " +
+			"read no text, under, serves or fields, and a write that names one of those with them is 400 NODE_OPERATION_INPUT. A restore " +
 			"brings a node back only under a source a create could name, or for a check under a requirement it serves, " +
 			"else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone stays gone. Every op but " +
 			"create takes an optional revision of the node, and a revision that is not current is 409 NODE_CHANGED with the " +
@@ -44,10 +45,22 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"revision, where no earlier op of the write named that node's, is 409 NODE_CHANGED the same way when it would " +
 			"replace the text, a field or the serves a person last wrote with approve: read the node and send its revision. " +
 			"A move under the node itself, or under any node that stands beneath it, ask and comment included, is 409 " +
-			"NODE_UNDER_ITSELF. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
+			"NODE_UNDER_ITSELF. A move also takes as node an ask or a root comment of the issue that every reader of the issue " +
+			"sees, dispatch://{key}/ask/<uuid> or dispatch://{key}/comment/<uuid>, and gives it a new place in the tree; no other " +
+			"op takes one (400 NODE_OPERATION_INPUT). Its under is the issue itself, dispatch://{key}, for the top of the tree, or " +
+			"a requirement or a check of the issue, or an ask or a comment of the issue, and for an ask a message of it too, each " +
+			"one that every reader sees, and no deleted comment or message; any other under is 400 UNDER_INPUT, a comment under " +
+			"a message included. A comment written under an ask or a comment is a reply to it; a comment moved under one is only " +
+			"a place there: the move writes no reply, leaves its thread as it was, wakes nobody, and it moves out again. A move " +
+			"of a reply, or of an ask or a comment on a document's text, is 400 " +
+			"NODE_OPERATION_INPUT, of a deleted comment 409 NODE_GONE, and of a post that is not the issue's or that a reader " +
+			"cannot see 404 NOT_FOUND. The move changes no words, answer or thread of the post: its replies and the nodes under " +
+			"it stay under it, and any writer this route admits moves it. A root with no under stays where it is on a move under " +
+			"the issue without after. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
-			"in order, as the store holds the node after the last op. No event is appended and no delivery is sent.",
+			"in order, as the store holds the node after the last op; the state of an ask or a comment is live. No event is " +
+			"appended and no delivery is sent.",
 		Handler:  (&server{Server: s}).writeNodeOperations,
 		Resource: "node-operations", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeOperationsInput{}},
@@ -76,6 +89,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeCheckControlMissing, Code: apicode.NegativeControlRequired},
 			{Condition: apicode.RequirementChecksStranded, Code: apicode.RequirementHasChecks},
 			{Condition: apicode.NodeUnderItsOwnTree, Code: apicode.NodeUnderItself},
+			{Condition: apicode.NodePostMissing, Code: apicode.NotFound},
+			{Condition: apicode.NodePostDeleted, Code: apicode.NodeGone},
+			{Condition: apicode.NodePostNotMovable, Code: apicode.NodeOperationInput},
+			{Condition: apicode.NodeCommentUnderMessage, Code: apicode.UnderInput},
+			core.UnderRefusal,
 		},
 	}
 })
@@ -87,7 +105,7 @@ type nodeOperationsInput struct {
 
 type nodeOperationWritten struct {
 	Address  string `json:"address"`
-	State    string `json:"state" enum:"proposed,settled,gone"`
+	State    string `json:"state" enum:"proposed,settled,gone,live"`
 	Revision string `json:"revision"`
 }
 
