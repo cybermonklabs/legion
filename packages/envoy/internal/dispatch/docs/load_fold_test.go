@@ -418,6 +418,10 @@ func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 			_, err := documentThrough(ctx, nil, "room", 1, memoryUpdates(rows[:1]), maxUpdateItems)
 			return err
 		}},
+		{"the document of an edit", len(rows) + 1, func(ctx context.Context) error {
+			_, err := editDocument(ctx, memoryUpdates(rows), crdt.NewClientID(), maxUpdateItems)
+			return err
+		}},
 		{"the state with its guarded part", 2, func(ctx context.Context) error {
 			_, err := stateWithGuarded(ctx, guarded.base, guarded.update, maxUpdateItems)
 			return err
