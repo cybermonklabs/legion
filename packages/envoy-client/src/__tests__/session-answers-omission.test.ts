@@ -13,9 +13,9 @@ import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { bearerCredential } from "../bearer";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import {
+  readSessionAnswers,
   SESSION_ANSWERS_MARKER,
   type SessionAnswersRead,
-  readSessionAnswers,
 } from "../session-answers";
 
 const NOW = Date.parse("2026-10-27T12:00:00.000Z");
@@ -53,6 +53,17 @@ const recent: SessionAnswer[] = [
     at: "2026-10-27T10:00:00Z",
     author: { kind: "user", id: "cy@example.com" },
     text: "newest words",
+    owner: null,
+    ref: null,
+    href: "/agents/ses/live",
+  },
+  {
+    kind: "message",
+    relation: "sent_you_a_message",
+    id: "m-old",
+    at: "2026-10-27T09:00:00Z",
+    author: { kind: "user", id: "cy@example.com" },
+    text: "older words",
     owner: null,
     ref: null,
     href: "/agents/ses/live",
@@ -337,6 +348,7 @@ describe("readSessionAnswers omission", () => {
     const fresh = await readSessionAnswers(options);
     expect(fresh.source).toBe("fresh");
     expect(fresh.text).toContain("newest words");
+    expect(fresh.text).toContain("older words");
     const file = cacheFile(root, session);
     const savedCache = readFileSync(file, "utf8");
 
@@ -590,7 +602,7 @@ describe("readSessionAnswers omission", () => {
     expect(sinces()).toEqual([SINCE, null, null, null, SINCE, SINCE]);
   });
 
-  test("an answers.json that names no cut still renders its left-out question as left out by Dispatch", async () => {
+  test("an answers.json that names no cut still renders, its left-out question as left out by Dispatch", async () => {
     const root = stateDir();
     const session = newSession();
     const dispatch = dispatchAt();

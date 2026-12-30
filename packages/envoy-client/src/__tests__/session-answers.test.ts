@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
