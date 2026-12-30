@@ -1432,7 +1432,7 @@ fn a_file_without_an_answer_for_one_unit_is_looked_at_anew_for_the_next_one() {
 fn what_was_not_there_whenever_a_unit_looked_is_all_that_its_memory_did_not_give() {
     // The order `else` is somebody's who is not the work: it puts a file there.
     let cases: [(&str, &[&str], &[&str]); 10] = [
-        ("nothing is there", &["read tool/none", "runs /bin/cat tool/no/in"], &["tool/no/in", "tool/none"]),
+        ("nothing is there", &["read tool/none", "runs /bin/cat tool/no/in"], &["tool/no", "tool/no/in", "tool/none"]),
         ("something is", &["read tool/x"], &[]),
         ("it made it then", &["read tool/none", "make tool/none", "read tool/none"], &["tool/none"]),
         ("it took it away", &["read tool/x", "take tool/x", "read tool/x"], &[]),
@@ -1569,21 +1569,22 @@ fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
 #[test]
 fn a_file_of_the_start_that_a_unit_beside_wrote_was_not_the_same_at_each_use() {
     let (same, with_two): (&[&str], &[(&str, &str)]) = (&["a.txt"], &[("a.txt", "two")]);
-    // Each unit uses the file as it starts and once more. `U` stands for that.
-    let uses = ["read a.txt", "ready one", "read a.txt"];
+    // It uses the file as it starts and once more. `U` stands for that.
+    let uses = ["ask a.txt", "ask ready", "ask a.txt"];
     let cases: [(&str, &[&str], &[&str], &[(&str, &str)]); 6] = [
-        ("before the first use", &["works two", "begin one", "ask =a.txt", "U"], &[], with_two),
-        ("after the last use", &["works two", "begin one", "U", "ask =a.txt"], &[], with_two),
-        ("another file", &["works two", "begin one", "ask =b.txt", "U", "ask =b.txt"], same, &[]),
-        ("it only read it too", &["works two", "begin one", "ask a.txt", "U", "ask a.txt"], same, &[]),
-        ("it was over before", &["works two", "ask =a.txt", "ask end", "begin one", "U"], same, &[]),
-        ("nobody is beside it", &["begin one", "U"], same, &[]),
+        ("before the first use", &["works one", "begin two", "make a.txt", "U", "end two"], &[], with_two),
+        ("after the last use", &["works one", "U", "begin two", "make a.txt", "end two"], &[], with_two),
+        ("another file", &["works one", "begin two", "make b.txt", "U", "make b.txt", "end two"], same, &[]),
+        ("it only read it too", &["works one", "begin two", "read a.txt", "U", "read a.txt", "end two"], same, &[]),
+        ("it was over before", &["begin two", "make a.txt", "end two", "works one", "U"], same, &[]),
+        ("nobody is beside it", &["works one", "U"], same, &[]),
     ];
     for (number, (name, orders, wants, with)) in cases.into_iter().enumerate() {
-        let (scratch, settings) = ready(&format!("unchanged-at-once-{number}"));
+        let (scratch, mut settings) = ready(&format!("unchanged-at-once-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
         let mut worker = start(&settings, &scratch.at);
         let all = orders.iter().flat_map(|one| if *one == "U" { uses.to_vec() } else { vec![*one] });
-        for order in all.chain(["end one"]) {
+        for order in all.chain(["ask end"]) {
             assert_eq!(worker.ask(order), "ok", "{name}: {order}");
         }
         let unchanged = worker.watched.unchanged("one", &[scratch.at.join("a.txt")]);
