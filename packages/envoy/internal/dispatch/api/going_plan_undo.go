@@ -542,7 +542,7 @@ func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effe
 		if effect.Read == "" {
 			return true, nil
 		}
-		status, _, err := reader.get(ctx, effect.Read)
+		status, _, _, err := reader.get(ctx, effect.Read)
 		return err == nil && status == http.StatusOK, err
 	}
 	if effect.Kind != "suggestion" {

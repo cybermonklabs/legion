@@ -325,8 +325,8 @@ func TestEveryWriteWaitsForThePersonAndHasNoUndoUnlessItsRouteSays(t *testing.T)
 		t.Errorf("%s, which declares nothing, offers an Undo", goingAddedRoute)
 	}
 
-	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, error) {
-		return http.StatusOK, json.RawMessage(`{}`), nil
+	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, string, error) {
+		return http.StatusOK, json.RawMessage(`{}`), "", nil
 	}}
 	for path, undoes := range map[string]bool{"/api/v2/issues/FERRY-1/notes": false, "/api/v2/issues/FERRY-1/comments": true} {
 		arguments, _ := json.Marshal(map[string]any{"method": http.MethodPost, "path": path, "body": map[string]any{"body": "Late."}})

@@ -193,3 +193,19 @@ func TestAKeptIssueChangeNamesNoUndoOrSinceReadOfItsOwn(t *testing.T) {
 		}
 	}
 }
+
+func TestAWriteTakesIfMatchOnlyFromTheReadItsSinceNames(t *testing.T) {
+	t.Parallel()
+	read := Operation{Name: "GET /api/v2/comments/{id}/body", Method: http.MethodGet, Pattern: "/api/v2/comments/{id}/body"}
+	write := Operation{
+		Name: "PUT /api/v2/comments/{id}/body", Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/body",
+		Since: Since{Read: "GET /api/v2/comments/{id}/body", Members: []string{"body"}, Match: true},
+	}
+	if _, err := New([]Operation{read, write}, nil, nil); err != nil {
+		t.Fatalf("a catalogue refused a write that takes the ETag of its Since read: %v", err)
+	}
+	write.Since = Since{Match: true}
+	if _, err := New([]Operation{read, write}, nil, nil); err == nil {
+		t.Error("a catalogue took a write that takes If-Match and names no read to take the ETag from")
+	}
+}

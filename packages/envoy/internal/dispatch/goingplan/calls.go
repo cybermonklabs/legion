@@ -139,7 +139,11 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		return shown, nil
 	}
 	if operation.Since.Kept() {
-		shown.Before, err = sinceRead(ctx, lookups, operation, values)
+		var tag string
+		shown.Before, tag, err = sinceRead(ctx, lookups, operation, values)
+		if operation.Since.Match {
+			shown.Tag = tag
+		}
 		return shown, err
 	}
 	return shown, callTargetVisible(ctx, lookups, operation, values)
@@ -163,19 +167,19 @@ func callFields(operation goingapi.Operation, call goingapi.Call) []string {
 	return fields
 }
 
-func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (json.RawMessage, error) {
+func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (json.RawMessage, string, error) {
 	_, pattern, _ := strings.Cut(operation.Since.Read, " ")
 	path, err := goingapi.Path(pattern, values)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	record, err := readTarget(ctx, lookups, path)
+	record, tag, err := readTarget(ctx, lookups, path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(record, &members); err != nil {
-		return nil, fmt.Errorf("the read %s is no JSON object", operation.Since.Read)
+		return nil, "", fmt.Errorf("the read %s is no JSON object", operation.Since.Read)
 	}
 	kept := make(map[string]json.RawMessage, len(operation.Since.Members))
 	for _, member := range operation.Since.Members {
@@ -185,20 +189,21 @@ func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operatio
 		}
 		kept[member] = value
 	}
-	return json.Marshal(kept)
+	shown, err := json.Marshal(kept)
+	return shown, tag, err
 }
 
-func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMessage, error) {
-	status, body, err := lookups.Get(ctx, path)
+func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMessage, string, error) {
+	status, body, tag, err := lookups.Get(ctx, path)
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, "", err
 	case status == http.StatusOK:
-		return body, nil
+		return body, tag, nil
 	case status == http.StatusNotFound || status == http.StatusForbidden || status == http.StatusGone:
-		return nil, refusal("the target does not exist or is not available to this person")
+		return nil, "", refusal("the target does not exist or is not available to this person")
 	}
-	return nil, fmt.Errorf("the read of a change's target answered %d", status)
+	return nil, "", fmt.Errorf("the read of a change's target answered %d", status)
 }
 
 func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) error {
@@ -210,7 +215,7 @@ func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.
 	if err != nil {
 		return nil
 	}
-	_, err = readTarget(ctx, lookups, path)
+	_, _, err = readTarget(ctx, lookups, path)
 	return err
 }
 
@@ -277,7 +282,7 @@ func checkCallVisibility(ctx context.Context, lookups Lookups, row Row) error {
 		return err
 	}
 	if operation.Since.Kept() {
-		_, err = sinceRead(ctx, lookups, operation, values)
+		_, _, err = sinceRead(ctx, lookups, operation, values)
 		return err
 	}
 	return callTargetVisible(ctx, lookups, operation, values)
@@ -471,28 +476,29 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 
 // UndoStands reads, as the person, the record a call row's landing changed, and says whether the
 // row's Undo may still be sent: the record is there, and each member the route compares still
-// holds what the row wrote. It refuses a record the person can no longer read.
-func UndoStands(ctx context.Context, lookups Lookups, effect *Effect) (bool, error) {
+// holds what the row wrote. It also answers the ETag that read answered, which the Undo sends as
+// If-Match where its route takes one. It refuses a record the person can no longer read.
+func UndoStands(ctx context.Context, lookups Lookups, effect *Effect) (bool, string, error) {
 	if effect.Undo == nil {
-		return false, nil
+		return false, "", nil
 	}
 	if effect.Read == "" {
-		return true, nil
+		return true, "", nil
 	}
-	record, err := readTarget(ctx, lookups, effect.Read)
+	record, tag, err := readTarget(ctx, lookups, effect.Read)
 	if err != nil || len(effect.Compare) == 0 {
-		return err == nil, err
+		return err == nil, tag, err
 	}
 	var live map[string]json.RawMessage
 	if err := json.Unmarshal(record, &live); err != nil {
-		return false, fmt.Errorf("the read %s is no JSON object", effect.Read)
+		return false, "", fmt.Errorf("the read %s is no JSON object", effect.Read)
 	}
 	for _, member := range effect.Compare {
 		if !SameValue(effect.After[member], live[member]) {
-			return false, nil
+			return false, "", nil
 		}
 	}
-	return true, nil
+	return true, tag, nil
 }
 
 func undoCall(operation goingapi.Operation, values map[string]string, before map[string]json.RawMessage) (goingapi.Call, error) {
