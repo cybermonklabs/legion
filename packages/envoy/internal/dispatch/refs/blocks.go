@@ -968,9 +968,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	}
 	if len(b.textIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s", version, artifactID), `
-			insert into document_block_texts (artifact_id, block_id, version, text)
+			insert into document_block_text_store (artifact_id, block_id, version, kept_text)
 			select $1::uuid, t.id, t.version, t.text from unnest($2::text[], $3::text[], $4::int[]) as t (id, text, version)
-			on conflict (artifact_id, block_id, version) do update set text = excluded.text
+			on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
 		`, artifactID, b.textIDs, b.texts, b.textVersions)
 	}
 	b.queueBlockParents(batch)
@@ -1171,12 +1171,23 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 
 // blockEmbeddingStatesStatement is the read BlockEmbeddingStates sends, and
 // QueueBlockEmbeddingStates queues, of the windows of kind $1 under owner key $2: each block a
-// window covers, and whether every window covering it holds a vector of its current text.
+// window covers, and whether every window covering it holds a vector of its current text. While the
+// kept triggers stand, embeddings holds each window's current text, and an embedder of the release
+// before leaves the queue row of a window it stored, so the queue is read only once they do not.
 const blockEmbeddingStatesStatement = `
-		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
-		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in ` + WindowKinds + `
-		  and split_part(e.id, '#', 1) = $2
+		select covered.block_id, bool_and(w.current)
+		from (
+			select coalesce(q.covers, e.covers) as covers,
+			       e.embedded_hash is not distinct from coalesce(q.content_hash, e.content_hash) as current
+			from (
+				select id, covers, content_hash, embedded_hash from embeddings
+				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+			) e full join (
+				select id, covers, content_hash from embedding_queue
+				where kind = $1 and split_part(id, '#', 1) = $2
+				  and not public.search_upkeep_kept_triggers_stand()
+			) q using (id)
+		) w cross join unnest(w.covers) as covered(block_id)
 		group by covered.block_id
 	`
 
@@ -1269,7 +1280,7 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 	// marker that listed the document, so the clear and the windows it stands for cannot come
 	// apart (DocumentsOwedWindows).
 	return writeWindows(ctx, tx, DocumentWindowKind, artifactID,
-		DocumentWindows(title, markdown, blocks), blockState{
+		documentWindows(title, markdown, blocks), blockState{
 			query: `update document_block_versions v set windows_owed_at = null
 			          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
 			args: []any{artifactID},
@@ -1309,9 +1320,7 @@ const settleUnindexedDocumentWindowsStatement = `
 	)
 	select exists (select 1 from unindexed)`
 
-// DocumentWindows builds the windows for a document in the same order as its block index.
-// Blocks with ids the index does not use are omitted.
-func DocumentWindows(title, markdown string, blocks []pmdoc.BlockOffset) []itemblocks.Window {
+func documentWindows(title, markdown string, blocks []pmdoc.BlockOffset) []itemblocks.Window {
 	nodes := versionNodes{blocks: blocks, repeated: repeatedBlockIDs(blocks)}
 	return itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes))
 }

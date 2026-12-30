@@ -49,7 +49,7 @@ func LeaveTextTreePartitionPending(t testing.TB, database *store.Store, name str
 	}
 	_, err = detacher.Exec(ctx, `alter table public.text_trees detach partition `+pgx.Identifier{"public", name}.Sanitize()+` concurrently`)
 	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("the detach of %s beside a holder of text_trees answered %v, want its statement timeout 57014", name, err)
+		t.Fatalf("the detach of %s beside a holder of text_trees answered %v, want its statement timeout %s", name, err, pgerrcode.QueryCanceled)
 	}
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatal(err)
