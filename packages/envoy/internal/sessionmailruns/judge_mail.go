@@ -60,10 +60,12 @@ type mailKnown struct {
 	// numberedTo is the refused message that has a number of the present mailbox now.
 	numberedTo map[uint64]string
 	// lostUpTo is the last lost number that a page has named for a mailbox: a receipt may pass what the service finds again.
-	lostUpTo   map[string]uint64
-	heardAs    map[string]uint64
-	forgets    map[string]bool
-	mayGive    map[string]native.SessionPlace
+	lostUpTo map[string]uint64
+	heardAs  map[string]uint64
+	forgets  map[string]bool
+	mayGive  map[string]native.SessionPlace
+	// floorAt is the place as it stood before a copy of such a message came: the copy holds it there once the host gets it.
+	floorAt    map[string]native.SessionPlace
 	left       map[string]bool
 	readNumber map[string]int
 	keptUntil  map[string]int
@@ -90,6 +92,11 @@ type mailKnown struct {
 	droppedOne  bool
 	said        map[string]map[string]uint64
 	waitOf      map[string][2]time.Time
+	// sentEver is the highest place that a receipt has named in each mailbox: one that goes again waits as a repeated call does.
+	sentEver map[string]uint64
+	pagedAt  time.Time
+	// afterStart says that a sign-in was stored while a copy waited: the library may read again, and need not give it from memory.
+	afterStart  bool
 	triesOfRead map[string]bool
 	fromStart   bool
 	readTaken   bool
@@ -254,7 +261,7 @@ func (r *refusalOwed) key() string {
 }
 
 func newMailKnown() mailKnown {
-	return mailKnown{others: map[boxCall]*otherRow{}, glimpsed: map[string]bool{}, lostUpTo: map[string]uint64{}, numberedTo: map[uint64]string{}, mayTell: map[string]bool{}, shownIn: map[inBox][]uint64{}, unread: map[inBox]unread{}, shownAs: map[string]uint64{}, goneOver: map[string]bool{}, heardIn: map[string]uint64{}, movesAt: map[string]int{}, mayTake: map[string]native.SessionPlace{}, left: map[string]bool{}, givenBox: map[string]string{}, heardAs: map[string]uint64{}, forgets: map[string]bool{}, mayGive: map[string]native.SessionPlace{}, waitOf: map[string][2]time.Time{}, backsAt: map[string]int{}, said: map[string]map[string]uint64{}, cameBack: map[string]uint64{},
+	return mailKnown{others: map[boxCall]*otherRow{}, glimpsed: map[string]bool{}, lostUpTo: map[string]uint64{}, numberedTo: map[uint64]string{}, mayTell: map[string]bool{}, shownIn: map[inBox][]uint64{}, unread: map[inBox]unread{}, shownAs: map[string]uint64{}, goneOver: map[string]bool{}, heardIn: map[string]uint64{}, movesAt: map[string]int{}, mayTake: map[string]native.SessionPlace{}, left: map[string]bool{}, givenBox: map[string]string{}, heardAs: map[string]uint64{}, forgets: map[string]bool{}, mayGive: map[string]native.SessionPlace{}, floorAt: map[string]native.SessionPlace{}, sentEver: map[string]uint64{}, waitOf: map[string][2]time.Time{}, backsAt: map[string]int{}, said: map[string]map[string]uint64{}, cameBack: map[string]uint64{},
 		gaps: map[string]gapStands{}, overAt: map[string]time.Time{}, readNumber: map[string]int{}, keptUntil: map[string]int{}, namedAgain: map[string]bool{}, confirms: map[string]bool{}, finished: map[string]string{},
 		refusals: map[string]*refusalOwed{}, putOffAt: map[string]time.Time{}, reset: true,
 	}
@@ -271,6 +278,7 @@ func (w *world) newReading() {
 	w.dropWaiting()
 	w.resets()
 	w.resetWaits, w.pageFrom, w.pageUntil = time.Time{}, time.Time{}, time.Time{}
+	w.waitsForPage()
 }
 
 func (w *world) resets() {
@@ -329,6 +337,9 @@ func (w *world) hearsMailbox(id string, sentAt time.Time) {
 	maps.Copy(w.mayOffSince, w.offSince)
 	clear(w.offSince)
 	w.sentHighest = 0
+	if p := w.paceOf(native.SessionCallVerbReceipt); p.repairs {
+		p.from, p.repairs, p.tries, p.goes, p.least = time.Time{}, false, 0, 0, 0
+	}
 	w.paceOf(native.SessionCallVerbMail).mayGoAnew, w.paceOf(native.SessionCallVerbReceipt).mayGoAnew = true, true
 	w.answeredPlace, w.oldFloor = native.SessionPlace{}, 0
 	w.heard, w.through, w.floor, w.confirmed, w.knowsPlace, w.reading, w.highest = 0, native.SessionPlace{}, native.SessionPlace{}, 0, false, nil, 0
@@ -420,6 +431,8 @@ func (w *world) namesAgain(c call, name string) bool {
 		w.gaps[name] = gapSaved
 	case !held && w.pagedRead < w.keptUntil[name]:
 		w.gaps[name], w.mayTell[name] = gapSaved, true
+	case !held && !w.overAt[name].IsZero():
+		w.gaps[name], w.mayTell[name] = gapSaved, true
 	default:
 		return held
 	}
@@ -456,7 +469,10 @@ func holdsCopy(p *native.SessionMailPage, id string) bool {
 }
 
 func (w *world) misses(m *message, box string, seq uint64, foreign bool) {
-	if m == nil || w.hasGot(m) || box == w.box && w.knowsPlace && seq <= w.confirmed {
+	if m == nil || w.hasGot(m) {
+		if m != nil && w.forgets[m.name] {
+			w.mayRead = true
+		}
 		if m != nil && w.refusals[m.name] != nil && !w.refusals[m.name].over {
 			w.mayRead = true
 		}
@@ -601,10 +617,14 @@ func (w *world) mayForget() {
 }
 
 func (w *world) takesThePlaceBack(p *native.SessionMailPage) {
-	if len(p.Copies) == 0 {
+	own, named := p.Through[sessionID]
+	if len(p.Copies) == 0 && !named {
 		return
 	}
-	first := p.Copies[0].Seq
+	first := own.Seq + 1
+	if len(p.Copies) > 0 {
+		first = p.Copies[0].Seq
+	}
 	if w.knowsPlace && first <= w.confirmed {
 		w.confirmed, w.answeredPlace = first-1, native.SessionPlace{}
 	} else if first > w.sentHighest {
@@ -740,10 +760,13 @@ func (w *world) hearsPage(c call, p *native.SessionMailPage) {
 	}
 	w.more = p.More || p.RetryAfterMs > 0
 	w.pageFrom, w.pageUntil = time.Time{}, time.Time{}
+	delete(w.waitOf, w.box)
 	if p.RetryAfterMs > 0 {
 		wait := min(max(time.Duration(p.RetryAfterMs)*time.Millisecond, time.Second), longestWait)
 		w.pageFrom, w.pageUntil = time.Now().Add(wait), time.Now().Add(aQuarterMore(wait))
+		w.waitOf[w.box] = [2]time.Time{w.pageFrom, w.pageUntil}
 	}
+	w.pagedAt, w.afterStart = time.Now(), false
 	w.pageEndsMark(c, p, own, asked, before)
 	if first && p.HostHandled != nil && !w.heardFirst {
 		w.mayHearHandled = p.HostHandled.MessageID
@@ -781,7 +804,7 @@ func (w *world) brings(m *message, place native.SessionPlace) {
 	w.reading = append(w.reading, seen{seq: place.Seq, place: place, message: m})
 	slices.SortFunc(w.reading, func(a, b seen) int { return cmp.Compare(a.seq, b.seq) })
 	if w.forgets[m.name] && w.finished[m.name] != "" {
-		w.mayGive[m.name] = place
+		w.mayGive[m.name], w.floorAt[m.name] = place, w.floor
 	}
 	if r := w.refusals[m.name]; r != nil {
 		w.numbers(r, place.Seq)
@@ -933,7 +956,7 @@ func (w *world) judgeLive(c *stored, box string) {
 			w.boxSure = false
 			w.mayCounts(c)
 		}
-		w.heardIn[box] = max(w.heardIn[box], c.seq)
+		w.heardIn[box], w.mayReach = max(w.heardIn[box], c.seq), max(w.mayReach, c.seq)
 		w.misses(missed, box, c.seq, true)
 		return
 	}
@@ -958,13 +981,18 @@ func (w *world) judgeLive(c *stored, box string) {
 		return
 	}
 	if !c.gap {
-		w.hearsLog(c.logID, true)
+		w.hearsLog(c.logID, w.firstPage)
 		w.otherLogLive = w.otherLogLive || w.otherLog != "" && w.otherLog == c.logID
 	}
 	fits := w.firstPage && !w.reset && !w.more && !c.gap && m.bad == "" && c.before == w.number && w.firstWaiting() == nil && w.openCalls() < mostOpen &&
 		w.first != nil && w.first.LogID == c.logID && c.listSeq >= w.first.ListSeq && !w.owesRights
 	w.heard = max(w.heard, c.seq)
 	w.heardAs[m.name] = max(w.heardAs[m.name], c.seq)
+	if fits && (w.noList || w.mailNoList || w.stopping || w.ending) {
+		w.mayTake[m.name] = native.SessionPlace{Seq: c.seq, LogID: c.logID, LogSeq: c.logSeq}
+		w.misses(missed, box, c.seq, false)
+		return
+	}
 	if !fits {
 		if w.first == nil && w.mayBeFirst != nil && w.mayBeFirst.LogID == c.logID && c.listSeq >= w.mayBeFirst.ListSeq && w.firstPage && !w.reset && !w.more && !c.gap && m.bad == "" && c.before == w.number && w.firstWaiting() == nil && w.openCalls() < mostOpen {
 			w.mayTake[m.name] = native.SessionPlace{Seq: c.seq, LogID: c.logID, LogSeq: c.logSeq}
@@ -983,6 +1011,9 @@ func (w *world) judgeLive(c *stored, box string) {
 }
 
 func (w *world) judgeRead(c call) {
+	if w.first == nil && w.mayBeFirst != nil && !w.owesRights && !w.listWent {
+		w.first, w.mayBeFirst = w.mayBeFirst, nil
+	}
 	after, asked := c.mail.After[sessionID]
 	w.letsOpenListEnd()
 	if p := w.paceOf(c.verb); p.tries == 0 && p.open == nil && !p.named || w.triesOfRead == nil || asked == w.fromStart {
@@ -996,7 +1027,7 @@ func (w *world) judgeRead(c call) {
 		w.fail("sign-in", "%s goes out, and the sign-in is not stored", c)
 	case w.stopping && w.firstPage:
 		w.fail("stop", "%s goes out after the host's word to stop", c)
-	case w.firstPage && w.firstWaiting() != nil && !w.afterRecovery && !w.owesAnother:
+	case w.firstPage && w.firstWaiting() != nil && !w.afterRecovery && !w.owesAnother && !w.afterStart:
 		w.fail("read", "%s goes out while the host has not got %s of the page before", c, w.firstWaiting().name)
 	case w.firstPage && w.openCalls() >= mostOpen && !w.reset && !w.afterRecovery:
 		w.fail("read", "%s goes out while the host has %d open", c, w.openCalls())
@@ -1008,6 +1039,7 @@ func (w *world) judgeRead(c call) {
 	switch {
 	case asked && w.reset:
 		w.fail("after", "%s names a number, and the reading begins anew", c)
+	case asked && after > w.number && w.mayHaveTaken(after):
 	case asked && after > w.number:
 		w.fail("after", "%s is above %d, the last number that the library has", c, w.number)
 	}
@@ -1044,6 +1076,41 @@ func (w *world) refusesOnceMore(place, should uint64) bool {
 	return false
 }
 
+// mayHaveTaken says whether a live copy moved the library's number that only a list of before the last rights let count, and takes
+// that number then: such a list may stay in force where the same rights come back before a connection stands (rule 6).
+func (w *world) mayHaveTaken(seq uint64) bool {
+	for name, at := range w.mayTake {
+		if at.Seq == seq && seq > w.number {
+			m := w.message(name)
+			w.number, w.through = at.Seq, at
+			w.shows(m, at.Seq)
+			delete(w.unread, inBox{box: w.box, name: name})
+			delete(w.mayTake, name)
+			w.brings(m, at)
+			return true
+		}
+	}
+	return false
+}
+
+// wasShownAndFinished says whether a number of the present mailbox belongs to a message that the library has shown there before and
+// the host has finished since, with none unfinished below it.
+func (w *world) wasShownAndFinished(seq uint64) bool {
+	shown := false
+	for at, numbers := range w.shownIn {
+		if at.box != w.box {
+			continue
+		}
+		for _, n := range numbers {
+			if n <= seq && w.finished[at.name] == "" {
+				return false
+			}
+			shown = shown || n == seq
+		}
+	}
+	return shown
+}
+
 func (w *world) judgeReceipt(c call) {
 	for _, g := range c.receipt.Gaps {
 		w.confirms[gapName(g.GapID)] = true
@@ -1060,17 +1127,18 @@ func (w *world) judgeReceipt(c call) {
 		}
 	}
 	if place, ok := r.Places[sessionID]; ok {
+		w.sentEver[r.MailboxID] = max(w.sentEver[r.MailboxID], place.Seq)
 		should, known := w.place()
 		switch {
 		case r.MailboxID != w.box:
-		case !known && place.Seq > max(w.oldFloor, w.confirmed):
+		case !known && place.Seq > max(w.oldFloor, w.confirmed) && !w.wasShownAndFinished(place.Seq):
 			w.fail("place", "%s names a place, and the library knows none", c)
-		case place.Seq < should.Seq && !w.refusesOnceMore(place.Seq, should.Seq) && !w.stoodJustNow(func(s stood) bool { return s.place == place.Seq }):
+		case place.Seq < should.Seq && !w.mayHoldAt(place.Seq) && !w.refusesOnceMore(place.Seq, should.Seq) && !w.stoodJustNow(func(s stood) bool { return s.place == place.Seq }):
 			w.fail("place", "%s names an older place than %d", c, should.Seq)
 		case w.knowsPlace && w.confirmed > place.Seq && len(r.Gaps) == 0 && !w.newestUnsaid():
 			w.fail("place", "%s says nothing new, and the service has answered the place %d", c, w.confirmed)
 		}
-	} else if place, known := w.place(); known && w.placeSure && w.box == r.MailboxID && place.Seq >= w.beganBefore {
+	} else if place, known := w.place(); known && w.placeSure && w.box == r.MailboxID && place.Seq >= w.beganBefore && !w.pagedAt.Equal(time.Now()) {
 		w.fail("place", "%s names no place, and the library knows it", c)
 	}
 	if place, ok := r.Places[sessionID]; ok && r.MailboxID == w.box {
@@ -1234,6 +1302,9 @@ func (w *world) judgeRefusal(c call) {
 		w.fail("first page", "%s refuses before the first page of the connection", c)
 	}
 	owed := w.refusalAt(c)
+	if owed == nil && r.MailboxID == w.box && w.mayHaveTaken(r.Seq) {
+		owed = w.refusalAt(c)
+	}
 	if owed == nil {
 		w.fail("refusal", "%s refuses a copy that nobody has to refuse, or not yet", c)
 		return
@@ -1280,11 +1351,14 @@ func (w *world) judgeGiven(c *hostCall, item Item) {
 		w.fail("put off", "the host gets %s again %s after it said not now", c.name, time.Since(at))
 	}
 	i := slices.IndexFunc(w.items, func(i *held) bool { return i.name == c.name })
+	if at, ok := w.mayTake[c.name]; i < 0 && ok && w.finished[c.name] != "" {
+		w.mayHaveTaken(at.Seq)
+	}
 	if at, may := w.mayGive[c.name]; i < 0 && may {
 		w.givesTheForgotten(c.message, at)
-		i = len(w.items) - 1
+		i = slices.IndexFunc(w.items, func(x *held) bool { return x.message == c.message })
 	}
-	if at, ok := w.mayTake[c.name]; i < 0 && ok && at.Seq > w.number && w.first == nil {
+	if at, ok := w.mayTake[c.name]; i < 0 && ok && at.Seq > w.number {
 		w.number, w.through = at.Seq, at
 		w.shows(c.message, at.Seq)
 		delete(w.unread, inBox{box: w.box, name: c.name})
@@ -1334,8 +1408,27 @@ func (w *world) givesTheForgotten(m *message, at native.SessionPlace) {
 	delete(w.refusals, m.name)
 	delete(w.forgets, m.name)
 	delete(w.mayGive, m.name)
+	if w.floor.Seq >= at.Seq {
+		w.floor = w.floorAt[m.name]
+	}
 	w.reading = slices.DeleteFunc(slices.Clone(w.reading), func(s seen) bool { return s.message == m && s.seq < at.Seq })
-	w.items = append(slices.DeleteFunc(slices.Clone(w.items), func(i *held) bool { return i.message == m }), &held{name: m.name, message: m, seq: at.Seq, conn: w.conn})
+	w.items = slices.DeleteFunc(slices.Clone(w.items), func(i *held) bool { return i.message == m })
+	behind := slices.IndexFunc(w.items, func(i *held) bool { return !i.open && i.message != nil && i.seq > at.Seq })
+	if behind < 0 {
+		behind = len(w.items)
+	}
+	w.items = slices.Insert(w.items, behind, &held{name: m.name, message: m, seq: at.Seq, conn: w.conn})
+}
+
+// mayHoldAt says whether a message that the library may have forgotten keeps the place at this number: a stop or an end lets the host
+// not have it any more.
+func (w *world) mayHoldAt(seq uint64) bool {
+	for name, at := range w.mayGive {
+		if w.floorAt[name].Seq <= seq && seq < at.Seq {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *world) givenWrongly(c *hostCall) {
@@ -1527,7 +1620,7 @@ func (w *world) owesMail() []debt {
 	add := func(key, statement, text string, from time.Time) {
 		out = append(out, debt{key: key, statement: statement, text: text, from: from, within: atOnce})
 	}
-	if x := w.firstWaiting(); x != nil && w.openCalls() < mostOpen && !w.stopping && !w.ending {
+	if x := w.firstWaiting(); x != nil && w.openCalls() < mostOpen && !w.stopping && !w.ending && !w.noList && !w.owesStart && !w.afterStart {
 		statement, from := "given", time.Time{}
 		if at, off := w.putOffAt[x.name]; off {
 			statement, from = "put off", at.Add(aQuarterMore(offFor))
@@ -1589,10 +1682,13 @@ func (w *world) owesMail() []debt {
 			add("read", "read", "no read goes out, though "+reason, from)
 		}
 	}
-	if from, ok := free(native.SessionCallVerbReceipt); ok && w.firstPage && !w.owesRights {
+	if from, ok := free(native.SessionCallVerbReceipt); ok && w.firstPage && !w.owesRights && !w.owesAnother && !(w.reset && w.mailNoList) {
 		from = latest(latest(from, w.receiptWaits), w.afterOther(native.SessionCallVerbReceipt))
 		if place, known := w.place(); known && !w.boxInDoubt && (!w.knowsPlace || place.Seq > w.confirmed) {
 			from := from
+			if place.Seq <= w.sentEver[w.box] {
+				from = latest(from, w.receiptAt.Add(aQuarterMore(ownPauses[0])))
+			}
 			if w.paceOf(native.SessionCallVerbReceipt).repairs && place.Seq > w.sentHighest {
 				from = w.afterOther(native.SessionCallVerbReceipt)
 			}
@@ -1608,7 +1704,7 @@ func (w *world) owesMail() []debt {
 		}
 	}
 	for _, r := range w.refusals {
-		if from, ok := free(r.key()); ok && !r.over && r.seq > 0 && !w.lostItsNumber(r, r.seq) && w.firstPage && w.box != "" && w.boxSure && !w.boxInDoubt && !w.owesRights {
+		if from, ok := free(r.key()); ok && !r.over && r.seq > 0 && !w.lostItsNumber(r, r.seq) && w.firstPage && !w.owesAnother && !(w.reset && w.mailNoList) && w.box != "" && w.boxSure && !w.boxInDoubt && !w.owesRights {
 			add(r.key(), "refusal", fmt.Sprintf("no refusal goes out for %s", r.message.name), latest(from, w.afterOther(native.SessionCallVerbRefuse)))
 		}
 	}

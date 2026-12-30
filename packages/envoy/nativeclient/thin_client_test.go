@@ -61,12 +61,15 @@ type thinClient struct {
 	beatRefused string
 	shown       bool
 
-	stopping, mailEnds, forGood  bool
-	leaving, saidEnd, heardEnd   bool
-	bounded                      bool
-	readyBy, endsBy              time.Time
-	pause                        time.Duration
-	saysAt                       time.Time
+	stopping, mailEnds, forGood bool
+	leaving, saidEnd, heardEnd  bool
+	bounded                     bool
+	readyBy, endsBy             time.Time
+	pause                       time.Duration
+	saysAt                      time.Time
+	// saidAt and saidOn are the time and the connection of the last goodbye.
+	saidAt                       time.Time
+	saidOn                       int
 	farewell                     int
 	saysAgain, waitsForTheAnswer bool
 }
@@ -397,7 +400,7 @@ func (c *thinClient) confirms(r native.SessionReceiptRequest) {
 			c.answeredMovedAt = runclock.Now()
 		}
 		c.hears(native.SessionCallVerbReceipt, a.Refusal, b.receipt.beat)
-		if a.Refusal == nil {
+		if a.Refusal == nil || a.Refusal.Code == native.SessionCallRefusalOtherMailbox {
 			delete(c.silent, native.SessionCallVerbReceipt)
 		}
 	})
@@ -421,7 +424,7 @@ func (c *thinClient) refuses(r native.SessionRefuseRequest) {
 		}
 		b.refusalAnswered(message, number, a, runclock.Now())
 		c.hears(native.SessionCallVerbRefuse, a.Refusal, refusal.beat)
-		if a.Refusal == nil {
+		if a.Refusal == nil || a.Refusal.Code == native.SessionCallRefusalOtherMailbox {
 			delete(c.silent, native.SessionCallVerbRefuse)
 		}
 	})
@@ -1012,7 +1015,7 @@ func (c *thinClient) ends(within time.Duration, forGood bool) {
 	}
 	now, wait := runclock.Now(), c.times.End
 	if c.bounded = within > 0; c.bounded {
-		wait = min(wait, within-min(c.times.Farewell, within/2))
+		wait = within - min(c.times.Farewell, within/2)
 		c.endsBy = now.Add(within)
 	}
 	c.stopping, c.forGood, c.readyBy = true, forGood, now.Add(wait)
@@ -1068,13 +1071,23 @@ func (c *thinClient) leaves(now time.Time) {
 	if at := c.saysAt; !at.IsZero() && !now.Before(at) && !c.waitsForTheAnswer && (thinFixed || thinRandom.IntN(2) == 0) {
 		c.saysAgain = true
 	}
-	if c.saysAgain && !c.heardEnd {
+	if c.saysAgain && !c.heardEnd && !c.waitsToSay(now) {
 		c.saysAgain = false
 		c.saysGoodbye(now)
 	}
 	if !now.Before(c.endsBy) || c.heardEnd && (!c.forGood || c.core.list.ended) {
 		c.over = true
 	}
+}
+
+// waitsToSay holds the next goodbye until the shortest pause after the last one on the same connection is over.
+func (c *thinClient) waitsToSay(now time.Time) bool {
+	due := c.saidAt.Add(250 * time.Millisecond)
+	if c.saidOn != c.conn || !now.Before(due) {
+		return false
+	}
+	runclock.AfterFunc(due.Sub(now), c.pump)
+	return true
 }
 
 func (c *thinClient) saysGoodbye(now time.Time) {
@@ -1099,7 +1112,7 @@ func (c *thinClient) saysGoodbye(now time.Time) {
 	if err != nil {
 		panic(err)
 	}
-	c.saidEnd = true
+	c.saidEnd, c.saidAt, c.saidOn = true, now, c.conn
 	wasOpen, heard, conn := c.beatOpen, false, c.conn
 	c.out.Call(conn, native.HeartbeatVerb, c.context(), body, func(raw []byte) {
 		if heard || c.over || c.conn != conn {

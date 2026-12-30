@@ -405,6 +405,36 @@
    "what": "the page does not name the own mailbox, and has neither more nor a wait: RD3"
   },
   {
+   "name": "page_below_reach",
+   "on": [
+    "mail"
+   ],
+   "what": "the page ends just below the number that its read named with `reach`, with neither more nor a wait: RD3"
+  },
+  {
+   "name": "page_of_other_mailbox",
+   "on": [
+    "mail"
+   ],
+   "what": "the page names another mailbox than its read: RD3"
+  },
+  {
+   "name": "other_mailbox_unasked",
+   "on": [
+    "mail"
+   ],
+   "what": "`other_mailbox`, though the read names none: RD3"
+  },
+  {
+   "name": "other_mailbox_of_its_own",
+   "on": [
+    "mail",
+    "receipt",
+    "refuse"
+   ],
+   "what": "`other_mailbox` with the very mailbox that the call names: RD3"
+  },
+  {
    "name": "host_stops",
    "on": [
     "give"
@@ -1369,6 +1399,65 @@
     },
     {
      "at": 40,
+     "do": "store",
+     "kinds": [
+      "plain"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "the records go back, and a copy below the place comes to light",
+   "why": "rule 4: a word on a number at or below the answered place holds the place as well",
+   "steps": [
+    {
+     "at": 0,
+     "do": "start"
+    },
+    {
+     "at": 2,
+     "do": "store",
+     "kinds": [
+      "plain"
+     ]
+    },
+    {
+     "at": 3,
+     "do": "moment",
+     "name": "a"
+    },
+    {
+     "at": 4,
+     "do": "store",
+     "kinds": [
+      "plain"
+     ]
+    },
+    {
+     "at": 4.01,
+     "do": "lose",
+     "message": "m2"
+    },
+    {
+     "at": 4.1,
+     "do": "store",
+     "kinds": [
+      "plain"
+     ]
+    },
+    {
+     "at": 5.5,
+     "do": "restore",
+     "store": "records",
+     "to": "a"
+    },
+    {
+     "at": 6,
+     "do": "find",
+     "message": "m2"
+    },
+    {
+     "at": 7.5,
      "do": "store",
      "kinds": [
       "plain"

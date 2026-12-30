@@ -163,7 +163,7 @@ func (w *world) judgeTold(t Told) {
 		}
 		w.silent, w.silentAt = true, now
 	case ToldMailAnswers:
-		if since, why := w.standsSince(); !w.silent || !since.IsZero() && now.Sub(since) > atOnce && !w.movedAt.After(w.silentAt) {
+		if since, why := w.standsSince(); !w.silent || !since.IsZero() && now.Sub(since) > silentAfter-sinceSlack && !w.movedAt.After(w.silentAt) {
 			w.fail("standstill", "the host hears that the mail moves again: it was told of a standstill %v, and still %s", w.silent, why)
 		}
 		w.silent, w.movesFrom = false, now
@@ -171,7 +171,7 @@ func (w *world) judgeTold(t Told) {
 		first := now
 		for _, topic := range t.Topics {
 			at, waits := w.wishSince[topic]
-			if !waits || w.wishesSilent[topic] || now.Sub(at) < silentAfter {
+			if !waits || w.wishesSilent[topic] || now.Sub(at) < silentAfter-sinceSlack {
 				w.fail("standstill", "the host hears that %s has had no answer for two minutes: it waits %v, heard before %v", w.data.shortTopic(topic), waits, w.wishesSilent[topic])
 			}
 			w.wishesSilent[topic] = true

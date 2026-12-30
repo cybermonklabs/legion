@@ -154,12 +154,20 @@ type at struct {
 	due           string
 	deaf, waitsNo bool
 	written       bool
+	// named says that the call names a mailbox, and reaches that it names a number with reach.
+	named, reaches bool
 }
 
 func (a *at) can(fault string) bool {
 	switch {
 	case a.deaf:
 		return false
+	case fault == "page_below_reach":
+		return a.reaches
+	case fault == "page_of_other_mailbox", fault == "other_mailbox_of_its_own":
+		return a.named
+	case fault == "other_mailbox_unasked":
+		return !a.named
 	case kindOf(a.call) != callGive:
 		return true
 	case fault == "host_waits":
@@ -257,7 +265,7 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	}
 	w.requests[c.requestID] = c.String()
 	f := w.fault(verb)
-	c.name = f.call
+	c.name, f.named, f.reaches = f.call, c.mailbox().box != "", c.mail != nil && c.mail.Reach > 0
 	w.judgeCall(c)
 	served := w.data.World.ServeAfter.d()
 	rest := w.data.World.AnswerAfter.d() - served
@@ -333,6 +341,14 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 		reply(w.badMailPart(c), served+rest)
 	case "page_says_more", "page_without_own":
 		reply(w.badPage(c, f.due == "page_says_more"), served+rest)
+	case "page_below_reach":
+		serve(served, func(raw []byte) { reply(w.pageBelowReach(c, raw), rest) })
+	case "page_of_other_mailbox":
+		serve(served, func(raw []byte) { reply(w.pageOfOther(raw), rest) })
+	case "other_mailbox_unasked":
+		reply(w.namesMailbox(c, w.stores.box.id), served+rest)
+	case "other_mailbox_of_its_own":
+		reply(w.namesMailbox(c, c.mailbox().box), served+rest)
 	case "answer_malformed":
 		reply(malformed(c), served+rest)
 	case "two_answers":

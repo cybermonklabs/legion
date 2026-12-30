@@ -74,24 +74,44 @@ func readAnswer(c call, raw []byte) answer {
 			return answer{refusal: a.Refusal, list: a.Result}
 		}
 	case native.SessionCallVerbMail:
-		if a, err := native.DecodeSessionMailAnswer(raw); err == nil && c.readable(a.Result) {
+		a, err := native.DecodeSessionMailAnswer(raw)
+		if err == nil && a.Result != nil {
+			a.Result.More = a.Result.More || endsBelowReach(*c.mail, *a.Result)
+		}
+		if err == nil && c.readable(a.Result) && !c.contradicts(a.Refusal) {
 			return answer{refusal: a.Refusal, page: a.Result}
 		}
 	case native.SessionCallVerbReceipt:
-		if a, err := native.DecodeSessionReceiptAnswer(raw); err == nil {
+		if a, err := native.DecodeSessionReceiptAnswer(raw); err == nil && !c.contradicts(a.Refusal) {
 			return answer{refusal: a.Refusal, places: a.Result}
 		}
 	case native.SessionCallVerbRefuse:
-		if a, err := native.DecodeSessionRefuseAnswer(raw); err == nil {
+		if a, err := native.DecodeSessionRefuseAnswer(raw); err == nil && !c.contradicts(a.Refusal) {
 			return answer{refusal: a.Refusal, refused: a.Result}
 		}
 	}
 	return answer{}
 }
 
+// contradicts says that an answer other_mailbox makes no sense: the call named no mailbox, or that very one (rule 11).
+func (c call) contradicts(r *refusal) bool {
+	named := c.mailbox().box
+	return r != nil && r.Code == native.SessionCallRefusalOtherMailbox && (named == "" || r.MailboxID == named)
+}
+
+// endsBelowReach says that a page ends below the number that its read named with reach, and names no reason: it counts like one
+// with more (rule 11).
+func endsBelowReach(r native.SessionMailRequest, p native.SessionMailPage) bool {
+	through, named := p.Through[sessionID]
+	return named && through.Seq < r.Reach && !p.More && p.RetryAfterMs == 0
+}
+
 func (c call) readable(p *native.SessionMailPage) bool {
 	if p == nil {
 		return true
+	}
+	if c.mail.MailboxID != "" && p.MailboxID != c.mail.MailboxID {
+		return false
 	}
 	through, named := p.Through[sessionID]
 	return (named || p.More && len(p.Through) > 0 || p.RetryAfterMs > 0) && !(p.More && named && through.Seq <= c.mail.After[sessionID] && c.mail.After[sessionID] > 0)
@@ -176,6 +196,42 @@ func (w *world) badPage(c call, more bool) []byte {
 	}
 	return fmt.Appendf(nil, `{"request_id":%q,"result":{"mailbox_id":%q,"log_id":%q,"through":%s,"more":%v,"gaps":[],"given_again":[],"copies":[]}}`,
 		c.requestID, w.stores.box.id, w.stores.log.id, through, more)
+}
+
+// pageBelowReach cuts a page off just below the number that its read named with reach, and names no reason.
+func (w *world) pageBelowReach(c call, raw []byte) []byte {
+	a := must(native.DecodeSessionMailAnswer(raw))
+	if a.Result == nil {
+		return raw
+	}
+	if _, named := a.Result.Through[sessionID]; !named {
+		return raw
+	}
+	p, last := a.Result, max(c.mail.Reach-1, c.mail.After[sessionID], w.stores.record.place.Seq, w.stores.first.Seq)
+	if p.Through[sessionID].Seq > last {
+		p.Copies = slices.DeleteFunc(p.Copies, func(copied native.SessionMailCopy) bool { return copied.Seq > last })
+		p.Through = map[string]native.SessionPlace{sessionID: w.stores.place(last)}
+	}
+	p.More, p.RetryAfterMs = false, 0
+	return must(native.EncodeSessionMailAnswer(a))
+}
+
+// pageOfOther gives a page under the name of a mailbox that its read did not name.
+func (w *world) pageOfOther(raw []byte) []byte {
+	a := must(native.DecodeSessionMailAnswer(raw))
+	if a.Result == nil {
+		return raw
+	}
+	id := []byte(a.Result.MailboxID)
+	if id[0]++; id[0] > '9' {
+		id[0] = '1'
+	}
+	a.Result.MailboxID = string(id)
+	return must(native.EncodeSessionMailAnswer(a))
+}
+
+func (w *world) namesMailbox(c call, box string) []byte {
+	return must(native.EncodeSessionReceiptAnswer(native.SessionCallAnswer[native.SessionPlaces]{RequestID: c.requestID, Refusal: &refusal{Code: native.SessionCallRefusalOtherMailbox, MailboxID: box}}))
 }
 
 func unreadable(c call) []byte {

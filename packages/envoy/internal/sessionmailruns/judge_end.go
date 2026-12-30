@@ -166,7 +166,7 @@ func (w *world) waitsAtStop() string {
 			return "no receipt has confirmed " + name
 		}
 	}
-	if place, known := w.place(); known && w.firstPage && w.knowsPlace && place.Seq > w.confirmed {
+	if place, known := w.place(); known && w.firstPage && w.knowsPlace && place.Seq > w.confirmed && !w.mayHoldAt(w.confirmed) {
 		return "no receipt has named the place " + native.FormatSequence(place.Seq)
 	}
 	return ""
@@ -192,7 +192,7 @@ func (w *world) holdsTheEnd() string {
 }
 
 func (w *world) owesEnd() []debt {
-	if !w.stopping && !w.ending || !w.up || !w.upAt.Add(w.data.World.AnswerAfter.d()).Before(w.endAt.Add(w.endWithin)) {
+	if !w.stopping && !w.ending || !w.up || !w.upAt.Add(3*w.data.World.AnswerAfter.d()).Before(w.endAt.Add(w.endWithin)) {
 		return nil
 	}
 	var out []debt
@@ -253,7 +253,7 @@ func (w *world) judgeQuiet() {
 			w.failOnce("given", c.message.name+" is neither handled nor refused in the end")
 		}
 	}
-	if len(s.record.gaps) > 0 {
+	if p := w.paceOf(native.SessionCallVerbReceipt); len(s.record.gaps) > 0 && !p.named && !time.Now().Before(p.until) {
 		w.failOnce("gap", "the service still has a gap that nobody confirmed: "+gapName(s.record.gaps[0].GapID))
 	}
 	if place := s.record.place.Seq; max(place, w.confirmed) < s.box.last && !w.paceOf(native.SessionCallVerbReceipt).repairs && s.list != nil && s.list.rights == w.rights {
