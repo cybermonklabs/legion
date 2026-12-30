@@ -14,9 +14,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -27,7 +27,7 @@ import (
 )
 
 type countedCIStamps struct {
-	reader *cistore.Reader
+	reader *cirecord.Reader
 	calls  atomic.Int64
 }
 
@@ -42,8 +42,8 @@ func (records *countedCIStamps) Stamp(ctx context.Context, owner, repo, number, 
 
 type ciVerificationRig struct {
 	*testserver.PrivateProjectRig
-	client *bus.Client
-	bucket bus.KeyValue
+	client *envoybustest.Client
+	bucket envoybustest.KeyValue
 	reader *countedCIStamps
 	issue  string
 }
@@ -51,12 +51,12 @@ type ciVerificationRig struct {
 func newCIVerificationRig(t *testing.T, serving testserver.TestServerOptions) *ciVerificationRig {
 	t.Helper()
 	uri := testnats.URL(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	client := bustest.HeldClient(t, uri, bus.WithEnvironment(func(string) (string, bool) { return "", false }))
-	bucket := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
-		Bucket: bus.CIStateBucket, Storage: natsgo.MemoryStorage, History: 1,
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	client := envoybustest.HeldClient(t, uri, envoybustest.WithEnvironment(func(string) (string, bool) { return "", false }))
+	bucket := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
+		Bucket: cievidence.BucketName, Storage: natsgo.MemoryStorage, History: 1,
 	})
-	reader, err := cistore.OpenReader(t.Context(), client.Connection(), client.JS())
+	reader, err := cirecord.OpenReader(t.Context(), client.Connection(), client.JS())
 	if err != nil {
 		t.Fatalf("open the CI head reader: %v", err)
 	}
@@ -73,17 +73,17 @@ func newCIVerificationRig(t *testing.T, serving testserver.TestServerOptions) *c
 
 const ciVerificationReadToken = "ci-verification-read-only-token"
 
-func ciVerificationPath(version, issue string, head cistore.State) string {
+func ciVerificationPath(version, issue string, head cirecord.State) string {
 	return "/api/" + version + "/ci-verification?" + apitest.CiVerificationQueryValues(issue, head).Encode()
 }
 
-func (rig *ciVerificationRig) Put(t *testing.T, head cistore.State) {
+func (rig *ciVerificationRig) Put(t *testing.T, head cirecord.State) {
 	t.Helper()
 	encoded, err := json.Marshal(head)
 	if err != nil {
 		t.Fatalf("encode a CI head record: %v", err)
 	}
-	rig.putRaw(t, cistore.Key(head.Owner, head.Repo, head.Number, head.SHA), encoded)
+	rig.putRaw(t, cirecord.Key(head.Owner, head.Repo, head.Number, head.SHA), encoded)
 }
 
 func (rig *ciVerificationRig) putRaw(t *testing.T, key string, value []byte) {
@@ -93,7 +93,7 @@ func (rig *ciVerificationRig) putRaw(t *testing.T, key string, value []byte) {
 	}
 }
 
-func (rig *ciVerificationRig) Read(t *testing.T, version, issue string, head cistore.State) *httptest.ResponseRecorder {
+func (rig *ciVerificationRig) Read(t *testing.T, version, issue string, head cirecord.State) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.Send(t, ciVerificationReadToken, http.MethodGet, ciVerificationPath(version, issue, head), nil)
 }
@@ -235,7 +235,7 @@ func TestCIVerificationDistinguishesMissingAndFailedReads(t *testing.T) {
 	t.Parallel()
 	rig := newCIVerificationRig(t, testserver.TestServerOptions{})
 	head := apitest.CiVerificationHead()
-	key := cistore.Key(head.Owner, head.Repo, head.Number, head.SHA)
+	key := cirecord.Key(head.Owner, head.Repo, head.Number, head.SHA)
 	encoded, err := json.Marshal(head)
 	if err != nil {
 		t.Fatal(err)
@@ -273,7 +273,7 @@ func TestCIVerificationDistinguishesMissingAndFailedReads(t *testing.T) {
 	}
 	rig.Put(t, head)
 	requireCIStamp(t, rig.Read(t, "v1", rig.issue, head), "18446744073709551615", "9007199254740993")
-	bustest.Close(t, rig.client)
+	envoybustest.Close(t, rig.client)
 	for _, version := range []string{"v1", "v2"} {
 		requireNoCIStamp(t, version+" a closed bus", rig.Read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
 	}
@@ -312,7 +312,7 @@ func TestCIVerificationRejectsMutationsWithoutChangingCI(t *testing.T) {
 	rig := newCIVerificationRig(t, testserver.TestServerOptions{})
 	head := apitest.CiVerificationHead()
 	rig.Put(t, head)
-	key := cistore.Key(head.Owner, head.Repo, head.Number, head.SHA)
+	key := cirecord.Key(head.Owner, head.Repo, head.Number, head.SHA)
 	rig.putRaw(t, "verify."+key, []byte(`{"requested_at":42}`))
 	before := rig.ciState(t)
 	for _, version := range []string{"v1", "v2"} {
@@ -332,7 +332,7 @@ func TestCIVerificationRejectsMutationsWithoutChangingCI(t *testing.T) {
 
 func (rig *ciVerificationRig) ciState(t *testing.T) string {
 	t.Helper()
-	info, err := rig.client.JS().StreamInfo("KV_"+bus.CIStateBucket, natsgo.Context(testwait.Context(t)))
+	info, err := rig.client.JS().StreamInfo("KV_"+cievidence.BucketName, natsgo.Context(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("read the CI bucket's state: %v", err)
 	}

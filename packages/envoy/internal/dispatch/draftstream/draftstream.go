@@ -75,10 +75,8 @@ func Serve(w http.ResponseWriter, r *http.Request, o Options, read Source) {
 			send("end", []byte("{}"))
 			return
 		}
-		select {
-		case <-ctx.Done():
+		if o.Clock.Sleep(ctx, o.Poll) != nil {
 			return
-		case <-o.Clock.After(o.Poll):
 		}
 	}
 }
