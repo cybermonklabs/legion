@@ -824,6 +824,7 @@ go_test(
         "mix_redact_test.go",
         "mix_replay_boundaries_test.go",
         "mix_replay_run_test.go",
+        "mix_schedule_count_test.go",
         "mix_schedule_test.go",
         "oidc_subjects_test.go",
         "oidcmint_test.go",

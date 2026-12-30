@@ -373,7 +373,7 @@ func TestCampaignAutomaticallyReleasesItsFirstDerivedRunAtTheCutoffAndAfterResum
 }
 
 func TestCampaignFirstRunReleasesOnItsActualWindowVerdict(t *testing.T) {
-	for _, outcome := range []string{"", "void-cpu", "job-fails", "files-lost"} {
+	for _, outcome := range []string{"", "void-cpu", "flat", "job-fails", "files-lost"} {
 		t.Run(outcome, func(t *testing.T) {
 			tc := newTestCampaign(t, map[string][]string{"n4-48/first": {outcome}})
 			kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, fetched: func(name, dir string) {

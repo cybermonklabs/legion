@@ -746,6 +746,7 @@ prepare_run() {
   scratch_settings
   scratch_step settings "$started"
   prepare_fill
+  prepare_search_items
   prepare_drop_meaning_graphs
   prepare_m1_clone "$name" "$part"
   trap prepare_m1_failed USR1
@@ -1197,6 +1198,14 @@ prepare_m1_join() {
 
 PREPARE_GRAPHS_SQL="select ic.relname from pg_inherits inh join pg_class pc on pc.oid = inh.inhrelid join pg_index ix on ix.indrelid = pc.oid join pg_class ic on ic.oid = ix.indexrelid join pg_am am on am.oid = ic.relam where inh.inhparent = 'public.meaning_vectors'::regclass and am.amname = 'hnsw' order by 1"
 
+prepare_search_items() {
+  local script
+  copy_load_state
+  note "prepare: counting search_items and the live items of dispatch by kind, before the multiply (loadgen copy-fills -before-multiply)"
+  script=$(printf 'DSN_DBNAME=dispatch\n%s\n/work/loadgen copy-fills -before-multiply %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET")
+  PREPARE_SEARCH_ITEMS=$(runner_exec -t 1800 sh -c "$script" sh) || true
+}
+
 prepare_drop_meaning_graphs() {
   local started log=$RUN_DIR/logs/prepare-drop-meaning-graphs.log names idx rc=0
   copy_guard "prepare: the drop of the meaning graphs" ", so nothing was dropped; its message is above"
@@ -1560,7 +1569,8 @@ prepare_ship() {
     --slurpfile dbs <(printf '%s\n' "$PREPARE_DATABASES") --rawfile si <(printf '%s' "$PREPARE_SEARCH_INDEX") --arg fz "$SCRATCH_FROZEN_AT" \
     --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
     --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
-    --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") '
+    --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") \
+    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") '
     def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
     ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
     | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
@@ -1568,7 +1578,7 @@ prepare_ship() {
     | ($before | one("PREPARE_BEFORE_WRITES")) as $before | ($settings | one("SCRATCH_SETTINGS")) as $settings
     | ($tio | one("SCRATCH_TRACK_IO")) as $tio | ($lg | one("PREPARE_LARGEST_GRAPH")) as $lg
     | ($dbs | one("PREPARE_DATABASES")) as $dbs | ($mark | one("PREPARE_MARK")) as $mark
-    | ($sb | one("PREPARE_SEARCH_BUILD")) as $sb
+    | ($sb | one("PREPARE_SEARCH_BUILD")) as $sb | ($sib | one("PREPARE_SEARCH_ITEMS")) as $sib
     | ($state.restore | if .kind == "seed" then {manifest: .seed_manifest, dump_sha256: .seed_dump_sha256, issue: .seed_issue} else null end) as $seed
     | {instance: $i, snapshot: ($state.restore.snapshot | tostring),
       seed: (if $seed == null then null else $seed + {fixture_preparation: $fx} end),
@@ -1577,7 +1587,7 @@ prepare_ship() {
       build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t, m1_delete_after: $m1,
       disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
-      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb}' >"$RUN_DIR/prepare.json" ||
+      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"

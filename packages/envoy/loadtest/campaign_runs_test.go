@@ -305,6 +305,9 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 		if slices.Contains(args, "-rehearsal") {
 			t.Errorf("a campaign that is no rehearsal ran shapes-report with -rehearsal: %v", args)
 		}
+		if kept := filepath.Join(tc.state, "inputs", testScheduleName); argAfter(args, "-schedule") != kept || argAfter(args, "-schedule-start-minute") != "0" {
+			t.Errorf("a shapes report is not told the schedule that each run replays, the kept %s from minute 0: %v", kept, args)
+		}
 	}
 	sched, err := readMixSchedule(filepath.Join(tc.state, "inputs", testScheduleName))
 	if err != nil {
