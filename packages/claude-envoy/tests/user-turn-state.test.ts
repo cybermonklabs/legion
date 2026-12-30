@@ -1,8 +1,9 @@
-import { expect, setSystemTime, test } from "bun:test"
+import { expect, setSystemTime, spyOn, test } from "bun:test"
 import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts"
+import { DELIVERY_DEDUPE_KEY_LIMIT } from "@legion/envoy-client/delivery"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
@@ -115,6 +116,7 @@ test("a relay that closes before a slash command can start refuses it without ha
 test("the session lets go of a handled attempt and a finished command once the duplicate window has passed since it handled them, across a restart too, and keeps a queued command", async () => {
   const file = userTurnStateFile(commandState(), "ses_a")
   const at = Date.UTC(2026, 11, 30, 12)
+  const clock = spyOn(performance, "now").mockReturnValue(0)
   setSystemTime(new Date(at))
   try {
     const state = userTurnState(file, await readUserTurnState(file))
@@ -129,14 +131,152 @@ test("the session lets go of a handled attempt and a finished command once the d
     expect(restored.command("m2#1")).toBe("answered")
 
     setSystemTime(new Date(at + DELIVERY_DUPLICATE_WINDOW_MS))
-    expect(restored.handled("m1#1")).toBe(false)
-    expect(restored.command("m2#1")).toBeUndefined()
-    expect(restored.command("m3#1")).toBe("queued")
-    await restored.handle("m4#1")
+    const expired = userTurnState(file, await readUserTurnState(file))
+    expect(expired.handled("m1#1")).toBe(false)
+    expect(expired.command("m2#1")).toBeUndefined()
+    expect(expired.command("m3#1")).toBe("queued")
+    await expired.handle("m4#1")
     const kept = await readUserTurnState(file)
     expect(kept.handled).toEqual(["m4#1"])
     expect(kept.commands).toEqual([["m3#1", "queued"]])
   } finally {
+    clock.mockRestore()
+    setSystemTime()
+  }
+})
+
+test("a queued command starts its receipt window on completion, independently of its handled attempt", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const at = Date.UTC(2026, 11, 30, 12)
+  setSystemTime(new Date(at))
+  try {
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.handle("m1#1")
+    await state.queueCommand("m1#1")
+
+    setSystemTime(new Date(at + DELIVERY_DUPLICATE_WINDOW_MS + 1))
+    const queued = userTurnState(file, await readUserTurnState(file))
+    expect(queued.handled("m1#1")).toBe(false)
+    expect(queued.command("m1#1")).toBe("queued")
+    expect(await queued.settleCommand("m1#1", async () => true)).toBe(true)
+
+    const answered = userTurnState(file, await readUserTurnState(file))
+    expect(answered.command("m1#1")).toBe("answered")
+    expect(answered.handled("m1#1")).toBe(false)
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("an undated legacy entry does not hide an expired dated entry after restore", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const now = Date.UTC(2026, 11, 30, 12)
+  setSystemTime(new Date(now))
+  try {
+    await Bun.write(
+      file,
+      JSON.stringify({
+        handled: ["legacy", "expired"],
+        commands: [["legacy", "answered"], ["expired", "started"]],
+        handled_at: { expired: now - DELIVERY_DUPLICATE_WINDOW_MS - 1 },
+      }),
+    )
+    const restored = userTurnState(file, await readUserTurnState(file))
+    expect(restored.handled("expired")).toBe(false)
+    expect(restored.command("expired")).toBeUndefined()
+    expect(restored.handled("legacy")).toBe(true)
+    expect(restored.command("legacy")).toBe("answered")
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("an expired receipt cannot suppress a command reply through settlement alone", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const now = Date.UTC(2026, 11, 30, 12)
+  setSystemTime(new Date(now))
+  try {
+    await Bun.write(
+      file,
+      JSON.stringify({
+        commands: [["m1#1", "answered"]],
+        handled_at: { "m1#1": now - DELIVERY_DUPLICATE_WINDOW_MS - 1 },
+      }),
+    )
+    const restored = userTurnState(file, await readUserTurnState(file))
+    expect(await restored.settleCommand("m1#1", async () => false)).toBe(false)
+    expect(restored.command("m1#1")).toBe("queued")
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("a long-queued command has a durable started receipt before it runs", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const now = Date.UTC(2026, 11, 30, 12)
+  setSystemTime(new Date(now))
+  try {
+    await Bun.write(
+      file,
+      JSON.stringify({
+        commands: [["m1#1", "queued"]],
+        handled_at: { "m1#1": now - DELIVERY_DUPLICATE_WINDOW_MS - 1 },
+      }),
+    )
+    const state = userTurnState(file, await readUserTurnState(file))
+    let written: Promise<unknown> | undefined
+    await state.startCommand(
+      "m1#1",
+      () => undefined,
+      () => {
+        written = readUserTurnState(file)
+      },
+      async (start) => start(),
+    )
+    expect(await written).toMatchObject({ commands: [["m1#1", "started"]] })
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("the finished receipt backstop cannot evict a queued command on restore", () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const state = userTurnState(file, {
+    handled: [],
+    commands: [
+      ["waiting", "queued"],
+      ...Array.from(
+        { length: DELIVERY_DEDUPE_KEY_LIMIT },
+        (_, index): [string, "answered"] => [`answered-${index}`, "answered"],
+      ),
+    ],
+    rows: [],
+  })
+  expect(state.command("waiting")).toBe("queued")
+})
+
+test("a running session ages receipts by elapsed time across wall-clock changes", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const now = Date.UTC(2026, 11, 30, 12)
+  let elapsed = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => elapsed)
+  setSystemTime(new Date(now))
+  try {
+    const state = userTurnState(file, await readUserTurnState(file))
+    await state.handle("m1#1")
+    expect(await state.settleCommand("m2#1", async () => true)).toBe(true)
+
+    setSystemTime(new Date(now + 2 * DELIVERY_DUPLICATE_WINDOW_MS))
+    elapsed = DELIVERY_DUPLICATE_WINDOW_MS - 1
+    expect(state.handled("m1#1")).toBe(true)
+    expect(state.command("m2#1")).toBe("answered")
+
+    setSystemTime(new Date(now - DELIVERY_DUPLICATE_WINDOW_MS))
+    elapsed += 1
+    expect(state.handled("m1#1")).toBe(false)
+    expect(state.command("m2#1")).toBeUndefined()
+  } finally {
+    clock.mockRestore()
     setSystemTime()
   }
 })

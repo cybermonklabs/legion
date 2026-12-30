@@ -1897,6 +1897,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
           handled: [key],
           commands: [[key, status]],
           handled_at: { [key]: expect.any(Number) },
+          ...(status !== "queued" && { commands_at: { [key]: expect.any(Number) } }),
           rows: [],
         })
         await mkdir(dirname(restoredFile), { recursive: true })

@@ -30,6 +30,7 @@ const DELIVERED_ROWS_MAX = 1_000
 
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
+type FinishedCommand = Exclude<CommandReceipt, "queued">
 type CommandReceipt = z.infer<typeof CommandReceiptSchema>
 
 const WaitingPostSchema = z.object({
@@ -42,6 +43,7 @@ const WaitingPostSchema = z.object({
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
   commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
+  commands_at: z.record(z.string(), z.number()).optional(),
   handled_at: z.record(z.string(), z.number()).optional(),
   rows: z.array(DeliveredRowSchema).default([]),
   waiting: z.array(WaitingPostSchema).optional(),
@@ -88,12 +90,82 @@ export interface UserTurnState {
   idle(): Promise<void>
 }
 
+function receiptWindow<Value>(
+  restored: Iterable<readonly [string, Value]>,
+  restoreAge: (key: string) => number,
+) {
+  const restoredAt = performance.now()
+  const entries = new Map(
+    Array.from(
+      restored,
+      ([key, value]) => [key, { value, at: restoredAt - restoreAge(key) }] as const,
+    )
+      .filter(([, { at }]) => restoredAt - at < DELIVERY_DUPLICATE_WINDOW_MS)
+      .sort(([, a], [, b]) => a.at - b.at)
+      .slice(-HANDLED_ATTEMPTS_BACKSTOP),
+  )
+  const forget = (): void => {
+    const passed = performance.now() - DELIVERY_DUPLICATE_WINDOW_MS
+    for (const [key, { at }] of entries) {
+      if (at > passed) break
+      entries.delete(key)
+    }
+  }
+  return {
+    get(key: string): Value | undefined {
+      forget()
+      return entries.get(key)?.value
+    },
+    set(key: string, value: Value): void {
+      entries.delete(key)
+      rememberBoundedEntry(
+        entries,
+        key,
+        { value, at: performance.now() },
+        HANDLED_ATTEMPTS_BACKSTOP,
+      )
+    },
+    delete(key: string): void {
+      entries.delete(key)
+    },
+    snapshot(
+      now: number,
+      wall: number,
+    ): { values: [string, Value][]; timestamps: Record<string, number> } {
+      forget()
+      return {
+        values: Array.from(entries, ([key, { value }]) => [key, value]),
+        timestamps: Object.fromEntries(
+          Array.from(entries, ([key, { at }]) => [key, Math.ceil(wall - (now - at))]),
+        ),
+      }
+    },
+  }
+}
+
 export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
   const restoredAt = Date.now()
-  const handled = new Set(restored.handled.slice(-HANDLED_ATTEMPTS_BACKSTOP))
-  const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_BACKSTOP))
-  const handledAt = new Map(
-    [...handled, ...commands.keys()].map((key) => [key, restored.handled_at?.[key] ?? restoredAt]),
+  const age = (key: string, stamps: Record<string, number> | undefined): number => {
+    const at = stamps !== undefined && Object.hasOwn(stamps, key) ? stamps[key] : undefined
+    return Math.max(0, restoredAt - (at ?? restoredAt))
+  }
+  const handled = receiptWindow(
+    Array.from(new Set(restored.handled), (key) => [key, true] as const),
+    (key) => age(key, restored.handled_at),
+  )
+  const queued = new Set<string>()
+  const restoredCommands = new Map<string, FinishedCommand>()
+  for (const [key, receipt] of restored.commands) {
+    if (receipt === "queued") {
+      restoredCommands.delete(key)
+      queued.add(key)
+    } else {
+      queued.delete(key)
+      restoredCommands.set(key, receipt)
+    }
+  }
+  const finished = receiptWindow(restoredCommands, (key) =>
+    age(key, restored.commands_at ?? restored.handled_at),
   )
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
@@ -106,50 +178,31 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
 
-  const unheld = (key: string): void => {
-    if (!handled.has(key) && !commands.has(key)) handledAt.delete(key)
-  }
-  const forget = (): void => {
-    const passed = Date.now() - DELIVERY_DUPLICATE_WINDOW_MS
-    const isOld = (key: string): boolean =>
-      (handledAt.get(key) ?? Number.POSITIVE_INFINITY) <= passed
-    for (const key of handled) {
-      if (!isOld(key)) break
-      handled.delete(key)
-      unheld(key)
-    }
-    for (const [key, receipt] of commands) {
-      if (receipt === "queued") continue
-      if (!isOld(key)) break
-      commands.delete(key)
-      unheld(key)
-    }
-  }
-  const stamp = (key: string): void => {
-    if (!handledAt.has(key)) handledAt.set(key, Date.now())
-  }
-  const rememberHandled = (key: string): void => {
-    stamp(key)
-    handled.add(key)
-    for (const oldest of handled) {
-      if (handled.size <= HANDLED_ATTEMPTS_BACKSTOP) break
-      handled.delete(oldest)
-      unheld(oldest)
-    }
-    forget()
-  }
+  const command = (key: string): CommandReceipt | undefined =>
+    queued.has(key) ? "queued" : finished.get(key)
   const rememberCommand = (key: string, receipt: CommandReceipt): void => {
-    stamp(key)
-    rememberBoundedEntry(commands, key, receipt, HANDLED_ATTEMPTS_BACKSTOP, unheld)
-    forget()
+    if (receipt === "queued") {
+      finished.delete(key)
+      queued.add(key)
+    } else {
+      queued.delete(key)
+      finished.set(key, receipt)
+    }
   }
 
   const snapshot = (): string => {
-    forget()
+    const now = performance.now()
+    const wall = Date.now()
+    const attempts = handled.snapshot(now, wall)
+    const commands = finished.snapshot(now, wall)
     const state: UserTurnStateFile = {
-      handled: [...handled],
-      commands: [...commands],
-      ...(handledAt.size > 0 && { handled_at: Object.fromEntries(handledAt) }),
+      handled: attempts.values.map(([key]) => key),
+      commands: [
+        ...Array.from(queued, (key): [string, "queued"] => [key, "queued"]),
+        ...commands.values,
+      ],
+      ...(attempts.values.length > 0 && { handled_at: attempts.timestamps }),
+      ...(commands.values.length > 0 && { commands_at: commands.timestamps }),
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
       ...(waiting.size > 0 && {
         waiting: [...waiting].map(([attempt, { messageId, body, mode }]) => ({
@@ -178,18 +231,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   }
 
   return {
-    handled: (key) => {
-      forget()
-      return handled.has(key)
-    },
+    handled: (key) => handled.get(key) === true,
     handle(key) {
-      rememberHandled(key)
+      if (handled.get(key) === undefined) handled.set(key, true)
       return write()
     },
-    command: (key) => {
-      forget()
-      return commands.get(key)
-    },
+    command,
     queueCommand(key) {
       rememberCommand(key, "queued")
       return write()
@@ -202,7 +249,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
           try {
             writeAtomically(file, snapshot())
           } catch (error) {
-            commands.set(key, "queued")
+            rememberCommand(key, "queued")
             throw error
           }
           handoff()
@@ -213,7 +260,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       const pending = refusing.get(key)
       if (pending !== undefined) return pending
       const refusal = (async () => {
-        const status = commands.get(key)
+        const status = command(key)
         if (status === "started" || status === "answered") return true
         rememberCommand(key, "queued")
         await write()
@@ -222,7 +269,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
         try {
           await write()
         } catch (error) {
-          if (commands.has(key)) commands.set(key, "queued")
+          rememberCommand(key, "queued")
           throw error
         }
         return true

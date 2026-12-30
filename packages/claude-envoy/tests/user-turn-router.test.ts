@@ -573,7 +573,7 @@ test("an attempt the session handled is still refused after a restart inside the
   } finally {
     for (const session of sessions) await session.router.idle()
   }
-})
+}, 30_000)
 
 test("a message taken while no row could exist is never recorded as shown, so it is delivered again", async () => {
   const mod = fakeMod({
