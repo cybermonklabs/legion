@@ -528,8 +528,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The listener sends the pushed ref's resulting commit, or the repository name, numeric ID and default branch after a rename, transfer or default branch edit.
   The daemon acknowledges those notices after it records the invalidations on a project durable filtered to their exact subject.
   It drains retained notices on reconnect and reads a 30-second overlap on boot to recover recently acknowledged hints.
-  Only a matching GitHub answer gets the ordinary cache age where the notice supplies an expected value.
-  A provisional value gets one retry on use after three seconds, then retries on use at five-minute intervals while the hint remains unresolved.
+  If the durable disappears during an outage, the daemon recreates it from the first uncovered retained sequence.
+  An authorized GitHub answer that matches the notice or differs from its prior value gets the ordinary cache age.
+  An answer that still matches the prior value gets one retry on use after three seconds, then returns to ordinary expiry.
+  A transient GitHub error while checking a notice uses the same retry interval and can serve a held value.
+  Head lookups leave GitHub not-found errors uncached.
   A known loss of retained history makes held entries due on use.
   A 404 saying GitHub knows no such commit is read once more and then fails the read.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").

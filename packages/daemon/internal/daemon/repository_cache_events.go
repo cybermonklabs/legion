@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -12,10 +11,8 @@ import (
 )
 
 const (
-	repositoryCacheEventWindow    = 30 * time.Second
-	repositoryCacheRecheckWait    = 3 * time.Second
-	repositoryCacheUnresolvedWait = 5 * time.Minute
-	deletedRepositoryHead         = "0000000000000000000000000000000000000000"
+	repositoryCacheEventWindow = 30 * time.Second
+	repositoryCacheRecheckWait = 3 * time.Second
 )
 
 type repositoryCacheEvent struct {
@@ -24,31 +21,19 @@ type repositoryCacheEvent struct {
 	previous, expected string
 	repository         string
 	repositoryID       uint64
-	confirmed          string
 }
 
-func (event repositoryCacheEvent) keepSuccessor(prior repositoryCacheEvent) repositoryCacheEvent {
-	successor := prior.expected
-	if successor == "" {
-		successor = prior.confirmed
-	}
-	if successor != "" && event.expected != "" && event.expected != successor &&
-		event.expected == prior.previous && event.previous != "" && event.previous != successor &&
-		event.repositoryID == prior.repositoryID && strings.EqualFold(event.repository, prior.repository) {
-		event.expected, event.previous = successor, prior.previous
-	}
+func (event repositoryCacheEvent) settled() repositoryCacheEvent {
+	event.expected, event.until = "", time.Time{}
 	return event
 }
 
-func (event repositoryCacheEvent) recheckAt(started, now time.Time, answer string, retried bool) time.Time {
+func (event repositoryCacheEvent) recheckAt(started, now time.Time, answer string, retried, waitsForNotice bool) time.Time {
 	if event.expected != "" {
-		if answer == event.expected {
-			return time.Time{}
+		if !retried && waitsForNotice {
+			return now.Add(repositoryCacheRecheckWait + time.Nanosecond)
 		}
-		if retried {
-			return now.Add(repositoryCacheUnresolvedWait)
-		}
-		return now.Add(repositoryCacheRecheckWait + time.Nanosecond)
+		return time.Time{}
 	}
 	if !started.Before(event.until) || event.previous != "" && event.previous != answer {
 		return time.Time{}

@@ -139,18 +139,17 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 	}
 	r.mu.Lock()
 	now := r.now()
-	answer := commit
-	if _, missing := roleFileNotFound(err); missing && event.expected == deletedRepositoryHead {
-		answer = deletedRepositoryHead
-	}
-	_, hold, limited := defaultBranchLimit(err)
-	if err != nil && answer != deletedRepositoryHead && (event.expected == "" || !limited || ctx.Err() != nil) {
+	_, missing := roleFileNotFound(err)
+	if err != nil && (event.expected == "" || missing || ctx.Err() != nil) {
 		if r.heads[key] == loading {
-			if kept == nil {
+			if missing || kept == nil {
 				delete(r.heads, key)
 			} else {
 				r.heads[key] = kept
 			}
+		}
+		if missing && event.expected != "" && r.pushes[key] == event {
+			r.pushes[key] = event.settled()
 		}
 		loading.err = err
 		close(loading.done)
@@ -158,26 +157,29 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 		return "", err
 	}
 	retried := kept != nil && kept.event == event && kept.provisional
-	recheck := event.recheckAt(started, now, answer, retried)
+	waitsForNotice := err != nil || commit != event.expected && event.previous != "" && commit == event.previous
+	recheck := event.recheckAt(started, now, commit, retried, waitsForNotice)
 	loading.provisional = !recheck.IsZero()
 	loading.expires = now.Add(repositoryRoleHeadMaxAge)
 	if loading.provisional {
 		loading.expires = recheck
-		if limited && now.Add(hold).After(loading.expires) {
-			loading.expires = now.Add(hold)
+	} else if event.expected != "" && r.heads[key] == loading {
+		r.pushes[key] = event.settled()
+		if retried && waitsForNotice {
+			event.reportUnresolved(r.log, repo.String(), key.branch, commit, loading.expires)
 		}
-		if retried && event.expected != "" && r.heads[key] == loading {
-			event.reportUnresolved(r.log, repo.String(), key.branch, answer, loading.expires)
-		}
-		if !retried && err == nil && event.expected != "" && loading.confirmed != "" {
-			commit = loading.confirmed
-		}
-	} else if err == nil || answer == deletedRepositoryHead {
+	}
+	_, hold, limited := defaultBranchLimit(err)
+	if limited && (loading.confirmed == "" && !loading.provisional || now.Add(hold).After(loading.expires)) {
+		loading.expires = now.Add(hold)
+	}
+	if (err != nil || loading.provisional && event.expected != "") && loading.confirmed != "" {
+		commit, err = loading.confirmed, nil
+	} else if err == nil && !loading.provisional {
 		loading.confirmed = commit
-		if event.expected != "" && r.heads[key] == loading {
-			event.confirmed, event.expected, event.until = event.expected, "", time.Time{}
-			r.pushes[key] = event
-		}
+	}
+	if err != nil && !loading.provisional && !limited && r.heads[key] == loading {
+		delete(r.heads, key)
 	}
 	loading.commit, loading.err = commit, err
 	close(loading.done)
@@ -199,10 +201,9 @@ func (r *repositoryRoles) invalidateHead(repo ghrepo.Repository, branch string, 
 			delete(r.pushes, candidate)
 		}
 	}
-	event = event.keepSuccessor(prior)
 	event.until = now.Add(repositoryCacheEventWindow)
 	if kept := r.heads[key]; kept != nil {
-		if event.expected == "" && event.previous == "" && !kept.expires.IsZero() && !kept.provisional {
+		if event.previous == "" && !kept.expires.IsZero() && !kept.provisional {
 			event.previous = kept.confirmed
 		}
 		r.heads[key] = &repositoryRoleHead{confirmed: kept.confirmed}

@@ -215,8 +215,9 @@ func (r *repositoryCacheReceiver) catchUp(ctx context.Context, generation uint64
 	if errors.Is(err, jetstream.ErrConsumerNotFound) {
 		start := jetstream.ConsumerConfig{Durable: r.name, FilterSubject: listenerwire.GitHubRepositoryCacheSubject,
 			AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Second, DeliverPolicy: jetstream.DeliverByStartTimePolicy, OptStartTime: &r.bootFrom}
-		if sameStream && r.coveredThrough != 0 {
-			start.DeliverPolicy, start.OptStartTime, start.OptStartSeq = jetstream.DeliverByStartSequencePolicy, nil, r.coveredThrough+1
+		if r.bootCovered && (sameStream || observed.State.Msgs != 0) {
+			start.DeliverPolicy, start.OptStartTime = jetstream.DeliverByStartSequencePolicy, nil
+			start.OptStartSeq = max(r.coveredThrough+1, observed.State.FirstSeq)
 		} else if r.bootCovered {
 			from := time.Now().Add(-repositoryCacheEventWindow)
 			start.OptStartTime = &from

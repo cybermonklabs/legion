@@ -97,16 +97,23 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 		delete(d.pending, key)
 		if err == nil && !waiting.invalidatedIDs[repository.ID] {
 			d.remember(key, repository, waiting.started, kept.holdUntil)
-		} else if event := d.eventFor(key, kept.repository); limited && ctx.Err() == nil && event.expected != "" {
+		} else if event := d.eventFor(key, kept.repository); err != nil && ctx.Err() == nil && event.expected != "" {
 			retried := kept.event == event && !kept.recheckAt.IsZero()
 			now := d.now()
-			kept.event, kept.err = event, err
-			kept.recheckAt = event.recheckAt(waiting.started, now, "", retried)
-			if now.Add(hold).After(kept.recheckAt) {
-				kept.recheckAt = now.Add(hold)
+			kept.at, kept.event, kept.err = now, event, err
+			kept.recheckAt = event.recheckAt(waiting.started, now, "", retried, true)
+			if kept.recheckAt.IsZero() {
+				kept.event = event.settled()
+				event.reportUnresolved(d.log, key, kept.repository.DefaultBranch, "", now.Add(d.ttl))
 			}
-			if retried {
-				event.reportUnresolved(d.log, key, kept.repository.DefaultBranch, "", kept.recheckAt)
+			if limited && kept.repository.Name.IsZero() && now.Add(hold).After(kept.holdUntil) {
+				kept.holdUntil = now.Add(hold)
+			}
+			if !kept.repository.Name.IsZero() && !limited {
+				kept.err = nil
+				repository, err = kept.repository, nil
+			} else if kept.repository.Name.IsZero() && kept.recheckAt.IsZero() {
+				kept.at = time.Time{}
 			}
 			d.read[key] = kept
 		}
@@ -135,7 +142,7 @@ func (d *defaultBranches) Kept(repo string) (ghbranch.Repository, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	kept, ok := d.read[strings.ToLower(repo)]
-	return kept.repository, ok
+	return kept.repository, ok && !kept.repository.Name.IsZero()
 }
 
 func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
@@ -171,20 +178,16 @@ func (d *defaultBranches) remember(key string, repository ghbranch.Repository, s
 	before := d.read[key]
 	event := d.eventFor(key, repository)
 	answer := repository.DefaultBranch
-	if event.expected != "" && (repository.ID != event.repositoryID || !strings.EqualFold(repository.Name.String(), event.repository)) {
-		answer = ""
-	}
+	matches := answer == event.expected && repository.ID == event.repositoryID && strings.EqualFold(repository.Name.String(), event.repository)
+	waitsForNotice := !matches && event.previous != "" && answer == event.previous
 	retried := before.event == event && !before.recheckAt.IsZero()
 	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil, event: event}
-	kept.recheckAt = event.recheckAt(started, now, answer, retried)
+	kept.recheckAt = event.recheckAt(started, now, answer, retried, waitsForNotice)
 	if kept.recheckAt.IsZero() {
-		if event.expected != "" {
-			kept.event.confirmed = event.expected
+		kept.event = event.settled()
+		if retried && event.expected != "" && waitsForNotice {
+			event.reportUnresolved(d.log, key, repository.DefaultBranch, answer, now.Add(d.ttl))
 		}
-		kept.event.expected, kept.event.until = "", time.Time{}
-	}
-	if retried && event.expected != "" && !kept.recheckAt.IsZero() {
-		event.reportUnresolved(d.log, key, repository.DefaultBranch, answer, kept.recheckAt)
 	}
 	d.read[key] = kept
 }
@@ -211,8 +214,7 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64, event re
 	key := strings.ToLower(repo.String())
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	prior := d.events[defaultBranchEventKey{id: id}]
-	if event.sequence <= prior.sequence {
+	if event.sequence <= d.events[defaultBranchEventKey{id: id}].sequence {
 		return
 	}
 	now := d.now()
@@ -222,9 +224,6 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64, event re
 	delete(d.pending, key)
 	for name, kept := range d.read {
 		if name == key || strings.EqualFold(kept.repository.Name.String(), key) || id != 0 && kept.repository.ID == id {
-			if kept.event.repositoryID == id && kept.event.sequence > prior.sequence {
-				prior = kept.event
-			}
 			if kept.at.IsZero() || !kept.recheckAt.IsZero() {
 				uncertain = true
 			} else {
@@ -238,9 +237,8 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64, event re
 			}
 		}
 	}
-	event = event.keepSuccessor(prior)
 	event.until = now.Add(repositoryCacheEventWindow)
-	if !uncertain && event.expected == "" && event.previous == "" {
+	if !uncertain && event.previous == "" {
 		event.previous = previous
 	}
 	for _, name := range names {
