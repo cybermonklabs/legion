@@ -18,8 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a secrets-broker token proved last for another person (403 " +
 			"ACTOR_SESSION_MISMATCH); a bearer that holds no " +
 			"person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 " +
-			"the follower; following an ask the session already follows answers the same and writes " +
-			"nothing. 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+			"the follower; following a visible session that already follows answers the same and writes " +
+			"nothing. " + followerAddScope + " 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
 		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph},
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().FollowV2(w, r, core.V2Body[core.ActorInput](r).Actor)
@@ -29,8 +29,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AskFollower{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, SessionPath: "session_id",
 		IDs: v2AskIDs(),
-		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.AskMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal, followOfAnotherSessionRefusal,
-		},
+		Refusals: core.EnvoyListenerRefusals(
+			core.UndeclaredKeyRefusal, core.AskMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal,
+			apicode.Refusal{Condition: apicode.FollowerSessionUnseen, Code: apicode.FollowerInput}, followOfAnotherSessionRefusal,
+		),
 	}
 })

@@ -45,16 +45,36 @@ func (h *Routes) changeFollower(w http.ResponseWriter, r *http.Request, follows 
 	if !ok {
 		return
 	}
-	session, who, ok := h.Follower(w, r, follows)
+	session, who, ok := h.Follower(w, r, follows, FollowedPost{Missing: asking.RefuseUnfollowing(false), Held: func() bool {
+		held, err := h.Asks.Reads.Held(r.Context(), id)
+		if err == nil && !held {
+			err = asks.ErrNone
+		}
+		if err != nil {
+			h.Kit.Refuse(w, r, err)
+		}
+		return err == nil
+	}})
 	if ok && h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, nil) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-// Follower is the session that a request on /api/v1 makes a follower, or a follower no longer, and
-// who asks for it. The followers of a comment's thread are named in the same way.
-func (h *Routes) Follower(w http.ResponseWriter, r *http.Request, follows bool) (session string, who model.Actor, ok bool) {
+// FollowedPost is the post whose followers a request changes. Missing refuses a session that does not
+// follow it. Held says whether the caller may change its followers, and has refused the request where
+// they may not.
+type FollowedPost struct {
+	Missing error
+	Held    func() bool
+}
+
+// Follower is the session that a request on /api/v1 makes a follower of post, or a follower no longer,
+// and who asks for it. The followers of a comment's thread are named in the same way.
+func (h *Routes) Follower(w http.ResponseWriter, r *http.Request, follows bool, post FollowedPost) (session string, who model.Actor, ok bool) {
 	if session, ok = h.pathSession(w, r, follows); !ok {
+		return "", model.Actor{}, false
+	}
+	if h.Kit.HidesRows(r.Context()) && !post.Held() {
 		return "", model.Actor{}, false
 	}
 	caller, ok := h.caller(w, r)
@@ -68,8 +88,40 @@ func (h *Routes) Follower(w http.ResponseWriter, r *http.Request, follows bool) 
 	if !optional && !h.decode(w, r, &input) {
 		return "", model.Actor{}, false
 	}
-	who, ok = h.followerWriter(w, r, caller, session, input.Actor)
+	who, ok = h.admittedFollower(w, r, caller, session, input.Actor, follows, post)
 	return session, who, ok
+}
+
+func (h *Routes) admittedFollower(
+	w http.ResponseWriter, r *http.Request, caller Caller, session string, supplied *model.Actor, follows bool, post FollowedPost,
+) (model.Actor, bool) {
+	itself := !caller.Human && supplied != nil && supplied.Kind == "session" && supplied.ID == session
+	if h.Kit.HidesRows(r.Context()) {
+		if !h.seesFollower(w, r, caller, session, itself, follows, FollowedPost{Missing: post.Missing}) {
+			return model.Actor{}, false
+		}
+		return h.followerWriter(w, r, caller, session, supplied)
+	}
+	who, ok := h.followerWriter(w, r, caller, session, supplied)
+	return who, ok && h.seesFollower(w, r, caller, session, itself, follows, post)
+}
+
+func (h *Routes) seesFollower(
+	w http.ResponseWriter, r *http.Request, caller Caller, session string, itself, follows bool, post FollowedPost,
+) bool {
+	seen, err := h.Kit.SeesFollower(r.Context(), caller, session, itself, follows)
+	switch {
+	case err == nil && seen:
+		return true
+	case post.Held != nil && !post.Held():
+	case err != nil:
+		h.Kit.RefuseEnvoy(w, r, err)
+	case follows:
+		h.refuse(w, r, apicode.FollowerInput, "this id cannot be added")
+	default:
+		h.Kit.Refuse(w, r, post.Missing)
+	}
+	return false
 }
 
 // FollowV2 makes a session follow an ask, on /api/v2.
@@ -115,7 +167,7 @@ func (h *Routes) changeFollowerV2(w http.ResponseWriter, r *http.Request, follow
 	if !ok {
 		return false
 	}
-	who, ok := h.followerWriter(w, r, caller, session, supplied)
+	who, ok := h.admittedFollower(w, r, caller, session, supplied, follows, FollowedPost{Missing: asking.RefuseUnfollowing(false)})
 	return ok && h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, read(session))
 }
 

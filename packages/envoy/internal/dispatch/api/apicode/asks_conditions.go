@@ -64,6 +64,7 @@ var (
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
+	FollowerSessionUnseen   = Condition{"follower session is not visible to the caller and is not the credential's own session"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 

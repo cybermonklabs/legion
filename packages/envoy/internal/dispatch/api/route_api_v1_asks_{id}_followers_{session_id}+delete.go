@@ -14,7 +14,7 @@ var routeDeleteV1AsksIdFollowersSessionId = core.DeclareRoute(core.RouteDecl{
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
 	Caller:      core.CallerRule{Kind: core.CallerFollowerForAPI},
 	Sight:       core.SightPathForAPI,
-	Description: "Unfollow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone).",
+	Description: "Unfollow an ask (a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person, 403 ACTOR_SESSION_MISMATCH; every other for its own session alone). " + followerRemoveScope,
 	OwnerRules:  []store.OwnerRule{store.OwnerStatesDerivedGraph},
 	Handler:     askRoute((*askroutes.Routes).Unfollow),
 	Successor:   core.SuccessorIs(http.MethodDelete, "/asks/{id}/followers/{session_id}"),

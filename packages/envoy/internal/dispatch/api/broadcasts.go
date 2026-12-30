@@ -206,7 +206,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		for i, item := range point.Excluded {
 			ids[i] = item.SessionID
 		}
-		seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+		seen, _, err := core.SessionRows(ctx, s.Deps.Store.Pool, ids, viewer)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

@@ -52,8 +52,6 @@ var CompressAnswersForTest = compressAnswers
 
 type CompressingWriterForTest = compressingWriter
 
-var ConversationVisibilityForTest = conversationVisibility
-
 type CreatedProjectForTest = createdProject
 
 type DashboardBuildsForTest = dashboardBuilds

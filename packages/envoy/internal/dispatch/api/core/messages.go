@@ -563,23 +563,30 @@ const MessageThreadCTE = `
 
 func threadRootDelivery(ctx context.Context, tx pgx.Tx, inReplyTo string) (*string, string, error) {
 	var target *string
-	var delivery *string
-	err := tx.QueryRow(ctx, MessageThreadCTE+`
-		select
-			(select target from thread where in_reply_to is null),
-			(select d.delivery from message_deliveries d join thread t on d.message_id = t.id
-			 order by d.created_at desc, d.attempt desc limit 1)
-	`, inReplyTo).Scan(&target, &delivery)
-	if err != nil {
+	var thread []string
+	if err := tx.QueryRow(ctx, MessageThreadCTE+`
+		select (select target from thread where in_reply_to is null), array(select id::text from thread)
+	`, inReplyTo).Scan(&target, &thread); err != nil {
 		return nil, "", err
 	}
 	if target == nil {
 		return nil, "", nil
 	}
-	if delivery == nil {
-		return target, "steer", nil
+	delivery := "steer"
+	err := store.AsOwnerIn(ctx, tx, store.OwnerReadsThreadDelivery, func(q store.Queryer) error {
+		err := q.QueryRow(ctx, `
+			select delivery from message_deliveries where message_id = any($1::uuid[])
+			order by created_at desc, attempt desc limit 1
+		`, thread).Scan(&delivery)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("read how the thread of message %s was last delivered: %w", inReplyTo, err)
 	}
-	return target, *delivery, nil
+	return target, delivery, nil
 }
 
 func replyThreadTarget(ctx context.Context, tx pgx.Tx, parent MessageReplyParent) (string, error) {

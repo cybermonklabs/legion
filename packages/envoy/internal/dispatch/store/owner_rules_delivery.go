@@ -12,3 +12,8 @@ const OwnerStoresPullRequestHeads OwnerRule = "store pull request heads independ
 // that session too, and its sender still waits for the answer. The route admits only a credential that proves
 // that session, and answers it nothing of the message but the words it was sent. An address alone admits nobody.
 const OwnerAnswersReceivedMessage OwnerRule = "answer a message that the caller's session received"
+
+// OwnerReadsThreadDelivery reads how the newest message of a visible thread was sent to its agent, so that a reply
+// which names no way is sent the same way. An attempt that failed with an error of a hidden project is hidden from the
+// writer of the reply, and without it the reply would interrupt an agent that was only told something aside.
+const OwnerReadsThreadDelivery OwnerRule = "send a reply the way its thread was sent"

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,10 +69,10 @@ func writeReceived(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) err
 	return store.AsOwner(ctx, tx, store.OwnerAnswersReceivedMessage, fn)
 }
 
-func loadReceivedMessage(ctx context.Context, q store.Queryer, id string) (model.Message, error) {
+func (s *server) loadReceivedMessage(ctx context.Context, q store.Queryer, id string) (model.Message, error) {
 	var message model.Message
 	err := readReceived(ctx, q, func(q store.Queryer) (err error) {
-		message, err = core.ScanMessage(q.QueryRow(ctx, messageByIDSQL, id))
+		message, err = s.LoadMessage(ctx, q, "", id)
 		return err
 	})
 	return message, err

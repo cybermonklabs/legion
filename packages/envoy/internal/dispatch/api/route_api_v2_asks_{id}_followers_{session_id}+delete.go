@@ -16,7 +16,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last " +
 			"for another person (403 ACTOR_SESSION_MISMATCH); " +
 			"a bearer that holds no person scope names its session in actor, and acting on another session is " +
-			"403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+			"403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND, with no change, for a session that does not follow it. " +
+			followerRemoveScope + " 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
 		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph},
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().UnfollowV2(w, r, core.V2Body[core.ActorInput](r).Actor)
@@ -29,6 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.AskMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
 			{Condition: apicode.SessionNotFollowing, Code: apicode.FollowerNotFound},
+			{Condition: apicode.FollowerSessionUnseen, Code: apicode.FollowerNotFound},
 		},
 	}
 })

@@ -268,17 +268,6 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 					Caller: core.CallerRuleForTest{Kind: core.CallerPersonalCredentialForTest}}}), next)
 			},
 			func() *http.Request { return decidedAs(personalCaller, http.MethodPost, "/api/v2/going-runs") }},
-		{"the visibility of a session's conversations, for a personal token that holds person",
-			func(next http.HandlerFunc) http.HandlerFunc {
-				return func(w http.ResponseWriter, r *http.Request) {
-					if _, err := api.ConversationVisibilityForTest(r.Context(), nil); err != nil {
-						api.ServerWriteHandlerErrorForTest(served, w, r, err)
-						return
-					}
-					next(w, r)
-				}
-			},
-			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v2/agents/s-1/messages") }},
 	}
 	for _, layer := range layers {
 		t.Run(layer.why, func(t *testing.T) {

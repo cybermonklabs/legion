@@ -50,7 +50,7 @@ func (s *Server) ResolveBroadcastSessions(
 	if err != nil {
 		return nil, readFailure(err)
 	}
-	visible, err := s.projectVisibleSessions(ctx, requested, viewer)
+	visible, _, err := SessionRows(ctx, s.Deps.Store.Pool, requested, viewer)
 	if err != nil {
 		return nil, readFailure(err)
 	}

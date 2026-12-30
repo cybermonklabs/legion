@@ -504,6 +504,12 @@ func (s *server) issueRootMessages(ctx context.Context, key string) ([]model.Mes
 	return roots, rows.Err()
 }
 
+func messageOfListSQL(message, seen string) string {
+	decided := message + ".recipient_decided"
+	return "(" + seen + " is null or case when " + seen + " then " + decided + " is distinct from '" + store.RecipientUnseen + "'" +
+		" else coalesce(" + decided + " in ('" + store.RecipientUnseen + "', '" + store.RecipientAbsent + "'), false) end)"
+}
+
 var agentConversationRootsCTE = `
 		with recursive` + core.UnreadDirectRepliesCTE + `,
 		-- Two indexed branches rather than one scan with an OR across two tables: the roots

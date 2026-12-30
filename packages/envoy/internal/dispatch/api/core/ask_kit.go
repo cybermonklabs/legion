@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -74,6 +76,40 @@ func (k AskKit) ChargeActing(r *http.Request, session string) error {
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
 	return k.mayNameSession(ctx, person, session)
+}
+
+func (k AskKit) HidesRows(ctx context.Context) bool { return ViewerHidesRows(ctx) }
+
+func (k AskKit) SeesFollower(ctx context.Context, caller askroutes.Caller, session string, itself, follows bool) (bool, error) {
+	viewer, err := k.RequestViewer(ctx)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case viewer.Session != "" && viewer.Session == session:
+		return true, nil
+	case !itself && !caller.Human && !caller.Credential.Holds(model.ScopePerson):
+		return true, nil
+	case !follows && access.SeesEveryRow(viewer):
+		return true, nil
+	case !follows:
+		seen, err := k.SessionsInList(ctx, []string{session}, viewer)
+		return seen[session], err
+	case !itself:
+		seen, err := k.SeenSessions(ctx, []string{session})
+		return seen[session], err
+	}
+	ctx = asof.WithoutCut(ctx)
+	seen, _, err := SessionRows(ctx, k.Deps.Store.Pool, []string{session}, viewer)
+	if err != nil || seen[session] {
+		return seen[session], err
+	}
+	stored, err := sessionIsStored(ctx, k.Deps.Store.Pool, session)
+	return err == nil && !stored, err
+}
+
+func (k AskKit) RefuseEnvoy(w http.ResponseWriter, r *http.Request, err error) {
+	k.WriteEnvoyError(w, r, err)
 }
 
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {
