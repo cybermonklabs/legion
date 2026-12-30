@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "requests",
@@ -279,4 +279,12 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# keep
+go_test_part(
+    name = "requests_held_legacy_proof_control_test",
+    of = "requests_test",
+    args = ["-test.run=^TestHeldLegacyPodProofChecksOriginalPod$"],
+    check = "//packages/envoy/scripts:database_skips_check",
 )
