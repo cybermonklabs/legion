@@ -399,16 +399,14 @@ function HeaderActions({
         </span>
       )}
       {snooze === undefined ? null : (
-        <span className="whitespace-nowrap text-xs text-text-muted max-md:hidden">
-          <span className="@max-card-head-snooze-date/cardhead:sr-only">
-            {snooze.kind === "indefinite" ? (
-              "Snoozed until you clear it"
-            ) : (
-              <>
-                Back <Time value={snooze.at} />
-              </>
-            )}
-          </span>
+        <span className="whitespace-nowrap text-xs text-text-muted max-md:hidden @max-card-head-snooze-date/cardhead:sr-only">
+          {snooze.kind === "indefinite" ? (
+            "Snoozed until you clear it"
+          ) : (
+            <>
+              Back <Time value={snooze.at} />
+            </>
+          )}
         </span>
       )}
       {actions.snooze === undefined ? null : (

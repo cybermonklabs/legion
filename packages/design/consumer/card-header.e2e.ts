@@ -248,6 +248,7 @@ for (const width of [438, 413]) {
           }),
           title: of(line.querySelector("[data-card-issue-title]")),
           replied: of(line.querySelector('[data-place="replied"] [aria-hidden="true"]')),
+          chip: of(line.querySelector('[data-place="replied"]')),
         };
       }, HEAD_ORDER);
       const widths = JSON.stringify(
@@ -275,6 +276,9 @@ for (const width of [438, 413]) {
         .soft(drawn.title?.width ?? 0, `the title against a quarter of ${width} px: ${widths}`)
         .toBeGreaterThanOrEqual(width / 4);
       expect.soft(drawn.replied?.width ?? 0, `the replied chip's icon: ${widths}`).toBe(20);
+      expect
+        .soft(drawn.chip?.width ?? 0, `the replied chip keeps its icon's width: ${widths}`)
+        .toBeGreaterThanOrEqual(20);
     });
   }
 }
