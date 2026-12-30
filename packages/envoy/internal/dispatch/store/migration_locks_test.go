@@ -249,6 +249,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261229063508_delivery_rank_trigger_owners":                   {},
 		"20261229051002_launch_team_lifecycle_owner_rights":             {},
 		"20261229233000_search_upkeep_issue_text_owner":                 {},
+		"20261229233100_comment_list_mark_request_right":                {},
 		"20261229051003_issue_eligibility":                              {},
 		"20261225215433_search_omit_plan_bindings":                      {},
 		"20261229185600_search_keep_plan_values":                        {},
