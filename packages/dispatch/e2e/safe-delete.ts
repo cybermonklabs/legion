@@ -1,21 +1,11 @@
-import { randomUUID } from "node:crypto";
-import { open, rename, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { Y } from "@legion/proof-editor/sync-wire";
 
 import type { Artifact } from "../web/src/api/types";
 import { baseUrl, userHeaders } from "./api";
 import { expectTimeout } from "./expect-timeout";
-import { documentDeleteFlagVariables, stackValue } from "./harness-ports";
-import {
-  type DispatchProcess,
-  harnessProcessCount,
-  pinnedTo,
-  serversHaveTestHooks,
-} from "./harness-processes";
+import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { containsUpdate, documentText, readStored } from "./witness/shadow";
@@ -36,40 +26,10 @@ async function expectHookNoContent(
   }
 }
 
-async function writeDocumentDeleteFlag(target: DispatchProcess, value: string): Promise<void> {
-  const project = value.startsWith("project:") ? value.slice("project:".length) : "";
-  if (value !== "off" && value !== "on" && PROJECT_KEY_PATTERN.exec(project)?.[0] !== project) {
-    throw new Error(`The document delete flag must be off, on, or project:<KEY>: ${value}`);
-  }
-  const listener =
-    harnessProcessCount === 1 ? "dispatch" : target === "a" ? "dispatchA" : "dispatchB";
-  const variable = documentDeleteFlagVariables[listener];
-  const path = stackValue(process.env, variable);
-  if (!path) throw new Error(`${variable} must name the document delete flag file for ${target}`);
-
-  const temporary = join(dirname(path), `.document-delete-${randomUUID()}`);
-  const file = await open(temporary, "wx", 0o600);
-  try {
-    try {
-      await file.writeFile(value);
-    } finally {
-      await file.close();
-    }
-    await rename(temporary, path);
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
-  }
-}
-
 export async function setDocumentDeleteFlag(
   process: DispatchProcess,
   value: "off" | "on" | `project:${string}`
 ): Promise<void> {
-  if (!serversHaveTestHooks) {
-    await writeDocumentDeleteFlag(process, value);
-    return;
-  }
   await expectHookNoContent(
     `setting the document delete flag to ${value}`,
     process,
