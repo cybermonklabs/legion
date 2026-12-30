@@ -17,7 +17,7 @@ import {
 } from "@legion/pi-shared/agent-stream-tools"
 import { type Fields, fields, firstLine, text } from "./agent-work"
 import { rememberBoundedEntry } from "./bounded-set"
-import { taskList, taskPlan, todoList } from "./claude-work"
+import { type PlanUpdate, taskList, taskPlan, todoList } from "./claude-work"
 
 export const CLAUDE_TOOL_RECORDS_MAX = 256
 
@@ -197,6 +197,7 @@ function patchHunk(value: unknown): AgentStreamDiffHunk | undefined {
 
 const VIEW_TOOLS: Readonly<Record<string, readonly string[]>> = {
   edit: ["Edit", "MultiEdit", "NotebookEdit", "Write"],
+  taskEdits: ["TaskCreate", "TaskUpdate"],
   tasks: ["TaskList"],
   todo: ["TodoWrite"],
 }
@@ -254,7 +255,10 @@ export interface ClaudeToolRecord {
   readonly denied?: true
 }
 
-export function claudeToolRecord(row: Fields): ClaudeToolRecord | undefined {
+export function claudeToolRecord(
+  row: Fields,
+  planUpdate?: (toolCallId: string) => PlanUpdate | undefined,
+): ClaudeToolRecord | undefined {
   const content = fields(row["message"])?.["content"]
   const results = Array.isArray(content)
     ? content.flatMap((block) => text(fields(block)?.["tool_use_id"]) ?? [])
@@ -270,6 +274,10 @@ export function claudeToolRecord(row: Fields): ClaudeToolRecord | undefined {
       described = { group, view }
       break
     }
+  }
+  const update = described === undefined ? planUpdate?.(toolCallId) : undefined
+  if (update !== undefined) {
+    described = { group: "taskEdits", view: agentStreamPlanUpdate(update.before, update.after) }
   }
   const stamp = text(row["timestamp"])
   const endedAt = stamp === undefined ? Number.NaN : Date.parse(stamp)
@@ -304,13 +312,16 @@ export function claudeToolDescriber(
       return { kind: claudeToolKind(name), ...(view !== undefined && { view }) }
     },
     result: ({ details, toolCallId, toolName }) => {
-      const held = fields(details) ?? live?.(toolCallId)
+      const own = fields(details)
+      const kept = live?.(toolCallId)
+      const held = own ?? kept
       if (held === undefined || held["toolCallId"] !== toolCallId) return {}
       const record = held as unknown as ClaudeToolRecord
-      const group = record.group
+      const viewed = record.view === undefined && kept?.toolCallId === toolCallId ? kept : record
+      const group = viewed.group
       const view =
         group !== undefined && VIEW_TOOLS[group]?.includes(toolName) === true
-          ? record.view
+          ? viewed.view
           : undefined
       const endedAt = record.endedAt
       return {
