@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
-import type { AgentStreamHistoryPage } from "@legion/contracts";
+import { type AgentStreamHistoryPage, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts";
 import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
   AgentStreamPublisher,
 } from "./agent-stream";
 import { historyCursor } from "./agent-stream-history";
+import type { AgentStreamToolDescriber } from "./agent-stream-tools";
 
 const CHILD_PREFIX = "child.";
 const TOKEN_BYTES = 16;
@@ -19,6 +20,7 @@ const NO_RECORD: AgentStreamHistoryRead<unknown> = {
 };
 
 interface Child {
+  readonly record: string;
   readonly token: string;
   readonly secret: Uint8Array;
   source: AgentStreamHistorySource<unknown>;
@@ -26,10 +28,19 @@ interface Child {
   idle: Timer | undefined;
 }
 
+export interface AgentStreamChildrenOptions {
+  readonly describeTools?: (record: string) => AgentStreamToolDescriber;
+}
+
 export class AgentStreamChildren {
   readonly #byRecord = new Map<string, Child>();
   readonly #byToken = new Map<string, Child>();
   readonly #paged = new Set<Child>();
+  readonly #describeTools: ((record: string) => AgentStreamToolDescriber) | undefined;
+
+  constructor(options: AgentStreamChildrenOptions = {}) {
+    this.#describeTools = options.describeTools;
+  }
 
   cursor(record: string, source: AgentStreamHistorySource<unknown>): string {
     let child = this.#byRecord.get(record);
@@ -37,6 +48,7 @@ export class AgentStreamChildren {
       child = {
         idle: undefined,
         pages: undefined,
+        record,
         secret: randomBytes(32),
         source,
         token: randomBytes(TOKEN_BYTES).toString("base64url"),
@@ -90,13 +102,21 @@ export class AgentStreamChildren {
       this.#drop(oldest);
     }
     if (child.pages?.sessionID !== sessionID) {
-      const publisher = new AgentStreamPublisher({ now: Date.now, publish: () => undefined });
+      const publisher = new AgentStreamPublisher({
+        now: Date.now,
+        publish: () => undefined,
+        transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+        ...(this.#describeTools !== undefined && {
+          describeTools: this.#describeTools(child.record),
+        }),
+      });
       const { source } = child;
       publisher.attachHistory(
         sessionID,
         { read: async () => (await source.read()) ?? NO_RECORD },
         () => true,
-        child.secret
+        child.secret,
+        `${CHILD_PREFIX}${child.token}.`
       );
       child.pages = { publisher, sessionID };
     }

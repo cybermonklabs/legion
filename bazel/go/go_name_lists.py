@@ -57,11 +57,9 @@ A by-hand sh_binary owns the untagged binary its data holds too. Each public ent
 as its binary's package, race, gotags and sources with the effective arguments it passes. A shell
 service test holds no inner Go test, so it is no target here either.
 
-Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
+One hole needs no rule here, since the targets cannot make it: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
-module's), and a by-name file (a _test.go file whose tests a plain part's -test.run names, such as
-the pg_stat_statements rows') that lost its `//go:build !race` (its tests
-would then run twice, in the race target and in their part, not nowhere).
+module's).
 
 Usage: go_name_lists.py [--rules FILE] [--findings FILE]   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
@@ -94,6 +92,7 @@ from go_build_tags import compiled, compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
+SHARD_PARTITION_CHECK = "//bazel/go:shard-partition-check.sh"
 TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
 TELEMETRY_MEMORY_MB = 1500
 TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
@@ -378,10 +377,12 @@ def field(problem: str) -> str:
 
 
 def go_code_only(text: str) -> str:
-    """`text` with every comment, string and rune literal (GO_NOT_CODE) blanked out and its
-    newlines kept, in one substitution in the regular expression engine: over the 231 M characters
-    of every .go file git tracks, a Python loop over each character took 35 s, this 7 s."""
-    return GO_NOT_CODE.sub(lambda found: NOT_NEWLINE.sub(" ", found.group()), text)
+    """Blank comments, strings and rune literals, preserving offsets and newlines."""
+    def blank(found):
+        part = found.group()
+        return NOT_NEWLINE.sub(" ", part) if "\n" in part else " " * len(part)
+
+    return GO_NOT_CODE.sub(blank, text)
 
 
 def tests_of(code: str) -> list:
@@ -455,7 +456,7 @@ def module_of(directory: Path) -> Path:
 
 @cache
 def file_test_names(path: Path) -> tuple[frozenset[str], frozenset[str]]:
-    """Parse each compiled source once for the declared and build-specific name checks."""
+    """(the test names, the benchmark names) the file at `path` declares, each file parsed once."""
     code = go_code_only(path.read_text(errors="replace"))
     return frozenset(name for _, name in tests_of(code)), frozenset(GO_BENCHMARK_FUNC.findall(code))
 
@@ -960,7 +961,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
 
-        if "//bazel/go:shard-partition-check.sh" in strings(attributes, "srcs"):
+        srcs = strings(attributes, "srcs")
+        if SHARD_PARTITION_CHECK in srcs:
             continue
         tags = strings(attributes, "tags")
         if (label.startswith(f"//{TELEMETRY_PACKAGE}:telemetry_containers_")
@@ -973,8 +975,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if rule.get("ruleClass") in ("go_test", "go_test_binary"):
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None,
-                          tuple(sorted(set(bazel_patterns.built_gotags(strings(attributes, "gotags"))))),
-                          tuple(strings(attributes, "srcs")))
+                          bazel_patterns.built_gotags(strings(attributes, "gotags")),
+                          tuple(srcs))
             if "ci-inner" in tags or label in held_by_hand:
                 inners[label] = test
             else:
@@ -988,9 +990,13 @@ def go_tests(saved=None, *, graph=None) -> dict:
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
         elif rule.get("ruleClass") == "sh_test" or label in by_hand:
             env = env_of(attributes)
+            variable = LABEL_VARIABLE.fullmatch(env.get("LEGION_WRAPPED_TEST", ""))
+            wrapped_label = absolute(variable.group(1), package) if variable else None
+            if wrapped_label == SHARD_PARTITION_CHECK and "//bazel/tools:with-tools.sh" in srcs:
+                continue
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
-    for label, package, args, data, wrapped, model_binary in wrappers:
+                             wrapped_label, env.get("MODELS_GO_TEST_BINARY")))
+    for label, package, args, data, wrapped_label, model_binary in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
@@ -1004,9 +1010,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
                  for at, word in enumerate(args)
                  if (variable := LABEL_VARIABLE.fullmatch(word))
                  and (target := absolute(variable.group(1), package)) in held]
-        variable = LABEL_VARIABLE.fullmatch(wrapped)
-        in_env = absolute(variable.group(1), package) if variable else None
-        in_env = in_env if in_env in held else None
+        in_env = wrapped_label if wrapped_label in held else None
         if len(named) + bool(in_env) != 1:
             how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
                    else "in more than one $(rootpath ...)" if len(named) > 1
@@ -1091,6 +1095,8 @@ def unread_filter(pattern: str) -> str | None:
         if re.fullmatch(r"\^\(\?(?!:)[^(]*\)\$", top):
             return "a group with a flag or a name, whose names it does not look up one by one"
         for alternative in alternatives(top):
+            if PLAIN_NAME.fullmatch(alternative):
+                continue
             try:
                 re.compile(alternative)
             except re.error as error:
@@ -1364,7 +1370,7 @@ def main() -> str | None:
     # find faults in the others that are none.
     refused = set()
     for label, test in sorted(rules.items()):
-        for flag in ("-test.run", "-test.skip", "-test.bench"):
+        for flag in READ_FLAGS:
             if (pattern := flag_value(test.args, flag)) and (reason := unread_filter(pattern)):
                 problems.append(f"{label}: this check cannot read its {flag} {pattern!r} ({reason}), so it checks no "
                                 f"target of {test.package}: write the list with anchored() of bazel/go/defs.bzl")
@@ -1382,7 +1388,7 @@ def main() -> str | None:
     needed |= {
         test.package
         for test in rules.values()
-        if any(flag_value(test.args, flag) is not None for flag in ("-test.run", "-test.skip", "-test.bench"))
+        if any(flag_value(test.args, flag) is not None for flag in READ_FLAGS)
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
     selections_of: dict = {}

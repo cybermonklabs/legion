@@ -551,3 +551,38 @@ func TestSetTTLMovesEveryCachedRowsDeadline(t *testing.T) {
 		t.Fatalf("after the cut the expiry timer is pending at %v on the row's clock, want one deadline there, the kept heartbeat's retention", armed)
 	}
 }
+
+func TestARowIsReadWhileTheBucketsMaximumAgeChanges(t *testing.T) {
+	t.Parallel()
+	const id = "ses_maxage_read"
+	for name, read := range map[string]func(*SessionRegistry) error{
+		"Get":         func(r *SessionRegistry) error { _, err := r.Get(id); return err },
+		"GetRevision": func(r *SessionRegistry) error { _, _, err := r.GetRevision(id); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTestRegistry(time.Hour)
+			created := time.Now()
+			r.applyWatched(watchedPut(t, id, 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
+			stop, stopped := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(stopped)
+				for hours := time.Duration(2); ; hours = 5 - hours {
+					select {
+					case <-stop:
+						return
+					default:
+						r.SetTTL(hours * time.Hour)
+					}
+				}
+			}()
+			for range 20000 {
+				if err := read(r); err != nil {
+					t.Errorf("read the row while the maximum age changes: %v", err)
+					break
+				}
+			}
+			close(stop)
+			<-stopped
+		})
+	}
+}

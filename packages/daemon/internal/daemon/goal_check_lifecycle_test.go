@@ -699,13 +699,22 @@ func (r *goalTimerRig) designOpened(key string) bool {
 func (r *goalTimerRig) move(key, kind, status string) {
 	r.t.Helper()
 	i := r.issue(key)
-	r.apply(intake.DispatchIssue{Key: key, Type: kind, Seq: r.seq + 1, Status: status, StatusChanged: true,
-		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: true, PersonActor: "operator"})
+	r.apply(asTheIssueWorkerReads(r.t, r.pool, intake.DispatchIssue{Key: key, Type: kind, Seq: r.seq + 1, Status: status,
+		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: true, PersonActor: "operator"}))
 }
 
 func (r *goalTimerRig) readmit(key string) {
 	r.t.Helper()
 	old := r.issue(key)
+	// The person's backlog stopped the root. The issue worker's custody write clears that stop on the
+	// person's later todo, and the workflow re-admits the root on the same move.
+	r.tx(func(ctx context.Context, tx pgx.Tx) error {
+		if todo := r.seq + 1; !old.TodoClearsHold(todo) {
+			return fmt.Errorf("the todo of %s at %d clears no stop: held by %q at %d", key, todo, old.StoppedBy, old.StopSeq)
+		}
+		_, err := r.records.ResumeStopped(ctx, tx, key)
+		return err
+	})
 	r.move(key, "issue.updated", "todo")
 	i := r.issue(key)
 	if i.Phase != phase.Admitted || i.Generation <= old.Generation || r.designOpened(key) {

@@ -116,3 +116,65 @@ func TestOnlyRoutineIsEveryErrorInTheChainMarked(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyWaitsIsEveryErrorInTheChainAWait(t *testing.T) {
+	t.Parallel()
+	plain := New("the launch waits for what its spec reads to catch up")
+	held := Routine(New("the project release holds every start until the daemon's next boot"))
+	parked := Until(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), "a delivery waits for its launch's turn")
+	failure := errors.New("the store did not answer")
+	for name, err := range map[string]error{
+		"a plain wait":                     plain,
+		"a plain wait wrapped with %w":     fmt.Errorf("launch LEGION-209: %w", plain),
+		"a routine wait":                   held,
+		"an Until":                         parked,
+		"the wait sentinel wrapped":        fmt.Errorf("launch LEGION-209: %w", ErrWaiting),
+		"a plain wait joined to a routine": errors.Join(plain, held),
+		"three waits wrapped and joined":   fmt.Errorf("retire LEGION-209: %w", errors.Join(fmt.Errorf("check: %w", plain), held, parked)),
+		"two waits with two %w":            fmt.Errorf("%w: %w", plain, held),
+	} {
+		if !OnlyWaits(err) {
+			t.Errorf("OnlyWaits(%s) = false, want true: every error in it is a wait", name)
+		}
+	}
+	for name, err := range map[string]error{
+		"a plain wait joined to a failure":   errors.Join(plain, failure),
+		"a plain wait and a failure with %w": fmt.Errorf("read the architect's issue LEGION-209: %w: %w", plain, failure),
+		"a wrapped wait joined to a failure": fmt.Errorf("retire LEGION-209: %w", errors.Join(failure, fmt.Errorf("check: %w", plain))),
+		"a failure":                          failure,
+		"a failure wrapped with %w":          fmt.Errorf("launch LEGION-209: %w", failure),
+		"nil":                                nil,
+	} {
+		if OnlyWaits(err) {
+			t.Errorf("OnlyWaits(%s) = true, want false: an error in it is no wait", name)
+		}
+	}
+	stopped := errors.New("the issue stopped before process creation")
+	if named := errors.Join(plain, fmt.Errorf("spawn LEGION-209: %w", stopped)); !OnlyWaits(named, stopped) || OnlyWaits(named) {
+		t.Errorf("a wait joined to an error the caller names: OnlyWaits with the name = %t, without = %t; want true, then false",
+			OnlyWaits(named, stopped), OnlyWaits(named))
+	}
+	if beside := errors.Join(plain, stopped, failure); OnlyWaits(beside, stopped) {
+		t.Errorf("OnlyWaits(a named error beside a failure) = true, want false: the failure is no wait")
+	}
+	if mixed := errors.Join(stopped, failure); OnlyWaits(errors.Join(plain, mixed), mixed) {
+		t.Errorf("OnlyWaits(a wait joined to a named error that holds a failure) = true, want false: the failure is no wait")
+	}
+}
+
+// errorList is an error of a type that cannot be compared, as errors.Join's own is.
+type errorList []error
+
+func (l errorList) Error() string { return errors.Join([]error(l)...).Error() }
+
+func TestOnlyWaitsAnErrorNoTypeCanCompare(t *testing.T) {
+	t.Parallel()
+	uncomparable := errorList{errors.New("the store did not answer")}
+	if OnlyWaits(uncomparable, uncomparable) {
+		t.Errorf("OnlyWaits(an error of a type that cannot be compared) = true, want false")
+	}
+	plain := New("the launch waits for what its spec reads to catch up")
+	if !OnlyWaits(errors.Join(plain), uncomparable) {
+		t.Errorf("OnlyWaits(a wait, named beside an error that cannot be compared) = false, want true")
+	}
+}

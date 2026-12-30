@@ -476,6 +476,33 @@ func TestHealthzFailsWhileTheProxyHoldsNoIntermediate(t *testing.T) {
 	}
 }
 
+func TestHealthzFailsUntilTheHubHasAnsweredTheAuthService(t *testing.T) {
+	t.Parallel()
+	var login atomic.Value
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.LoginReady = func() error { return login.Load().(func() error)() }
+	})
+	for _, row := range []struct {
+		name   string
+		answer error
+		status int
+		code   string
+	}{
+		{"no answer yet", errors.New("no answer yet"), http.StatusServiceUnavailable, "LOGIN_LEVEL_PENDING"},
+		{"a refusal", api.ErrLoginRefused, http.StatusServiceUnavailable, "LOGIN_LEVEL_REFUSED"},
+		{"an accepted level", nil, http.StatusOK, ""},
+	} {
+		login.Store(func() error { return row.answer })
+		status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil)
+		if status != row.status || row.code != "" && decode[wireError](t, body).Code != row.code {
+			t.Fatalf("GET /healthz after %s = %d %s, want %d %s", row.name, status, body, row.status, row.code)
+		}
+		if status, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil); status != http.StatusOK {
+			t.Fatalf("GET /v1/settings after %s = %d %s, want the 200 it always answers", row.name, status, body)
+		}
+	}
+}
+
 func TestHealthzFailsWhileTheHeadIsBeyondThisProcess(t *testing.T) {
 	t.Parallel()
 	var behind atomic.Bool
@@ -894,11 +921,36 @@ func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
 func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
+	purgeAt := time.Now().Add(24 * time.Hour)
+	deleted := policytest.Secret("DELETED_KEY", testApprover, policy.TierHuman, "v1")
+	deleted.DeletedAt = &purgeAt
+	ts.Secrets.Put(deleted)
+	ts.Secrets.Put(refusedSecret("UNOWNED_KEY"))
+	for name, want := range map[string]string{"NOT_A_REAL_SECRET": "absent", "DELETED_KEY": "deleted, human tier", "UNOWNED_KEY": "held, no owner"} {
+		held, ok := ts.Secrets.Get(policytest.ID(name))
+		got := "held"
+		switch {
+		case !ok:
+			got = "absent"
+		case held.DeletedAt != nil:
+			got = "deleted, " + held.Tags[policy.TagTier] + " tier"
+		case held.Tags[policy.TagOwner] == "":
+			got = "held, no owner"
+		}
+		if got != want {
+			t.Fatalf("the store holds %s as %q before the requests, want %q", name, got, want)
+		}
+	}
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	for _, names := range [][]string{{"NOT_A_REAL_SECRET"}, {"github.leg_ion"}, {"run", "WORKER_TOKEN"}} {
+	ask := func(names ...string) (int, []byte) {
+		t.Helper()
 		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", names...)
-		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+		return ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": compact, "session_id": nil})
+	}
+	answers := map[string]answerRead{}
+	for _, names := range [][]string{{"NOT_A_REAL_SECRET"}, {"github.leg_ion"}, {"DELETED_KEY"}, {"UNOWNED_KEY"}, {"run", "WORKER_TOKEN"}} {
+		status, body := ask(names...)
 		if status != http.StatusBadRequest {
 			t.Fatalf("POST /v1/requests (%v) = %d, want 400: %s", names, status, body)
 		}
@@ -906,8 +958,22 @@ func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 		if werr.Code != "UNKNOWN_SECRET" {
 			t.Fatalf("POST /v1/requests (%v): code = %q, want UNKNOWN_SECRET", names, werr.Code)
 		}
-		if want := names[0] + ": "; !strings.HasPrefix(werr.Error, want) || strings.Contains(werr.Error, "WORKER_TOKEN") {
-			t.Errorf("POST /v1/requests (%v): error = %q, want it to begin %q and name no served secret", names, werr.Error, want)
+		refused := names[0] + ": "
+		if !strings.HasPrefix(werr.Error, refused) || strings.Contains(werr.Error, "WORKER_TOKEN") {
+			t.Errorf("POST /v1/requests (%v): error = %q, want it to begin %q and name no served secret", names, werr.Error, refused)
+		}
+		answer := answerOf(t, status, body)
+		answer.body = strings.Replace(answer.body, refused, "", 1)
+		answers[names[0]] = answer
+	}
+	requireSameAnswers(t, "a request, its own name left out", answers)
+
+	deleted.DeletedAt = nil
+	for name, repaired := range map[string]memory.Secret{"DELETED_KEY": deleted, "UNOWNED_KEY": policytest.Secret("UNOWNED_KEY", testApprover, policy.TierAgent, "v1")} {
+		ts.Secrets.Put(repaired)
+		status, body := ask(name)
+		if status != http.StatusOK || decode[wireCreateRequestResponse](t, body).State != "pending" {
+			t.Fatalf("POST /v1/requests (%s) once nothing is wrong with the secret = %d %s; want 200 pending", name, status, body)
 		}
 	}
 }

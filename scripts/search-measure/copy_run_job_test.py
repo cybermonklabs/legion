@@ -1373,6 +1373,36 @@ class RestoreTest(JobFixture):
         self.assertNotIn("private restore detail", json.dumps(records))
 
 
+    def test_public_restore_keeps_validation_timing_and_orphan_count_without_raw_names(self):
+        self.plan["source"] = {"kind": "export"}
+        self.plan["blind_gate"] = True
+        run = self.job()
+        script = self.tool / "packages/envoy/scripts/corpus-copy.sh"
+        script.parent.mkdir(parents=True)
+        private_name = "synthetic private restore identifier"
+        reports = [
+            {"kind": "timing", "part": "version_texts", "seconds": 1.25, "status": 0},
+            {"kind": "timing", "part": "labels", "seconds": 0.5, "status": 0},
+            {"kind": "timing", "part": "projections", "seconds": 2.5, "status": 0},
+            {"kind": "ignored", "name": private_name, "rows": 7},
+        ]
+        script.write_text(
+            'while [[ $1 != --report ]]; do shift; done\n'
+            "cat > \"$2\" <<'ROWS'\n" + "\n".join(map(json.dumps, reports)) + "\nROWS\n"
+            f"printf 'DATABASE_URL={job.local_database(job.PG_PORT, 'dispatch_corpus')}\\n'\n",
+            encoding="utf-8")
+        run.restore("gs://example-bucket/dump", self.tool / "dispatch-migrate", None)
+        records = self.records()
+        timings = [row["report"] for row in records
+                   if row["kind"] == "restore" and row["report"]["kind"] == "timing"]
+        self.assertEqual(timings, reports[:3])
+        [ignored] = [row["report"] for row in records
+                     if row["kind"] == "restore" and row["report"]["kind"] == "ignored"]
+        self.assertEqual(ignored["rows"], 7)
+        self.assertRegex(ignored["name"], r"^sha256:[0-9a-f]{12}$")
+        self.assertNotIn(private_name, json.dumps(records))
+
+
 class RoundTripRewriteTest(JobFixture):
     def test_a_round_trip_restores_for_the_first_unmarked_production_model(self):
         self.plan["source"]["round_trip"] = {}

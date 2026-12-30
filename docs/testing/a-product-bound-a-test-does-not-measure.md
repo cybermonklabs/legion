@@ -34,7 +34,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The arm then reaches each discovery attempt, key-set read and `IssuerSet.Boot` try of those issuers.
   `ciphertest.NewRig`'s doc names each bound it moves to the test's give-up.
 
-- Give `ciphertoken.Options.WaitArm` `testwait.BoundArm(t)` when the verifier asks the test's own stub broker (`ciphertokentest.StubBroker`), as `internal/dispatch/api`'s `stubBrokerTokens` does.
+- Give `ciphertoken.Options.WaitArm` `testwait.BoundArm(t)` when the verifier asks the test's own stub broker (`ciphertokentest.StubBroker`), as `StubBrokerTokens` in `internal/dispatch/api/apitest` does.
   An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
   `TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers` keeps the bound itself, with no arm.
 
@@ -55,11 +55,11 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 - Give a Dispatch process that a test starts `DISPATCH_TEST_OIDC_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process reads the test's own issuer, as `cookieSignIn` and `TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater` do.
   The process then ends each discovery attempt, key-set read and token request of the OIDC readers it builds (the sign-in flow, the service-account token issuers and Identity-Aware Proxy's key set) at that moment, in place of each one's 10 s bound.
   The same deadline backs `identity.Membership.Clock`, so each refresh of a lapsed sign-in's membership ends at that moment instead of `Membership.Confirm`'s 15 s bound.
-  An in-process test that builds those readers from a `bootConfig` sets its `OIDCGiveUp` instead, as `iapBoot` does.
+  An in-process test that builds those readers from a `bootConfig` calls `giveUpOIDCAt` instead, as `iapBoot` does: only a file with the `testhooks` tag can name the field `OIDCGiveUp`.
   `appContextFor` gives the membership of the identity it builds `clocktest.TimeoutsAtGiveUp(t, clock.Real())`.
   Unset, every read and refresh in the process keeps its own bound.
 
-- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line a test-hooked Dispatch writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`); only a Dispatch under `DISPATCH_TEST_HOOKS=1` writes it.
+- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line a test-hooked Dispatch writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`); only `dispatchd-test`, the build with `-tags testhooks`, writes it.
   The line names the request's method, path and remote address, and no listener send.
   No request sends a delivery itself: its write commits a delivery intent, and the outbox's relay sends it after the commit on a context of its own, in whichever process holds the publisher hold (`relay_intent.go`), so a cut request cannot end that send.
   The one listener send a request makes on its own context is a definition's side question, whose system frame `sendSideQuestion` sends through `sendSystemFrame` (`definitions.go`); a test that cuts such a request and asks whether that send outlives it records the send itself.

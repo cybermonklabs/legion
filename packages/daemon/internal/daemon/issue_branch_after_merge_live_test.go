@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -223,7 +224,7 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 }
 
 func branchPreparationOffer(prompt, branch string) string {
-	command := "legion working-copy --branch " + branch
+	command := "\"$(which legion)\" working-copy --branch " + branch
 	for _, line := range strings.Split(prompt, "\n") {
 		if strings.Contains(line, command+" --from ") || strings.Contains(line, command+" --base ") {
 			return line
@@ -240,7 +241,7 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	l.note("before the boot: %s's pull request #%d squash-merged into %s at head %s as %s, %s deleted on origin; the record holds %s at generation 2, its next change open there, starting from #%d merged into %s at %s, the merge snapshot naming that merge, and no pull request row",
 		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, issue.key, issue.number, merged.base, merged.head)
 	_, prompt := l.startTask()
-	start := fmt.Sprintf("legion working-copy --branch %s --base %s --merged-head %s", branch, merged.base, merged.head)
+	start := fmt.Sprintf("\"$(which legion)\" working-copy --branch %s --base %s --merged-head %s", branch, merged.base, merged.head)
 	if !strings.Contains(prompt.Message, start) {
 		t.Fatalf("%s's next-change task is %q, want the working-copy start `%s`", issue.key, prompt.Message, start)
 	}
@@ -383,10 +384,10 @@ func reportsAt(outcome afterMergeOutcome, head, report string) error {
 
 func (l *issueBranchAfterMergeLive) phaseAfterWait(key string, want phase.Phase) phase.Phase {
 	var stands phase.Phase
-	testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		stands = l.d.state().Issues[key].Phase
+	testwait.Holds(stepRecordsWait, 100*time.Millisecond, l.d.stateMeets(func(s api.State) bool {
+		stands = s.Issues[key].Phase
 		return stands == want
-	})
+	}))
 	return stands
 }
 
