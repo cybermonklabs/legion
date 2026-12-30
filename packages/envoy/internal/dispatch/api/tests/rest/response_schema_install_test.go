@@ -213,11 +213,21 @@ func TestWrittenAskPreparationRetriesWithoutMutatingOrReplayingItsSource(t *test
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer the ask: %d %s", answered.Code, answered.Body.Bytes())
 	}
-	rows, err := api.ServerWrittenAskRowsV2ForTest(served, t.Context(), database.Pool, model.Actor{Kind: "user", ID: "alice"}, ask.ID)
+	routes := api.ServerAskRoutesForTest(served)
+	read := func(ctx context.Context) *http.Request {
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v2/asks/"+ask.ID, nil)
+		request.Header.Set(texttrees.Header, "1")
+		return request
+	}
+	written := routes.NewWritten(read(t.Context()))
+	if err := written.ReadBack(t.Context(), routes.Asks.Reads, ask.ID); err != nil {
+		t.Fatal(err)
+	}
+	first, err := written.Row(read(t.Context()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, rawAsk := apitest.MarshalRead(t, rows), apitest.MarshalRead(t, rows[0].Ask)
+	source := apitest.MarshalRead(t, first)
 	var sequence int64
 	if err := database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, issue.Key).Scan(&sequence); err != nil {
 		t.Fatal(err)
@@ -247,9 +257,7 @@ func TestWrittenAskPreparationRetriesWithoutMutatingOrReplayingItsSource(t *test
 				}
 			}
 			ctx := context.WithValue(t.Context(), apitest.CountedRead{}, true)
-			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v2/asks/"+ask.ID, nil)
-			request.Header.Set(texttrees.Header, "1")
-			answer, err := api.ServerCompleteWrittenAskV2ForTest(served, ctx, request, rows)
+			answer, err := written.Row(read(ctx))
 			if reads != 2 {
 				t.Fatalf("tree reads=%d error=%v, want two response attempts", reads, err)
 			}
@@ -263,10 +271,14 @@ func TestWrittenAskPreparationRetriesWithoutMutatingOrReplayingItsSource(t *test
 				!bytes.Contains(answer.Answer.TextTree, []byte(`"kind":"note"`)) {
 				t.Fatalf("one install: answer=%s error=%v, want all texts under the installed schema", apitest.MarshalRead(t, answer), err)
 			}
-			if !bytes.Equal(source, apitest.MarshalRead(t, rows)) || !bytes.Equal(rawAsk, apitest.MarshalRead(t, rows[0].Ask)) {
-				t.Fatal("response preparation mutated its reusable source row, options or answer")
-			}
 			installs.Install = nil
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+				t.Fatal(err)
+			}
+			pmdoc.ForgetDisplayTreesForTest()
+			if again, err := written.Row(read(t.Context())); err != nil || !bytes.Equal(source, apitest.MarshalRead(t, again)) {
+				t.Fatalf("the written ask under its first schema again: %s error=%v, want %s: a repeat changed the rows it was drawn from", apitest.MarshalRead(t, again), err, source)
+			}
 			api.ServerDetachedForTest(served).Wait()
 			var after int64
 			if err := database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, issue.Key).Scan(&after); err != nil || after != sequence {

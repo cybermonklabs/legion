@@ -38,7 +38,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	trees := texttrees.Wanted(r)
-	asks, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]displaymodel.InboxAsk, error) {
+	asks, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]core.InboxAsk, error) {
 		reader := s.ReadDisplayTrees(ctx, trees)
 		asks, err := s.readInboxAsks(ctx, caller, credential, project, assignee, unassigned, trees, reader)
 		if err != nil {

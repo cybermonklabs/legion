@@ -145,9 +145,17 @@ func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.
 // A scan that installs overtake reads every line under one schema, so it finds each block that
 // waits on a person under that schema and none that waits under the other.
 func TestAQuestionBlockScanReadsItsLinesUnderOneSchema(t *testing.T) {
-	useWaitingCopy(t)
+	poll, err := WaitingCopySchemaForTest("poll")
+	if err != nil {
+		t.Fatalf("make poll the waiting type: %v", err)
+	}
+	askAndPoll, err := BothWaitingSchemaForTest("poll")
+	if err != nil {
+		t.Fatalf("make ask and poll the waiting types: %v", err)
+	}
+	useTestBlockSchema(t, poll)
 	pollWaits := active.Load()
-	useAskAndPollWaiting(t)
+	useTestBlockSchema(t, askAndPoll)
 	bothWait := active.Load()
 	const each = 4000
 	var markdown strings.Builder

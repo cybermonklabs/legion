@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -137,7 +136,7 @@ func (s *issueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 		}
 	}
 	source.Piece = true
-	tree, fits := boundedBlockTreeUnder(ctx, texttrees.ModeOfKind(node.Kind), asof.WithoutPrefix(node.Text, placement.Prefix), source, allowance)
+	tree, fits := boundedBlockTreeUnder(ctx, texttrees.ModeOfKind(node.Kind), core.WithoutPrefix(node.Text, placement.Prefix), source, allowance)
 	return tree, fits, nil
 }
 

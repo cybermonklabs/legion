@@ -252,8 +252,6 @@ func ServerCallerSessionFuncForTest(v *server) func(r *http.Request) (string, bo
 
 var ServerClaimSideQuestionForTest = (*server).claimSideQuestion
 
-var ServerCompleteWrittenAskV2ForTest = (*server).CompleteWrittenAskV2
-
 var ServerGateApproveOnlyAskAnswerForTest = (*server).gateApproveOnlyAskAnswer
 
 var ServerGateApproveOnlyStatesForTest = (*server).gateApproveOnlyStates
@@ -321,8 +319,6 @@ var ServerWriteStatusChangeRefusalForTest = (*server).writeStatusChangeRefusal
 var ServerWriteTextRefusalForTest = (*server).WriteTextRefusal
 
 var ServerWriteV2DecodeErrorForTest = (*server).writeV2DecodeError
-
-var ServerWrittenAskRowsV2ForTest = (*server).WrittenAskRowsV2
 
 const SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
 

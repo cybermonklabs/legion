@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -374,7 +373,7 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			reading := &entry.Readings[at]
 			source := called[reading.Node]
 			source.Piece = true
-			core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, asof.WithoutPrefix(core.Deref(reading.Text), prefixes[reading.Node]), source)
+			core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, core.WithoutPrefix(core.Deref(reading.Text), prefixes[reading.Node]), source)
 		}
 	}
 	texttrees.ShapeBuilt(ctx, reader != nil, func(cuts *texttrees.Reader) {
