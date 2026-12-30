@@ -1693,8 +1693,10 @@ A database that records no version runs the newest baseline and then each file t
 The files a baseline covers stay in the release.
 Concurrent migration runners take turns so a migration applies once.
 Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), or up to the bound that the migration sets for itself.
-A concurrent index build or drop of a migration run waits up to five minutes for each lock. The `owed index build` job below waits for its builds' locks with the longest bound that Postgres takes, almost 25 days.
-If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
+A concurrent index build or drop of a migration run waits up to five minutes for each lock.
+A build within the run's 30-second budget (below) waits no longer than what is left of it, and is then recorded as owed.
+The `owed index build` job below waits for its builds' locks with the longest bound that Postgres takes, almost 25 days.
+If a lock holder outlasts the attempts of any other migration, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
 This version reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.

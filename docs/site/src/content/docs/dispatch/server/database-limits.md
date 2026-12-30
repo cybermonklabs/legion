@@ -165,18 +165,22 @@ A migration runs under bounds of its own, not the role's default:
 | Each lock wait of a transactional migration | 5 seconds, or the bound that the migration sets for itself | `LockTimeout` |
 | The lock that the runner takes on a table before the migration's statements | 2 seconds | `FirstLockTimeout` |
 | A migration that drops an index concurrently | 10 minutes, or the bound that the migration declares | `IndexBuildStatementTimeout` |
-| Each lock wait of a concurrent index build or drop | 5 minutes | `IndexBuildLockTimeout` |
+| Each lock wait of a concurrent index build or drop | 5 minutes; for a build within the 30-second budget below, what is left of it | `IndexBuildLockTimeout` |
 
-A concurrent index build has no statement bound, because a build that ends early leaves its index `INVALID`.
-The drop of the index that such a build left has none either.
-
-A migration run records an index build on a table larger than 64 MiB as owed, and a server whose roles include `worker` builds that index in the background.
+A run builds the indexes on tables of up to 64 MiB within one budget of 30 seconds.
+Where the budget ends such a build or its lock wait, the run records the build as owed and goes on.
+It records a build on a larger table as owed at once.
+A server whose roles include `worker` builds the owed indexes in the background ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 Each lock wait of such a build has the longest bound that Postgres takes, almost 25 days.
+
+A few builds have no budget, because their release must wait for them.
+They have no statement bound, because a build that ends early leaves its index `INVALID`.
+The drop of the index that such a build left has none either.
 
 When a lock wait times out, the runner ends the attempt, logs a warning and tries again.
 It stops when those attempts and the pauses between them would pass 3 minutes together (`LockTimeoutRetryBudget`).
-A concurrent index build or drop that waited its 5 minutes has spent that already, so the run does not try it again.
-A statement that reaches its statement bound fails with SQLSTATE `57014`, and the run does not try it again either.
+A concurrent drop, or a build without the budget, that waited its 5 minutes has spent that already, so the run does not try it again.
+Outside the budget, a statement that reaches its statement bound fails with SQLSTATE `57014`, and the run does not try it again either.
 
 What a failure stops depends on what applied the migration:
 
@@ -196,14 +200,16 @@ It dials a connection of its own, outside every pool, and closes it when the sta
 The watch of a background index build takes a connection of the index builds' own pool instead.
 When an attempt runs past what is left of the run's 3 minutes, the watch cancels the migration's own statement if that statement waits for an `ACCESS EXCLUSIVE` lock on a table or index, or waits for any lock while the migration holds an `ACCESS EXCLUSIVE` lock on a table or index that existed before the attempt.
 The reads that queue behind such a lock then go on.
-It never cancels another session.
+The only other session that a run cancels is that of the background job for owed index builds, where that session's lock on a table or index is in the migration's way.
 
 A long index build or drop can also pass the limits of a `gcp:Dispatch` deployment:
 
 - With the migrate step off, the startup probe stops a container that does not serve within 30 minutes of its start, so it can stop a server while it applies a migration.
   A background index build starts only once the server serves, so this probe does not stop it.
   The server asks Postgres to cancel the statement as it stops, but it can exit before it sends that request.
-  A cancelled build leaves its index `INVALID`, and the next attempt drops that index and builds it again.
+  A cancelled build leaves its index `INVALID`.
+  The next run records that build as owed, and the background job drops the index and builds it again.
+  Where the release must wait for the build, the next run itself does both.
 
 - With the migrate step on, the migrate Job ends at its deadline, 30 minutes by default, and sends Postgres no cancel.
 
