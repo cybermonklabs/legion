@@ -12,7 +12,6 @@ go_library(
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
-        "@org_golang_x_sync//singleflight",
     ],
 )
 
