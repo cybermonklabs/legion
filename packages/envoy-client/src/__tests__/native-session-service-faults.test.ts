@@ -125,8 +125,16 @@ describe("faults by call", () => {
       .slice(before)
       .map(({ body }) => decodeHeartbeatAnswer(body));
     expect(answers).toMatchObject([
-      { result: { mail: { state: "known", newest: new Map([[SESSION, 0n]]) } } },
-      { result: { mail: { state: "known", newest: new Map([[SESSION, 1n]]) } } },
+      {
+        result: {
+          mail: expect.objectContaining({ state: "known", newest: new Map([[SESSION, 0n]]) }),
+        },
+      },
+      {
+        result: {
+          mail: expect.objectContaining({ state: "known", newest: new Map([[SESSION, 1n]]) }),
+        },
+      },
     ]);
     expect(answers[0]?.request_id).toBe(answers[1]?.request_id);
   });
