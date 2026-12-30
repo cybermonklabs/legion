@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -138,7 +139,7 @@ func (b *missedOrderBoard) IssueRow(ctx context.Context, key string) (dispatch.I
 			HandedOver: true, LastSeq: b.root.Revision}, nil
 	}
 	row, err := b.racingRecoveryBoard.IssueRow(ctx, key)
-	row.Rank, row.ResolvedRepo = "B", "acme/widgets"
+	row.Rank, row.ResolvedRepo, row.Parent = "B", "acme/widgets", record.ParentOf(b.parent)
 	return row, err
 }
 
@@ -295,6 +296,79 @@ func (r missedReopenRig) mirror() {
 	}
 }
 
+func (r missedReopenRig) resume(by dispatch.Actor) missedReopenRig {
+	r.t.Helper()
+	moves := []json.RawMessage{}
+	labels := []string{}
+	if r.served.Labeled {
+		labels = append(labels, dispatch.LegionLabel)
+	}
+	move := func(actor dispatch.Actor, status string) {
+		moves = append(moves, nativeStatusMove(writeChild, int64(len(r.history)+len(moves))+1, actor, status,
+			map[string]any{"parent": record.ParentOf(r.orders.parent), "rank": "B", "labels": labels}))
+	}
+	if r.served.Status == "todo" {
+		move(listedProofPerson, "in_progress")
+	}
+	move(by, "todo")
+	r.history = append(slices.Clip(r.history), moves...)
+	for i := range moves {
+		seq := int64(len(r.history) - len(moves) + i + 1)
+		r.board.events[1000+seq] = moves[i]
+		r.show(seq)
+		r.deliver(seq)
+	}
+	return r
+}
+
+func (r missedReopenRig) standing() string {
+	r.t.Helper()
+	r.finishWork()
+	issue := readIssue(r.t, r.w.pool, writeChild)
+	var failures []string
+	for _, defect := range r.defects() {
+		if defect.Open() {
+			failures = append(failures, defect.Result)
+		}
+	}
+	return fmt.Sprintf("%s at %s, held %t, %d starts, open failures %v", issue.Status, issue.Phase, issue.StoppedBy != "", r.childStarts(), failures)
+}
+
+func (r missedReopenRig) childStarts() (starts int) {
+	r.t.Helper()
+	if err := r.w.pool.QueryRow(r.t.Context(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`,
+		writeChild).Scan(&starts); err != nil {
+		r.t.Fatal(err)
+	}
+	return starts
+}
+
+func (r missedReopenRig) free() bool {
+	r.t.Helper()
+	child := readIssue(r.t, r.w.pool, writeChild)
+	return child.StoppedBy == "" && child.Status != record.DoneStatus
+}
+
+func (r missedReopenRig) requireNoWork(freeInOrder bool) {
+	r.t.Helper()
+	if starts, free := r.childStarts(), r.free(); starts != 0 || free && !freeInOrder {
+		r.t.Errorf("a history beyond what the late read can settle left the child free %t with %d starts; want no start, and it free only where delivery in order frees it, which is %t",
+			free, starts, freeInOrder)
+	}
+}
+
+func (r missedReopenRig) resumers() map[string]dispatch.Actor {
+	r.t.Helper()
+	resumers := map[string]dispatch.Actor{missedOrderPersonsTodo: listedProofPerson, "another session's todo": {Kind: "session", ID: "ses-other"}}
+	for seq := range int64(len(r.history)) {
+		event := r.event(seq + 1)
+		if event.Type == "issue.updated" && event.Actor.Kind == "session" && event.Payload.Status == "backlog" && slices.Contains(event.Payload.Changed, "status") {
+			resumers["a todo by "+event.Actor.ID+", which parked the child"] = event.Actor
+		}
+	}
+	return resumers
+}
+
 func (r missedReopenRig) markNotices(from int64) {
 	r.t.Helper()
 	for seq := from; seq <= int64(len(r.history)); seq++ {
@@ -327,6 +401,14 @@ func (r missedReopenRig) takeNoticeAlone(seq int64) {
 	}
 }
 
+func (r missedReopenRig) requireListingFree() {
+	r.t.Helper()
+	child := readIssue(r.t, r.w.pool, writeChild)
+	if waits, err := r.w.listingWaitsForMissedStop(r.t.Context(), *child, r.served.Revision); err != nil || waits {
+		r.t.Errorf("a listing at %d of the settled child, whose record stands at %d, waits for a read: %t, %v", r.served.Revision, child.LastDispatchSeq, waits, err)
+	}
+}
+
 func (r missedReopenRig) park() {
 	r.t.Helper()
 	const event = 2002
@@ -352,10 +434,17 @@ func (r missedReopenRig) waitOnChildren() {
 }
 
 const (
+	missedOrderPersonsTodo = "a person's todo"
+
 	missedOrderActor   = "stop actor "
 	missedOrderOutbox  = "outbox "
 	missedOrderFailure = "failure "
 	missedOrderTaken   = "events taken besides results "
+)
+
+var (
+	missedOrderHolder   = regexp.MustCompile(`stopped by "[^"]+"`)
+	missedOrderReceipts = regexp.MustCompile(`, receipts [^\n]*`)
 )
 
 func missedOrderWithout(custody string, prefixes ...string) string {
@@ -466,7 +555,7 @@ type missedReopenDefect struct {
 
 func (r missedReopenRig) requireFailures(want ...missedReopenDefect) {
 	r.t.Helper()
-	kept := r.defects()
+	kept := slices.DeleteFunc(r.defects(), func(defect record.Defect) bool { return !defect.Open() })
 	if len(kept) != len(want) {
 		r.t.Fatalf("the retained failures of %s = %+v, want %+v", writeChild, kept, want)
 	}
@@ -618,8 +707,7 @@ func TestAMissedReopenAfterAStopKeepsEachClosedPeriod(t *testing.T) {
 func TestAMissedReopenKeepsNoFailureThatDispatchRetractedAfterIt(t *testing.T) {
 	t.Parallel()
 	r := newMissedReopenRig(t,
-		issueEvent(writeChild, 6, "result.retracted", listedProofPerson, map[string]any{"issue": writeChild, "check_issue": writeChild,
-			"result_id": missedReopenFirstResult, "check_block_id": "verify-doc", "commit_sha": missedReopenHead}),
+		missedOrderWithdrawal(6),
 		nativeStatusMove(writeChild, 7, listedProofPerson, "todo", map[string]any{"parent": writeRoot, "rank": "B", "changed": []string{"title"}}))
 	if err := r.queue.reconcile(t.Context(), intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1007, Revision: 7}); err != nil {
 		t.Fatalf("the read of the title edit at 7: %v", err)
@@ -696,10 +784,11 @@ type missedOrderCase struct {
 	walked    bool
 	waits     bool
 	brief     bool
-	idle      bool
+	resumes   bool
 	grows     bool
 	owed      bool
 	generated bool
+	limits    []missedLimit
 	taken     int
 	lastStop  int64
 	kept      []string
@@ -736,6 +825,23 @@ func missedOrderCancelled(seq int64, close map[string]any) json.RawMessage {
 	return issueEvent(writeChild, seq, "issue.closed", nativeManager, map[string]any{"key": writeChild, "title": writeChild, "parent": writeRoot,
 		"status": record.DoneStatus, "rank": "B", "labels": []string{dispatch.LegionLabel}, "resolved_repo": "acme/widgets",
 		"closed_at": missedReopenAt(seq), "close": close})
+}
+
+func missedOrderReasoned(seq int64) json.RawMessage {
+	return missedOrderCancelled(seq, map[string]any{"reason": "Nothing is left to do.", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"})
+}
+
+func missedOrderOtherNotice(seq int64) json.RawMessage {
+	return issueEvent(writeChild, seq, intake.StopReachedEventType, listedProofPerson, map[string]any{"by": "CAPTURE-861", "by_seq": 5, "cause": "backlog"})
+}
+
+func missedOrderWithdrawal(seq int64) json.RawMessage {
+	return issueEvent(writeChild, seq, "result.retracted", listedProofPerson, map[string]any{"issue": writeChild, "check_issue": writeChild,
+		"result_id": missedReopenFirstResult, "check_block_id": "verify-doc", "commit_sha": missedReopenHead})
+}
+
+func missedOrderByManager(seq int64, status string) json.RawMessage {
+	return nativeStatusMove(writeChild, seq, nativeManager, status, map[string]any{"parent": writeRoot, "rank": "B"})
 }
 
 func missedOrderUnverified(seq int64) json.RawMessage {
@@ -783,7 +889,7 @@ func TestAMissedClosedPeriodSettlesAsItsEventsDoInOrder(t *testing.T) {
 			later: []json.RawMessage{missedReopenClose(5), missedReopenFailure(6, missedReopenSecondResult), missedReopenTodo(7), listedProofNotice(8, 9)}},
 		{name: "the stop after a fold", brief: true, read: 7, later: []json.RawMessage{missedOrderFold(5), missedReopenTodo(6), listedProofNotice(7, 9)}},
 		{name: "the stop after a cancelled close that ends its parent's wait", waits: true, read: 7,
-			later: []json.RawMessage{missedOrderCancelled(5, map[string]any{"reason": "Nothing is left to do.", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"}),
+			later: []json.RawMessage{missedOrderReasoned(5),
 				missedReopenTodo(6), listedProofNotice(7, 9)}},
 		{name: "the stop after a close that nothing verified", brief: true, read: 7,
 			later: []json.RawMessage{missedOrderUnverified(5), missedReopenTodo(6), listedProofNotice(7, 9)}},
@@ -805,11 +911,10 @@ func TestAMissedClosedPeriodBetweenStopsSettlesAsItsEventsDoInOrder(t *testing.T
 				missedReopenFailure(5, missedReopenSecondResult), missedReopenTodo(6), listedProofNotice(7, 9)}},
 		{name: "the stops of two sources after one todo", read: 5,
 			whole: []json.RawMessage{missedOrderBegin(), missedReopenClose(2), missedReopenTodo(3), listedProofNotice(4, 9),
-				issueEvent(writeChild, 5, intake.StopReachedEventType, listedProofPerson, map[string]any{"by": "CAPTURE-861", "by_seq": 5, "cause": "backlog"})}},
+				missedOrderOtherNotice(5)}},
 		{name: "a failure withdrawn after the stop", grows: true, lastStop: 5, read: 6,
 			whole: append(missedOrderClosed(), missedOrderTodoBy(4, "ses-other"), listedProofNotice(5, 9),
-				issueEvent(writeChild, 6, "result.retracted", listedProofPerson, map[string]any{"issue": writeChild, "check_issue": writeChild,
-					"result_id": missedReopenFirstResult, "check_block_id": "verify-doc", "commit_sha": missedReopenHead}))},
+				missedOrderWithdrawal(6))},
 		{name: "a closed period with no failure between two stops", brief: true, read: 8,
 			later: []json.RawMessage{listedProofNotice(5, 9), missedReopenClose(6), missedReopenTodo(7), listedProofNotice(8, 10)}},
 		{name: "a closed period with a failure between two stops", read: 9,
@@ -822,11 +927,11 @@ func TestAMissedClosedPeriodBetweenStopsSettlesAsItsEventsDoInOrder(t *testing.T
 		{name: "the child's own park after a close that is itself missed", brief: true, open: true, read: 5, later: []json.RawMessage{missedOrderMove(5, "backlog", nil)}},
 		{name: "a todo between the stops of two sources", open: true, read: 4,
 			whole: []json.RawMessage{missedOrderBegin(), listedProofNotice(2, 9), missedOrderMove(3, "todo", nil),
-				issueEvent(writeChild, 4, intake.StopReachedEventType, listedProofPerson, map[string]any{"by": "CAPTURE-861", "by_seq": 5, "cause": "backlog"})}},
+				missedOrderOtherNotice(4)}},
 		{name: "the stop after one todo of a child that an older stop holds", held: true, read: 5, later: []json.RawMessage{listedProofNotice(5, 9)}},
-		{name: "the stop after a move of the closed child to in_progress", idle: true, read: 5,
+		{name: "the stop after a move of the closed child to in_progress", read: 5,
 			whole: append(missedOrderClosed(), missedOrderOutOfClose(4, "in_progress"), listedProofNotice(5, 9))},
-		{name: "the child's own park out of a closed period", idle: true, read: 4, whole: append(missedOrderClosed(), missedOrderOutOfClose(4, "backlog"))},
+		{name: "the child's own park out of a closed period", read: 4, whole: append(missedOrderClosed(), missedOrderOutOfClose(4, "backlog"))},
 	})
 }
 
@@ -846,8 +951,13 @@ func TestAMissedClosedPeriodUnderEachBindingSettlesAsItsEventsDoInOrder(t *testi
 			whole: []json.RawMessage{missedOrderBegin(), missedOrderDaemonTodo(2), missedOrderMove(3, "backlog", nil)}},
 		{name: "the stop after a session's todo of a child that no task binds", brief: true, unbound: true, read: 5,
 			whole: append(missedOrderClosed(), missedOrderTodoBy(4, "ses-other"), listedProofNotice(5, 9))},
-		{name: "the stop after a session's todo of a child that a person's stop holds", brief: true, held: true, read: 5,
-			whole: append(missedOrderClosed(), missedOrderTodoBy(4, "ses-other"), listedProofNotice(5, 9))},
+		{name: "the stop after a session's todo of a closed child that a person's park holds", brief: true, open: true, taken: 4, read: 6,
+			whole: []json.RawMessage{missedOrderBegin(), missedOrderMove(2, "backlog", nil), missedReopenClose(3), missedReopenFailure(4, missedReopenFirstResult),
+				missedOrderTodoBy(5, "ses-other"), listedProofNotice(6, 9)}},
+		{name: "a park before the daemon's own todo of a child that stands at todo", open: true, taken: 2, lastStop: 3, read: 4,
+			whole: []json.RawMessage{missedOrderBegin(), missedReopenTodo(2), missedOrderMove(3, "backlog", nil), missedOrderDaemonTodo(4)}},
+		{name: "a stop after a todo that follows a close nothing verified", open: true, read: 5,
+			whole: []json.RawMessage{missedOrderBegin(), missedReopenTodo(2), missedOrderUnverified(3), missedReopenTodo(4), listedProofNotice(5, 9)}},
 		{name: "the stop after a move under another parent", brief: true, read: 6, later: []json.RawMessage{missedOrderMoved(5, "todo"), listedProofNotice(6, 9)}},
 		{name: "the stop after a missed close and a move under another parent", brief: true, open: true, read: 6,
 			later: []json.RawMessage{missedOrderMoved(5, "todo"), listedProofNotice(6, 9)}},
@@ -859,8 +969,38 @@ func TestAMissedClosedPeriodUnderEachBindingSettlesAsItsEventsDoInOrder(t *testi
 				missedOrderUnderOther(missedReopenTodo(5)), listedProofNotice(6, 9)}},
 		{name: "the stop after a cancelled close under another parent", brief: true, open: true, read: 5,
 			whole: []json.RawMessage{missedOrderBegin(), missedOrderMoved(2, "in_progress"),
-				missedOrderUnderOther(missedOrderCancelled(3, map[string]any{"reason": "Nothing is left to do.", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"})),
+				missedOrderUnderOther(missedOrderReasoned(3)),
 				missedOrderUnderOther(missedReopenTodo(4)), listedProofNotice(5, 9)}},
+	})
+}
+
+func TestAMissedTodoBetweenStopsSettlesAsItsEventsDoInOrder(t *testing.T) {
+	t.Parallel()
+	requireEachOrderSettlesAlike(t, []missedOrderCase{
+		{name: "a todo between two stops of one source", resumes: true, open: true,
+			whole: []json.RawMessage{missedOrderBegin(), listedProofNotice(2, 9), missedOrderMove(3, "todo", nil), listedProofNotice(4, 10)}},
+		{name: "a todo after two stops of one source and the todo between them", open: true, lastStop: 4,
+			whole: []json.RawMessage{missedOrderBegin(), listedProofNotice(2, 9), missedOrderMove(3, "todo", nil), listedProofNotice(4, 10),
+				missedOrderMove(5, "in_progress", nil), missedOrderMove(6, "todo", nil)}},
+		{name: "a todo between the park of a child that a walk holds and another source's stop", resumes: true, open: true, walked: true, taken: 1,
+			whole: []json.RawMessage{missedOrderBegin(), listedProofNotice(2, 9), missedOrderMove(3, "backlog", nil), missedOrderMove(4, "todo", nil), missedOrderOtherNotice(5)}},
+		{name: "a session's todo between its own park and a stop", resumes: true, open: true,
+			whole: []json.RawMessage{missedOrderBegin(), missedOrderByManager(2, "backlog"), missedOrderByManager(3, "todo"), listedProofNotice(4, 9)}},
+		{name: "a session's todo between a person's park and a stop", open: true,
+			whole: []json.RawMessage{missedOrderBegin(), missedOrderMove(2, "backlog", nil), missedOrderByManager(3, "todo"), listedProofNotice(4, 9)}},
+	})
+}
+
+func TestAMissedWithdrawalOrUnverifiedCloseSettlesAsItsEventsDoInOrder(t *testing.T) {
+	t.Parallel()
+	requireEachOrderSettlesAlike(t, []missedOrderCase{
+		{name: "a failure withdrawn after the todo that reopened its child", open: true, taken: 4, whole: append(missedOrderClosed(), missedReopenTodo(4), missedOrderWithdrawal(5), listedProofNotice(6, 9))},
+		{name: "the park after a close that nothing verified of a child that no task binds", open: true, unbound: true,
+			whole: []json.RawMessage{missedOrderBegin(), missedOrderUnverified(2), missedOrderOutOfClose(3, "backlog")}},
+		{name: "the park after a cancelled close of a child that no task binds", open: true, unbound: true,
+			whole: []json.RawMessage{missedOrderBegin(), missedOrderReasoned(2), missedOrderOutOfClose(3, "backlog")}},
+		{name: "the park after a fold of a child that no task binds", open: true, unbound: true,
+			whole: []json.RawMessage{missedOrderBegin(), missedOrderFold(2), missedOrderOutOfClose(3, "backlog")}},
 	})
 }
 
@@ -874,7 +1014,8 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 				history = slices.Concat(missedOrderClosed(), []json.RawMessage{missedReopenTodo(4)}, tc.later)
 			}
 			last := int64(len(history))
-			endsInNotice := missedOrderIsNotice(history[last-1])
+			lastStop := cmp.Or(tc.lastStop, last)
+			stopsOnNotice := missedOrderIsNotice(history[lastStop-1])
 			rig := func(t *testing.T) missedReopenRig {
 				r := newMissedOrderRig(t, tc.open, history)
 				root := writeRoot
@@ -908,7 +1049,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 			}
 			start := int64(tc.taken) + 1
 			var want, mirrored, wantAtStop, mirroredAtStop string
-			var reached, free bool
+			var reached, free, freeInOrder bool
 			for _, inOrder := range []struct {
 				name  string
 				skip  bool
@@ -938,7 +1079,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 							*inOrder.stop = r.custody()
 						}
 					}
-					*inOrder.left = r.custody()
+					*inOrder.left, freeInOrder = r.custody(), r.free()
 				}) {
 					return
 				}
@@ -968,7 +1109,7 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 			for _, order := range []struct {
 				name   string
 				skip   bool
-				idle   bool
+				walks  bool
 				want   string
 				atStop string
 				leaves []string
@@ -976,7 +1117,12 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 			}{
 				{name: "one late read", run: func(r missedReopenRig) { r.deliver(read) }},
 				{name: "a late read of the first event it missed", skip: tc.brief, run: func(r missedReopenRig) { r.deliver(start) }},
-				{name: "a listing", skip: tc.brief, idle: tc.idle, run: missedReopenRig.list},
+				{name: "a listing", skip: tc.brief, run: func(r missedReopenRig) {
+					before := r.custody()
+					if r.list(); r.custody() == before {
+						r.deliver(read)
+					}
+				}},
 				{name: "a late read while the mirror is ahead", skip: tc.brief, want: kept.Replace(mirrored), atStop: mirroredAtStop,
 					run: func(r missedReopenRig) { r.mirror(); r.deliver(read) }},
 				{name: "a late read that fails before each commit", skip: tc.brief,
@@ -985,10 +1131,10 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 					run: func(r missedReopenRig) { r.markNotices(start); r.deliver(read) }},
 				{name: "a late read of notices marked with no effect that fails before each commit", skip: tc.brief || !notices || reached,
 					run: func(r missedReopenRig) { r.markNotices(start); r.interrupt("% 2 = 1", func() { r.deliver(read) }) }},
-				{name: "a late read after the last notice was taken alone", skip: tc.brief || !endsInNotice || !reached, leaves: []string{missedOrderOutbox},
-					run: func(r missedReopenRig) { r.takeNoticeAlone(last); r.deliver(read) }},
-				{name: "a late read after a walk of the last stop", skip: tc.brief || !endsInNotice || !reached || !free, leaves: []string{missedOrderActor, missedOrderOutbox},
-					run: func(r missedReopenRig) { r.takeNoticeAlone(last); r.forgetNotice(last); r.deliver(read) }},
+				{name: "a late read after the last notice was taken alone", skip: tc.brief || !stopsOnNotice || !reached, walks: true, leaves: []string{missedOrderActor, missedOrderOutbox},
+					run: func(r missedReopenRig) { r.takeNoticeAlone(lastStop); r.deliver(read) }},
+				{name: "a late read after a walk of the last stop", skip: tc.brief || !stopsOnNotice || !reached || !free, walks: true, leaves: []string{missedOrderActor, missedOrderOutbox},
+					run: func(r missedReopenRig) { r.takeNoticeAlone(lastStop); r.forgetNotice(lastStop); r.deliver(read) }},
 				{name: "a log that grows after a read died before its first commit", skip: !tc.grows, run: grown(1)},
 				{name: "a log that grows after a read died before its second commit", skip: !tc.grows, run: grown(2)},
 				{name: "a log that grows after a read died before its third commit", skip: !tc.grows, run: grown(3)},
@@ -998,32 +1144,77 @@ func requireEachOrderSettlesAlike(t *testing.T, cases []missedOrderCase) {
 				}
 				t.Run(order.name, func(t *testing.T) {
 					t.Parallel()
-					r := rig(t)
-					r.show(last)
-					leaves := slices.Concat(tc.leaves, order.leaves)
-					custody := func() string { return missedOrderWithout(r.custody(), leaves...) }
-					want := missedOrderWithout(cmp.Or(order.want, late), leaves...)
-					atStop := missedOrderWithout(cmp.Or(order.atStop, wantAtStop), leaves...)
-					if !tc.owed {
-						atStop = missedOrderWithFailuresOf(atStop, want)
-					}
-					left, before := want, custody()
-					if order.idle {
-						left = before
-					}
-					order.run(r)
-					if got := custody(); got != left && !(tc.grows && got == atStop) {
-						t.Errorf("%s left\n%s\nwant:\n%s", order.name, got, left)
-					}
-					for seq := start; seq <= last; seq++ {
-						r.deliver(seq)
-					}
-					if got := custody(); got != want {
-						t.Errorf("the later delivery of each event left\n%s\nwant what each event leaves in order:\n%s", got, want)
+					limited := slices.ContainsFunc(tc.limits, func(limit missedLimit) bool { return order.walks || !limit.takenFirst })
+					var resumers map[string]dispatch.Actor
+					t.Run("late", func(t *testing.T) {
+						r := rig(t)
+						r.show(last)
+						leaves := slices.Concat(tc.leaves, order.leaves)
+						if tc.walked {
+							leaves = append(leaves, missedOrderActor, missedOrderOutbox)
+						}
+						compared := func(custody string) string {
+							if order.walks || tc.walked {
+								custody = missedOrderReceipts.ReplaceAllString(missedOrderHolder.ReplaceAllString(custody, "stopped by a stop"), "")
+							}
+							return missedOrderWithout(custody, leaves...)
+						}
+						custody := func() string { return compared(r.custody()) }
+						want := compared(cmp.Or(order.want, late))
+						atStop := compared(cmp.Or(order.atStop, wantAtStop))
+						if !tc.owed {
+							atStop = missedOrderWithFailuresOf(atStop, want)
+						}
+						order.run(r)
+						whole := r.custody()
+						if limited {
+							r.requireNoWork(freeInOrder)
+						} else if got := compared(whole); got != want && !(tc.grows && got == atStop) {
+							t.Errorf("%s left\n%s\nwant:\n%s", order.name, got, want)
+						}
+						if tc.resumes || missedOrderWithout(whole, missedOrderOutbox) != missedOrderWithout(cmp.Or(order.want, late), missedOrderOutbox) {
+							resumers = r.resumers()
+						}
+						if limited {
+							resumers = map[string]dispatch.Actor{missedOrderPersonsTodo: listedProofPerson}
+						}
+						for seq := start; seq <= last; seq++ {
+							r.deliver(seq)
+						}
+						if limited {
+							r.requireNoWork(freeInOrder)
+						} else if got := custody(); got != want {
+							t.Errorf("the later delivery of each event left\n%s\nwant what each event leaves in order:\n%s", got, want)
+						}
+						r.requireListingFree()
+					})
+					for name, by := range resumers {
+						var got, want string
+						if !t.Run("late, then "+name, func(t *testing.T) {
+							r := rig(t)
+							r.show(last)
+							order.run(r)
+							for seq := lastStop + 1; seq <= last; seq++ {
+								r.deliver(seq)
+							}
+							got = r.resume(by).standing()
+						}) || !t.Run("in order, then "+name, func(t *testing.T) {
+							r := rig(t)
+							for seq := start; seq <= last; seq++ {
+								r.show(seq)
+								r.deliver(seq)
+							}
+							want = r.resume(by).standing()
+						}) {
+							continue
+						}
+						if got != want {
+							t.Errorf("%s, then %s, left\n%s\nwant what each event leaves in order:\n%s", order.name, name, got, want)
+						}
 					}
 				})
 			}
-			if !tc.brief && endsInNotice {
+			if !tc.brief && missedOrderIsNotice(history[last-1]) {
 				t.Run("a reload that missed only the last event", func(t *testing.T) {
 					t.Parallel()
 					r := rig(t)

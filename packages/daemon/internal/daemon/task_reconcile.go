@@ -1074,59 +1074,25 @@ func (q *taskIssueQueue) readMissedChildReopen(ctx context.Context, shown dispat
 	at.Revision = todo.Hint.Revision
 	at.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: at.Status, IssueRevision: at.Revision,
 		Changed: &dispatch.WorkflowPeopleSource{EventID: todo.Hint.Event, Sequence: todo.Hint.Revision, At: stored.At, Actor: stored.Actor}}}
-	reopen, err := q.readTaskChildReopen(ctx, at)
-	if err != nil || reopen == nil {
-		return nil, err
-	}
-	standing, withdrawn, err := q.standingFailures(ctx, reopen.Failures, shown.Revision)
-	if err != nil {
-		return nil, err
-	}
-	reopen.Failures, reopen.Retractions = standing, append(reopen.Retractions, withdrawn...)
-	return reopen, nil
-}
-
-func (q *taskIssueQueue) standingFailures(ctx context.Context, failures []intake.TaskChildClose, through int64) (standing []intake.TaskChildClose, withdrawn []intake.TaskCloseObservation, err error) {
-	for _, failure := range failures {
-		retracted, err := intake.ReadTaskResultRetraction(ctx, q.work.dispatch.EventsPage, failure.Result(), through)
-		if err != nil {
-			return nil, nil, err
-		}
-		if retracted.Event == 0 {
-			standing = append(standing, failure)
-			continue
-		}
-		withdrawn = append(withdrawn, retracted)
-	}
-	return standing, withdrawn, nil
+	return q.readTaskChildReopen(ctx, at)
 }
 
 func (q *taskIssueQueue) keepMissedFailures(ctx context.Context, shown dispatch.WorkflowSnapshot, local record.Issue, before int64) error {
 	if shown.Parent == nil || local.ClosedOnChecksAt == nil || !record.ClosedByItsRecord(local) {
 		return nil
 	}
-	failures, withdrawn, err := intake.ReadTaskChildFailures(ctx, q.work.dispatch.EventsPage, local, before)
-	if err != nil {
-		return err
-	}
-	standing, since, err := q.standingFailures(ctx, failures, shown.Revision)
-	withdrawn = append(withdrawn, since...)
-	if err != nil || len(standing) == 0 && len(withdrawn) == 0 {
+	failures, err := intake.ReadTaskChildFailures(ctx, q.work.dispatch.EventsPage, local, before)
+	if err != nil || len(failures) == 0 {
 		return err
 	}
 	if err := q.checkTaskChildBinding(ctx, shown); err != nil {
 		return err
 	}
-	for _, failure := range standing {
+	for _, failure := range failures {
 		write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
 			return q.work.engine.KeepClosedChildCheckFailure(ctx, tx, failure.Result(), &failure, nil)
 		})
 		if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(failure.Event()), failure.Result(), write); err != nil {
-			return err
-		}
-	}
-	for _, retraction := range withdrawn {
-		if err := q.applyTaskCloseFactFrom(ctx, "dispatch-closed-check-recovery", retraction.Event, retraction.Fact); err != nil {
 			return err
 		}
 	}
@@ -1161,13 +1127,87 @@ func (q *taskIssueQueue) applyMissedClose(ctx context.Context, shown dispatch.Wo
 			return err
 		}
 	}
-	if closed.Fact.VerifiedCloseAt == nil {
-		return q.work.applyTaskFold(ctx, &local, closed.Fact)
+	if !closed.EndsWork() || closed.Fact.VerifiedCloseAt != nil {
+		return q.applyTaskCloseFactFrom(ctx, "dispatch", closed.Event, closed.Fact)
 	}
-	return q.applyTaskCloseFactFrom(ctx, "dispatch", closed.Event, closed.Fact)
+	id := taskFoldID(closed.Fact)
+	if shown.Parent == nil {
+		id = intake.DispatchEventID(closed.Event)
+	}
+	return q.work.applyTaskFold(ctx, &local, id, closed.Fact)
 }
 
-func (q *taskIssueQueue) missedStopNotices(ctx context.Context, local record.Issue, missed []intake.TaskMissedEvent) (map[int64]string, error) {
+func (q *taskIssueQueue) lateTodo(ctx context.Context, snapshot dispatch.WorkflowSnapshot, change intake.TaskIssueLifecycle, id string, todo intake.DispatchIssue, provenAt int64) (bool, error) {
+	local, err := q.readTaskIssue(ctx, "read the stop that a todo meets", todo.Key)
+	if err != nil || local == nil || local.StoppedBy == "" || claim.IsTreeRoot(local.Key, local.Tree) || cmp.Or(local.StopSeq, provenAt) <= todo.Seq {
+		return false, err
+	}
+	applied, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
+	if err != nil || applied[id] {
+		return false, err
+	}
+	bySession := !change.Resumed && !change.OwnTodo
+	if bySession && (!change.SessionResume || snapshot.Parent == nil) {
+		return false, nil
+	}
+	if !bySession && local.Status != "todo" {
+		return true, nil
+	}
+	earlier, _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, todo.Key, 0, todo.Seq-1)
+	if err != nil {
+		return false, err
+	}
+	holder, ended, closed, moved := "", false, false, false
+	for _, event := range earlier {
+		life := event.Lifecycle
+		switch {
+		case event.Close != nil:
+			if snapshot.Parent == nil || event.Close.EndsWork() {
+				ended, closed = true, true
+			}
+		case event.Notice != nil:
+			if !closed {
+				holder, ended = cmp.Or(holder, event.Notice.Fact.By), true
+			}
+		case event.Retraction != nil:
+		case missedEventStops(snapshot, event):
+			if life.Change.Parked && closed {
+				continue
+			}
+			ended = true
+			if !life.Change.ParentParked && holder != life.Change.Actor {
+				holder = cmp.Or(holder, life.Change.Actor)
+				if record.SessionStop(holder) && holder != life.Change.Actor {
+					holder = record.StopActorDispatch
+				}
+			}
+		case life.Change.Resumed, life.Change.SessionResume && !life.Change.OwnTodo && (holder == "" || holder == life.Change.Actor):
+			holder, ended, closed, moved = "", false, false, false
+		case !life.Issue.DaemonActor && life.Issue.Status != "todo":
+			moved = true
+		}
+	}
+	if local.Status == "todo" && !ended && !moved {
+		return false, nil
+	}
+	if !bySession || holder != "" && holder != change.Actor {
+		return !bySession, nil
+	}
+	if ended {
+		return true, nil
+	}
+	ofTree, err := store.ReadOnly(ctx, q.work.pool, "read whether a session of the tree wrote the todo", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return q.work.records.SessionClaimsTree(ctx, tx, local.Tree, todo.ActorSession)
+	})
+	return !ofTree, err
+}
+
+type missedNotice struct {
+	source  string
+	reached bool
+}
+
+func (q *taskIssueQueue) missedStopNotices(ctx context.Context, local record.Issue, missed []intake.TaskMissedEvent) (map[int64]missedNotice, error) {
 	var ids []string
 	for _, event := range missed {
 		if event.Notice != nil {
@@ -1177,7 +1217,7 @@ func (q *taskIssueQueue) missedStopNotices(ctx context.Context, local record.Iss
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", ids)
+	applied, err := intake.Applied(ctx, q.work.pool, "dispatch", ids)
 	if err != nil {
 		return nil, err
 	}
@@ -1187,20 +1227,47 @@ func (q *taskIssueQueue) missedStopNotices(ctx context.Context, local record.Iss
 	if err != nil {
 		return nil, err
 	}
-	sources := make(map[int64]string, len(ids))
+	notices := make(map[int64]missedNotice, len(ids))
 	for _, event := range missed {
 		if event.Notice == nil {
 			continue
 		}
-		notice := event.Notice
+		notice := missedNotice{reached: seen[event.Notice.Fact.By].BySeq >= event.Notice.Fact.BySeq}
 		switch {
-		case !taken[intake.DispatchEventID(notice.Event)]:
-			sources[notice.Event] = "dispatch"
-		case !claim.IsTreeRoot(local.Key, local.Tree) && seen[notice.Fact.By].BySeq < notice.Fact.BySeq:
-			sources[notice.Event] = lostStopNoticeSource
+		case !applied[intake.DispatchEventID(event.Notice.Event)]:
+			notice.source = "dispatch"
+		case !claim.IsTreeRoot(local.Key, local.Tree) && !notice.reached:
+			notice.source = lostStopNoticeSource
+		}
+		notices[event.Notice.Event] = notice
+	}
+	return notices, nil
+}
+
+func (q *taskIssueQueue) holdFromTakenStop(ctx context.Context, local *record.Issue, missed []intake.TaskMissedEvent, notices map[int64]missedNotice) (*record.Issue, error) {
+	taken := int64(0)
+	for _, event := range missed {
+		if event.Notice != nil && notices[event.Notice.Event].reached {
+			taken = max(taken, event.Notice.Fact.Seq)
 		}
 	}
-	return sources, nil
+	if local.StoppedBy == "" || local.StopSeq >= taken {
+		return local, nil
+	}
+	if local.StopSeq == 0 {
+		existing, err := q.existingHoldOf(ctx, local.Key)
+		if err != nil || existing.seq == 0 {
+			return local, err
+		}
+		taken = max(taken, existing.seq)
+	}
+	if err := store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := q.work.records.HoldStopSeq(ctx, tx, local.Key, local.StoppedBy, taken)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return q.readTaskIssue(ctx, "read the issue after dating its hold", local.Key)
 }
 
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through int64, scanned *int64) error {
@@ -1229,16 +1296,22 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil {
 		return err
 	}
-	*scanned = through
-	stops := func(event intake.TaskMissedEvent) bool {
-		return missedEventStops(snapshot, event) && (event.Notice == nil || notices[event.Notice.Event] != "")
-	}
-	lastStop := local.StopSeq
-	for _, event := range missed {
-		if _, seq := event.At(); stops(event) {
-			lastStop = max(lastStop, seq)
+	if child {
+		if local, err = q.holdFromTakenStop(ctx, local, missed, notices); err != nil || local == nil {
+			return err
 		}
 	}
+	*scanned = through
+	stops := func(event intake.TaskMissedEvent) bool {
+		return missedEventStops(snapshot, event) && (event.Notice == nil || notices[event.Notice.Event].source != "")
+	}
+	lastMissedStop := int64(0)
+	for _, event := range missed {
+		if stops(event) {
+			_, lastMissedStop = event.At()
+		}
+	}
+	lastStop := max(local.StopSeq, lastMissedStop)
 	for _, event := range missed {
 		if local, err = q.readTaskIssue(ctx, "read the issue before an event it missed", snapshot.Issue); err != nil || local == nil {
 			return err
@@ -1251,7 +1324,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			q.work.log.Info(line, append([]any{"issue", snapshot.Issue, "event_id", intake.DispatchEventID(id), "seq", seq,
 				"recorded", local.LastDispatchSeq, "shown", snapshot.Revision}, more...)...)
 		}
-		if child && seq <= lastStop && local.Behind(seq) && (event.Lifecycle == nil || stops(event)) {
+		if child && seq <= lastStop && local.Behind(seq) && (event.Notice != nil || event.Close != nil || stops(event)) {
 			if err := q.keepMissedFailures(ctx, snapshot, *local, seq); err != nil {
 				return err
 			}
@@ -1262,7 +1335,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 				continue
 			}
 			say("issue worker: a stop notice the worker missed is applied at its own event", "by", event.Notice.Fact.By, "bySeq", event.Notice.Fact.BySeq)
-			err = q.applyStopNoticeFrom(ctx, notices[id], id, event.Notice.Fact)
+			err = q.applyStopNoticeFrom(ctx, notices[id].source, id, event.Notice.Fact)
 		case stops(event):
 			if held && !child {
 				continue
@@ -1270,10 +1343,19 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			say("issue worker: a stop the worker missed is taken at its own event")
 			life := *event.Lifecycle
 			_, err = q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue)
+		case event.Retraction != nil:
+			if !child {
+				continue
+			}
+			say("issue worker: a withdrawal the worker missed applies to the child at its own event")
+			if err := q.applyTaskCloseFactFrom(ctx, "dispatch", id, event.Retraction.Fact); err != nil {
+				return err
+			}
+			continue
 		case !local.Behind(seq) || !precedesStop && !(held && local.TodoClearsHold(seq)):
 			continue
 		case event.Close != nil:
-			if !child {
+			if !child || snapshot.Parent != nil && !event.Close.EndsWork() {
 				continue
 			}
 			say("issue worker: a close the worker missed applies to the child at its own event", "last_stop", lastStop)
@@ -1291,7 +1373,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		if err != nil {
 			return err
 		}
-		if precedesStop && !stops(event) && !sessionTodo {
+		if child && seq < lastMissedStop && !stops(event) && !sessionTodo {
 			current, err := q.readTaskIssue(ctx, "read whether the child took an event it missed", snapshot.Issue)
 			if err != nil {
 				return err
@@ -1303,7 +1385,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 				} else if !owed {
 					continue
 				}
-				return fmt.Errorf("the event at %d of %s has not settled, so the stop at %d after it waits", seq, snapshot.Issue, lastStop)
+				return fmt.Errorf("the event at %d of %s has not settled, so the stop at %d after it waits", seq, snapshot.Issue, lastMissedStop)
 			}
 		}
 	}
@@ -1433,6 +1515,15 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		if existing, err = q.existingHoldOf(ctx, hint.Issue); err != nil {
 			return false, err
+		}
+	}
+	if !stop {
+		late, err := q.lateTodo(ctx, snapshot, change, event, fact, existing.seq)
+		if err != nil {
+			return false, err
+		}
+		if late {
+			ctx = intake.WithLateTodo(ctx, fact.Key, fact.Seq)
 		}
 	}
 	if recovered {

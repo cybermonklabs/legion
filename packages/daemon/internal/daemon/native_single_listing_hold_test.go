@@ -74,7 +74,7 @@ func TestASingleNativeListingAppliesAHoldingNoticeAndTheLaterTodo(t *testing.T) 
 				r.resumed("after one listing at 7", 7)
 				return
 			}
-			r.held("after one listing at 7", writeRoot, 7)
+			r.heldInRunOf(6, "after one listing at 7", writeRoot, 7)
 		})
 	}
 }

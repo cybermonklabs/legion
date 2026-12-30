@@ -79,10 +79,13 @@ func TestASameStatusListingThatMovesAChildWaitsForTheExclusiveTreePass(t *testin
 			log := []json.RawMessage{
 				listedProofMove(2, listedProofPerson, "todo", false),
 				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+				listedProofMove(4, listedProofPerson, record.DoneStatus, false, "resolved_priority"),
 				listedProofMove(5, listedProofPerson, "todo", false),
+				listedProofMove(6, listedProofPerson, "todo", false, "title"),
 				listedProofMove(7, listedProofPerson, "todo", tc.handed, "labels"),
 			}
 			r := newListedProofRig(t, log, tc.child, tc.root)
+			r.w.dispatch = listedProofHistory{r.w.dispatch.(*eventLogDispatch)}
 			r.listOnly(7, tc.handed, writeChild)
 			got := r.child()
 			if !r.retainedWork().Settle || got.Tree != writeRoot || got.Generation != tc.child.Generation || got.ReadmittedSeq != 0 ||

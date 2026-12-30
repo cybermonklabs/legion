@@ -36,6 +36,58 @@ type missedKind struct {
 	write func(seq int64, at missedIssue) (json.RawMessage, missedIssue, bool)
 }
 
+type missedLimit struct {
+	name       string
+	takenFirst bool
+}
+
+func missedLimits(start missedStart, missed []string, lastStop int) []missedLimit {
+	free, parked, closed := len(start.taken) == 0 || slices.Contains(start.taken, "a person's todo"), false, false
+	for _, name := range missed[:lastStop] {
+		reopens := false
+		switch name {
+		case "a person's todo", "a person's todo under another parent":
+			reopens = true
+		case "the controller's todo":
+			reopens = !start.unbound
+		case "the managing session's todo":
+			reopens = !start.unbound && (free || parked)
+		case "another session's todo":
+			reopens = !start.unbound && free
+		case "a verified close", "a fold", "a cancelled close":
+			closed = true
+		case "a close that nothing verified":
+			closed = closed || start.unbound
+		case "the managing session's plain park":
+			parked = parked || free && !closed
+			free = free && closed
+		case "the removal of the label", "a person's todo without the label":
+			free = false
+		case "a person's park", "a person's park under another parent", "the daemon's own park", "a stop notice", "another source's stop notice":
+			free = free && closed
+		}
+		if reopens {
+			free, parked, closed = true, false, false
+		}
+	}
+	var limits []missedLimit
+	if missed[lastStop] == "a stop notice" || missed[lastStop] == "another source's stop notice" {
+		if parked {
+			limits = append(limits, missedLimit{name: "a session's missed park before the stop that was taken first", takenFirst: true})
+		}
+		if closed {
+			limits = append(limits, missedLimit{name: "a missed close that no todo reopened before the stop that was taken first", takenFirst: true})
+		}
+	}
+	asked := slices.IndexFunc(missed, func(name string) bool {
+		return name == "the controller's todo" || name == "the managing session's todo" || name == "another session's todo"
+	})
+	if removed := slices.Index(missed, "the removal of the parent"); asked >= 0 && removed > asked && !slices.Contains(missed[removed:], "a move back under its parent") {
+		limits = append(limits, missedLimit{name: "a missed todo of a session or the controller before the removal of the parent"})
+	}
+	return limits
+}
+
 type missedStart struct {
 	name    string
 	taken   []string
@@ -293,6 +345,11 @@ func (set missedSet) histories() []missedOrderCase {
 				names[i] = kind.name
 			}
 			tc.name = start.name + ": " + strings.Join(names, ", ")
+			stopped := len(names) - 1
+			if last != "" {
+				stopped--
+			}
+			tc.limits = missedLimits(start, names, stopped)
 			tc.grows = last != ""
 			tc.owed = last != "" && !slices.Contains([]string{"a new title", "a new priority", "a comment", "a withdrawal"}, last)
 			cases = append(cases, tc)
@@ -318,7 +375,7 @@ func (set missedSet) histories() []missedOrderCase {
 						if tail.stop || long(tail) || !set.everyTail && !slices.Contains(set.tails, tail.name) {
 							continue
 						}
-						if _, longest, ok := add(after, tail, longer); ok {
+						if ended, longest, ok := add(after, tail, longer); ok && ended.closedAt == 0 {
 							emit(append(slices.Clip(taken), tail), longest, tail.name)
 						}
 					}
@@ -348,6 +405,26 @@ func missedSample(cases []missedOrderCase, size int) []missedOrderCase {
 	sample := slices.Clone(cases)
 	rand.New(rand.NewPCG(8526, 1)).Shuffle(len(sample), func(i, j int) { sample[i], sample[j] = sample[j], sample[i] })
 	return sample[:min(size, len(sample))]
+}
+
+func TestAMissedHistoryBeyondEachKnownLimitStartsNoWork(t *testing.T) {
+	t.Parallel()
+	limits := map[string]string{
+		"an open child: the managing session's plain park, a stop notice":                                  "a session's missed park before the stop that was taken first",
+		"an open child: the managing session's plain park, a stop notice, a person's todo":                 "a session's missed park before the stop that was taken first",
+		"an open child: a verified close, the daemon's own todo, a stop notice":                            "a missed close that no todo reopened before the stop that was taken first",
+		"a closed child: the managing session's todo, the removal of the label, the removal of the parent": "a missed todo of a session or the controller before the removal of the parent",
+	}
+	cases := slices.DeleteFunc(slices.Concat(missedShortSet.histories(), missedCoreSet.histories()), func(tc missedOrderCase) bool { return limits[tc.name] == "" })
+	if len(cases) != len(limits) {
+		t.Fatalf("premise: %d of the %d histories are built", len(cases), len(limits))
+	}
+	for _, tc := range cases {
+		if len(tc.limits) != 1 || tc.limits[0].name != limits[tc.name] {
+			t.Fatalf("premise: %s stands beyond %v, want %s", tc.name, tc.limits, limits[tc.name])
+		}
+	}
+	requireEachOrderSettlesAlike(t, cases)
 }
 
 func TestEachShortMissedHistorySettlesAsItsEventsDoInOrder(t *testing.T) {

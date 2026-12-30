@@ -53,6 +53,25 @@ func TaskRootReopened(ctx context.Context, issue string, revision int64) bool {
 	return ok && revision > 0 && reopen.issue == issue && reopen.revision == revision
 }
 
+type lateTodoKey struct{}
+
+type lateTodo struct {
+	issue    string
+	revision int64
+}
+
+// WithLateTodo marks a child's todo that a newer stop already holds the child against, where that
+// todo, delivered before the stop, opened the child's next generation.
+func WithLateTodo(ctx context.Context, issue string, revision int64) context.Context {
+	return context.WithValue(ctx, lateTodoKey{}, lateTodo{issue: issue, revision: revision})
+}
+
+// IsLateTodo reports whether this fact is the todo that WithLateTodo marked.
+func IsLateTodo(ctx context.Context, issue DispatchIssue) bool {
+	todo, ok := ctx.Value(lateTodoKey{}).(lateTodo)
+	return ok && todo.issue == issue.Key && todo.revision == issue.Seq
+}
+
 type TaskIssueLifecycle struct {
 	ParentChanged bool
 	RemovedLabel  bool
@@ -275,7 +294,7 @@ type TaskChildReopen struct {
 	Issue       DispatchIssue
 	Change      TaskIssueLifecycle
 	Failures    []TaskChildClose
-	Retractions []TaskCloseObservation
+	Retractions []DispatchResultChanged
 	project     string
 	tree        string
 	generation  uint64
@@ -314,16 +333,16 @@ func (close TaskChildClose) Result() DispatchResultChanged { return close.result
 func (close TaskChildClose) Event() int64 { return close.event }
 
 // ReadTaskChildFailures reads the failed results of the verified closed period that the child's record holds,
-// and the withdrawals among them, also where that period ended before the revision `before`: the record has
-// not taken the event that ended it.
-func ReadTaskChildFailures(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error), local record.Issue, before int64) (failures []TaskChildClose, withdrawn []TaskCloseObservation, err error) {
+// also where that period ended before the revision `before`: the record has not taken the event that ended it.
+// A failure that Dispatch withdrew before that revision is none.
+func ReadTaskChildFailures(ctx context.Context, pages func(context.Context, string, int64) (dispatch.EventPage, error), local record.Issue, before int64) ([]TaskChildClose, error) {
 	if local.Parent == nil || local.Tree == "" || claim.IsTreeRoot(local.Key, local.Tree) {
-		return nil, nil, nil
+		return nil, nil
 	}
 	period := &TaskChildReopen{Hint: IssueHint{Issue: local.Key, Revision: before}, Issue: DispatchIssue{Key: local.Key, Parent: *local.Parent},
 		project: local.Project, tree: local.Tree, generation: local.Generation, through: before - 1, recorded: local.LastDispatchSeq}
-	err = period.readLastClosedPeriod(ctx, pages, local)
-	return period.Failures, period.Retractions, err
+	err := period.readLastClosedPeriod(ctx, pages, local)
+	return period.Failures, err
 }
 
 // ReadTaskChildReopen binds the authorized todo the snapshot names to the parent the child is recorded
@@ -445,7 +464,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 			}
 			if result.Retracted {
 				if slices.ContainsFunc(reopen.Failures, func(failure TaskChildClose) bool { return retractsCheckResult(result, failure.result) }) {
-					reopen.Retractions = append(reopen.Retractions, TaskCloseObservation{Event: event.ID, Fact: result})
+					reopen.Retractions = append(reopen.Retractions, result)
 					reopen.Failures = slices.DeleteFunc(reopen.Failures, func(failure TaskChildClose) bool {
 						return retractsCheckResult(result, failure.result)
 					})
@@ -535,12 +554,13 @@ type TaskStopNotice struct {
 }
 
 // TaskMissedEvent is one stored event that the issue worker takes at its own event where it missed
-// it: a lifecycle event (Lifecycle), an issue.stopped notice (Notice) or a close that ends the
-// issue's work (Close).
+// it: a lifecycle event (Lifecycle), an issue.stopped notice (Notice), a close (Close) or the
+// withdrawal of a result of one of the issue's own checks (Retraction).
 type TaskMissedEvent struct {
-	Lifecycle *TaskStopEvent
-	Notice    *TaskStopNotice
-	Close     *TaskMissedClose
+	Lifecycle  *TaskStopEvent
+	Notice     *TaskStopNotice
+	Close      *TaskMissedClose
+	Retraction *TaskMissedRetraction
 }
 
 // At answers the id and the sequence of the stored event in the issue's own log.
@@ -550,25 +570,36 @@ func (e TaskMissedEvent) At() (id, seq int64) {
 		return e.Notice.Event, e.Notice.Fact.Seq
 	case e.Close != nil:
 		return e.Close.Event, e.Close.Fact.Seq
+	case e.Retraction != nil:
+		return e.Retraction.Event, e.Retraction.Fact.Seq
 	}
 	return e.Lifecycle.Hint.Event, e.Lifecycle.Hint.Revision
 }
 
-// TaskMissedClose is one stored issue.closed event that ends an issue's work: Dispatch's verified
-// close, a fold into another issue or a reasoned cancellation.
+// TaskMissedClose is one stored issue.closed event.
 type TaskMissedClose struct {
 	Event int64
 	Fact  DispatchIssue
 }
 
+// EndsWork says Dispatch verified the close, folded the issue into another or took a reasoned
+// cancellation: each ends the issue's work, also where Dispatch binds the issue to a parent task.
+func (c TaskMissedClose) EndsWork() bool {
+	return c.Fact.VerifiedCloseAt != nil || c.Fact.FoldedCloseSeq != 0 || c.Fact.CancelledCloseSeq != 0
+}
+
+// TaskMissedRetraction is one stored result.retracted event of the issue's own check.
+type TaskMissedRetraction struct {
+	Event int64
+	Fact  DispatchResultChanged
+}
+
 // ReadTaskMissedStops reads the issue's stored events after `after` through `through` and answers,
-// in sequence order, each park, each label removal, each move to todo that can resume the issue (a
-// person's or the controller's, TaskIssueLifecycle.Resumed, the daemon's own, OwnTodo, or a
-// session's, SessionResume, which reopens only a child that Dispatch binds to a parent task), each
-// close that ends its work and each issue.stopped notice. It drops none: the issue worker takes
-// each at its own event (R36), so a stop it missed still ends the run that stop reached, and a
-// later move resumes only what it resumes. A stored move to todo proves no run, so it outdates no
-// notice: only a readmission the daemon proved does (settleStopReached).
+// in sequence order, each status move, each label removal, each close, each withdrawal of a result
+// of its own checks and each issue.stopped notice. It drops none: the issue worker takes each at its
+// own event (R36), so a stop it missed still ends the run that stop reached, and a later move
+// resumes only what it resumes. A stored move to todo proves no run, so it outdates no notice: only
+// a readmission the daemon proved does (settleStopReached).
 //
 // It also answers the parent the last issue event of the interval names, empty where none names one.
 func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (missed []TaskMissedEvent, parent string, err error) {
@@ -587,8 +618,14 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			}
 			closed := fact.(DispatchIssue)
 			parent = closed.Parent
-			if closed.VerifiedCloseAt != nil || closed.FoldedCloseSeq != 0 || closed.CancelledCloseSeq != 0 {
-				missed = append(missed, TaskMissedEvent{Close: &TaskMissedClose{Event: event.ID, Fact: closed}})
+			missed = append(missed, TaskMissedEvent{Close: &TaskMissedClose{Event: event.ID, Fact: closed}})
+		case "result.retracted":
+			fact, err := taskCloseFactOf(event)
+			if err != nil {
+				return fmt.Errorf("decode the withdrawal of a result of %s at revision %d: %w", issue, event.Seq, err)
+			}
+			if result := fact.(DispatchResultChanged); result.RecordsOwnCheck() {
+				missed = append(missed, TaskMissedEvent{Retraction: &TaskMissedRetraction{Event: event.ID, Fact: result}})
 			}
 		case "issue.updated":
 			change, fact, err := decodeTaskIssueLifecycle(event)
@@ -596,7 +633,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 				return err
 			}
 			parent = fact.Parent
-			if change.Resumed || change.OwnTodo || change.SessionResume || change.Parked || change.RemovedLabel {
+			if change.RemovedLabel || fact.StatusChanged {
 				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
 					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})
 			}

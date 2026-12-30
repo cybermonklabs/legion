@@ -113,22 +113,28 @@ func (r heldChildRig) listing(seq int64) {
 	})
 }
 
-func (r heldChildRig) held(when string, by string, stopSeq int64) {
+func (r heldChildRig) stands(when string, by string, stopSeq int64, generation uint64, readmitted int64) {
 	r.t.Helper()
 	got := readIssue(r.t, r.w.pool, writeChild)
-	if got.StoppedBy != by || got.StopSeq != stopSeq || got.Generation != 1 || got.ReadmittedSeq != 0 {
-		r.t.Fatalf("%s %s = stopped by %q at its own %d, generation %d, re-admitted at %d; want it held by %s at its own %d, generation 1, no re-admission",
-			writeChild, when, got.StoppedBy, got.StopSeq, got.Generation, got.ReadmittedSeq, by, stopSeq)
+	if got.StoppedBy != by || got.StopSeq != stopSeq || got.Generation != generation || got.ReadmittedSeq != readmitted {
+		r.t.Fatalf("%s %s = stopped by %q at its own %d, generation %d, re-admitted at %d; want it stopped by %q at its own %d, generation %d, re-admitted at %d",
+			writeChild, when, got.StoppedBy, got.StopSeq, got.Generation, got.ReadmittedSeq, by, stopSeq, generation, readmitted)
 	}
+}
+
+func (r heldChildRig) held(when string, by string, stopSeq int64) {
+	r.t.Helper()
+	r.stands(when, by, stopSeq, 1, 0)
+}
+
+func (r heldChildRig) heldInRunOf(todo int64, when string, by string, stopSeq int64) {
+	r.t.Helper()
+	r.stands(when, by, stopSeq, 2, todo)
 }
 
 func (r heldChildRig) resumed(when string, todo int64) {
 	r.t.Helper()
-	got := readIssue(r.t, r.w.pool, writeChild)
-	if got.StoppedBy != "" || got.StopSeq != 0 || got.Generation != 2 || got.ReadmittedSeq != todo {
-		r.t.Fatalf("%s %s = stopped by %q at its own %d, generation %d, re-admitted at %d; want no hold, generation 2, re-admitted at its todo at %d",
-			writeChild, when, got.StoppedBy, got.StopSeq, got.Generation, got.ReadmittedSeq, todo)
-	}
+	r.stands(when, "", 0, 2, todo)
 }
 
 // TestANativeChildTodoOlderThanItsHoldingStopDoesNotResume: Dispatch sequences are per issue, so a
@@ -136,7 +142,8 @@ func (r heldChildRig) resumed(when string, todo int64) {
 // its log through 4. A person's todo is at its own 5. Then writeRoot's stop, at writeRoot's own 8,
 // marked it on its walk (stop_seq 0) and took the fence, and Dispatch wrote writeChild's notice of
 // that stop at writeChild's own 6. The todo at 5 was made before the stop and must leave the hold,
-// whether the issue worker takes the events or the listing hands them over. The notice at 6 records
+// whether the issue worker takes the events or the listing hands them over. It opens writeChild's
+// next run under that hold, as it does where the stop comes after it. The notice at 6 records
 // the hold's own sequence though its fence claim is a duplicate, and the todo at 7 clears the hold.
 // A notice does not move writeChild's cursor, so the issue worker that takes the todo at 7 from the
 // listing first reads writeChild's log after its cursor for a stop it missed: the Dispatch stand-in
@@ -158,32 +165,45 @@ func TestANativeChildTodoOlderThanItsHoldingStopDoesNotResume(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		listing bool
+		inOrder bool
 	}{
+		{name: "each event in order, the stop after the todo", inOrder: true},
 		{name: "the issue worker takes each event"},
 		{name: "the listing hands each event to the issue worker", listing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newHeldChildRig(t, []json.RawMessage{todo(5), notice, todo(7)}, 4, walked)
+			log := []json.RawMessage{todo(5), notice, todo(7)}
+			if tc.inOrder {
+				r := newHeldChildRig(t, log, 4, nil)
+				r.event("todo", 5)
+				r.resumed("after its todo at 5", 5)
+				r.notice(6)
+				r.heldInRunOf(5, "after its notice at 6", writeRoot, 6)
+				r.event("todo", 7)
+				r.stands("after its todo at 7", "", 0, 3, 7)
+				return
+			}
+			r := newHeldChildRig(t, log, 4, walked)
 			r.held("after the walk", writeRoot, 0)
 			if tc.listing {
 				r.listing(5)
 			} else {
 				r.event("todo", 5)
 			}
-			r.held("after its todo at 5, made before the stop", writeRoot, 0)
+			r.heldInRunOf(5, "after its todo at 5, made before the stop", writeRoot, 0)
 			if tc.listing {
 				r.listing(6)
 			} else {
 				r.notice(6)
 			}
-			r.held("after its notice at 6, whose fence the walk took", writeRoot, 6)
+			r.heldInRunOf(5, "after its notice at 6, whose fence the walk took", writeRoot, 6)
 			if tc.listing {
 				r.listing(7)
 			} else {
 				r.event("todo", 7)
 			}
-			r.resumed("after its todo at 7, made after the stop", 7)
+			r.stands("after its todo at 7, made after the stop", "", 0, 3, 7)
 		})
 	}
 }
@@ -224,11 +244,11 @@ func TestANativeHeldChildResumesOnlyOnItsOwnMoveToTodo(t *testing.T) {
 		nativeStatusMove(writeChild, 8, person, "todo", retitle), nativeStatusMove(writeChild, 9, person, "todo", fields())}, 4, walked)
 	r.event("todo", 5)
 	r.notice(6)
-	r.held("at todo, its todo at 5 kept by the notice at 6", writeRoot, 6)
+	r.heldInRunOf(5, "at todo, its todo at 5 kept by the notice at 6", writeRoot, 6)
 	r.event("todo", 8)
-	r.held("after a person's retitle at 8 while at todo", writeRoot, 6)
+	r.heldInRunOf(5, "after a person's retitle at 8 while at todo", writeRoot, 6)
 	r.event("todo", 9)
-	r.resumed("after the person's move to todo at 9", 9)
+	r.stands("after the person's move to todo at 9", "", 0, 3, 9)
 }
 
 // TestARedeliveredTodoOlderThanTheAppliedNoticeLeavesTheHold is the live cross-project-stop run's
@@ -263,7 +283,8 @@ func TestARedeliveredTodoOlderThanTheAppliedNoticeLeavesTheHold(t *testing.T) {
 // meets it, and the issue worker reads the issue's own log for the event that holds it: the issue's
 // newest issue.stopped notice of the stop that holds it, or its own newest stop event where it holds
 // itself. A todo after that event records it and resumes; a todo before it, or a log that shows none,
-// leaves the hold. The listing hands the todo to the issue worker, which proves it the same way.
+// leaves the hold. A todo before it opens the child's next run under that hold. The listing hands the
+// todo to the issue worker, which proves it the same way.
 func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -291,13 +312,14 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 		applied, todo int64
 		listing       bool
 		resumes       bool
+		precedes      bool
 	}{
 		{name: "its notice below the todo", by: writeRoot, log: []json.RawMessage{notice(6), todo(7)}, applied: 6, todo: 7, resumes: true},
 		{name: "its notice below the todo, which the listing hands over", by: writeRoot, log: []json.RawMessage{notice(6), todo(7)},
 			applied: 6, todo: 7, listing: true, resumes: true},
-		{name: "its notice above the todo", by: writeRoot, log: []json.RawMessage{todo(5), notice(6)}, applied: 4, todo: 5},
+		{name: "its notice above the todo", by: writeRoot, log: []json.RawMessage{todo(5), notice(6)}, applied: 4, todo: 5, precedes: true},
 		{name: "its notice above the todo, and the listing hands the todo over first", by: writeRoot, log: []json.RawMessage{todo(5), notice(6)},
-			applied: 4, todo: 5, listing: true},
+			applied: 4, todo: 5, listing: true, precedes: true},
 		{name: "no notice in its log", by: writeRoot, log: []json.RawMessage{todo(7)}, applied: 6, todo: 7},
 		{name: "no notice in its log, and the listing hands the todo over", by: writeRoot, log: []json.RawMessage{todo(7)},
 			applied: 6, todo: 7, listing: true},
@@ -315,6 +337,10 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 			}
 			if tc.resumes {
 				r.resumed("after its todo, which its log proves later than the event that holds it", tc.todo)
+				return
+			}
+			if tc.precedes {
+				r.heldInRunOf(tc.todo, "after its todo, which its log proves older than the event that holds it", tc.by, 0)
 				return
 			}
 			r.held("after its todo, which its log does not prove later than the event that holds it", tc.by, 0)

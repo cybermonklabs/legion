@@ -16,7 +16,7 @@ import (
 // the todo is applied. Where its log shows no own stop event, its own stop came at or before the
 // cursor, so its own todo at 5 clears the hold. Where its log shows its own move to backlog at 6,
 // after the cursor and after the todo, here the daemon's own write that the record has not read yet,
-// the todo at 5 is older than the stop and leaves the hold.
+// the todo at 5 is older than the stop: it leaves the hold and opens writeChild's next run under it.
 func TestANativeSelfHoldWithNoProvenStopEventIsBoundedByItsCursor(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -45,7 +45,7 @@ func TestANativeSelfHoldWithNoProvenStopEventIsBoundedByItsCursor(t *testing.T) 
 				r.resumed("after its todo, which is later than its cursor and than every own stop event in its log", 5)
 				return
 			}
-			r.held("after its todo, which is older than its own stop event after its cursor", writeChild, 0)
+			r.heldInRunOf(5, "after its todo, which is older than its own stop event after its cursor", writeChild, 0)
 		})
 	}
 }

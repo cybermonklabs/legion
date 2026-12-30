@@ -122,7 +122,8 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 }
 
 func (e *Engine) reopenHeldChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if claim.IsTreeRoot(child.Key, child.Tree) || !record.ClosedByItsRecord(child) || !TodoMoveClearsStop(child, fact) {
+	bySession := fact.ActorSession != "" && !fact.DaemonActor
+	if claim.IsTreeRoot(child.Key, child.Tree) || !intake.IsLateTodo(ctx, fact) || !bySession && !TodoMoveClearsStop(child, fact) {
 		return false, nil
 	}
 	root, err := e.store.Issue(ctx, tx, child.Tree)

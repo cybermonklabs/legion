@@ -225,12 +225,20 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A read also takes the newest authorized `todo` of a child whose closed period has a failed check or the withdrawal of one; any other waits for its own delivery.
   So each closed period keeps its check failures, which no read finds once the cursor has passed them, and the child stands in the generation that delivery in order would leave.
   A `todo` of the daemon that no person asked for holds up no stop after it.
-  An authorized `todo` that finds a closed child under a newer hold opens the next generation under that hold and starts no agent.
+  A `todo` that finds the child under a newer stop opens the generation that it would have opened before that stop, leaves the stop and starts no agent.
+  It opens none where the record already stands at `todo` and the log shows no stop, close or move out of `todo` after the last one that counted.
+  A session's `todo` does so only where no other actor's stop held the child when the session wrote it.
+  A stop that a walk put on the child before the worker read its notice takes its place in the order from that notice, so a `todo` written before the notice does not clear it.
   A session's `todo` reopens a closed child only where Dispatch serves a parent task for it.
+  A missed `todo` of a session or the controller is not applied once Dispatch serves none, because the log does not prove that a parent task bound the child then; a person's `todo` readmits it.
+  A close that Dispatch did not verify ends a child's work only where it serves none.
+  The withdrawal of a failed check result applies at its own event, so a failure that a reopening kept leaves the child again.
   A stop notice that is marked processed and left no receipt on the child applies again at its own event, whatever hold the child is under.
   The parent that the log ends with must be the parent task that Dispatch serves, and that binding must still hold while the events settle.
-  A listing that would pass a missed stop, or take it out of order, moves nothing and owes the issue a read.
-  Where the stop it shows is the only event missed, a listing takes that stop itself, and it cannot tell a managing parent's park from another: it stops the child, which the park's own event would leave running.
+  A listing more than one revision ahead of a child reads the log between them.
+  Where it would pass a park, a label removal or a stop notice that the worker has not applied to the child, it moves nothing and owes the issue a read.
+  A notice that found the child closed, with no reopening before it, does not count, because it stops nothing.
+  Where the stop it shows is the child's next revision, a listing takes that stop itself, and it cannot tell a managing parent's park from another: it stops the child, which the park's own event would leave running.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
