@@ -2130,7 +2130,7 @@ func forkRowBesideItsParents(t *testing.T, ctx context.Context, pool *store.Pool
 		if _, err := pool.Exec(ctx, `
 			insert into pull_request_heads
 				(repo, number, head_sha, head_ref, base_ref, state, event_at, url, pull_request_id, head_repo, head_repo_id)
-			values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $2, $6, 4242)
+			values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $2::integer, $6, 4242)
 		`, repo, number, formerH1, at, parentURL(number), forkRepo); err != nil {
 			t.Fatalf("store %s#%d: %v", repo, number, err)
 		}

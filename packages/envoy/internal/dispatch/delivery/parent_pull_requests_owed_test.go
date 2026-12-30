@@ -557,7 +557,7 @@ func TestAnInstalledParentMoveTransfersOnlyPendingUnreadMarks(t *testing.T) {
 				t.Fatal(err)
 			}
 			attributor := NewAttributor()
-			if marked, err := attributor.LeaveClosedHeadsUnread(ctx, pool, forkRepo, "main", strings.Repeat("0", 40), ""); err != nil || marked != 1 {
+			if marked, err := attributor.LeaveClosedHeadsUnread(ctx, pool, forkRepo, "legion/work", strings.Repeat("0", 40), ""); err != nil || marked != 1 {
 				t.Fatalf("a push marked %d fork rows, error %v, want one", marked, err)
 			}
 			if err := pool.QueryRow(ctx, `select unread_marks from pull_request_heads where repo = $1 and number = $2`,
