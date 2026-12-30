@@ -733,8 +733,8 @@ At boot the `connect Envoy NATS` probe waits out a refusal of the token as it wa
 a refusal of a seed, or of no credential, still refuses the boot at once.
 After the connect, a refused reconnect is tried again at those growing waits and never closes the connection (nats.go's `IgnoreAuthErrorAbort`, which `natscred.Service` sets);
 each refusal reaches the log at warn as `NATS reported an asynchronous error` naming the authorization violation, the first of an outage and then at most one a minute until a reconnect ends that outage, and `NATS has not reconnected` covers the outage as it covers any other.
-The connection moves to a later token 10 minutes before the one it presented lapses (`natscred.ServiceRenewBefore`):
-once the kubelet has written a later token, the daemon dials a throwaway connection with it, and only once the auth service admits that dial does it reconnect its own connection, which logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
+The daemon never cuts its own connection to move to a later token: it keeps the connection until the NATS server ends the login, and the reconnect then presents the token the file holds.
+Each end of a login logs `NATS reported an asynchronous error` naming the expired authentication and `NATS connection lost`, both at warn, and then `NATS connection restored` at info.
 At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=false seed=service-token scopedIntake=true|false`, where `<account>` is the account the token names (`system:serviceaccount:<namespace>:<name>`, read without verifying the token, which the auth service verifies for itself), never the token;
 `legion config check` reads the token as boot does and adds ` nats-daemon-service-account=<account>` to its OK line, where a daemon seed would add `nats-daemon-nkey-user=`.
 No launch carries the token or its variable, and a tmux pane's environment drops `NATS_DAEMON_SERVICE_TOKEN_FILE` with every other credential-shaped name.
