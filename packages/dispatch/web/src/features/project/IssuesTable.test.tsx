@@ -489,6 +489,7 @@ test("the epic name dialog refuses an empty name, says why on its submit, and ta
   await user.click(submit);
   expect(submit).toHaveFocus();
   await user.keyboard("{Enter}");
+  expect(submit).toHaveFocus();
   expect(create).not.toHaveBeenCalled();
 
   await user.type(name, "Billing");
