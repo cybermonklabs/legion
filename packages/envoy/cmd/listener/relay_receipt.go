@@ -67,5 +67,11 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 func (m *sessionRelays) answerConsumer(frame *relayFrame, reply string, err error) {
 	if err != nil {
 		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
+		return
+	}
+	if reply == bus.RelayReplyDone && frame.withheld {
+		m.framesMu.Lock()
+		m.withheldLocked(frame.relay, frame.streamID, frame.streamSeq)
+		m.framesMu.Unlock()
 	}
 }
