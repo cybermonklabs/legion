@@ -47,6 +47,7 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_ci_receipts_set_aside":         false,
 	"envoy_dispatch_webhook_projection_seconds":    true,
 	"envoy_dispatch_access_lines_total":            false,
+	"envoy_dispatch_diagnostic_lines_total":        false,
 	"envoy_dispatch_db_table_bytes":                false,
 	"envoy_dispatch_db_index_bytes":                false,
 	"envoy_dispatch_db_sizes_read_at_seconds":      false,
