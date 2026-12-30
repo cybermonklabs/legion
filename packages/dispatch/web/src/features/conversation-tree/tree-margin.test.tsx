@@ -62,6 +62,28 @@ test("at a desktop width the margin is drawn only on issue and document routes, 
   );
 });
 
+test("on a child issue whose tree is empty, or whose read is in flight, the switch draws today's page, margin included; a parent issue, or a child with a tree, draws the tree with no margin", () => {
+  const path = `/issues/${KEY}/conversation?conversation=tree`;
+  const known = (parent: string | null, nodes: ReturnType<typeof sampleNodes> | undefined) => {
+    const client = new QueryClient();
+    client.setQueryData(issueQuery(KEY).queryKey, { key: KEY, parent } as never);
+    if (nodes !== undefined) {
+      client.setQueryData(conversationTreeKey(KEY), {
+        pageParams: [null],
+        pages: [conversationPage(nodes)],
+      });
+    }
+    return client;
+  };
+  expect([
+    draws(DESKTOP_WIDTH, path, known("CORE-0", [])),
+    draws(DESKTOP_WIDTH, path, known("CORE-0", sampleNodes())),
+    draws(DESKTOP_WIDTH, path, known("CORE-0", undefined)),
+    draws(DESKTOP_WIDTH, path, known(null, [])),
+    draws(390, path, known("CORE-0", [])),
+  ]).toEqual([true, false, true, false, true]);
+});
+
 test("on the Spec, Verification and Decisions tabs the switch keeps today's margin unless the tree holds a requirement or the issue has no spec document", () => {
   const known = (specSize: number, nodes: ReturnType<typeof sampleNodes> | undefined) => {
     const client = new QueryClient();

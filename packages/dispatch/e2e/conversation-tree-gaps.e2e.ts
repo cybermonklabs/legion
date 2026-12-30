@@ -103,6 +103,10 @@ test("tree-child-issue: a child issue with an empty tree keeps today's Conversat
   const panel = page.locator("#issue-conversation-panel");
   await expect(panel.getByRole("form", { name: "Comment composer" })).toBeVisible();
   await expect(panel.getByTestId("tree-tab"), "no tree on the empty child").toHaveCount(0);
+  await expect(
+    page.getByTestId("margin-sheet"),
+    "the empty child draws its margin, as today's page does"
+  ).toBeVisible();
 
   await page.goto(`/issues/${held}/conversation?conversation=tree`);
   await expect(page.getByTestId("tree-tab")).toBeVisible();
@@ -112,6 +116,7 @@ test("tree-child-issue: a child issue with an empty tree keeps today's Conversat
 
   await page.goto(`/issues/${parent}/conversation?conversation=tree`);
   await expect(page.getByTestId("tree-tab")).toBeVisible();
+  await expect(page.getByTestId("margin-sheet"), "the tree draws no margin").toHaveCount(0);
 });
 
 // SLOW(>=2s): one page load at 1440 and 1920 px.
