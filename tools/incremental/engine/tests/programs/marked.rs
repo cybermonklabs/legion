@@ -25,6 +25,8 @@
 //! of them is below `tools`, it answers for `tools` too. A unit `startby:<program>,<program>:<what>` is as `start:`, and its part
 //! names these programs too. `me` is this one. A unit `unless:` is as `by:`, and its part has no file where it looked at `store/last`.
 //!
+//! A unit `needs:<file>:<line>` gives the line to a shell, and the plug-in says before it runs that it needs that file.
+//!
 //! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
 
 use serde_json::{Value, json};
@@ -76,8 +78,9 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "shell" | "by" | "unless" => {
-            let line = if how != "shell" { what.split_once(':').expect("programs and a line").1 } else { what };
+        "shell" | "by" | "unless" | "needs" => {
+            let line =
+                if how != "shell" { what.split_once(':').expect("programs or a file, and a line").1 } else { what };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
@@ -270,7 +273,12 @@ fn main() {
             let all: Vec<Value> = units.iter().map(|unit| json!({"unit": unit.split('=').next()})).collect();
             let answer = |question: &Value| match question {
                 _ if question.get("units").is_some() => json!({"value": all}),
-                _ if question.get("asks").is_some() => json!({"value": {}}),
+                _ if question.get("asks").is_some() => {
+                    let needs = question["asks"]
+                        .as_str()
+                        .and_then(|unit| how_of(unit).strip_prefix("needs:")?.split(':').next());
+                    json!({"value": needs.map_or(json!({}), |path| json!({"asks": [{"file": path}]}))})
+                }
                 _ if question.get("own") == Some(&json!(["line", "plan.txt"])) => {
                     json!({"answer": first_line(), "rests_on": [{"made": null}], "complete": true})
                 }

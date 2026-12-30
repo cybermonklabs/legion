@@ -1390,20 +1390,32 @@ fn an_undeclared_file_behind_a_link_that_was_turned_and_turned_back_while_the_un
 /// The same for a file, which somebody writes, or puts another one in its place, and undoes that. The unit before this one read the file too,
 /// so what it holds is known in this run, and at the end only its time says that it was another one for a while.
 #[test]
-fn an_undeclared_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_it() {
+fn a_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_it() {
     let waits = |word: &str| format!("while ! test -e memory/{word}; do sleep 0.01; done");
-    for (how, does, undoes) in [
+    // The others said before that they need the file, and write it anew with the text that was there at first. For the file of the last
+    // one the plug-in answers, so the recorder says nothing of it.
+    let units =
+        [("in", "shell:", ""), ("in", "needs:in:", "; echo 1 > in"), ("gone", "needs:gone:", "; echo 1 > gone")];
+    let strangers = [
         ("written", "echo 2 > in", "echo 1 > in"),
         ("with its old time", "touch -r in old; echo 2 > in; touch -r old in", "echo 1 > in; touch -r old in"),
         ("another one in its place", "mv in old; echo 2 > in", "mv old in"),
-    ] {
-        let line =
-            format!("cat in; : > memory/first; {}; cat in; : > memory/second; {}", waits("changed"), waits("back"));
-        let line: &'static str = format!("twice=shell:{line}").leak();
+        ("written, and only the unit writes it back", "echo 2 > in", ":"),
+    ];
+    let cases = units.iter().flat_map(|unit| strangers.iter().map(move |stranger| (unit, stranger)));
+    for ((path, kind, writes), (how, does, undoes)) in cases {
+        if writes.is_empty() && *undoes == ":" {
+            continue; // nobody writes it back
+        }
+        let [does, undoes] = [does, undoes].map(|line| line.replace(" in", &format!(" {path}")));
+        let (changed, back) = (waits("changed"), waits("back"));
+        let line = format!("cat {path}; : > memory/first; {changed}; cat {path}; : > memory/second; {back}{writes}");
+        let line: &'static str = format!("twice={kind}{line}").leak();
+        let how = format!("{kind}, {how}");
         let mut project =
             Project::new(&["before=shell:cat in", line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
         project.hands_out = true;
-        project.scratch.write("in", "1\n");
+        ["in", path].iter().for_each(|path| project.scratch.write(path, "1\n"));
         std::thread::sleep(Duration::from_millis(60));
         // Gives what the unit read, where it ran.
         let run = |changes: bool| {
@@ -1412,7 +1424,7 @@ fn an_undeclared_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_i
             let is_over = std::sync::atomic::AtomicBool::new(false);
             std::thread::scope(|scope| {
                 scope.spawn(|| {
-                    for (seen, done, line) in [("first", "changed", does), ("second", "back", undoes)] {
+                    for (seen, done, line) in [("first", "changed", &does), ("second", "back", &undoes)] {
                         while !project.scratch.path(&format!("memory/{seen}")).exists() {
                             if is_over.load(std::sync::atomic::Ordering::Relaxed) {
                                 return;
@@ -1438,7 +1450,8 @@ fn an_undeclared_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_i
             |found: Option<String>, what: &str| found.is_some_and(|found| found.contains(&format!("\"{what}\"")));
         assert!(read(run(true), "1\\n2\\n"), "{how}: it did not read both, so this shows nothing");
         assert!(read(run(false), "1\\n1\\n"), "{how}: it read something else in between");
-        assert_eq!(run(false), None, "{how}: nothing changed");
+        // Where only the plug-in answers for the file, nobody saw what the unit read of it.
+        assert_eq!(run(false).is_none(), *path == "in", "{how}: nothing changed");
     }
 }
 
@@ -1484,5 +1497,57 @@ fn a_unit_that_changes_a_link_on_its_way_itself_comes_to_rest() {
         assert_eq!(project.ran(), Vec::<String>::new(), "{own}: a new link that leads there too");
         turn("v2");
         assert_eq!(project.ran(), ["own"], "{own}: it leads elsewhere");
+    }
+}
+
+/// A formatter writes its own input anew, mostly with the text that was there. What the unit read is what the file holds, so it comes to
+/// rest, whether it said before that it needs the file or not.
+#[test]
+fn a_unit_that_writes_what_it_read_anew_with_the_same_text_comes_to_rest() {
+    let mut wrong = Vec::new();
+    for how in ["shell:", "needs:in:"] {
+        for line in [
+            "cat in; echo 1 > in",
+            "cat in; echo 1 > in; cat in",
+            "echo 1 > in",
+            "cat in; echo 1 > next; mv next in",
+            "cat in; touch in",
+        ] {
+            let unit: &'static str = format!("own={how}{line}").leak();
+            let mut project = Project::new(&[unit], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+            project.hands_out = true;
+            project.scratch.write("in", "1\n");
+            std::thread::sleep(Duration::from_millis(60));
+            let runs: Vec<String> = (0..3).map(|_| project.run()["own"].clone()).collect();
+            project.scratch.write("in", "2\n");
+            let changed = project.run()["own"].clone();
+            println!("{how}{line}: {runs:?}, then {changed}");
+            if !runs[0].starts_with("ran") || !runs[1].starts_with("kept") || !runs[2].starts_with("kept") {
+                wrong.push(format!("{how}{line}: {runs:?}"));
+            }
+            if !changed.starts_with("ran") && line != "echo 1 > in" {
+                wrong.push(format!("{how}{line}: it holds something else: {changed}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A unit that said that it needs a file, and left something else in it than what it read, runs again also where somebody puts back
+/// what it read: what it wrote is gone then.
+#[test]
+fn a_unit_that_wrote_something_else_over_what_it_read_runs_again_where_that_is_put_back() {
+    for line in ["cat in; echo 2 > in", "cat in; echo 2 > next; mv next in"] {
+        let unit: &'static str = format!("own=needs:in:{line}").leak();
+        let mut project = Project::new(&[unit], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        project.hands_out = true;
+        project.scratch.write("in", "1\n");
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(project.run()["own"].starts_with("ran"), "{line}: it has no record");
+        project.scratch.write("in", "1\n");
+        std::thread::sleep(Duration::from_millis(60));
+        let back = project.run()["own"].clone();
+        println!("{line}, and 1 is back: {back}");
+        assert!(back.starts_with("ran"), "{line}: {back}");
     }
 }
