@@ -43,12 +43,10 @@ export interface TreeLines {
   readonly lines: readonly Line[];
   readonly live: string | null;
   readonly sending: ReadonlySet<string>;
-  /** With respondsTo, the line holds the post it responds to: Enter on that post opened it beside it. */
   open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
   reopen(key: string): void;
   type(key: string, text: string): void;
   setNegative(key: string, text: string): void;
-  /** With a place, the line also moves there, before the lines that already stood there. */
   setKind(key: string, kind: LineKind, text: string, place?: LiftPlace): void;
   move(key: string, place: LinePlace): void;
   leave(key: string): void;
@@ -138,11 +136,7 @@ export function useTreeLines({
     (key: string): void => {
       const line = lineOf(key);
       if (line === undefined || line.text.trim() === "") return;
-      /** A line holding only the kind the writer is choosing is not a thought: nothing stores it,
-          not the pause and not the leave. */
       if (onlyAKind(line.text) && line.stored === undefined) return;
-      /** A check the server refuses for want of its negative control is not sent at all: the line
-          keeps the words, and says what it still needs. */
       if (needsFailsWhen(line)) {
         if (line.tried !== true) patch(key, { tried: true });
         return;
@@ -306,9 +300,6 @@ export function useTreeLines({
 
   const setKind = useCallback(
     (key: string, kind: LineKind, text: string, place?: LiftPlace) => {
-      /** A line already stored is a comment on the server: a pick cannot make it a requirement or
-          a check, so the kind stays as it stands and the row never shows one kind while the store
-          holds another. The pick is not offered on such a line either. */
       const line = lineOf(key);
       if (line === undefined || line.stored !== undefined) return;
       if (place !== undefined && line.create !== undefined) return;

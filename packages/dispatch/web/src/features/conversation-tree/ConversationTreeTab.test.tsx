@@ -871,8 +871,6 @@ test("words selected in a row are quoted into a new row under it, which q opens"
 const HELD_ASK = "a-ask-3";
 const HELD_RULE = "5f0c9b61-3a2d-41e7-9c84-0b7a6d2e51f3";
 
-/** A question of its own under the reader's post, answered, with a requirement made after the
-    answer, so the tree draws the requirement under the answer row. */
 function nodesUnderAnAnsweredQuestion(): ConversationPage {
   const page = samplePage();
   const post = page.nodes.find((node) => node.id === IDS.post);
@@ -973,8 +971,6 @@ test("a move the server refuses because the row is a reply says so and nothing m
 const OWN_POST = "c-own-post";
 const OWN_CHECK = "2d7f8b40-6c19-4ae5-91d3-7b0e4f5a8c21";
 
-/** The reader's own post under a requirement, with a check of that requirement above it: the two
-    places the server takes a post, so it moves both ways. */
 function nodesWithOwnPostUnderARule(): ConversationPage {
   const page = samplePage();
   const rule = page.nodes.find((node) => node.id === IDS.r3);
@@ -1117,8 +1113,6 @@ test("a row that cites another row of this tree draws the words and the press go
       return found;
     });
     expect(cited.textContent).toContain("the first rule");
-    /** It is drawn as a link, as every other reference in these words is, and the keyboard
-        reaches it: a reader cannot tell a link from plain words otherwise. */
     expect(cited.tagName).toBe("A");
     expect(cited.getAttribute("role")).toBe("link");
     expect(cited.getAttribute("tabindex")).toBe("0");

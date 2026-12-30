@@ -186,7 +186,6 @@ test("a kind tag typed after the words sets the kind and leaves the words, as it
   expect(kindsTyped("Reads keep the order.#re", here)).toEqual([]);
 });
 
-/** The small tree with a check under its requirement. */
 function treeWithCheck() {
   const post = treeNode({ author: [READER], id: IDS.post, kind: "comment", text: "A log." });
   const ask = answered(treeNode({ id: IDS.q1, kind: "ask", text: "Which order?" }, post), {

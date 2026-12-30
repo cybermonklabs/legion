@@ -2,7 +2,6 @@ import type { ConversationNode } from "../conversation-wire";
 import { answered, KEY, READER, treeNode } from "../tree-fixtures";
 
 const requirement = (id: string): string => `dispatch://requirement/${id}`;
-/** The canonical address of an ask or a comment, as the read names a requirement's further sources. */
 const said = (kind: "ask" | "comment", id: string): string => `dispatch://${KEY}/${kind}/${id}`;
 
 let minute = 0;
@@ -31,7 +30,6 @@ function question(
     : answered(asked, { ...answer, at: at(), selected: [...answer.selected] });
 }
 
-/** A realistic conversation of more than forty nodes: a person and an architect write the spec of offline notes for a field team. The pictures of the views are drawn from it. */
 export function storyNodes(): ConversationNode[] {
   minute = 0;
   const p1 = person({

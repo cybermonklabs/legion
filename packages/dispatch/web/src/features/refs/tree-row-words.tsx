@@ -1,8 +1,5 @@
 import { createContext, type ReactNode, useContext } from "react";
 
-/** The words of each row of the conversation tree a reader is looking at, by the row's address.
- *  A requirement and a check stand in no page of their own, so a reference to one is drawn with
- *  the row's own words; the tree the reader is in is where those words are already read. */
 const TreeRowWords = createContext<ReadonlyMap<string, string> | undefined>(undefined);
 
 export function TreeRowWordsHeld({

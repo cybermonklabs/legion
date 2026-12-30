@@ -4,9 +4,6 @@ import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { scrollingAncestor } from "../issue-page/scroll-box";
 import { rewatch, watchedIn } from "../shell/ViewportAnchor";
 
-/** Holds the tab where the reader sees it while the parts around it change their size. A scroll
-    that came before the size change, and whose scroll event has not yet come, moved the tab
-    itself: it is the reader's or the page's own move, so it stands. */
 export function useKeepTreePlace(tab: HTMLElement | null): void {
   useEffect(() => {
     if (tab === null) return;

@@ -176,9 +176,6 @@ function onlyAdded(before: string, after: string): boolean {
   return true;
 }
 
-/** The [[ list of a field written in a row of an outline: it stands over the rows, in the page
- *  itself, as the prototype's pop does, so no row below moves while it is open. It is placed under
- *  the field, or above it where the window has no room below, and kept inside the window. */
 function FloatingList({
   anchor,
   children,
@@ -298,7 +295,6 @@ export function MentionField({
   readonly onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   readonly onPickerOpenChange?: (open: boolean) => void;
   readonly pickerWords?: RefPickerWords;
-  /** With a look: the [[ list stands over what follows the field instead of in the flow under it. */
   readonly pickerFloats?: boolean;
   readonly placeholder?: string;
   readonly project?: string;

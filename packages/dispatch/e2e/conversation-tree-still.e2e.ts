@@ -137,8 +137,7 @@ test("rows that arrive above the row being written leave it in its place in the 
   }
 });
 
-// SLOW(>=2s): a page load at 800 px, a tree taller than the window, and three rows written by a
-// session while the person's own row stands open and empty.
+// SLOW(>=2s): a page load, a tree taller than the window, and three rows a session writes.
 test("an empty row the person has opened holds nothing still: what arrives above it leaves the person's own post where it is", async ({
   page,
 }) => {
@@ -227,8 +226,7 @@ test("the indent stops at 40% of the row, so a deep chain keeps its words, and a
   }
 });
 
-// SLOW(>=2s): five trees of 40 posts written together, then in each tree, in a page of its own and
-// all at once, the reader deep in it and three rows a session writes far above.
+// SLOW(>=2s): five trees of 40 posts, and three rows a session writes far above the reader in each.
 test("rows a session writes far above the reader move no row in the window, by a pixel", async ({
   page,
 }) => {

@@ -19,7 +19,6 @@ const LEVELS = [
   "Level nine: the deepest node here.",
 ] as const;
 
-/** A chain of posts, each under the one before it; their ids, the first post first. */
 async function chain(key: string, length: number): Promise<readonly string[]> {
   const ids: string[] = [];
   for (const words of LEVELS.slice(0, length)) {
@@ -50,7 +49,6 @@ function level(way: Locator, index: number): Locator {
   return way.getByRole("button", { exact: true, name: LEVELS[index] });
 }
 
-/** The way back stands on one line and the page is no wider than the window. */
 async function expectOneLine(way: Locator, width: number): Promise<void> {
   const line = await way.evaluate((nav) => {
     const whole = nav.querySelector('[data-tree-crumb=""]')?.getBoundingClientRect().height ?? 0;

@@ -54,8 +54,6 @@ export interface CreateOperation {
   readonly under: string;
   readonly after?: string;
   readonly serves?: readonly string[];
-  /** A check's own attributes: negative_control, how the check could fail, is the one a check run
-   *  before a merge must carry. */
   readonly fields?: Readonly<Record<string, string>>;
 }
 export interface NodeOperationResult {

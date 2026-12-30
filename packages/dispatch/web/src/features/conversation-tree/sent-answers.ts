@@ -7,11 +7,6 @@ function pressOf(answer: AnswerSent): string {
   return `${answer.askId}\u0000${answer.at}`;
 }
 
-/** The read, with each answer the server has taken from the reader drawn on its question at once:
-    the answer row stands from that moment and the question shows its options as answered, until
-    the next read comes back and holds it. While the answer is out the form stays, so a refusal
-    is said in the form, beside the reader's choice and words. A changed answer keeps the time
-    and the person of the answer it changes, so no row under the question moves. */
 export function useNodesWithSentAnswers(
   nodes: readonly ConversationNode[],
   reader: string | undefined

@@ -289,8 +289,7 @@ function wordsOf(row: Locator): Locator {
   return row.locator(":scope > div").first();
 }
 
-// SLOW(>=2s): a seeded issue with an ask, its answer, two threads and four proposals, two
-// stored acts and their reads, an undo, and a reload.
+// SLOW(>=2s): a seeded issue, two stored acts and their reads, an undo, and a reload.
 test("tree-accept: Accept settles a session's proposal in place, Ctrl+Z puts it back, and a reload shows what the server stored", async ({
   page,
 }) => {
@@ -334,8 +333,7 @@ test("tree-accept: Accept settles a session's proposal in place, Ctrl+Z puts it 
   await expect(act(first, "Accept")).toBeVisible();
 });
 
-// SLOW(>=2s): a seeded issue, an Accept by one person, a Reopen by another in a second browser,
-// their reads, and the Spec view for each.
+// SLOW(>=2s): a seeded issue, an Accept, a Reopen in a second browser, and their reads.
 test("tree-reopen: a person reopens a requirement another person accepted, from its place in the tree; it then waits again in both people's tree and in the Spec view", async ({
   browser,
   page,
@@ -432,8 +430,7 @@ test("tree-edit: Edit changes a proposal's words in place, Ctrl+Z puts the old w
   await expect(first).toHaveAttribute("data-tree-state", "proposed");
 });
 
-// SLOW(>=2s): a seeded issue, a stored reject of three nodes, its read, a stored restore and its
-// read, and a reload.
+// SLOW(>=2s): a seeded issue, a stored reject and a stored restore, their reads, and a reload.
 test("tree-reject: Reject takes a requirement with the check that serves only it, keeps the check that serves another in place through the next read, and Ctrl+Z restores both under it", async ({
   page,
 }) => {
@@ -685,8 +682,7 @@ async function commentEvent(key: string, id: string): Promise<IssueEvent | undef
   );
 }
 
-// SLOW(>=2s): a seeded issue with a later post, two replies stored through the page, their reads,
-// the issue's events, and a reload.
+// SLOW(>=2s): a seeded issue, two replies stored through the page, their reads, and a reload.
 test("tree-beside: a reply to a post saved with no other key stands at the post's level, right after it; a second reply moved with Tab stands one level under the post; both stay after a reload", async ({
   page,
 }) => {
@@ -769,8 +765,7 @@ async function storedAnswer(key: string, ask: string): Promise<ReadAnswer | unde
 
 for (const width of [1440, 800] as const) {
   const mouse = width === 1440;
-  // SLOW(>=2s): a seeded issue, a stored edit of a post and a stored change of an answer, their
-  // reads, and a reload.
+  // SLOW(>=2s): a seeded issue, a stored edit and a stored answer change, and a reload.
   test(`tree-own-rows-${width}: the reader changes her own post and her own answer in place, and both stand after a reload`, async ({
     page,
   }) => {

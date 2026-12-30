@@ -297,7 +297,6 @@ test("tree-delete: Delete in the menu takes away the reader's own post, and Ctrl
   await expect(rowOf(page, `comment/${kept}`)).toHaveAttribute("aria-selected", "false");
 });
 
-/** The tops of the rows drawn, by row. */
 async function rowTops(page: Page): Promise<Record<string, number>> {
   return page.evaluate(() =>
     Object.fromEntries(
@@ -309,8 +308,6 @@ async function rowTops(page: Page): Promise<Record<string, number>> {
   );
 }
 
-/** A requirement of a session's under a post of the reader's, a line opened under it, and the [[
-    list opened in that line. */
 async function openPickUnder(page: Page, width: number, height: number, above = 0, rules = 1) {
   await page.setViewportSize({ height, width });
   const key = await newIssue(`A list over the rows at ${width} px`);
@@ -318,7 +315,6 @@ async function openPickUnder(page: Page, width: number, height: number, above = 
     await comment(key, `dispatch://${key}`, `A thought above the one written under, ${at + 1}.`);
   }
   const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
-  /** More requirements that hold the word the list is asked for, so the list is taller. */
   for (let at = 1; at < rules; at += 1) {
     await propose(key, `dispatch://${key}/comment/${post}`, `A lease runs out, the ${at} way.`);
   }
@@ -379,8 +375,6 @@ test("tree-pick-float-above: where the window has no room under the line, the [[
   const at = await field.boundingBox();
   expect(at, "the line is drawn").not.toBeNull();
   if (at === null) return;
-  /** Near the foot, but above the 5rem the page keeps clear under a caret, so typing in the line
-      does not scroll the page by itself. */
   await page.evaluate((by) => window.scrollBy(0, by), at.y + at.height - (600 - 100));
   const placed = await field.boundingBox();
   expect(
@@ -698,11 +692,8 @@ test("tree-undelete-place: Ctrl+Z puts a deleted first row back at the top of it
 });
 
 interface FieldNames {
-  /** The rows whose Status name the reader sees. */
   readonly status: readonly string[];
-  /** The rows whose Fails when name breaks over more than one line. */
   readonly broken: readonly string[];
-  /** The rows whose Fails when words do not start on the name's line, after it. */
   readonly apart: readonly string[];
 }
 
@@ -792,7 +783,6 @@ interface StillWatch {
   stopped: boolean;
 }
 
-/** Watches the rows `ids` on every frame: each must keep its top on screen and its words. */
 async function watchStill(page: Page, ids: readonly string[]): Promise<void> {
   await page.evaluate((watched) => {
     const read = () =>
@@ -885,8 +875,6 @@ test("tree-nested-question: a session's question asked under the reader's own qu
   const level = (await rowOf(page, `ask/${question}`).getAttribute("aria-level")) ?? "";
   const before = await levelsAndWords(page, [rows[0] ?? "", rows[2] ?? ""]);
 
-  /** The tree holds the reader's own row still when a row arrives, and the page selects the
-      reader's newest row, the post after the question. The reader here reads the post above. */
   await rowOf(page, rows[0] ?? "")
     .getByText("An unrelated post above the question.")
     .click();

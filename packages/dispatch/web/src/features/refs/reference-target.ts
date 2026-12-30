@@ -940,7 +940,6 @@ export function useReferenceTarget(
     sessionTitle,
   } = useReferenceData(route, options);
   const kind = route === undefined ? undefined : referenceTargetKind(route);
-  /** A row of a conversation tree stands in no page: the tree the reader is in holds its words. */
   const treeWords = useTreeRowWords(
     route === undefined || (route.kind !== "requirement" && route.kind !== "check")
       ? undefined

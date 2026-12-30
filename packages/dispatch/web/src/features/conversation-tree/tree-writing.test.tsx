@@ -220,11 +220,8 @@ async function withTree(
   }
 }
 
-/** The pause before a line saves itself, as a test waits it: short, so the file stays inside its time limit. */
 const SHORT_PAUSE_MS = 1_000;
 
-/** Runs a test with each timer the page sets for POST_PAUSE_MS firing after SHORT_PAUSE_MS.
-    A plain function, not a mock: Testing Library reads a mocked setTimeout as fake timers. */
 async function onShortPause(body: () => Promise<void>): Promise<void> {
   const original = window.setTimeout;
   const realTimeout = original.bind(window);
@@ -534,12 +531,10 @@ test("a check written in the tree carries how it could fail, and a check with no
         ],
       })
     );
-    /** The check in the tree that carries no negative_control says so in place. */
     const standing = row(`check/${BARE_CHECK}`);
     expect(standing.querySelector("[data-tree-no-fails]")?.textContent).toBe(
       TREE_WORDS.noFailsWhen
     );
-    /** The one that carries it draws its words instead. */
     expect(row(`check/${IDS.c2}`).querySelector("[data-tree-no-fails]")).toBeNull();
   });
 });
@@ -643,7 +638,6 @@ test("[[ in a tree row offers this tree's requirements and checks, and the picke
     const field = within(line).getByRole<HTMLTextAreaElement>("textbox", {
       name: TREE_WORDS.fieldLabel,
     });
-    /** userEvent reads [[ as one literal bracket, so the two the writer types are four here. */
     await user.type(field, "It follows [[[[requirement stands");
     const option = await waitFor(() => {
       const found = screen.getAllByRole("option").at(0);
@@ -673,7 +667,6 @@ test("a line that saved itself while the caret stayed in it moves its stored row
         return found;
       });
       await user.keyboard("A thought that saves itself after the pause.");
-      /** The line saves itself after the pause and keeps the caret, so it stays a line. */
       await waitFor(() => expect(store.sent).toHaveLength(1), { timeout: SHORT_PAUSE_MS + 5_000 });
       await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
       expect(document.querySelector("[data-tree-line]")).toBe(line);
@@ -705,15 +698,12 @@ test("a line holding only the kind a writer is choosing waits through the pause 
         return found;
       });
       await user.keyboard("#");
-      /** The writer reads the two choices for longer than the pause. */
       await new Promise((rest) => setTimeout(rest, SHORT_PAUSE_MS + 1_000));
       expect(store.sent, "nothing is stored while the writer chooses a kind").toEqual([]);
       expect(document.querySelector("[data-tree-line]")).toBe(line);
 
       await user.keyboard("check ");
       await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
-      /** A check goes once it says how its run is shown able to fail: Enter at the end of the
-          words goes on to that field, and Escape there ends the check. */
       await user.keyboard("The map holds every row.{Enter}");
       await user.keyboard("A row is left out and the map still says it is whole.{Escape}");
       await waitFor(() => expect(store.sent).toHaveLength(1));
@@ -747,8 +737,6 @@ test("a line that saved itself as a post offers no kind, so no row shows a kind 
       await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
       expect(line.getAttribute("data-tree-kind")).toBe("post");
 
-      /** Under the reader's post a line may be a question, so #q offers one on a line not yet
-          saved. */
       await user.keyboard(" #q");
       expect(line.querySelector("[data-tree-kinds]"), "a saved line offers no kind").toBeNull();
       await user.keyboard("uestion ");
@@ -793,7 +781,6 @@ test("a check line is not sent until it says how its run could fail: Enter at th
       "going on to the Fails when field is not a try to save"
     ).toBeNull();
 
-    /** Left with the field empty, the check is not sent, and the words stay in the row. */
     act(() => rule.focus());
     await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
     expect(store.sent.length).toBe(0);
@@ -851,7 +838,6 @@ test("the Enter that picks the kind of a new row stays in its words, and the Ent
     const fails = line.querySelector<HTMLTextAreaElement>("[data-tree-negative]");
     if (words === null || fails === null) throw new Error("the check line holds one field only");
 
-    /** The person presses Enter to pick the kind: the caret stays where the words go. */
     await user.keyboard("{Enter}");
     expect(document.activeElement, "the kind's Enter kept the caret in the words").toBe(words);
     await user.keyboard("The map holds every row.");

@@ -10,7 +10,6 @@ import type { NodeActs } from "./useNodeActs";
 
 export const TREE_SCOPE = "tree";
 
-/** Every letter, small and capital: the prototype keeps each letter typed on a row in the tree. */
 const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"].flatMap((letter) => [
   letter,
   `Shift+${letter.toUpperCase()}`,
@@ -22,7 +21,6 @@ export interface TreeKeys {
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
   readonly leave: () => void;
-  /** Saves the words of the reader's own row and starts a new row after it. */
   readonly next: () => void;
   readonly list: HTMLElement | null;
   readonly option: (key: string) => boolean;
@@ -43,8 +41,6 @@ function inAnswer(): boolean {
   return document.activeElement?.closest(`[${ANSWERING}]`) != null;
 }
 
-/** Inside an answer form the tree's own keys stand aside for the form's; a fallback, which takes
-    only the keys nobody else uses, stays on, so a letter typed on an option stays in the tree. */
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
   return rowBindings(keys).map((binding) => ({
     ...binding,
@@ -65,9 +61,6 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     const id = shown[next];
     if (id !== undefined) select(id);
   };
-  /** The next row of the whole tree that answers the test, from the row the reader is on, round
-      to the top and back: the prototype's nextWhere. A folded or zoomed-out row is unfolded. With
-      no such row the key does nothing and says nothing. */
   const goTo = (wanted: (row: TreeRow) => boolean) => {
     const { select, selected, tree, zoomTo } = keys();
     const order = tree.order;
@@ -108,7 +101,6 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       ? row
       : undefined;
   };
-  /** Words a refused move left on the row go when a key moves the reader. */
   const clearWords = () => {
     const { acts, selected } = keys();
     if (selected !== null) acts.say(selected, undefined);
@@ -179,7 +171,6 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       id: "tree-next-question",
       keys: "q",
       label: "Next open question",
-      /** While words stand selected, q quotes them, as it does everywhere else in Dispatch. */
       when: () => quotableSelection() === null,
       run: () =>
         goTo(
@@ -336,7 +327,6 @@ export function useTreeKeys(keys: TreeKeys): void {
   const bindings = useRef<KeyBinding[] | null>(null);
   bindings.current ??= treeBindings(() => latest.current);
   useKeymap(TREE_SCOPE, bindings.current);
-  /** q quotes the words a reader selected in a row, as it does in a thread. */
   useSelectionBarKeys(TREE_SCOPE, { asks: false });
   const { list } = keys;
   useEffect(() => {

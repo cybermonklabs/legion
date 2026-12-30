@@ -30,10 +30,6 @@ function Step({
   );
 }
 
-/** The way back above an open row: the whole tree, then each level above the row, then the row.
- *  With more than three levels above the row the line holds the first post, "…" and the two levels
- *  just above the row, each cut short to keep the line one line; a press on "…" draws every level
- *  in its place, as the line was drawn before. A row opened anew starts the line short again. */
 export function TreeCrumbs({
   here,
   onZoom,
@@ -45,7 +41,6 @@ export function TreeCrumbs({
 }): ReactNode {
   const [opened, setOpened] = useState(false);
   const nav = useRef<HTMLElement>(null);
-  /** The level a key press on "…" hands the focus to, since "…" itself is gone once it is pressed. */
   const reveal = useRef<string | null>(null);
   const { between, first, near } = crumbLine(trail, opened);
   useLayoutEffect(() => {

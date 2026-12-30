@@ -49,7 +49,6 @@ const address = (kind: string, id: string): string => `dispatch://${kind}/${id}`
 export const LONG_REQUIREMENT =
   "A requirement stands under the answer or the post that caused it, and the outline draws it there with its words whole.\n\nWhen a reader opens the Spec, every requirement that nobody rejected is there in the order of the tree, and none of its sentences is cut, folded or put behind a press: a requirement that runs to three paragraphs is read as three paragraphs, the last sentence included.";
 
-/** A small conversation with each case the views draw: a waiting and an accepted requirement under one answer, a rejected one beside them, a check that serves two requirements, a requirement with no check, a further source, an unanswered question, a rejected check, and a constraint. */
 export function viewNodes(): ConversationNode[] {
   const q1 = answered(
     treeNode({
@@ -205,9 +204,7 @@ export interface DrawnView {
   readonly container: HTMLElement;
   readonly opened: readonly string[];
   readonly unmount: () => void;
-  /** The element a view draws for one row, by the data attribute that names its part. */
   readonly part: (attribute: string, id: string) => HTMLElement;
-  /** The row ids of every element with this data attribute, in the order of the page. */
   readonly ids: (attribute: string, within?: HTMLElement) => readonly string[];
 }
 
@@ -245,7 +242,6 @@ export function drawView(
   return { container: drawn.container, ids, opened, part, unmount: drawn.unmount };
 }
 
-/** No server stands behind a unit test: each read the drawn words make (references, agents) is refused. */
 export function refuseReads(): () => void {
   const get = spyOn(api, "get").mockImplementation((async () => {
     throw new ApiError(404, { code: "NOT_FOUND" });

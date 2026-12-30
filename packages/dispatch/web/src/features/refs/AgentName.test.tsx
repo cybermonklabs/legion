@@ -78,8 +78,6 @@ test("a bare session id is named by its live title over the stored one", async (
   }
 });
 
-/** What a reader hears, part by part. The spaces between the parts are kept as they stand: a
-    part that holds its own leading space keeps it, wherever the part sits in the name. */
 function spokenParts(node: Node): string {
   if (node.nodeType === node.TEXT_NODE) return node.textContent ?? "";
   if (node.nodeType !== node.ELEMENT_NODE) return "";

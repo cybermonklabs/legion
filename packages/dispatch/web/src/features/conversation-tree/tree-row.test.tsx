@@ -223,8 +223,6 @@ test("a post and an answer carry no kind word, in the margin or on a narrow scre
   ]);
 });
 
-/** The classes of a drawn row that paint its box: a fill, a ring, a shadow, an outline or a border.
-    A forced-colors outline is left out: it draws only where the system takes every fill away. */
 function boxPaint(nodes: ConversationNode[], id: string, selected: boolean): string[] {
   const view = drawnRow(nodes, id, selected);
   try {

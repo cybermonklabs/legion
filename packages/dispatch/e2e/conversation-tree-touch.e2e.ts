@@ -95,7 +95,6 @@ function nodeRow(address: string): string {
   return address.replace(/^dispatch:\/\//, "");
 }
 
-/** A finger on the first letter of the row's words, where a reader taps to take the row. */
 async function tapWords(page: Page, row: Locator, words: string): Promise<void> {
   const start = await row.getByText(words).boundingBox();
   if (start === null) throw new Error(`the words "${words}" are not drawn`);
@@ -113,8 +112,6 @@ async function questionAbovePost(page: Page, title: string): Promise<{ id: strin
   return { id, post };
 }
 
-/** Every painted frame from now on: the time, the options the question draws, whether its Answer
- *  button shows the press, whether its answer row stands, and the top of the row below it. */
 async function recordFrames(page: Page, id: string, post: string): Promise<void> {
   await page.evaluate(
     ({ id, post }) => {
@@ -357,7 +354,6 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   ).toBeVisible();
 });
 
-/** The fit steps a status or by line took to fit its row. */
 async function fitSteps(holder: Locator): Promise<readonly string[]> {
   return holder.evaluate((element) =>
     [...element.attributes].flatMap((each) =>
@@ -640,7 +636,6 @@ test("tree-touch-view-bullet: on a touch screen a view's bullet is no taller tha
   expect(read.below, "a finger 18 px below the bullet's middle opens its place").toBe(true);
 });
 
-/** The height of each row of the tree in every painted frame from now on. */
 async function recordHeights(page: Page): Promise<void> {
   await page.evaluate(() => {
     const heights: Record<string, number[]> = {};
@@ -714,8 +709,7 @@ test("tree-touch-arrive: a row a session writes, and a post the person saves, is
   ).toHaveLength(1);
 });
 
-// SLOW(>=2s): three trees of 40 posts written together, then in each tree, on a touch screen, in a
-// page of its own and all at once, the reader deep in it and three rows a session writes far above.
+// SLOW(>=2s): three trees of 40 posts on a touch screen, and three rows a session writes in each.
 test("tree-touch-arrive-above: rows a session writes far above the reader move no row in the window, by a pixel", async ({
   page,
 }) => {

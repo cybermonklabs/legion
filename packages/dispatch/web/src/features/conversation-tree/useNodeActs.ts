@@ -37,8 +37,6 @@ const UNDO_OP: Partial<Record<UndoStep["kind"], StateOperation>> = {
 
 export type ActKind = "accept" | "move" | "reject" | "reopen" | "text" | "undo";
 
-/** Where a row stands: under this node, after this one of its children, and, for a check, the
- *  requirements it serves there. */
 export interface NodePlace {
   readonly under: string;
   readonly after?: string;
@@ -51,20 +49,14 @@ export interface UndoStep {
   readonly addresses: readonly string[];
   readonly text?: string;
   readonly created?: StoredNode & { readonly line: string };
-  /** Where the row stood before a move, so Ctrl+Z puts it back. */
   readonly place?: NodePlace;
-  /** The write that takes this act back where node-operations cannot: a post's or a question's
-   *  own route. */
   readonly request?: WriteRequest;
-  /** The kind of row that write makes again: Dispatch has no undelete for a post or a question, so
-   *  Ctrl+Z writes a new one, and the row it comes back as is the new one's. */
   readonly remakes?: LineKind;
 }
 
 export interface EditSession {
   readonly row: string;
   readonly address: string;
-  /** A post or a question the reader wrote: its words go through its own route, not a node op. */
   readonly stored?: StoredNode;
   readonly original: string;
   revision: string | undefined;
@@ -79,13 +71,10 @@ interface Press {
   readonly request?: WriteRequest;
   readonly rows: readonly string[];
   readonly step?: UndoStep;
-  /** The step this press takes back, so the row it brings back is selected. */
   readonly undone?: UndoStep;
   readonly session?: EditSession;
 }
 
-/** What a press's write answered: node-operations' results, or what a post's or a question's own
- *  route answered. */
 type PressAnswer = { readonly nodes: NodeOperationsAnswer } | { readonly made: unknown };
 
 export interface NodeActs {
@@ -93,15 +82,10 @@ export interface NodeActs {
   readonly pending: ReadonlySet<string>;
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
-  /** Takes the row away: a proposal through node-operations, a post or a question through its own
-   *  route, with the write that puts it back where it stood. */
   drop(row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined): void;
-  /** Moves the row's node to its new place, with the place it came from for Ctrl+Z. */
   move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
-  /** Puts an accepted proposal back to wait for the person, with Ctrl+Z to accept it again. */
   reopen(row: TreeRow): void;
-  /** What a key or a menu item could not do, said on the row the reader is on. */
   say(row: string, words: string | undefined): void;
   save(session: EditSession, text: string): void;
   remember(step: UndoStep): void;
@@ -179,9 +163,7 @@ export function useNodeActs({
   readonly issueKey: string;
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
-  /** A refused edit keeps the writer's words: the row opens its field again on them. */
   readonly onTextRefused?: (session: EditSession, text: string) => void;
-  /** Ctrl+Z brought this row back: the reader is on it again, as before the act. */
   readonly onUndone?: (row: string) => void;
 }): NodeActs {
   const client = useQueryClient();
@@ -277,8 +259,6 @@ export function useNodeActs({
       } else if (code === REQUIREMENT_HAS_CHECKS) {
         note(acted, TREE_WORDS.notes.hasChecks);
       } else if (press.act === "move" && code === NODE_OPERATION_INPUT) {
-        /** The server refuses to move a reply, which the read does not mark: it says so, and the
-            row keeps its place. */
         note(acted, TREE_WORDS.notes.replyStays);
       } else if (endedWithoutVerdict(error)) {
         note(acted, TREE_WORDS.notes.unknown);

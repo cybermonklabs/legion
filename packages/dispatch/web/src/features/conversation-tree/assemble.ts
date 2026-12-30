@@ -38,7 +38,6 @@ export interface MapEntry {
   readonly requirements: number;
   readonly waiting: boolean;
   readonly sub: boolean;
-  /** How many entries stand above this one: a post the map does not list adds no step. */
   readonly depth: number;
 }
 
@@ -257,8 +256,6 @@ const LINK_TO_ADDRESS = /\[([^\]\n]*)\]\(\s*<?(dispatch:\/\/[^)\s>]+)>?\s*\)/g;
 
 const NODE_ADDRESS = /dispatch:\/\/(?:[A-Z][A-Z0-9]*-\d+\/)?([a-z_]+)\/([\w-]+)/g;
 
-/** A text's first line as the tree reads it: a link to a row of this tree reads as that row's own
-    first words, as the outline draws a stored address. */
 export function firstLineIn(tree: AssembledTree, text: string, limit = 80): string {
   const wordsOf = (address: string, kind: string, id: string): string => {
     const found = tree.byAddress.get(`dispatch://${kind}/${id}`);

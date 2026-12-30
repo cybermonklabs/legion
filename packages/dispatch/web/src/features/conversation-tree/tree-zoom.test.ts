@@ -16,7 +16,6 @@ test("a crumb names an answer by the options it chose where the answer wrote no 
     selected: ["Write order"],
     text: "",
   });
-  /** A row written after the answer stands under it, where the architect asks the next question. */
   const next = treeNode(
     { id: IDS.q2, kind: "ask", made_at: "2026-12-20T11:05:00Z", text: "How many writers?" },
     ask

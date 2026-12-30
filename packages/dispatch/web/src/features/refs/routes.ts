@@ -49,8 +49,6 @@ export type AgentArtifactRoute = {
   version?: number;
 };
 export type ComponentRoute = { kind: "component"; project: string; id: string };
-/** A requirement or a check of an issue's conversation tree: the store keys it by its own uuid,
- *  and it has no page of its own, so a link to one draws its words in place. */
 export type TreeNodeRoute = { kind: "requirement" | "check"; id: string };
 export type PartyRoute =
   | { kind: "agent-session"; session: string }
@@ -187,7 +185,6 @@ function parseIssueReference(key: string, target: string | undefined): IssueRout
   };
 }
 
-/** The uuid the store keys a tree node by, as uuid.UUID.String writes one. */
 const treeNodeIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 export function parseDispatchReference(value: string): DispatchReferenceRoute | undefined {
@@ -630,10 +627,6 @@ export function appHref(path: string): string | undefined {
 
 const SAME_SITE_PROBE_ORIGIN = "https://same-site.invalid";
 
-/** A person and a row of a conversation tree stand in no page of their own: a reader goes to the
- *  tree that holds the row, and the tree takes the press. */
-/** A person, a requirement and a check are drawn by their name or words although they open no
- *  page of their own. */
 export function namedWithoutPage(route: DispatchReferenceRoute): boolean {
   return route.kind === "person" || route.kind === "requirement" || route.kind === "check";
 }

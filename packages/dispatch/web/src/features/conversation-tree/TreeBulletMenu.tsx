@@ -26,10 +26,6 @@ export interface BulletItem {
 const ITEM =
   "flex min-h-8 items-center gap-3 rounded-[6px] px-2 py-1 text-left text-sm text-page-ink hover:bg-page-mark focus-visible:bg-page-mark focus-visible:outline-none";
 
-/** The menu a press on a row's bullet opens, as the prototype's openBulletMenu draws it: what the
- *  reader may do to this row, each with the key that does the same thing. It stands in the page
- *  itself, not in the row, so the pane that holds the outline cannot cut it off, and it is placed
- *  at the bullet and kept inside the window, as the prototype's placePop puts it. */
 export function TreeBulletMenu({
   head,
   items,
@@ -51,8 +47,6 @@ export function TreeBulletMenu({
     if (box === null) return;
     const at = bullet?.getBoundingClientRect();
     if (at !== undefined) setPlace(popPlace(at, box));
-    /** The menu takes the focus where it already stands, not where it was drawn first: a focus
-        that scrolls would throw a scrolled page to the top and leave the menu off screen. */
     box.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
   }, [row]);
   useEffect(() => {

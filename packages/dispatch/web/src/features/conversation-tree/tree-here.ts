@@ -11,10 +11,6 @@ export function holdsNodes(read: ConversationPages): boolean {
   return read.pages.some((page) => page.nodes.length > 0);
 }
 
-// treeDrawn reports whether the switch draws the tree here. A child issue holds a tree only where
-// somebody wrote one, so its own page stands until the read says the tree holds nodes: a page that
-// drew the tree while the read was in flight would take it away again on the answer, and nothing
-// moves on arrival.
 export function treeDrawn(
   switched: boolean,
   parent: string | null | undefined,
@@ -23,12 +19,8 @@ export function treeDrawn(
   return switched && (typeof parent !== "string" || filled === true);
 }
 
-/** What the Spec, Verification and Decisions tabs draw with the switch on: the tree's view, today's
-    panel, or nothing while the read that decides it is out. */
 export type TreeViewsDrawn = "tree" | "today" | "wait";
 
-/** Whether an issue's spec document holds words: its newest version is not empty. A version that
-    does not give its size is taken to hold words, so an older document keeps its panel. */
 export function holdsSpecDocument(spec: Artifact | undefined): boolean {
   let newest: NonNullable<Artifact["versions"]>[number] | undefined;
   for (const version of spec?.versions ?? []) {
@@ -41,9 +33,6 @@ export function holdsRequirement(read: ConversationPages): boolean {
   return read.pages.some((page) => page.nodes.some((node) => node.kind === "requirement"));
 }
 
-/** The tree's view where the tree holds a requirement or the issue has no spec document; today's
-    panel otherwise, and where the read failed. While the read is out on an issue with a spec
-    document neither is drawn, so nothing drawn is then replaced. */
 export function treeViewsDrawn(
   switched: boolean,
   specHeld: boolean,
@@ -57,10 +46,6 @@ export function treeViewsDrawn(
   return requirement ? "tree" : "today";
 }
 
-/** Whether the page at this address draws the tree, and so no margin: the Conversation tab with
-    the switch on, save on a child issue until its read finds a node, and the Spec, Verification
-    and Decisions tabs where they draw the tree's view. It reads only what the page has already
-    read. */
 export function useConversationTreeHere(pathname: string, search: string): boolean {
   const switched = routeIsConversationTree(pathname, search);
   const route = switched ? parseIssuePath(pathname, search) : undefined;

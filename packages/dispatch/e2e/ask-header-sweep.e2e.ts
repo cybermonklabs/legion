@@ -221,9 +221,6 @@ test("an open ask's narrow header clears a long question, for a person and a tok
     const asked = ownedHeader.locator("[data-ask-card-asked]");
     await expect(asked.locator("button[aria-expanded]")).toBeVisible();
     await expect(asked).toContainText(`${planner.title} (for alice)`);
-    /** What the card shows, not what its markup holds: the card draws the name as a flex line,
-        which drops a text node that holds only a space, so the space before the person the agent
-        writes for has to stand inside that part. */
     const shown = await asked.evaluate((element) => {
       const part = element.querySelector<HTMLElement>("[data-agent-attribution]");
       const before = part?.previousElementSibling ?? null;

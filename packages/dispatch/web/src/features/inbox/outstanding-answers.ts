@@ -310,9 +310,6 @@ function answerInputOf(press: AskPress): { selected: readonly string[]; text?: s
     : null;
 }
 
-/** Each answer the reader has sent, from the press on, and whether the server has taken it: a
-    surface draws the answer at once instead of waiting for its next read. A refused answer is not
-    listed, and neither is a decline, a question back or a reply. */
 export function useAnswersSent(): readonly AnswerSent[] {
   const sent = useKeyedMutationState({
     filters: {
