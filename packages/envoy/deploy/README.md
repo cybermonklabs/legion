@@ -205,9 +205,13 @@ where u.raw_stream = 'ENVOY_CI_COPIES'
                          where durable = 'dispatch-ci-copies' and worker = 0);
 ```
 
-No stream holds the copy of a listed delivery. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not restore the copy, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first, then clear the debts:
+No stream holds the copy of a listed delivery. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not restore the copy, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first, then clear the debts.
+
+The trigger `ci_receipt_version_rule` puts back the old `answered_through` of a row that names a status version (`status_created_at` is set) unless the same transaction says it follows the status-version rule. So run the update in one transaction after that statement; without it, the update reports its rows and a status receipt stays owed:
 
 ```sql
+begin;
+select set_config('dispatch.ci_receipt_rule', 'status_version', true);
 update ci_receipt_debts d set answered_through = d.raw_seq
 from ci_receipt_uncovered u
 where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
@@ -215,7 +219,10 @@ where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_e
   and u.raw_stream = 'ENVOY_CI_COPIES'
   and u.stream_epoch <> (select stream_epoch from ci_event_positions
                          where durable = 'dispatch-ci-copies' and worker = 0);
+commit;
 ```
+
+Then run the listing again: a cleared debt is no longer in `ci_receipt_uncovered`, so it lists none of them.
 
 When Dispatch holds no position for `dispatch-ci-copies`, or its `stream_epoch` is null, both statements match no row: check that row first. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
 
