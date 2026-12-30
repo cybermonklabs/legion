@@ -150,7 +150,7 @@ func retiredNamesOf(s *Store) []string {
 func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	t.Parallel()
 	hook := func(context.Context) error { return nil }
-	s := &Store{Pool: &Pool{}, storeSettings: storeSettings{
+	s := &Store{Pool: &Pool{}, system: &Store{}, storeSettings: storeSettings{
 		TextVersionsReachMargin:        time.Millisecond,
 		SearchItemsWorkerIdle:          4 * time.Second,
 		searchIndexStepTimeout:         5 * time.Second,
@@ -176,12 +176,12 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	s.ranking.Store(ranking)
 	c := clock.Real()
 	on := s.onBounds(c, time.Minute, 2*time.Minute)
-	if on.Pool != s.Pool || on.ranking.Load() != ranking {
-		t.Errorf("the copy holds the pool %p and the ranking %p; want the store's, %p and %p", on.Pool, on.ranking.Load(), s.Pool, ranking)
+	if on.Pool != s.Pool || on.system != s.system || on.ranking.Load() != ranking {
+		t.Errorf("the copy holds the pool %p, the system store %p and the ranking %p; want the store's, %p, %p and %p", on.Pool, on.system, on.ranking.Load(), s.Pool, s.system, ranking)
 	}
 	fields := reflect.TypeFor[Store]()
 	for i := range fields.NumField() {
-		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "ranking", "owable", "searchItemsQueueRows", "recipientsCatchUp"}, name) {
+		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "system", "ranking", "owable", "searchItemsQueueRows", "recipientsCatchUp"}, name) {
 			t.Errorf("Store holds %s, which onBounds does not carry: put it in storeSettings, or carry it in onBounds and check it here", name)
 		}
 	}

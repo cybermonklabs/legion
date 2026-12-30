@@ -359,7 +359,7 @@ func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lock
 }
 
 func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
-	on := &Store{Pool: s.Pool, storeSettings: s.storeSettings}
+	on := &Store{Pool: s.Pool, storeSettings: s.storeSettings, system: s.system}
 	on.ranking.Store(s.ranking.Load())
 	on.locking.Clock = c
 	on.locking.Timeout = lockTimeout
