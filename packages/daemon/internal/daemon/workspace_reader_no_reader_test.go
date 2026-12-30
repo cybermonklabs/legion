@@ -39,7 +39,7 @@ func TestProjectReleaseMissingReaderKeepsOnlyObservedWorkEvidence(t *testing.T) 
 				if line.Outcome != api.ReleaseDeletedUnread || line.Commits != nil || line.WorkingCopyChanged != nil || !strings.Contains(line.Reason, unread.Error()) {
 					t.Fatalf("the unread launcher invented a read or lost its error: %s", lineJSON(line))
 				}
-			} else if line.Outcome != api.ReleaseDeletedReadRefused || line.Reason != releaseNoRoleAtLastRead ||
+			} else if line.Outcome != api.ReleaseDeletedReadRefused || line.Reason != releaseLauncherUnread+unread.Error() ||
 				line.Commits == nil || *line.Commits != *tc.commits || line.WorkingCopyChanged == nil || *line.WorkingCopyChanged != tc.changed {
 				t.Fatalf("the last unread result changed earlier evidence: %s, want %d commits and changes=%t", lineJSON(line), *tc.commits, tc.changed)
 			}

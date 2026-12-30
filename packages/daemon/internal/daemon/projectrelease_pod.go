@@ -43,7 +43,7 @@ func (r *projectReleaser) readAll(ctx context.Context, run *releaseRun, pods []*
 }
 
 func (r *projectReleaser) readPod(ctx context.Context, issue string) releaseRead {
-	if read := r.read(ctx, issue); read.read {
+	if read := r.read(ctx, issue); read.read || read.agent {
 		return read
 	}
 	return r.launcherRead(ctx, issue)
@@ -62,7 +62,9 @@ func (r *projectReleaser) read(ctx context.Context, issue string) releaseRead {
 		work, err = r.pods.ReadUnpushed(ctx, request, picked.Token)
 	}
 	if errors.Is(err, taskway.ErrLauncherReadsWorkspace) {
-		return releaseRead{}
+		read := r.launcherRead(ctx, issue)
+		read.agent = true
+		return read
 	}
 	if err != nil {
 		return releaseRead{read: true, refusal: r.keepWhole(err.Error(), "issue", issue, "claim", picked.Token, "role", picked.Role)}
@@ -117,11 +119,12 @@ func (r *projectReleaser) unpushedRead(ctx context.Context, issue string) (runti
 func (r *projectReleaser) noteRead(run *releaseRun, pod *releasePod, read releaseRead) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
+	pod.roleRead = pod.roleRead || read.read && !read.launcher
 	writeRead(&run.result.Sandboxes[pod.line], read)
 }
 
 func writeRead(line *api.ReleasedSandbox, read releaseRead) {
-	line.Commits, line.WorkingCopyChanged, line.Refusal = nil, nil, ""
+	line.Commits, line.WorkingCopyChanged, line.Refusal, line.Reason = nil, nil, "", ""
 	if read.launcher {
 		line.Reason = launcherReason(read)
 	}
@@ -392,7 +395,7 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		r.leave(ctx, run, pod, "its claims were "+r.stopWaitRanOut()+": "+pendingWords(pending))
 		return
 	}
-	if !last.read && run.unreached(pod) {
+	if !last.read && (last.agent || !pod.roleRead) {
 		last = r.launcherRead(ctx, pod.sandbox.Issue)
 	}
 	authorized, unsettled := false, ""
@@ -426,13 +429,6 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		r.log.Warn("project release: could not end a deleted pod's hold streaks", "release", run.id, "issue", pod.sandbox.Issue, "error", err)
 	}
 	r.record(ctx, run)
-}
-
-func (run *releaseRun) unreached(pod *releasePod) bool {
-	run.mu.Lock()
-	defer run.mu.Unlock()
-	line := run.result.Sandboxes[pod.line]
-	return line.Commits == nil && line.Refusal == ""
 }
 
 func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, read runtime.ActRead) string {
@@ -471,6 +467,9 @@ func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, 
 func writeDeleted(line *api.ReleasedSandbox, last releaseRead) {
 	if !last.read && (line.Commits != nil || line.Refusal != "") {
 		line.Outcome, line.Reason = api.ReleaseDeletedReadRefused, releaseNoRoleAtLastRead
+		if last.launcher {
+			line.Reason = launcherReason(last)
+		}
 		return
 	}
 	writeRead(line, last)

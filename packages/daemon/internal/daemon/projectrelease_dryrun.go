@@ -33,7 +33,7 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 		line := &run.result.Sandboxes[pod.line]
 		if pod.class == releaseReads {
 			held := reads[i]
-			if held.launcher {
+			if held.launcher && !held.agent {
 				held = releaseRead{}
 			}
 			views := r.issueViews(pod.sandbox.Issue)

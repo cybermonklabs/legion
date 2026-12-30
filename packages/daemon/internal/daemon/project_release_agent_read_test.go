@@ -1,12 +1,16 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -58,6 +62,55 @@ func TestAReleaseReadsTheWorkspaceOfAnAgentRunThroughItsLauncher(t *testing.T) {
 				t.Fatalf("release read = %+v, want the workspace kept whole for %q", read, tc.refusal)
 			case !tc.launcher && len(asked) != 0:
 				t.Fatalf("the launcher read %v, want none: only a run whose shim leaves the workspace to it goes that way", asked)
+			}
+		})
+	}
+}
+
+func TestAReleaseCountsThroughTheLauncherThePodOfAnAgentRunThatEndedAfterItsFirstRead(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	launcherReads := fmt.Errorf("%w: %w", runtime.ErrShimCannotReadWorkspace, taskway.ErrLauncherReadsWorkspace)
+	refused := errors.New("the launcher is away")
+	for _, tc := range []struct {
+		name    string
+		last    launcherAnswer
+		outcome api.ReleaseOutcome
+		reason  string
+		commits int
+	}{
+		{name: "the launcher counts the pod after the stop", last: launcherAnswer{work: runtime.WorkspaceWork{Count: 2}},
+			outcome: api.ReleaseDeletedLost, reason: releaseLauncherRead, commits: 2},
+		{name: "the launcher refuses the read after the stop", last: launcherAnswer{err: refused},
+			outcome: api.ReleaseDeletedReadRefused, reason: releaseLauncherUnread + refused.Error(), commits: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, issue, claim.RoleImplementer)
+			if _, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+				Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer, Generation: 1, Session: "ses_agent",
+				State: supervise.StateReady, Locator: workingPane(token), ActivityAt: time.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-209", Kind: runtime.ProjectSandboxIssue,
+				Issue: issue, Tree: issue, PodUID: "uid-209", ConfiguredImage: true}}, readErr: launcherReads,
+				launcherAnswers: []launcherAnswer{{}, tc.last}}
+			records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+			var once sync.Once
+			records.activityRead = func(claim.Token) {
+				once.Do(func() {
+					ended, _ := sup.Machine(token)
+					if err := ended.Handle(t.Context(), supervise.RequestExit{Claim: token, Generation: 1, Session: "ses_agent",
+						Reason: "its work is done"}); err != nil || supervise.SaidReady(ended.View().State) {
+						t.Errorf("the exit of the agent answered %v and left it %s, want it no longer running", err, ended.View().State)
+					}
+				})
+			}
+			line := releaseLine(t, api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods, answerAtOnce(sup))}, "legion-legion-legion-209")
+			if line.Outcome != tc.outcome || line.Reason != tc.reason || line.Commits == nil || *line.Commits != tc.commits {
+				t.Errorf("the line of the pod is %s, want %s with %d commits and the reason %q", lineJSON(line), tc.outcome, tc.commits, tc.reason)
 			}
 		})
 	}

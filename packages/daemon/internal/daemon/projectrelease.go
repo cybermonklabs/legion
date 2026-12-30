@@ -58,9 +58,9 @@ const releaseAskUnreached = "the ask reached no session of its running roles by 
 
 const releaseNoRoleAtLastRead = "no role process other than the reviewer's ran at the last read"
 
-const releaseLauncherRead = "no role process other than the reviewer's ran in it, so its launcher read its workspace (workspace-work), not the issue's unpushed work as a role's shim reads it"
+const releaseLauncherRead = "its launcher read its workspace (workspace-work), not the issue's unpushed work as a role's shim reads it"
 
-const releaseLauncherUnread = "no role process other than the reviewer's ran in it, and its launcher did not read its workspace (workspace-work): "
+const releaseLauncherUnread = "its launcher did not read its workspace (workspace-work): "
 
 const releaseNoMachine = "the daemon supervises no machine for it"
 
@@ -237,16 +237,18 @@ const (
 )
 
 type releasePod struct {
-	line    int
-	sandbox runtime.ProjectSandbox
-	stop    []store.ProjectReleaseClaim
-	class   podClass
-	nudge   chan struct{}
+	line     int
+	sandbox  runtime.ProjectSandbox
+	stop     []store.ProjectReleaseClaim
+	class    podClass
+	nudge    chan struct{}
+	roleRead bool
 }
 
 type releaseRead struct {
 	read     bool
 	launcher bool
+	agent    bool
 	work     runtime.UnpushedWork
 	refusal  string
 }

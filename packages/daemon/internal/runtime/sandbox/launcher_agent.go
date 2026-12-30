@@ -29,8 +29,8 @@ var (
 // AgentRuns decides what the launcher of an agent program asks. TurnEnded returns nil only after the
 // end is saved, because the launcher then forgets it. SendReport sends a report that an agent saved,
 // and returns an error while there is no final answer to it. AgentStateTold runs in the reader of the
-// launcher's connection, so it must not wait for anything. AgentRun says which connection the runtime
-// asks for a claim's process: such a run has no shim, so its launcher answers for it.
+// launcher's connection, so it must not wait for anything. AgentRun names the run of a claim that the
+// launcher runs: it has no shim, so the runtime asks its launcher.
 type AgentRuns interface {
 	taskway.Runs
 	Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error
