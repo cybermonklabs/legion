@@ -29,11 +29,11 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	const earlierComment, laterComment = "6a1f0c2e-1111-4c1a-9a51-0d2f3b4c5d01", "6a1f0c2e-2222-4c1a-9a51-0d2f3b4c5d02"
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-		Payload: map[string]any{"id": earlierComment, "body": "The earlier delivery."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: earlierComment, Body: "The earlier delivery."}},
 	})
 	later := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "comment.created", Actor: alice,
-		Payload: map[string]any{"id": laterComment, "body": "The later delivery."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: laterComment, Body: "The later delivery."}},
 	})
 	if earlier.ID >= later.ID {
 		t.Fatalf("the earlier event is %d and the later %d; the test needs them in that order", earlier.ID, later.ID)
