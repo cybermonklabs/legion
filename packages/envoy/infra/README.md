@@ -116,58 +116,6 @@ It exits 2 for a flag that it cannot use.
 - On a hub with an account layout, a store that moves to another account is compared only where it is now.
   A store that no account has yet is compared in every account.
 
-## `envoy-infra roles generation`
-
-### How the commands are proved
-
-`rolegeneration`'s tests run against `rolegeneration/rolegenerationtest`, a fake of the two Cloud Storage JSON API calls the package makes, a media read and a multipart upload under `ifGenerationMatch`, which applies the condition as Cloud Storage does and logs each request.
-They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, that an unreadable body is refused and never written over, and that a body exactly 64 KiB long is written and read back while one a byte longer is refused as a refused write and never sent.
-CI's build graph selects them as `//packages/envoy/rolegeneration:rolegeneration_test`, which runs under the race detector.
-
-The command lives in package `roles`, beside `seed`, `render`, `buckets`, `routes` and `topology`.
-Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.
-The tests check that missing or malformed flags fail before any request, that `show` prints
-`object_generation` above 2^53 without rounding, and that `advance` does not store that field.
-`TestRolesGenerationCommandNeedsNoNATS` runs the built binary's create, advance and show commands
-against the local storage fake. Both `NATS_URL` and `NATS_URLS` point at a loopback listener, and the
-test requires it to receive zero connections. The credential tests check that an unusable
-credentials file causes exit 1 without printing its contents, and an invalid `--object` causes
-exit 2 before the client reads that file.
-
-### The released command
-
-`scripts/generation-release-check.sh` proves a published release of the command against Cloud Storage.
-It runs in a Kubernetes Job in namespace `builds`, after `release-envoy-infra.yaml` has published a release that contains the change, and never in CI.
-It reaches Cloud Storage with the Job's Application Default Credentials and GitHub with no token.
-Its three inputs, all required, come from the environment: `GENERATION_TEST_RELEASE`, the release's tag, `envoy-infra-v<version>`; `GENERATION_TEST_OBJECT`, a new object `gs://<bucket>/<name>` for this run; and `GENERATION_TEST_MERGE_COMMIT`, the full 40-hex commit the release must contain.
-
-Before it extracts anything, it fetches the tag's history without trees, with no token, takes the tag's commit from it, and checks that the merge commit is an ancestor of that commit.
-It downloads this machine's archive and `SHA256SUMS` with `gh release download`, and checks the archive's SHA-256 against its one line of `SHA256SUMS`.
-Then it verifies the archive's provenance with `--repo cybermonklabs/legion`, `--cert-identity` set to this repository's `release-envoy-infra.yaml` read from `main`, `--source-ref refs/heads/main` and `--deny-self-hosted-runners`, plus `--source-digest` set to the tag's commit.
-`gh attestation verify` fetches attestations only with a token, so the script fetches the archive's attestation bundles itself, with no token, from the public endpoint `https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:<digest>`, and verifies the archive against them with `--bundle`.
-Each attestation of that answer holds its bundle inline or names a `bundle_url` in its place; for the latter the script downloads the bundle with no token, at most 16 MiB of raw Snappy, and decodes it with `python3`, which only that form needs.
-A failed download, bytes that do not decode, or a decoded bundle that is not one JSON object fails the check before anything is extracted; the downloaded bundle is verified like an inline one.
-It extracts the binary alone, requires `--version` to print the tag's version, and builds nothing from source.
-
-The object must not exist yet.
-gcloud, not the command, reads the object for each comparison: its generation, then the bytes of exactly that generation.
-The sequence:
-
-1. `advance --object <object> --recovery-id A --create-at 1` exits 0 and prints `1`.
-
-2. `advance --object <object> --recovery-id B` exits 0 and prints `2`.
-
-3. `show --object <object>` prints one JSON object of exactly the six keys: `generation` 2, `recovery_id` `B`, `state` `moving`, `from` and `stamp` null, and `object_generation` a decimal string.
-   The bytes gcloud then reads hold exactly the five fields, equal to `show`'s, and `object_generation` equals the generation gcloud read.
-
-4. `advance --object <object> --recovery-id B` again exits 0 and prints `2`, and a second `show` passes the same checks; gcloud reads the same generation and identical bytes (`cmp`), and `object_generation` still equals that generation.
-
-5. `advance --object <object> --create-at 1 --recovery-id C` exits 0 and prints `2`; gcloud reads the same generation and bytes, and a last `show` still reports `recovery_id` `B` and that generation.
-
-It prints an evidence block: the merge commit, the tag and its commit, the archive's SHA-256, the verified certificates, the binary's version, the object, every command with its exit status, stdout and stderr, each read's generation and bytes, and each comparison's result.
-It prints no credential and no token.
-It exits 0 when every step held, 1 with `generation-release-check: FAIL: <reason>` when one did not, and 2 on a missing or malformed input, a missing tool or a platform with no archive.
-
 ## Writer hold recovery
 
 ### Restoring a lost hold row
