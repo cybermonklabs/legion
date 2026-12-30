@@ -127,7 +127,7 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -147,7 +147,7 @@ func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -167,7 +167,7 @@ func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request) {
-	_, client, ok := s.DecidingBrokerCaller(w, r)
+	_, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -180,7 +180,7 @@ func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) dismissCredentialRecord(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -189,7 +189,7 @@ func (s *server) dismissCredentialRecord(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) listCredentialGrants(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -202,7 +202,7 @@ func (s *server) listCredentialGrants(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -211,7 +211,7 @@ func (s *server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -220,7 +220,7 @@ func (s *server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -229,7 +229,7 @@ func (s *server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listSignIns(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -238,7 +238,7 @@ func (s *server) listSignIns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) revokeSignIn(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}

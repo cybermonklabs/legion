@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "project": {
+      "type": "string"
+    },
+    "raised_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "raised_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "project",
+    "epoch",
+    "raised_at",
+    "raised_by"
+  ],
+  "type": "object"
+}

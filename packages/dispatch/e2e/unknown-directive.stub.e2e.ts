@@ -7,6 +7,7 @@ import { expect } from "@playwright/test";
 
 import { createAsk, createComment, createIssue, createMessage, createProject } from "./api";
 import { seedDecisionMessage } from "./decision-bodies";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
 const agent = {
@@ -51,6 +52,7 @@ const test = stubbed(async () => {
     { body: "\ufeffLead **bold**\n\n:::a\nbody words\n:::\n\nAfter" },
     agent
   );
+  await markIssuesRead([issue.key]);
   return {
     broken: [
       { lines: brokenTypedBlocks.ask.lines, turn: `ask:${brokenAsk.id}` },
