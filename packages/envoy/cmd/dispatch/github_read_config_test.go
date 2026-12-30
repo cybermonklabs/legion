@@ -121,6 +121,20 @@ func TestBrokerGitHubWindowRequiresADistinctContentsProfile(t *testing.T) {
 	}
 }
 
+func brokerWindowSettings(peer, tokenFile, contentsProfile string) map[string]string {
+	return map[string]string{
+		"DISPATCH_GITHUB_API_BASE":                      peer,
+		"DISPATCH_GITHUB_READ_BROKER_PROFILE":           comparisonTestProfile,
+		"DISPATCH_GITHUB_READ_REPOSITORY":               comparisonTestRepo,
+		"DISPATCH_GITHUB_READ_BROKER_SERVICE":           comparisonTestService,
+		"DISPATCH_AGENT_SECRETS_URL":                    peer,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":     tokenFile,
+		"DISPATCH_MERGE_WINDOW_REPOS":                   comparisonTestRepo,
+		"DISPATCH_MERGE_WINDOW_WORKER_URL":              peer,
+		"DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE": contentsProfile,
+	}
+}
+
 func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -525,18 +539,8 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 		{name: "every remedy applied", settings: map[string]string{contents: distinctProfile}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			settings := map[string]string{
-				"DATABASE_URL":                              "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
-				"DISPATCH_GITHUB_API_BASE":                  peer.URL,
-				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
-				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
-				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
-				"DISPATCH_AGENT_SECRETS_URL":                peer.URL,
-				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": tokenFile,
-				"DISPATCH_MERGE_WINDOW_REPOS":               comparisonTestRepo,
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":          peer.URL,
-				contents:                                    comparisonTestProfile,
-			}
+			settings := brokerWindowSettings(peer.URL, tokenFile, comparisonTestProfile)
+			settings["DATABASE_URL"] = "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"
 			maps.Copy(settings, row.settings)
 			delete(settings, row.unset)
 			code, out, errOut := runReleaseCommand(t, settings, "config", "check")
@@ -711,14 +715,7 @@ func TestGitHubComparisonReaderConfigCheckRefusesMixedCredentialModes(t *testing
 				settings["DISPATCH_APP_ID"] = row.appID
 			}
 			if row.reader {
-				settings["DISPATCH_GITHUB_READ_BROKER_PROFILE"] = comparisonTestProfile
-				settings["DISPATCH_GITHUB_READ_REPOSITORY"] = comparisonTestRepo
-				settings["DISPATCH_GITHUB_READ_BROKER_SERVICE"] = comparisonTestService
-				settings["DISPATCH_AGENT_SECRETS_URL"] = upstream.URL
-				settings["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] = tokenFile
-				settings["DISPATCH_MERGE_WINDOW_REPOS"] = comparisonTestRepo
-				settings["DISPATCH_MERGE_WINDOW_WORKER_URL"] = upstream.URL
-				settings["DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"] = "EXAMPLE_GITHUB_CONTENTS"
+				maps.Copy(settings, brokerWindowSettings(upstream.URL, tokenFile, "EXAMPLE_GITHUB_CONTENTS"))
 			}
 			maps.Copy(settings, row.settings)
 			boot, _, problems := collectConfig(bootEnvironment(settings), nil)

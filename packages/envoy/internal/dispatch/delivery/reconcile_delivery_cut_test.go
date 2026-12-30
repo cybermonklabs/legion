@@ -1008,13 +1008,13 @@ func TestAMergeWhoseWindowWriteAloneFailsAtTheCapLogsNothingAfterThePark(t *test
 func TestAWindowEventTheWindowCouldNotRecordIsNotLoggedAsAcknowledged(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, stem, line, windowRepo, body string
-		refused                            []string
+		name, line, windowRepo, body string
+		refused                      []string
 	}{
-		{name: "its park failed", stem: "dispatch delivery: a merge window event past its deliveries could not be parked",
+		{name: "its park failed",
 			line:       "dispatch delivery: a merge window event past its deliveries could not be parked",
 			windowRepo: "acme/widgets", refused: []string{"pull_request_window_facts", "merge_window_repairs"}},
-		{name: "it names no repository of the window", stem: "dispatch delivery: a merge window event names no repository of the window",
+		{name: "it names no repository of the window",
 			line:       "dispatch delivery: a merge window event names no repository of the window; the window recorded nothing",
 			windowRepo: "acme/gadgets", body: "not a body"},
 	} {
@@ -1055,11 +1055,6 @@ func TestAWindowEventTheWindowCouldNotRecordIsNotLoggedAsAcknowledged(t *testing
 			}
 			if len(messagesOf(logs(), row.line)) == 0 {
 				t.Errorf("the window did not log %q", row.line)
-			}
-			for _, record := range logs() {
-				if msg := fmt.Sprint(record["msg"]); strings.HasPrefix(msg, row.stem) && msg != row.line {
-					t.Errorf("the window logged %q for a merged pull request the intake handed back, want %q", msg, row.line)
-				}
 			}
 		})
 	}

@@ -174,7 +174,7 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 
 func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	t.Parallel()
-	db := openThroughServerProcessesSchema(t)
+	db := openThroughMigration(t, serverProcessesSchemaVersion)
 	requireMigrationsPending(t, db)
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
@@ -195,20 +195,6 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 }
 
 const serverProcessesSchemaVersion = 20261222175100
-
-func openThroughServerProcessesSchema(t *testing.T) *store.Store {
-	t.Helper()
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openThroughServerProcessesSchema)", serverProcessesSchemaVersion), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, serverProcessesSchemaVersion)
-	})
-}
 
 func requireMigrationsPending(t *testing.T, db *store.Store) {
 	t.Helper()
@@ -603,8 +589,8 @@ func requireReleaseFillEffects(t *testing.T, db *store.Store, answered int64) {
 		t.Error("the filled issue_last_event must name REL-1's answered event and project")
 	}
 	if !migrateRead[bool](t, db, `
-		select count(*) = 2 and bool_and(login = 'operator@example.com' and issue_key = 'REL-1'
-			and document_issue_key is null and project_key = 'REL' and not act_recorded and token_name is null
+		select count(*) = 2 and bool_and(login = 'operator@example.com' and issue_key is not distinct from 'REL-1'
+			and document_issue_key is null and project_key is not distinct from 'REL' and not act_recorded and token_name is null
 			and case when event_id is not null then event_id = $2 and item = '`+releaseFillAnswerAt+`'
 				and at = '2026-10-02 UTC' and reply_id is null
 			else reply_id = '`+releaseFillReply+`'::uuid and item = '`+releaseFillReply+`'

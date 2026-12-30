@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -148,7 +146,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		t.Fatalf("envoy-dispatch config check classed %s %q, want unknown: the test reads its output wrongly and would judge no rendered name", unlisted, classes[unlisted])
 	}
 	for name, class := range classes {
-		if _, emitted := rendered[name]; emitted && (class == "unknown" || class == "removed") {
+		if _, emitted := rendered[name]; emitted && (class == "unknown" || class == "removed" || class == "refused") {
 			t.Errorf("envoy-dispatch config check classes %s %s, which the component renders in %s", name, class, rendered[name])
 		}
 	}
@@ -156,19 +154,10 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 
 func dispatchRoleArgsWithEveryPoolSize() *gcp.DispatchArgs {
 	args := dispatchRoleArgs()
-	worker := roles.Of(roles.Worker)
-	defaults := map[string]int{}
-	for _, row := range store.PoolTable() {
-		if row.Configurable {
-			defaults[row.Setting] = row.DefaultFor(worker)
-		}
-	}
+	overrides := workerPoolSizeOverrides()
 	sizes := &gcp.DispatchPoolSizesArgs{}
 	for _, setting := range gcp.DispatchPoolSettings() {
-		size := defaults[setting.Setting] + 1
-		if setting.Setting == "DISPATCH_POOL_SIZE_SHARED" {
-			size = 16
-		}
+		size := overrides[setting.Setting]
 		setting.Set(sizes, &size)
 	}
 	args.Roles[1].PoolSizes = sizes

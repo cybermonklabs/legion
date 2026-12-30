@@ -121,14 +121,14 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 		if identity.Path == "" {
 			problems.add(cipher.TokenFileSetting, "required", fmt.Errorf("%s is required for broker-backed GitHub comparison reads", cipher.TokenFileSetting))
 		} else if _, _, err := identity.ReadPodIdentity(context.Background()); err != nil {
-			problems.invalid(cipher.TokenFileSetting, fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err))
+			problems.invalid(cipher.TokenFileSetting, readerTokenRefusal(err))
 		}
 		return
 	}
 
 	source, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, service, profile, target)
 	if err != nil {
-		problems.invalid(cipher.TokenFileSetting, fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err))
+		problems.invalid(cipher.TokenFileSetting, readerTokenRefusal(err))
 		return
 	}
 	if contentsProfile != "" {
@@ -141,6 +141,10 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	}
 	boot.ResultsGitHubTokenSource = source
 	boot.ResultsGitHubRepository = strings.ToLower(repo)
+}
+
+func readerTokenRefusal(err error) error {
+	return fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err)
 }
 
 func collectRefusedReadOnlyWindow(env settingValues, boot *bootConfig, problems *settingProblems, repo, contentsProfile string) {
@@ -169,8 +173,8 @@ func collectRefusedReadOnlyWindow(env settingValues, boot *bootConfig, problems 
 		if conflicts.CheckRepo(repo) == nil {
 			permitted = []string{strings.ToLower(repo)}
 		}
+		collectMergeWindowMembership(env, permitted, problems)
 	}
-	collectMergeWindowMembership(env, permitted, problems)
 	if len(permitted) == 0 && contentsProfile != "" && !problems.has(mergeWindowContentsProfileSetting) {
 		problems.invalid(mergeWindowContentsProfileSetting, errContentsWithoutWindow)
 	}

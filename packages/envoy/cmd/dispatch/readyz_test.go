@@ -176,8 +176,9 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 			releaseResult(t, env, 0, "", "migrate")
 			waitReadyz(t, p)
 			const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
-			if body := p.call(t, http.MethodGet, "/assets/unpublished.js", "", http.StatusNotFound); string(body) != notFound {
-				t.Errorf("an asset no build published answers %q, want %q", body, notFound)
+			body, err := p.tryCallWithin(testwait.Context(t), http.MethodGet, "/assets/unpublished.js", "", http.StatusNotFound)
+			if err != nil || string(body) != notFound {
+				t.Errorf("an asset no build published answers %q, %v, want %q", body, err, notFound)
 			}
 		})
 	}
