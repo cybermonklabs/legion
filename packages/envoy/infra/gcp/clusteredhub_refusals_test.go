@@ -227,6 +227,11 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{"natsReplicas is given without a session listener (listener or tailnet.listener)"}},
 		{"streamsOperatorMade without a listener or a callout", func(a *A) { withoutTailnet(a).StreamsOperatorMade = pulumi.BoolRef(true) }, "streamsOperatorMade",
 			[]string{"streamsOperatorMade is given without a session listener (listener or tailnet.listener) or authCallout"}},
+		{"streamsOperatorMade with an auth service that may update a stream", func(a *A) {
+			service := authServiceUser()
+			service.Permissions.Publish.Allow = append(service.Permissions.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_example")
+			a.Users, a.AuthCallout, a.StreamsOperatorMade = append(a.Users, service), authCallout(), pulumi.BoolRef(true)
+		}, "streamsOperatorMade", []string{`callout.serviceUser "example-auth": publish.allow[1] "$JS.API.STREAM.UPDATE.KV_example"`}},
 		{"notificationsRetention without a listener", func(a *A) { withoutTailnet(a).NotificationsRetention = str("interest") }, "notificationsRetention",
 			[]string{"notificationsRetention is given without a session listener (listener or tailnet.listener)", "ENVOY_NOTIFICATIONS_RETENTION"}},
 		{"a tailnet service name with an uppercase letter", func(a *A) { a.Tailnet.ServiceName = "Envoy-hub" }, "tailnet.serviceName",
