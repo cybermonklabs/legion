@@ -154,7 +154,9 @@ var resultLineText = fmt.Sprintf("The line carries the reading's words as writte
 	"but for each word that holds part of a credential the detector finds: gitleaks' default rules and the "+
 	"rules Dispatch adds to them (internal/redact/credentials/credentials.toml). It marks each run of such "+
 	"words with one … in its place. It reads the first %d bytes of the reading, leaving out the word that "+
-	"limit runs through, and cuts what is left at a word boundary to %d runes with … at the cut.",
+	"limit runs through, and cuts what is left at a word boundary to %d runes with … at the cut. A "+
+	"first word longer than that is cut inside it, before the letters, digits, - and _ that would end "+
+	"the cut, so the cut shortens no issue key.",
 	credentials.ScanBytes, core.CheckResultReadingRunes)
 
 func goingCatalogueDescription() string {

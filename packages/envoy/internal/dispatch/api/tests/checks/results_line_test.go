@@ -290,6 +290,27 @@ func TestLineCutKeepsTheSameWordsAfterEarlyStop(t *testing.T) {
 	}
 }
 
+func TestTheCutShortensNoIssueKey(t *testing.T) {
+	t.Parallel()
+	token := credentialstest.SecretOf("a Dispatch agent token")
+	for _, lead := range []string{"", token + " "} {
+		// The pads move the cut through every rune of ACME-1234, and before and after it.
+		for pad := 40; pad <= 65; pad++ {
+			url := "https://example.com/" + strings.Repeat("a", pad) + "/ACME-1234"
+			line := core.LineText(lead + url + " passed")
+			if !strings.HasPrefix(strings.TrimPrefix(line, "… "), "https://example.com/") {
+				t.Errorf("pad %d, lead %d bytes: the line lost the link's start: %q", pad, len(lead), line)
+			}
+			if strings.Contains(line, "ACME") && !strings.Contains(line, "ACME-1234") {
+				t.Errorf("pad %d, lead %d bytes: the cut made a shorter word of the issue key: %q", pad, len(lead), line)
+			}
+		}
+	}
+	if line := core.LineText("https://example.com/" + strings.Repeat("a", 40) + "/ACME-1234 passed"); !strings.Contains(line, "ACME-1234") {
+		t.Fatalf("control: a link inside the limit keeps its issue key: %q", line)
+	}
+}
+
 var hostTexts = []struct{ name, text, parsed string }{
 	{"a bare www. address", "see www.example.com for logs", "see www.example.com for logs"},
 	{"a schemeless host and path", "example.com/logs", "example.com/logs"},
@@ -355,9 +376,10 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 		{"only credential words", token + " " + token, ""},
 		{"only literal marks", "… …", ""},
 		{"cut ends at a mark", strings.Repeat("a", 76) + " " + token + " ok", strings.Repeat("a", 76) + " …"},
-		{"cut a long word after a mark", token + " " + strings.Repeat("a", 90), "… " + strings.Repeat("a", 78) + "…"},
+		// A cut inside a word goes back past the letters, digits, - and _ it would end in.
+		{"a long word after a mark", token + " " + strings.Repeat("a", 90), ""},
 		{"no part of a long credential word", strings.Repeat("/", 73) + token, ""},
-		{"cut inside an ordinary word", strings.Repeat("/", 73) + "abcdefgh tail", strings.Repeat("/", 73) + "abcdefg…"},
+		{"cut inside an ordinary word", strings.Repeat("/", 73) + "abcdefgh tail", strings.Repeat("/", 73) + "…"},
 		{"scan boundary hides the tail", strings.Repeat(token+" ", (credentials.ScanBytes-128)/(len(token)+1)) +
 			strings.Repeat("z", 200) + " visible", ""},
 	} {

@@ -490,6 +490,7 @@ func lineCut(kept string) string {
 	if head == lineMark {
 		head = text.HeadRunes(kept, CheckResultReadingRunes)
 	}
+	head = wholeWordEnd(kept, head)
 	if head == "" || head == lineMark {
 		return ""
 	}
@@ -497,6 +498,19 @@ func lineCut(kept string) string {
 		return head + lineMark
 	}
 	return head
+}
+
+// wholeWordEnd takes from a head of kept that the cut ends inside a word the letters, digits, - and _
+// it ends with, so the cut leaves no shorter issue key, number or name than the reading wrote:
+// https://example.com/a/ACME-1234 cut inside its key keeps https://example.com/a/.
+func wholeWordEnd(kept, head string) string {
+	next, _ := utf8.DecodeRuneInString(kept[len(head):])
+	if len(head) == len(kept) || unicode.IsSpace(next) {
+		return head
+	}
+	return strings.TrimRight(strings.TrimRightFunc(head, func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_'
+	}), " \t\n")
 }
 
 func SessionOf(actor model.Actor) string {
