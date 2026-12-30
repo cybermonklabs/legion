@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"reflect"
 )
 
 // ArtifactRoleVerification and ArtifactRolePlan are the parts Artifact.Role names that this build
@@ -372,8 +371,7 @@ type EditOp struct {
 type EditAttributes map[string]json.RawMessage
 
 // UnmarshalJSONFrom takes the whole body's decoder, since the refusal names a value by its path in
-// that body and UnmarshalJSON is given only the attributes. The refusal also names a Go type:
-// that of any decoded object, so its text is the one that callers have always had.
+// that body and UnmarshalJSON is given only the attributes.
 func (attributes *EditAttributes) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {
 	at := decoder.StackPointer()
 	raw, err := decoder.ReadValue()
@@ -385,9 +383,6 @@ func (attributes *EditAttributes) UnmarshalJSONFrom(decoder *jsontext.Decoder) e
 		if err := jsonv2.Unmarshal(raw, into, options); err != nil {
 			if fault, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
 				fault.JSONPointer = at + fault.JSONPointer
-				if fault.GoType == reflect.TypeFor[map[string]json.RawMessage]() {
-					fault.GoType = reflect.MapOf(reflect.TypeFor[string](), reflect.TypeFor[any]())
-				}
 			}
 			return err
 		}
