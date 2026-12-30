@@ -271,7 +271,7 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 
 	on := stepProcess(t, db, env)
 	const missing = "pass workflow-task-attempt-keys-fill"
-	on.WaitForOutput(t, on.listeningLine())
+	on.awaitLoggedLine(t, on.listeningWant())
 	testwait.Eventually(t, "/readyz to name the owed attempt key fill", func() bool {
 		got := readReadyz(t, on.url(""), 2*time.Second)
 		if got.matches(nil) {
@@ -319,7 +319,7 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 	offEnv["DISPATCH_MIGRATE_STEP"] = "off"
 	off := stepProcess(t, db, offEnv)
 	testwait.Eventually(t, "step-off to resume at the held attempt key batch", func() bool {
-		if strings.Contains(off.Output.String(), off.listeningLine()) {
+		if off.listening() {
 			t.Fatalf("step-off listened before completing the attempt key fill:\n%s", off.Output)
 		}
 		select {
@@ -331,8 +331,7 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, holder.Conn().PgConn().PID())
 	})
 	firstBatch()
-	if got := readReadyz(t, off.url(""), 250*time.Millisecond); got.Err == nil ||
-		strings.Contains(off.Output.String(), off.listeningLine()) {
+	if got := readReadyz(t, off.url(""), 250*time.Millisecond); got.Err == nil || off.listening() {
 		t.Fatalf("step-off served before the attempt key fill committed: %+v\n%s", got, off.Output)
 	}
 	requireAttemptKeyListsStarting(t, on)
