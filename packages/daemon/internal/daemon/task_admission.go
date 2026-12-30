@@ -117,6 +117,23 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 		}
+		if w.taskIssues != nil && recorded != nil && recorded.Parent == nil && fact.Parent == "" && recorded.StoppedBy != "" &&
+			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+			// A stopped root's own todo waits for its own event, as a stopped child's does: a listing that
+			// took its revision while the stop holds would leave that event outdated, so the root would stay
+			// done at its old generation once the issue worker's custody write clears the stop.
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			events, err := w.listingHoldsStoppedTodo(ctx, *recorded, fact.Seq)
+			if err != nil {
+				w.log.Warn("could not read whether the stopped root's todo waits for its own event", "issue", fact.Key, "error", err)
+				w.taskIssues.deferRead(hint)
+				continue
+			}
+			if len(events) > 0 {
+				w.offerListedEvents(ctx, events, hint, func([]intake.IssueHint) { w.taskIssues.deferRead(hint) })
+				continue
+			}
+		}
 		if fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
@@ -391,13 +408,17 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot)
 }
 
+// listingHoldsStoppedTodo answers the stored events after the record that a listing up to upTo must
+// leave to the issue worker for a stopped issue, a root or a child: each move to todo that can clear
+// its stop (workflow.StoppedTodoEvent) and each notice of its own stop. The listing then takes no
+// revision past them, so each applies at its own event.
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if recorded.StoppedBy == "" {
 		return nil, nil
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
 	if err != nil {
-		return nil, fmt.Errorf("read the event log of %s after %d for a todo of the stopped child: %w", recorded.Key, recorded.LastDispatchSeq, err)
+		return nil, fmt.Errorf("read the event log of %s after %d for a todo of the stopped issue: %w", recorded.Key, recorded.LastDispatchSeq, err)
 	}
 	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, log)
 	if err != nil {
