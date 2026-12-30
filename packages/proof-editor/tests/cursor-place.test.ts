@@ -304,7 +304,6 @@ async function returnedWhileDrawing(
     },
     betweenBatches: async (batchesDone) => {
       if (view !== undefined) after?.(batchesDone, view);
-      await new Promise((resolve) => setTimeout(resolve, 0));
     },
     onBatch: () => () => {
       if (view === undefined || view.hasFocus()) return;
