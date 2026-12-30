@@ -1261,11 +1261,13 @@ more for the references (2,232 s for the whole seed on 2026-10-29). It does thes
    census or missing ID files require `--force` before the stack replaces the template.
 5. `loadgen seed-finish` (`seedfinish.go`) runs while Dispatch still runs.
    It reaches Postgres directly, not through the proxy.
-   It waits until the outbox publishes every seed event (at most 900 s).
-   Then it waits until Dispatch's block-index backfill owes nothing (`document_block_versions` with a null version and `block_grammar_owed` both empty, at most 900 s; a build older than migration 0121 has neither table and skips this wait).
+   It waits until the outbox publishes every seed event.
+   This wait and the next two fail once their count has not fallen for `-timeout` (15 minutes by default), so a long backlog that still shrinks ends well.
+   Then it waits until Dispatch's block-index backfill owes nothing (`document_block_versions` with a null version and `block_grammar_owed` both empty; a build older than migration 0121 has neither table and skips this wait).
    A seed that still owed the backfill would give every step about 100 s of it in its window: Dispatch indexes 20 documents every 2 s.
-   Then it waits until Dispatch owes no search windows (no row of `document_block_versions`, `comment_block_state`, `message_block_state` or `ask_block_state` has `windows_owed_at` set, at most 900 s for each table; a table of a build without that column is skipped).
-   This takes about 30 s at most after the last write: Dispatch writes 200 owed items a pass, and passes come 2 s apart while one was full and 30 s apart otherwise.
+   Then it waits until Dispatch owes no search windows (no row of `document_block_versions`, `comment_block_state`, `message_block_state` or `ask_block_state` has `windows_owed_at` set; a table of a build without that column is skipped).
+   Dispatch writes 200 owed items a pass, and passes come 2 s apart while one was full and 30 s apart otherwise.
+   After a seed of a few items this takes about 30 s; the tens of thousands of comments and messages that `seed-lists` inserts take hundreds of passes.
    Without this wait, a step could time a Dispatch that still writes the windows of the seed.
    Then it deletes the idempotency keys of the reference writes (`request_keys`, a build older than migration 0137 has none), which protect retries during the seed only, and checks that none is left.
    Left in the template, Dispatch's sweep of keys older than a day would delete about 19,800 rows inside the window of every step on a seed older than that.

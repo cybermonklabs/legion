@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -90,7 +91,7 @@ type seedFinishFlags struct {
 func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the seeded dispatch database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long each wait on a Postgres count may take before it fails, a count that does not answer included")
+	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long a Postgres count that seed-finish waits on may go without falling before the wait fails, a count that does not answer included")
 	fs.StringVar(&f.url, "url", "", "Dispatch base URL; with it, seed-finish also waits for meaning search to embed the seed")
 	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer, required with -url")
 	f.tokenGiven.register(fs, "token", "-token-file")
@@ -242,23 +243,29 @@ func (f seedFinisher) waitWindows(ctx context.Context, db pgSession) error {
 }
 
 func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending string) error {
-	bounded, cancel := context.WithTimeout(ctx, f.timeout)
-	defer cancel()
-	last := ""
+	deadline, least, last := time.Now().Add(f.timeout), int64(math.MaxInt64), ""
 	for {
+		bounded, cancel := context.WithDeadline(ctx, deadline)
 		n, err := f.count(bounded, db, query, last)
+		cancel()
 		if err != nil {
 			return err
 		}
 		if n == 0 {
 			return nil
 		}
+		if n < least {
+			least, deadline = n, time.Now().Add(f.timeout)
+		}
 		last = fmt.Sprintf(" (at the last answer, "+pending+")", n)
-		if !sleepUntil(bounded, time.Now().Add(f.poll)) {
+		bounded, cancel = context.WithDeadline(ctx, deadline)
+		slept := sleepUntil(bounded, time.Now().Add(f.poll))
+		cancel()
+		if !slept {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return fmt.Errorf(pending+" after %s", n, seconds(f.timeout))
+			return fmt.Errorf(pending+", and that number has not fallen for %s", n, seconds(f.timeout))
 		}
 	}
 }
