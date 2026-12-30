@@ -24,6 +24,7 @@ go_library(
         "prove.go",
         "source.go",
         "tables.go",
+        "trunk.go",
         "varying.go",
         "versions.go",
     ],
@@ -72,6 +73,7 @@ go_test(
         "rights_test.go",
         "source_driver_test.go",
         "source_metadata_test.go",
+        "states_test.go",
         "varying_test.go",
     ],
     args = [

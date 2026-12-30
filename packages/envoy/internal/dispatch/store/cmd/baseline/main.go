@@ -6,12 +6,14 @@
 //	baseline inventory --recorded <file> [--migrations <dir>] [--label <name>]
 //	baseline prove --database-url <server> --repo <checkout>
 //
-// cut is the one way to make the next baseline. A run reads from the checkout how far the cut is,
-// takes the next step and prints what is left, so the same command goes on after a stop. The first
-// step takes the rows of schema_migrations of each deployed database. The baseline covers the files
-// of the newest commit of the checkout's refs/remotes/origin/main that all of them ran, and it is
-// proved in a scratch directory before a file of the checkout changes. The calibration of a cold
-// migration that starts from the new baseline follows, since it measures a pushed commit.
+// cut is the one way to make the next baseline. A run fetches main and the release tags from
+// origin, reads from the checkout how far the cut is, takes the next step and prints what is left,
+// so the same command goes on after a stop. An older copy of main would give a smaller cut, or hide
+// that main changed a covered file, so a run whose fetch fails stops. The first step takes the rows
+// of schema_migrations of each deployed database. The baseline covers the files of the newest
+// commit of main that all of them ran, and it is proved in a scratch directory before a file of the
+// checkout changes. The calibration of a cold migration that starts from the new baseline follows,
+// since it measures a pushed commit.
 //
 // inventory judges a deployed database's schema_migrations, read as the COPY text of its version,
 // name, checksum and applied_checksum, with the runner's own judgment and plan against this

@@ -197,6 +197,7 @@ To make the next baseline, or to calibrate the newest one again, run this comman
 go run ./packages/envoy/internal/dispatch/store/cmd/baseline cut
 ```
 
+Each run first fetches `main` and the release tags from `origin`, because an older copy of `main` would give a smaller cut, or hide that `main` changed a covered file.
 A baseline covers only files that every deployed database ran, because a file that one of them still lacks can need an edit, and the baseline would keep the result of the older text.
 So the source of a cut is the newest commit of `main` whose files all of them record, and a file that merged late with a low number stays out of it until a release ran it.
 The proof of a new baseline compares it with the texts of that commit, and does not see an edit that a covered file got on `main` later.

@@ -46,7 +46,7 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 
 	repo := newScratchRepo(t)
 	repo.commit(first)
-	repo.commit(second)
+	atBaseline := repo.commit(second)
 	repo.commit(third)
 	unrelated := repo.commit(third)
 	withLate := repo.commit(fourth)
@@ -59,6 +59,9 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 	refusedCovered := ranFiles(t, "staging", fifth, a, b, c)
 	refusedCovered.rows[1].Identity.Checksum = foreign
 	const wait, repair = "Wait for a deploy", "For each row that a file does not accept"
+	if _, err := chooseSource(context.Background(), repo.dir, atBaseline, second.load(t), []deployed{ranFiles(t, "production", second, a, b)}); err == nil || !strings.Contains(err.Error(), "no file to add") || strings.Contains(err.Error(), wait) {
+		t.Errorf("where every database ran every file and the newest baseline covers them, the answer is %v; want that there is no file to add", err)
+	}
 	for _, row := range []struct {
 		name      string
 		databases []deployed

@@ -195,8 +195,8 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 			{"a cut that is no file's version", from, release, 3, cutVersion, []string{"the cut 3", "no ordinary file"}},
 			{"a version not above the set", from, release, cut, 10, []string{"the version 10", "not above"}},
 			{"an invalid timestamp above the set", from, release, cut, 20261340000000, []string{"the version", "14-digit UTC timestamp"}},
-			{"a source commit main does not hold", side, release, cut, cutVersion, []string{"the source commit", side, "git fetch origin main"}},
-			{"a release main does not hold", from, side, cut, cutVersion, []string{"the release", side, "git fetch origin main"}},
+			{"a source commit main does not hold", side, release, cut, cutVersion, []string{"the source commit", side, fetchOfMain}},
+			{"a release main does not hold", from, side, cut, cutVersion, []string{"the release", side, fetchOfMain}},
 			{"a release that is not an ancestor of the source commit", release, from, 2, cutVersion, []string{from, "not an ancestor of " + release}},
 		} {
 			_, err := cutOf(t, server, repo.dir, row.from, row.release, row.cut, row.version)

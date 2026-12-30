@@ -66,15 +66,13 @@ func (r ranBy) stop(m pgmigrate.Migration) stop {
 
 func remedyOf(stops []stop) string {
 	var lines strings.Builder
-	refused := false
 	for _, s := range stops {
 		_, _ = fmt.Fprintf(&lines, "\n  %s", s.line)
-		refused = refused || s.refused
 	}
-	if len(stops) == 0 || slices.ContainsFunc(stops, func(s stop) bool { return !s.refused }) {
+	if slices.ContainsFunc(stops, func(s stop) bool { return !s.refused }) {
 		lines.WriteString("\nWait for a deploy that runs the files that did not run. Then read the table of each database again.")
 	}
-	if refused {
+	if slices.ContainsFunc(stops, func(s stop) bool { return s.refused }) {
 		lines.WriteString("\nFor each row that a file does not accept, read the table again. If the row is the same, do what its line above says.")
 	}
 	lines.WriteString("\nThen run this command again.")
@@ -175,6 +173,9 @@ func releaseAt(ctx context.Context, repo, commit string) (tag, release string, e
 }
 
 func nothingGained(newest pgmigrate.Migration, stops []stop) noCut {
+	if len(stops) == 0 {
+		return noCut{"each database ran each file of main, and the newest baseline " + newest.Name + " covers them all, so there is no file to add"}
+	}
 	if newest.Baseline == nil {
 		return noCut{"no commit of main holds only files that every database ran:" + remedyOf(stops)}
 	}
