@@ -52,8 +52,9 @@ The cases check:
 - g: one process queues its vacuum while a second process skips the normal duty lease; only one vacuum is active and one run completes.
 
 Each case also checks a completed startup inventory, including below-threshold tables, against the population its first pass could read: every HNSW heap present before the process started, and nothing the catalog lacks at the check.
-Every run line a case judges must also carry `lock_timeout`, the value the freeze's own session read back between setting its lock timeout and running its VACUUM, and that value must be the wait the case gave its servers: production's 30 seconds (`freezetest.productionLockWait`) where the case set none, or its own wait where it did.
+Every run line a case reads for a heap must also carry `lock_timeout`, the value the freeze's own session read back between setting its lock timeout and running its VACUUM, and that value must be the wait the case gave its servers: production's 30 seconds (`freezetest.productionLockWait`) where the case set none, or its own wait where it did.
 Any other value fails the case on `lock_timeout`.
+The lines logged before the outcome a case waits for are judged as well, since a wrong wait can keep that outcome from being logged within the case's time: with a 1 second wait in a deployment's wiring, case c's freeze logged no `done` line within its target's 120 seconds.
 So every case whose servers run with no `DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT` refuses a server whose wiring would give a deployment's freeze any wait but 30 seconds, through `cmd/dispatch`'s startup, its boot settings and `hnswfreeze.LockTimeout` alike, without waiting that wait out.
 The fixed inventory regression in `cmd/dispatch` separately checks each sampled age against its catalog bounds without shortening the production hourly interval.
 The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.

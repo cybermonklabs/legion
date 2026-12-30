@@ -153,6 +153,11 @@ func lines(raw, message, table string) []string {
 const runMessage = "dispatch: HNSW freeze"
 const inventoryMessage = "dispatch: HNSW freeze inventory"
 
+// run waits for the freeze to log outcome for table name after the first after bytes of p's logs,
+// and judges the lock_timeout of every pass line for that table on the way (lockWaitOf), not
+// only the line it waits for: a wrong wait can keep that line from being logged within a case's
+// time. With a 1s wait in a deployment's wiring, case c's freeze logged no done line within its
+// target's 120 seconds, and only reached it on its own minutes later.
 func (h Harness) run(ctx context.Context, p Process, name, outcome string, after int) (string, error) {
 	var result string
 	err := h.wait(ctx, name+" to log "+outcome, func() (bool, error) {
@@ -161,6 +166,9 @@ func (h Harness) run(ctx context.Context, p Process, name, outcome string, after
 			if field(line, "outcome") == "error" {
 				return false, fmt.Errorf("server reported %s", line)
 			}
+			if err := h.lockWaitOf(line); err != nil {
+				return false, err
+			}
 			if field(line, "outcome") == outcome {
 				result = line
 				return true, nil
@@ -168,10 +176,7 @@ func (h Harness) run(ctx context.Context, p Process, name, outcome string, after
 		}
 		return false, nil
 	})
-	if err != nil {
-		return result, err
-	}
-	return result, h.lockWaitOf(result)
+	return result, err
 }
 
 // expectedLockWait is the wait the freeze's VACUUM gets in the servers these cases start: the
