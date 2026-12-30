@@ -156,10 +156,10 @@ next subscription resumes without a gap. `replay_complete` is true
 when the subscription resumed from 0 or from an event the log still holds, and the replay is
 within its bounds: Dispatch replays every event after it, so the page refreshes only what those
 events change. It is false with no resume, for a resume whose event the log does not hold (a log
-that was reset, or a database that was restored to before that event), for a replay past its
-bounds, none of which can cover the gap, for a resume from before the reader lost a project, since
-no event tells the reader so, and for each resume of a limited member, for whom Dispatch cannot
-tell whether they lost one: then the page
+that was reset, or a database that was restored to before that event), and for a replay past its
+bounds, none of which can cover the gap. It is also false for a resume from before the reader lost
+a project, since no event tells the reader so, and for each resume of a limited member, for whom
+Dispatch cannot tell whether they lost one. When it is false, the page
 refreshes everything it holds but the per-source question-map bindings, the
 `GET /api/v1/references/questions` read of an ask, a comment or a message, which says only which
 document a text no read named belongs to. The map of each shown document is refreshed, and so are

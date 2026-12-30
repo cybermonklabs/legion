@@ -36,12 +36,12 @@ func (s *server) projectLostSince(ctx context.Context, viewer model.Viewer, sinc
 	return lost, err
 }
 
-func (s *server) lostProjectBeforeResume(ctx context.Context, stream core.LiveStreamer, readerCtx context.Context, since int64) (bool, error) {
+func (s *server) lostProjectBeforeResume(ctx, readerCtx context.Context, since int64) (bool, error) {
 	viewer, held := socketViewer(readerCtx)
 	if !held {
 		return false, nil
 	}
-	if live, ok := stream.(*core.LiveSubscriptionStream); ok && live.Socket.LostProjectAfter(since) || viewer.Restricted {
+	if viewer.Restricted {
 		return true, nil
 	}
 	if access.SeesEveryRow(viewer) {
@@ -72,9 +72,6 @@ func (d *socketEventDelivery) follow(ctx context.Context, after int64, privateNo
 		privateNow != nil && viewer.Open && !viewer.Reads(*privateNow)
 	if !lost {
 		return true
-	}
-	if live, ok := d.stream.(*core.LiveSubscriptionStream); ok {
-		live.Socket.LoseProjectAfter(after)
 	}
 	endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "the reader no longer sees a project that it saw"})
 	return false

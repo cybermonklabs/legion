@@ -105,7 +105,7 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		return
 	}
 	if since != nil && replay.complete {
-		lost, err := s.lostProjectBeforeResume(ctx, stream, readerCtx, *since)
+		lost, err := s.lostProjectBeforeResume(ctx, readerCtx, *since)
 		if err != nil {
 			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read whether the reader lost a project", err: err, lag: replay.lag})
 			return
