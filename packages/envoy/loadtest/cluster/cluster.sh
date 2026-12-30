@@ -8792,7 +8792,7 @@ replay_log_follows() {
     ! read -r second <"$newest" || at=$second
     [[ ${BASH_REMATCH[0]} > $at ]] || continue
     replay_log_follow_end
-    again=$((again + 1)) silent=0 ask=$REPLAY_LOG_SILENT_SECONDS
+    silent=0 ask=$REPLAY_LOG_SILENT_SECONDS
     printf '%s\n' "$again" >"$newest.again"
     "${log[@]}" -f --timestamps --since-time="${at}Z" 2>&1 &
     follow=$!
