@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Caller: callerRule{Kind: callerBearer, Refusal: apicode.AcceptForbidden}, Versions: onlyV2,
-		Sight: sightPath, SendsOnLaterPost: true,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.AcceptForbidden}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI, SendsOnLaterPost: true,
 		Description: "The attempt's session records that it took the message as its user's own turn, " +
 			"under a bearer credential, the session naming itself in actor: a cookie caller and another " +
 			"session's attempt are 403 ACCEPT_FORBIDDEN. One compare-and-set: only a direct message to " +
@@ -30,16 +31,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
 			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds). " +
 			laterPostDescription,
-		Handler:  s.putDeliveryStateV2,
-		Resource: "state", Kind: kindState,
-		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
+		Handler:  (&server{Server: s}).putDeliveryStateV2,
+		Resource: "state", Kind: core.KindStateForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
 			"accepted": acceptDeliveryStateInput{},
 		}},
-		Shape: routeShape{Status: http.StatusOK, Response: acceptedDelivery{}},
-		Scope: scopeSession,
+		Shape: core.RouteShape{Status: http.StatusOK, Response: core.AcceptedDelivery{}},
+		Scope: core.ScopeSessionForAPI,
 		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageMissingRefusal, laterPostRefusal, deliveryMissingRefusal,
+			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, laterPostRefusal, deliveryMissingRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},
 			{Condition: apicode.AcceptOfIndirectMessage, Code: apicode.AcceptNotDirect},
 			{Condition: apicode.AcceptOfMessageNoPersonWrote, Code: apicode.AcceptNotWrittenByPerson},

@@ -38,6 +38,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import type { HeldPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
@@ -746,7 +747,7 @@ export function MentionComposer({
     composerPillsDraft(compact, outlined, body),
     draftSource(owner, replyTo, anchor)
   );
-  const pillsHold = useRef<(() => void) | undefined>(undefined);
+  const pillsHold = useRef<((press: HeldPress) => void) | undefined>(undefined);
 
   const seedKey = useMemo(
     () => [owner.kind, ...seedMentions.map((mention) => mention.target)].join("\n"),
