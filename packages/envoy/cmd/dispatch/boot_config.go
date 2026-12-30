@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -99,6 +100,8 @@ type bootConfig struct {
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
 	LeaseInterval                 time.Duration
+	RoleDelivery                  string
+	RoleCaller                    dispatchenvoy.RoleCaller
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
 	MaintenanceSweepInterval      time.Duration
