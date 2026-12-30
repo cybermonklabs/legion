@@ -15,6 +15,7 @@
 use crate::accept;
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
+use crate::filter::ARCH_X86_64;
 use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::own::{Doer, Owned, Owner, below, join, split, ups};
@@ -1507,8 +1508,15 @@ impl World {
     /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
     /// read.
     pub fn take(&self, call: &Call) {
-        self.has_moved(call.tid);
         self.calls.fetch_add(1, Relaxed);
+        // A program in Go sets some sixty handlers at its start, and one call in four of its tests is such a one. It asks for nothing
+        // and changes nothing that a record is about, so it does not wait for its turn beside the others. After a rename the call
+        // that comes next says that it is over, whichever it is.
+        let is_handler = call.arch == ARCH_X86_64 && c_long::from(call.nr) == SYS_rt_sigaction;
+        if is_handler && self.moving.load(SeqCst) == 0 && ends_no_call(call.tid, call.args[1]) == Ok(true) {
+            return;
+        }
+        self.has_moved(call.tid);
         let mut turns = self.comes(call);
         let mut read = mem::based(|| self.surely(call, || self.read(call)));
         let texts = std::mem::take(&mut read.texts);
@@ -1612,7 +1620,7 @@ impl World {
     }
 
     fn read(&self, call: &Call) {
-        if call.arch != 0xc000_003e || call.nr as u32 & 0x4000_0000 != 0 {
+        if call.arch != ARCH_X86_64 || call.nr as u32 & 0x4000_0000 != 0 {
             return self.gap(call.tid, "call", "a 32-bit call: its numbers are not read here".to_owned());
         }
         let args = &call.args;
@@ -1781,10 +1789,9 @@ impl World {
             SYS_prctl | SYS_capset | SYS_setuid | SYS_setgid | SYS_setreuid | SYS_setregid | SYS_setresuid
             | SYS_setresgid | SYS_setgroups | SYS_setfsuid | SYS_setfsgid => self.gave_away.store(true, Relaxed),
             SYS_unshare => self.gave_away.store(true, Relaxed),
-            SYS_rt_sigaction => match mem::words::<2>(tid, args[1]) {
-                Ok([handler, _]) if handler <= SIG_IGN as u64 => {}
-                Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => {}
-                Ok(_) => {
+            SYS_rt_sigaction => match ends_no_call(tid, args[1]) {
+                Ok(true) => {}
+                Ok(false) => {
                     if !self.guard.get().is_some_and(|guard| guard.holds(tid)) {
                         self.is_unguarded(tid);
                     }
@@ -2913,6 +2920,13 @@ const KNOWN_DEVICES: &[&[u8]] = &[
     b"/dev/urandom",
     b"/dev/random",
 ];
+
+/// Whether what a thread sets for a signal, which it has at this place, never ends one of its calls: no handler, or one after which the
+/// kernel makes the call again ([`crate::guard`]).
+fn ends_no_call(tid: i32, at: u64) -> Result<bool, i32> {
+    let [handler, flags] = mem::words::<2>(tid, at)?;
+    Ok(handler <= SIG_IGN as u64 || flags & SA_RESTART as u64 != 0)
+}
 
 /// Whether a thread that makes a call has the network that the recorder has. The kernel does not make the call of one that has
 /// ended since, so nothing rests on that.

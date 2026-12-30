@@ -171,6 +171,37 @@ unsafe fn hears(from: &str) {
                 looks();
                 kill(child, SIGKILL);
             }
+            // It is the first call of a thread, and that thread alone gets the signals.
+            "first-of-a-thread" => {
+                let mut its: sigset_t = std::mem::zeroed();
+                sigaddset(&raw mut its, SIGUSR1);
+                pthread_sigmask(SIG_BLOCK, &raw const its, std::ptr::null_mut());
+                let its = &its;
+                std::thread::scope(|all| {
+                    all.spawn(|| {
+                        pthread_sigmask(SIG_UNBLOCK, std::ptr::from_ref(its), std::ptr::null_mut());
+                        handle(SIGUSR1, false);
+                        let child = beside(|| {
+                            kill(me, SIGUSR1);
+                            nap();
+                        });
+                        looks();
+                        kill(child, SIGKILL);
+                    });
+                });
+            }
+            // At first it is one after which the kernel makes the call again.
+            "no-more-again" => {
+                (0..20).for_each(|_| handle(SIGUSR1, true));
+                let child = beside(|| {
+                    kill(me, SIGUSR1);
+                    nap();
+                });
+                is_ended(50);
+                handle(SIGUSR1, false);
+                looks();
+                kill(child, SIGKILL);
+            }
             "setitimer" => {
                 handle(SIGALRM, false);
                 setitimer_real(300);
