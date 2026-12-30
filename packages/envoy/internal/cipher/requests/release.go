@@ -915,7 +915,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 	var held int
 	if err := tx.QueryRow(ctx, `select 1 from grants where id=$1 for share skip locked`, grantID).Scan(&held); errors.Is(err, pgx.ErrNoRows) {
-		return errGrantRowBusy
+		return ErrGrantNotLive
 	} else if err != nil {
 		return err
 	}
