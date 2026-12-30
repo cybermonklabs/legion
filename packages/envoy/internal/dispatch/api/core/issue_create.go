@@ -185,7 +185,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			ancestors = append([]string{parentKey}, chain...)
 		}
 		if plan := GoingMutation(r.Context()); plan != nil {
-			ancestors = append(ancestors, plan.made...)
+			_ = plan
 		}
 		outcome = s.runNearCopyGate(r.Context(), actor, input.Project, input.Title, spec, ancestors, input.Force)
 		nearCopyStep = outcome.Step
