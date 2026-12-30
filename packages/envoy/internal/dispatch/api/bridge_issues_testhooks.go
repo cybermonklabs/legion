@@ -25,6 +25,8 @@ type BroadcastForTest = broadcast
 
 var ControllerRuleFaultsForTest = controllerRuleFaults
 
+const ConversationViewForTest = conversationView
+
 const DefaultIssueStreamBlockCapForTest = defaultIssueStreamBlockCap
 
 const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
@@ -338,6 +340,8 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 }
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
+
+var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
 
 var ServerAskUsesForTest = (*server).AskUses
 
