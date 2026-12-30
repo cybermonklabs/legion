@@ -45,24 +45,24 @@ var followCases = map[native.Refusal][]string{
 		subagentOfOwn,
 		strings.Replace(subagentOfOwn, ".agent.", ".agent.DEMO.", 1),
 	},
-	{Kind: native.NothingToday, Reason: native.RefusedNotATopic}: {
+	{Kind: native.NothingToday, Reason: native.SessionTopicReasonNotATopic}: {
 		"",
 		"envoy.live.session.x",
 		"notifications.example.a..b",
 		"notifications.dispatch.>.x",
 		"notifications.a b",
 	},
-	{Kind: native.NothingToday, Reason: native.RefusedRawCI}: {
+	{Kind: native.NothingToday, Reason: native.SessionTopicReasonRawCi}: {
 		"notifications.ci.>",
 		"notifications.ci.example.app.12",
 	},
-	{Kind: native.OnlyOldPath, Reason: native.RefusedCINotYet}: {
+	{Kind: native.OnlyOldPath, Reason: native.SessionTopicReasonCiNotYet}: {
 		"notifications.github.example.app.ci.>",
 		"notifications.github.example.app.ci.failed",
 		"notifications.github.example.*.ci.>",
 		"notifications.github.*.*.ci.>",
 	},
-	{Kind: native.NothingToday, Reason: native.RefusedNameOfAnotherSession}: {
+	{Kind: native.NothingToday, Reason: native.SessionTopicReasonNameOfAnotherSession}: {
 		"notifications.agent." + otherSession,
 		"notifications.agent.DEMO." + otherSession,
 		"notifications.agent._." + otherSession,
@@ -72,7 +72,7 @@ var followCases = map[native.Refusal][]string{
 		strings.Replace(subagentOfOwn, "~MDF", "~=DF", 1),
 		subagentOfOwn + "+",
 	},
-	{Kind: native.NothingToday, Reason: native.RefusedPrivateLane}: {
+	{Kind: native.NothingToday, Reason: native.SessionTopicReasonPrivateLane}: {
 		"notifications.agent.>",
 		"notifications.agent.*",
 		"notifications.agent.*.*",
@@ -94,19 +94,19 @@ var followCases = map[native.Refusal][]string{
 		"notifications.envoy.exceptions.notifications.agent." + otherSession,
 		"notifications.envoy.brokerwake." + followingSession,
 	},
-	{Kind: native.OnlyOldPath, Reason: native.RefusedPrivateLane}: {
+	{Kind: native.OnlyOldPath, Reason: native.SessionTopicReasonPrivateLane}: {
 		"notifications.envoy.github_rate.example._",
 		"notifications.envoy.github_rate.>",
 	},
 }
 
 var carriedAndStillForNobody = map[string]string{
-	"notifications.legion.DEMO.controller":                                     native.RefusedPrivateLane,
-	"notifications.dispatch.iss*":                                              native.RefusedNotATopic,
-	"notifications.dispatch.agent.DEMO." + otherSession:                        native.RefusedPrivateLane,
-	"notifications.dispatch.agent.>":                                           native.RefusedPrivateLane,
-	"notifications.github._._.merge_state." + otherSession + ".example.app.12": native.RefusedPrivateLane,
-	"notifications.github._._.merge_state.>":                                   native.RefusedPrivateLane,
+	"notifications.legion.DEMO.controller":                                     native.SessionTopicReasonPrivateLane,
+	"notifications.dispatch.iss*":                                              native.SessionTopicReasonNotATopic,
+	"notifications.dispatch.agent.DEMO." + otherSession:                        native.SessionTopicReasonPrivateLane,
+	"notifications.dispatch.agent.>":                                           native.SessionTopicReasonPrivateLane,
+	"notifications.github._._.merge_state." + otherSession + ".example.app.12": native.SessionTopicReasonPrivateLane,
+	"notifications.github._._.merge_state.>":                                   native.SessionTopicReasonPrivateLane,
 }
 
 func TestTheNativePathTakesATopicOrSaysWhyNot(t *testing.T) {
