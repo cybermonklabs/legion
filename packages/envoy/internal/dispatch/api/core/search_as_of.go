@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"slices"
@@ -203,6 +204,23 @@ select json_build_object(
          'bounds', (select json_agg(b) from text_bounds b),
          'documents', ` + documents + `)
 `
+}
+
+const (
+	searchWordsMemory      = `set local work_mem = '64MB'`
+	searchWordsMemoryReset = `set local work_mem to default`
+)
+
+func rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters) (json.RawMessage, error) {
+	if _, err := tx.Exec(ctx, searchWordsMemory); err != nil {
+		return nil, err
+	}
+	var words json.RawMessage
+	if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, parameters.Kinds), searchAsOfWordsArguments(parameters)...).Scan(&words); err != nil {
+		return nil, err
+	}
+	_, err := tx.Exec(ctx, searchWordsMemoryReset)
+	return words, err
 }
 
 func searchAsOfWordsArguments(parameters SearchParameters) []any {
