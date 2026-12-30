@@ -9,6 +9,7 @@ import { instantOf } from "./time-link";
 export interface OpenDateMention {
   readonly anchor: ComponentProps<typeof PopoverPopup>["anchor"];
   readonly focus: HTMLElement | null;
+  readonly restoreFocus?: () => void;
   readonly saved?: DateMention;
   readonly onPick: (date: DateMention) => boolean;
 }
@@ -32,7 +33,9 @@ export function DateMentionPicker({
   const instant = picked === undefined || picked.time === "" ? undefined : instantOf(picked.href);
   const close = (restore: boolean): void => {
     onClose();
-    if (restore && focus?.isConnected) focus.focus({ preventScroll: true });
+    if (!restore) return;
+    if (request.restoreFocus !== undefined) request.restoreFocus();
+    else if (focus?.isConnected) focus.focus({ preventScroll: true });
   };
   return (
     <Popover

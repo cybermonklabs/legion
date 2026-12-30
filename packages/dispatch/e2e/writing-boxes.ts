@@ -23,6 +23,7 @@ import {
   putArchitectureSource,
   syncArchitectureSource,
 } from "./api";
+import { editorDocument } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectNoneOf } from "./none-of";
 import {
@@ -245,6 +246,10 @@ export async function openDateMention(field: Locator): Promise<Locator> {
   await expect(field).toBeVisible();
   await keyboardOnly(field);
   await field.pressSequentially(DATE_MENTION);
+  const beforeCaret = await field.evaluate((node) =>
+    node instanceof HTMLTextAreaElement ? node.value.slice(0, node.selectionStart) : null
+  );
+  if (beforeCaret !== null) expect(beforeCaret.endsWith(DATE_MENTION)).toBe(true);
   const option = refPicker(field.page()).getByRole("option", { exact: true, name: "Date" });
   await expect(option, "the mention offers a calendar date").toBeVisible();
   return option;
@@ -276,22 +281,53 @@ export async function insertCalendarDate(
 }
 
 export async function expectDateMention(field: Locator): Promise<void> {
-  const option = await openDateMention(field);
   const currentText = (node: Element) =>
     node instanceof HTMLTextAreaElement ? node.value : node.textContent;
+  const caretOffset = (node: Element) => {
+    if (node instanceof HTMLTextAreaElement) return node.selectionStart;
+    const selection = node.ownerDocument.getSelection();
+    if (!selection?.focusNode || !node.contains(selection.focusNode)) return null;
+    const before = node.ownerDocument.createRange();
+    before.selectNodeContents(node);
+    before.setEnd(selection.focusNode, selection.focusOffset);
+    return before.toString().length;
+  };
+  const clearDate = async (initial: string) => {
+    if (await field.evaluate((node) => node instanceof HTMLTextAreaElement)) {
+      await field.fill(initial);
+    } else {
+      await field.press("Shift+Home");
+      await field.press("Backspace");
+    }
+    await expect.poll(() => field.evaluate(currentText)).toBe(initial);
+  };
+  const initial = (await field.evaluate(currentText)) ?? "";
+  const option = await openDateMention(field);
   const before = await field.evaluate(currentText);
+  const caret = await field.evaluate(caretOffset);
+  expect(caret).not.toBeNull();
   expect(before).toContain(DATE_MENTION);
   await expect(option).toHaveAttribute("aria-selected", "true");
   await field.press("Enter");
   const dialog = dateDialog(field);
-  await expect(dialog.getByLabel("Date", { exact: true })).toBeEditable();
-  await field.page().keyboard.press("Escape");
+  const date = dialog.getByLabel("Date", { exact: true });
+  await expect(date).toBeFocused();
+  await date.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(refPicker(field.page())).toBeHidden();
   await expect(field).toBeFocused();
   await expect.poll(() => field.evaluate(currentText)).toBe(before);
-  await field.press("Shift+Home");
-  await field.press("Backspace");
+  await expect.poll(() => field.evaluate(caretOffset)).toBe(caret);
+  await clearDate(initial);
+
+  await insertCalendarDate(field, "keyboard");
+  if (await field.evaluate((element) => element instanceof HTMLTextAreaElement)) {
+    await expect.poll(async () => (await field.inputValue()).trimEnd()).toBe(CALENDAR_DAY_LINK);
+  } else {
+    await expect(field.getByText(CALENDAR_DAY, { exact: true })).toBeVisible();
+    expect((await editorDocument(field)).markdown).toContain(CALENDAR_DAY_LINK);
+  }
+  await clearDate(initial);
 }
 
 async function expectCaretPick(field: Locator, world: BoxWorld): Promise<void> {
@@ -514,11 +550,13 @@ export async function expectDeliveryClaim(
     const body = `${SESSION_MENTION}${DELIVERED_WORDS}`;
     await expect(field).toHaveValue(body);
     if (bus || box === "conversation-composer") {
-      await field.press("Home");
+      await field.press("Control+Home");
       await field.pressSequentially("Due  ");
       await field.press("ArrowLeft");
       await insertCalendarDate(field, "pointer");
-      return `Due ${CALENDAR_DAY_LINK} ${body}`;
+      const dated = `Due ${CALENDAR_DAY_LINK} ${body}`;
+      await expect(field).toHaveValue(dated);
+      return dated;
     }
     return body;
   };

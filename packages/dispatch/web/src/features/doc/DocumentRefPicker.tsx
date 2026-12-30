@@ -61,6 +61,9 @@ export function DocumentRefPicker({
       setDateRequest({
         anchor: { getBoundingClientRect: () => bounds },
         focus: focused instanceof HTMLElement ? focused : null,
+        restoreFocus: () => {
+          if (!editor.view.isDestroyed) editor.view.focus();
+        },
         onPick: (date) => editor.insertReference(documentInsertion(dateInsertion(date, range))),
       });
       return true;

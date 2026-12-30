@@ -21,8 +21,10 @@ import {
 import {
   createAgentMessage,
   createIssue,
+  createMessage,
   createProject,
   disconnectLiveSockets,
+  getMessage,
   listAgentMessages,
   publishAgentStreamFrame,
   rebuildThroughResubscribe,
@@ -31,12 +33,13 @@ import {
 } from "./api";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
-import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
+import { agentRowId, asSession, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { conversationTurn } from "./reference-surfaces";
 import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
@@ -513,6 +516,10 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
     `\`\`\`\n${closesAt}\n\`\`\``,
     `See [${opensAt}](${url}) and [Operator handoff](dispatch-time:${opensAt}).`,
   ].join("\n\n");
+  const toolWords = `The log was written at ${closesAt}.`;
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "The deployment window" });
+  const stored = await createMessage(issue.key, { body: writtenSchedule }, asSession(planner));
   await publishAgentStreamFrame(
     planner.session_id,
     {
@@ -530,7 +537,38 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
           seq: 1,
           v: 1,
         },
-        assistantFrame(2, body, false),
+        {
+          kind: "message",
+          message: {
+            at: 2_000,
+            id: "a2000",
+            parts: [
+              { text: body, type: "text" },
+              {
+                argsText: '{"path":"deploy.log"}',
+                toolCallId: TOOL_CALL_ID,
+                toolName: "read",
+                type: "tool-call",
+              },
+            ],
+            role: "assistant",
+            streaming: false,
+          },
+          seq: 2,
+          v: 1,
+        },
+        {
+          kind: "tool-result",
+          result: {
+            at: 2_500,
+            isError: false,
+            output: toolWords,
+            toolCallId: TOOL_CALL_ID,
+            toolName: "read",
+          },
+          seq: 3,
+          v: 1,
+        },
       ],
     },
     "replay"
@@ -546,6 +584,7 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
   for (const { local, timezoneId } of readers) {
     const context = await asUser(browser, "alice", { locale: "en-US", timezoneId });
     try {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
       const page = await context.newPage();
       await page.goto(`/agents/${planner.session_id}/live`);
       const human = page.getByTestId("agent-message-user").locator(".dispatch-markdown");
@@ -564,6 +603,10 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
       const labelled = assistant.locator("time").filter({ hasText: /^Operator handoff$/u });
       await expect(labelled).toHaveAttribute("datetime", opensAt);
       await expect(labelled).toHaveAttribute("title", local[0]);
+      await page.getByTestId("agent-tool-call").getByRole("button").click();
+      const tool = page.getByTestId("agent-tool-result");
+      await expect(tool).toContainText(toolWords);
+      await expect(tool.locator("time")).toHaveCount(0);
 
       const instants = prose.locator("time");
       await expect(instants, `localized agent UTC timestamps in ${timezoneId}`).toHaveText([
@@ -575,20 +618,37 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
       const localSchedule = `The window opens at ${local[0]} and closes at ${local[1]}.`;
       await expect(prose).toHaveText(localSchedule, { useInnerText: true });
 
-      const copied = await prose.evaluate((paragraph) => {
+      const selected = await prose.evaluate((paragraph) => {
         const selection = document.getSelection();
         if (selection === null) throw new Error("The transcript has no selection.");
         const range = document.createRange();
         range.selectNodeContents(paragraph);
         selection.removeAllRanges();
         selection.addRange(range);
-        const clipboardData = new DataTransfer();
-        paragraph.dispatchEvent(
-          new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
-        );
-        return { selected: selection.toString(), text: clipboardData.getData("text/plain") };
+        return selection.toString();
       });
-      expect(copied).toEqual({ selected: localSchedule, text: writtenSchedule });
+      expect(selected).toBe(localSchedule);
+      await page.keyboard.press("ControlOrMeta+C");
+      const copied = await page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        if (item === undefined) throw new Error("The clipboard holds nothing.");
+        const html = await (await item.getType("text/html")).text();
+        const document = new DOMParser().parseFromString(html, "text/html");
+        const instants = Array.from(document.querySelectorAll("time"), (time) => [
+          time.dateTime,
+          time.textContent,
+        ]);
+        return { instants, text: await (await item.getType("text/plain")).text() };
+      });
+      expect(copied).toEqual({
+        instants: [[opensAt, opensAt], [closesAt, closesAt]],
+        text: writtenSchedule,
+      });
+
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const saved = conversationTurn(page, "message", stored.id).locator(".dispatch-markdown");
+      await expect(saved).toHaveText(localSchedule, { useInnerText: true });
+      expect((await getMessage(issue.key, stored.id)).message.body).toBe(writtenSchedule);
     } finally {
       await context.close();
     }

@@ -76,20 +76,27 @@ interface Doors {
   dismissed: StandingTrigger | undefined;
 }
 
-function doorMatcher(door: RefPickerDoor, doors: RefObject<Doors>): Unstable_TriggerMatcher {
+function doorMatcher(
+  door: RefPickerDoor,
+  doors: RefObject<Doors>,
+  input: RefObject<HTMLTextAreaElement | null>
+): Unstable_TriggerMatcher {
   return (text, _trigger, cursor) => {
-    const found = readTrigger(text, cursor);
+    const box = input.current;
+    const draft = box?.value ?? text;
+    const caret = Math.min(cursor, box?.selectionStart ?? cursor);
+    const found = readTrigger(draft, caret);
     const shut = doors.current.dismissed;
     if (shut !== undefined) {
       const same = found?.start === shut.start && found.chars === shut.chars;
-      const parked = cursor === shut.start && text.startsWith(shut.chars, shut.start);
+      const parked = caret === shut.start && draft.startsWith(shut.chars, shut.start);
       if (same || parked) return null;
       doors.current.dismissed = undefined;
     }
     if (found === undefined || found.door !== door) return null;
     doors.current.inAddress[door] = found.inAddress;
     doors.current.standing[door] = { chars: found.chars, start: found.start };
-    return { endOffset: cursor, offset: found.start, query: found.query };
+    return { endOffset: caret, offset: found.start, query: found.query };
   };
 }
 
@@ -274,11 +281,11 @@ export function ReferenceTriggers({
   });
   const matchers = useMemo<Record<RefPickerDoor, Unstable_TriggerMatcher>>(
     () => ({
-      all: doorMatcher("all", doors),
-      issues: doorMatcher("issues", doors),
-      parties: doorMatcher("parties", doors),
+      all: doorMatcher("all", doors, input),
+      issues: doorMatcher("issues", doors, input),
+      parties: doorMatcher("parties", doors, input),
     }),
-    []
+    [input]
   );
   const onDismiss = useCallback((door: RefPickerDoor) => {
     doors.current.dismissed = doors.current.standing[door];

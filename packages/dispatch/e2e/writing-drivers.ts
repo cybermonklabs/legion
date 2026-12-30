@@ -19,6 +19,7 @@ import {
   barAction,
   composer,
   documentEditor,
+  installEditorHandles,
   openMarginCard,
   openSpec,
   selectEditorText,
@@ -181,7 +182,11 @@ async function expectStoredDocumentDates(
       `Calendar day: ${CALENDAR_DAY_LINK}`,
       `Timed handoff: [${WRITTEN_INSTANT}](dispatch-time:${WRITTEN_INSTANT})`,
     ]);
-  for (const timezoneId of ["America/Los_Angeles", "Asia/Tokyo"]) {
+  const readers = [
+    { local: "3/7/2026, 11:30:00 PM", timezoneId: "America/Los_Angeles" },
+    { local: "3/8/2026, 4:30:00 PM", timezoneId: "Asia/Tokyo" },
+  ];
+  for (const { local, timezoneId } of readers) {
     const reader = await asUser(browser, "alice", { locale: "en-US", timezoneId });
     try {
       const page = await reader.newPage();
@@ -193,11 +198,14 @@ async function expectStoredDocumentDates(
       const day = picker.getByLabel("Date", { exact: true });
       await reopened.getByText(CALENDAR_DAY, { exact: true }).hover();
       await expect(day).toHaveValue(CALENDAR_DAY);
+      await expect(picker.getByLabel("Time", { exact: true })).toHaveValue("");
+      await expect(picker.locator("output")).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(picker).toBeHidden();
       await reopened.getByText(WRITTEN_INSTANT, { exact: true }).hover();
       await expect(day).toHaveValue(CALENDAR_DAY);
       await expect(picker.getByLabel("Time", { exact: true })).toHaveValue("03:30");
+      await expect(picker.locator("output")).toHaveText(local);
     } finally {
       await reader.close();
     }
@@ -776,6 +784,9 @@ export async function driveWritingBox(
   startHolding();
   try {
     const page = await alice.newPage();
+    if (box === "document-body" || box === "priority-description") {
+      await installEditorHandles(page);
+    }
     await driver.drive(page, seeded, browser);
   } finally {
     await alice.close();
