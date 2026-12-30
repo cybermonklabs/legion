@@ -259,7 +259,7 @@ func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args
 		}
 		shown.Item, shown.Issue, shown.Claim = issue.Key, issue.Key, issueHolder(&issue)
 		values := issueValues(&issue, observedFields(issueUpdate, goingtools.Field, args))
-		values["key"], values["title"], values["status"], values["assignee"] = issue.Key, issue.Title, issue.Status, issue.Assignee
+		values.Key, values.Title, values.Status, values.Assignee = &issue.Key, &issue.Title, &issue.Status, &issue.Assignee
 		return observationAfter(shown, values)
 	}
 	if issue.Key != shown.Item || issue.Key != shown.Issue {
@@ -323,50 +323,6 @@ func observedFields(tool string, class goingtools.WriteClass, args map[string]an
 	}
 	slices.Sort(fields)
 	return fields
-}
-
-func issueValues(issue *issueSnapshot, fields []string) map[string]any {
-	values := make(map[string]any, len(fields))
-	for _, field := range fields {
-		switch field {
-		case "title":
-			values[field] = issue.Title
-		case "status":
-			values[field] = issue.Status
-		case "priority":
-			values[field] = issue.Priority
-			values["resolved_priority"], values["priority_from"] = issue.ResolvedPriority, issue.PriorityFrom
-		case "labels":
-			values[field] = issue.Labels
-		case "assignee":
-			values[field] = issue.Assignee
-		case "route":
-			values[field] = issue.Route
-		case "parent":
-			values[field] = issue.Parent
-		case "blocked_by":
-			values[field] = issue.BlockedBy
-		case "components":
-			values[field] = issue.Components
-		case "repo":
-			values[field] = issue.Repo
-		case "due_date":
-			values[field] = issue.DueDate
-		case "external_links":
-			values[field] = issue.ExternalLinks
-		case "rank":
-			values[field] = issue.Rank
-		case "advances":
-			ids := make([]string, 0, len(issue.Advances))
-			for _, advance := range issue.Advances {
-				if !advance.Inherited {
-					ids = append(ids, advance.ID)
-				}
-			}
-			values[field] = map[string]any{"ids": ids, "revision": issue.AdvancesRevision}
-		}
-	}
-	return values
 }
 
 func proposedIssueValues(issue *issueSnapshot, fields []string, body map[string]any) map[string]any {

@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type mergeWindowLabelsV2 struct {
@@ -24,15 +26,15 @@ func (s *server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	pool, err := s.readyPool()
+	pool, err := s.ReadyPool()
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	rows, err := pool.Query(r.Context(), `select number, head, action, written_at, outcome from merge_window_label_writes
 		where repo = $1 and written_at >= $2 and written_at < $3 order by written_at, id`, repo, day, day.AddDate(0, 0, 1))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergeWindowLabelWriteV2, error) {
@@ -42,8 +44,8 @@ func (s *server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {
 		return write, err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, mergeWindowLabelsV2{Writes: writes})
+	core.WriteJSON(w, http.StatusOK, mergeWindowLabelsV2{Writes: writes})
 }

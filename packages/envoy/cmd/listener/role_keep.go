@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1030,9 +1031,9 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			continue
 		}
-		if originCopyTooLarge(forwarded) {
+		if copyTooLarge(forwarded) {
 			cfg.attemptCache.Clear(key, holder)
-			if err := endCopy(stored, keptTooLargeVerdict(&cfg, role, stored, item, judged.at, duplicate || claim.forwardUnconfirmed())); err != nil {
+			if err := endCopy(stored, keptTooLargeVerdict(&cfg, role, stored, item, judged.at, duplicate || claim.forwardUnconfirmed(), slog.String("error", forwarded.Error()))); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
 				return result, err
 			}
@@ -1297,7 +1298,7 @@ func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, sto
 	return verdict
 }
 
-func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
+func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool, attrs ...slog.Attr) keptCopyVerdict {
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, forwarded)
 	return keptCopyVerdict{
@@ -1307,7 +1308,7 @@ func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored
 		report: func() {
 			untold.count(*cfg)
 			reportOriginCopyTooLarge(*cfg, slog.LevelError, originCopyDrain, stored.Keep.Origin, stored.Sequence, item,
-				append([]slog.Attr{slog.String("role", role)}, untold.attrs()...)...)
+				slices.Concat([]slog.Attr{slog.String("role", role)}, attrs, untold.attrs())...)
 		},
 	}
 }
@@ -1316,7 +1317,7 @@ func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder strin
 	keptBy := keptCopyKeptBy(kind)
 	return func() {
 		cfg.roleKeptExpired.Inc([2]string{"kept_by", keptBy}, [2]string{"stale", strconv.FormatBool(stale)})
-		cfg.outcomes.expired(expiryKeptHour, 1)
+		cfg.outcomes.keptExpired(countedDelivery{streamSeq: stored.Sequence, subject: stored.Subject, role: role})
 		untold.count(cfg)
 		attrs := append([]slog.Attr{
 			slog.String("role", role),
@@ -1457,7 +1458,7 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 	letter, msgID := keptRoleDeadLetter(role, stored, item, judged.at, judged.drop)
 	report := keptCopyEndReport{
 		counter:     cfg.roleDeadLetters,
-		deadLetter:  true,
+		deadLetter:  &countedDelivery{streamSeq: stored.Sequence, subject: stored.Subject, role: role},
 		storedLine:  roleDeadLetterStoredLine,
 		refusedLine: roleDeadLetterRefusedLine,
 		attrs: []slog.Attr{
@@ -1524,7 +1525,7 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 
 type keptCopyEndReport struct {
 	counter     *metrics.Counter
-	deadLetter  bool
+	deadLetter  *countedDelivery
 	storedLine  string
 	refusedLine string
 	attrs       []slog.Attr
@@ -1540,8 +1541,8 @@ func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict
 		return
 	}
 	report.counter.Inc([2]string{"result", "stored"})
-	if report.deadLetter {
-		cfg.outcomes.count(outcomeDeadLetter)
+	if report.deadLetter != nil {
+		cfg.outcomes.deadLetter(*report.deadLetter)
 	}
 	cfg.logger.Info(report.storedLine, report.attrs...)
 }

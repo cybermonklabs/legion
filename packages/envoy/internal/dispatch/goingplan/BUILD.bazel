@@ -4,6 +4,7 @@ go_library(
     name = "goingplan",
     srcs = [
         "execution_store.go",
+        "observation_values.go",
         "observe.go",
         "plan.go",
         "review.go",

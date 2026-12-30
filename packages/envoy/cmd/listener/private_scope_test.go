@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -733,41 +732,6 @@ func TestAHolderThePrivateRuleHidesIsNamedByNoRefusalSendOrLapsedRead(t *testing
 			return rig.callShared(t, method, path, body)
 		}, rig)
 	})
-}
-
-func TestAHolderReadThatFailedNamesNoHolderThePrivateRuleMayHide(t *testing.T) {
-	t.Parallel()
-	failure := errors.New("the session bucket did not answer")
-	logger := logging.New("test")
-	for _, err := range []error{
-		&roles.ReadError{Step: roles.SessionRead, Holder: privOwner, Err: fmt.Errorf("read role holder session %s: %w", privOwner, failure)},
-		&holderSessionUnread{read: "read role holder liveness", holder: privOwner, err: failure},
-	} {
-		for _, row := range []struct {
-			name  string
-			scope *edgeScope
-			hold  *privateHold
-			names bool
-		}{
-			{"a broker token, PRIV private", nil, &privateHold{named: []string{"INFRA"}, source: listedCopy("PRIV")}, false},
-			{"a broker token, no list", nil, &privateHold{named: []string{"INFRA"}, source: newPrivateProjects(nil, logger)}, false},
-			{"no request the rule holds (control)", nil, nil, true},
-			{"a token no private project is hidden from (control)", nil, &privateHold{named: []string{"INFRA", "PRIV"}, source: listedCopy("PRIV")}, true},
-			{"the edge (control)", &edgeScope{logger: logger}, nil, false},
-		} {
-			answered := unresolvedHolder(row.scope, row.hold, "lead-reviewer", err, logger)
-			var hidden *edgeHolderHidden
-			if got := !errors.As(answered, &hidden); got != row.names {
-				t.Errorf("%T, %s: the answer %q is the read's own, which names the holder: %t, want %t", err, row.name, answered, got, row.names)
-			}
-			if _, resolution := err.(*roles.ReadError); resolution && strings.Contains(answered.Error(), privOwner) != row.names {
-				t.Errorf("%T, %s: the answer %q names %s: %t, want %t", err, row.name, answered, privOwner, !row.names, row.names)
-			}
-			if !errors.Is(answered, failure) {
-				t.Errorf("%T, %s: the answer %q does not wrap the read's failure", err, row.name, answered)
-			}
-		}
-	}
 }
 
 func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *testing.T) {

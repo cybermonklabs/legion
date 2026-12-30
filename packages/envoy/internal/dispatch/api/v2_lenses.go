@@ -3,31 +3,37 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.invokeLensFrom(w, r, v2Body[lensInvocationInput](r))
+	s.invokeLensFrom(w, r, core.V2Body[lensInvocationInput](r))
 }
 
-type lensKindsQuery struct{ pageQuery }
+type lensKindsQuery struct {
+	core.PageQuery `dispatch:"private"`
+}
 
-type lensKindsRead struct{ page[lensKindRead] }
+type lensKindsRead struct {
+	core.Page[lensKindRead] `dispatch:"private"`
+}
 
 func (s *server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {
-	query := v2Query[lensKindsQuery](r)
-	catalogue, err := refs.LensCatalogue(r.Context(), s.deps.Store.Pool, model.Actor{})
+	query := core.V2Query[lensKindsQuery](r)
+	catalogue, err := refs.LensCatalogue(r.Context(), s.Deps.Store.Pool, model.Actor{})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	paged := pageOf(catalogue, query.pageQuery)
-	answer := lensKindsRead{newPage(readLensKinds(paged.Items, reader), paged.Total, pageQuery{Limit: paged.Limit, Offset: paged.Offset})}
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, answer)
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	paged := core.PageOf(catalogue, query.PageQuery)
+	answer := lensKindsRead{core.NewPage(readLensKinds(paged.Items, reader), paged.Total, core.PageQuery{Limit: paged.Limit, Offset: paged.Offset})}
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, answer)
 }

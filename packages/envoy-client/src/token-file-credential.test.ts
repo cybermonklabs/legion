@@ -8,22 +8,36 @@ import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { recordTimers } from "@legion/test-fixtures/timer-record";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-import { startAuthHub } from "./__tests__/fake-nats-server";
+import { type AuthHub, startAuthHub } from "./__tests__/fake-nats-server";
 import { NATS_ROOTS, natsUtilTimer } from "./__tests__/held-nats-timers";
 import { brokerCredential, brokerRouteConfigured } from "./broker-credential";
 import { unhostedDispatch } from "./dispatch-commands/host-session";
 import { readEnvoyConfig } from "./envoy-config";
 import { envoySettings } from "./envoy-settings";
-import { brokerRedialDelays, natsConnectionOptions } from "./nats-connection";
-import { brokerNatsCredential, keepNatsCredential, sessionNatsCredential } from "./nats-credential";
+import { natsFailureReason } from "./errors";
+import {
+  brokerRedialDelays,
+  connectNats,
+  NATS_DIAL_PLAN,
+  natsConnectionOptions,
+} from "./nats-connection";
+import {
+  brokerNatsCredential,
+  keepNatsCredential,
+  type SessionNatsCredential,
+  sessionNatsCredential,
+} from "./nats-credential";
 import { tradeFailureReason } from "./trade-failure";
 import { createEnvoyClient } from "./transport";
 
+type ReplaceTokenFile = (
+  token: string,
+  session?: string,
+  told?: Readonly<Record<string, string>>
+) => Promise<void>;
+
 async function withTokenFile(
-  run: (
-    env: Record<string, string>,
-    replace: (token: string, session?: string) => Promise<void>
-  ) => Promise<void>
+  run: (env: Record<string, string>, replace: ReplaceTokenFile) => Promise<void>
 ) {
   const dir = await mkdtemp(join(tmpdir(), "envoy-token-file-"));
   const path = join(dir, "token");
@@ -36,7 +50,7 @@ async function withTokenFile(
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   try {
     await writeFile(join(dir, "key.pem"), privateKey.export({ type: "pkcs8", format: "pem" }));
-    await run(env, async (token, session = "session-one") => {
+    await run(env, async (token, session = "session-one", told = {}) => {
       await writeFile(
         `${path}.next`,
         JSON.stringify({
@@ -44,6 +58,7 @@ async function withTokenFile(
           token_type: "DPoP",
           expires_at: new Date(Date.now() + 60000).toISOString(),
           session,
+          ...told,
         })
       );
       await rename(`${path}.next`, path);
@@ -267,10 +282,22 @@ test("a token file invalidated after readiness sends no NATS CONNECT; a fresh fi
 
 const FILE_REDIAL_GUARD_MS = 15_000;
 
-test(
-  "an admitted NATS connection retries local file refusals without sending CONNECT",
-  () => {
-    useRowGuard(FILE_REDIAL_GUARD_MS);
+interface FileConnection {
+  readonly env: Readonly<Record<string, string>>;
+  readonly replace: ReplaceTokenFile;
+  readonly hub: AuthHub;
+  readonly credential: SessionNatsCredential;
+  readonly connection: NatsConnection;
+  readonly warnings: readonly string[];
+  readonly until: (what: string, done: () => boolean) => Promise<void>;
+}
+
+function onFileConnection(
+  run: (rig: FileConnection) => Promise<void>,
+  guardMs?: number
+): () => Promise<void> {
+  return () => {
+    if (guardMs !== undefined) useRowGuard(guardMs);
     return withTokenFile(async (env, replace) => {
       const redialTimer = natsUtilTimer("delay");
       const credential = sessionNatsCredential(env, "session-one");
@@ -304,44 +331,9 @@ test(
         stopKeeping = keepNatsCredential(connection, credential, (warning) =>
           warnings.push(warning)
         );
-        const statuses = connection.status();
-        const connectsAtRefusal: number[] = [];
-        let recovered = false;
-        const resumed = (async () => {
-          for await (const status of statuses) {
-            if (
-              status.type === "error" &&
-              "code" in status.error &&
-              status.error.code === "NATS_TOKEN_FILE_UNAVAILABLE"
-            ) {
-              connectsAtRefusal.push(hub.connects());
-            }
-            if (status.type === "reconnect") {
-              recovered = true;
-              break;
-            }
-          }
-        })();
-        await replace("foreign-token", "session-two");
-        hub.refuseAndDrop();
-        hub.admit();
-        for (const refusal of [1, 2]) {
-          await turnsUntil(
-            `local file refusal ${refusal}`,
-            () => connectsAtRefusal.length >= refusal,
-            whileRedialSleeps
-          );
-        }
-        await replace("fresh-token");
-        await turnsUntil("the connection to recover", () => recovered, whileRedialSleeps);
-        await resumed;
-        expect(recovered).toBe(true);
-        expect(connectsAtRefusal).toEqual([1, 1]);
-        expect(connection.isClosed()).toBe(false);
-        expect(hub.connects()).toBe(2);
-        expect(hub.answered.map((answer) => answer.token)).toEqual([1, 2]);
-        expect(warnings).toEqual([expect.stringContaining("CIPHER_TOKEN_FILE")]);
-        expect(warnings[0]).not.toContain(env.CIPHER_TOKEN_FILE ?? "");
+        const until = (what: string, done: () => boolean) =>
+          turnsUntil(what, done, whileRedialSleeps);
+        await run({ env, replace, hub, credential, connection, warnings, until });
       } finally {
         try {
           stopKeeping?.();
@@ -353,9 +345,113 @@ test(
         }
       }
     });
-  },
+  };
+}
+
+test(
+  "an admitted NATS connection retries local file refusals without sending CONNECT",
+  onFileConnection(async ({ env, replace, hub, connection, warnings, until }) => {
+    const statuses = connection.status();
+    const connectsAtRefusal: number[] = [];
+    let recovered = false;
+    const resumed = (async () => {
+      for await (const status of statuses) {
+        if (
+          status.type === "error" &&
+          "code" in status.error &&
+          status.error.code === "NATS_TOKEN_FILE_UNAVAILABLE"
+        ) {
+          connectsAtRefusal.push(hub.connects());
+        }
+        if (status.type === "reconnect") {
+          recovered = true;
+          break;
+        }
+      }
+    })();
+    await replace("foreign-token", "session-two");
+    hub.refuseAndDrop();
+    hub.admit();
+    for (const refusal of [1, 2]) {
+      await until(`local file refusal ${refusal}`, () => connectsAtRefusal.length >= refusal);
+    }
+    await replace("fresh-token");
+    await until("the connection to recover", () => recovered);
+    await resumed;
+    expect(recovered).toBe(true);
+    expect(connectsAtRefusal).toEqual([1, 1]);
+    expect(connection.isClosed()).toBe(false);
+    expect(hub.connects()).toBe(2);
+    expect(hub.answered.map((answer) => answer.token)).toEqual([1, 2]);
+    expect(warnings).toEqual([expect.stringContaining("CIPHER_TOKEN_FILE")]);
+    expect(warnings[0]).not.toContain(env.CIPHER_TOKEN_FILE ?? "");
+  }, FILE_REDIAL_GUARD_MS),
   FILE_REDIAL_GUARD_MS
 );
+
+const ANOTHER_LIST = {
+  envoy_path: "native",
+  envoy_path_problem: "another_list",
+  envoy_list_differs: "projects identity",
+};
+
+test(
+  "a file whose token comes to be of another list leaves the running connection, and the refusals after its end name the parts that differ",
+  onFileConnection(async ({ replace, hub, credential, connection, warnings, until }) => {
+    await replace("another-list-token", "session-one", ANOTHER_LIST);
+    await connection.flush();
+    expect(hub.connects()).toBe(1);
+    expect(credential.listDiffers()).toBeUndefined();
+    hub.refuseAndDrop();
+    await until("two refusals of the file's token", () => hub.answered.length === 3);
+    await until("the keeper's warning", () => warnings.length > 0);
+    expect(credential.listDiffers()).toBe("projects identity");
+    hub.admit();
+    await until("the admission of the file's token", () => credential.admissions().count === 1);
+    expect(hub.answered.map(({ token, admitted }) => [token, admitted])).toEqual([
+      [1, true],
+      [2, false],
+      [2, false],
+      [2, true],
+    ]);
+    expect(warnings).toEqual([
+      "the NATS server refused the connection's broker token (Authorization Violation): another connection of this session holds another list of projects, which differs in: projects, identity; the connection keeps redialling, and the server takes the token once that list is free",
+    ]);
+    expect(credential.listDiffers()).toBeUndefined();
+    hub.refuseAndDrop();
+    await until("a refusal of the token admitted before", () => hub.answered.length === 5);
+    expect(credential.listDiffers()).toBeUndefined();
+    await replace("next-list-token", "session-one", ANOTHER_LIST);
+    await until("the keeper's warning of the next token", () => warnings.length > 1);
+    expect(credential.listDiffers()).toBe("projects identity");
+    expect(warnings[1]).toBe(warnings[0]);
+  })
+);
+
+test("a first dial refused with a file's token of another list fails naming the parts that differ", () =>
+  withTokenFile(async (env, replace) => {
+    const credential = {
+      kind: "broker",
+      broker: sessionNatsCredential(env, "session-one"),
+    } as const;
+    const hub = startAuthHub();
+    hub.refuseAndDrop();
+    try {
+      await replace("another-list-token", "session-one", ANOTHER_LIST);
+      await credential.broker.ready();
+      const failure = await connectNats(
+        connect,
+        natsConnectionOptions({ servers: [hub.url], name: "first-dial", credential }),
+        { ...NATS_DIAL_PLAN, budgetMs: 1 },
+        { credential }
+      ).catch((error: unknown) => error);
+      expect(natsFailureReason(failure)).toBe(
+        "Authorization Violation: another connection of this session holds another list of projects, which differs in: projects, identity"
+      );
+    } finally {
+      hub.stop();
+    }
+  }));
 
 test("token-file NATS keeps a nonce-free server refusal fatal and sends no CONNECT", () =>
   withTokenFile(async (env, replace) => {

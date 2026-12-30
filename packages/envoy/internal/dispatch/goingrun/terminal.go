@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,7 +15,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const offerContinue = "continue"
+const (
+	offerContinue   = "continue"
+	planRejected    = "PLAN_REJECTED"
+	agentLostWords  = "AGENT_LOST: this run's agent stopped holding it, and no agent took it up within %s; Continue starts a follow-up"
+	timeBudgetWords = "TIME_BUDGET: this run's agent stopped, and no agent took it up within the %s a %s run may work; Continue starts a follow-up with a new budget"
+)
+
+var dispatchReasons = regexp.MustCompile(`^(?:` + strings.Join([]string{
+	regexp.QuoteMeta(planRejected), regexp.QuoteMeta(historyTooLarge), regexp.QuoteMeta(killedUnended), regexp.QuoteMeta(killedAlone),
+	`CALL_FAILED: (?:the work on this run stopped three times|approved change [0-9]+ was not made|approved changes [0-9]+(?:, [0-9]+)* and [0-9]+ were not made)`,
+	strings.Replace(regexp.QuoteMeta(timeBudgetWords), "%s a %s", `[0-9hms.]+ a (?:fast|standard|deep)`, 1),
+	strings.Replace(regexp.QuoteMeta(agentLostWords), "%s", `[0-9hms.]+`, 1),
+}, "|") + `)$`)
+
+// DispatchReason is true where reason is one that this package writes when it ends a run itself.
+func DispatchReason(reason string) bool {
+	return dispatchReasons.MatchString(reason)
+}
 
 // End is the worker's terminal result and the budget it spent under its lease.
 type End struct {
@@ -169,8 +188,7 @@ func Recover(ctx context.Context, pool *store.Pool) error {
 	if len(runs) == 0 {
 		return nil
 	}
-	reason := fmt.Sprintf("AGENT_LOST: this run's agent stopped holding it, and no agent took it up within %s; Continue starts a follow-up",
-		TakeUpWindow)
+	reason := fmt.Sprintf(agentLostWords, TakeUpWindow)
 	records := make([]modelrun.Record, 0, len(runs))
 	for _, id := range runs {
 		record, err := endRun(ctx, tx, id, End{State: "stopped", Reason: reason, Offers: []string{offerContinue}})

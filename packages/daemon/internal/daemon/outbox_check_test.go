@@ -536,7 +536,7 @@ func TestABootThatStoppedBeforeTheOpenChecksRepairLeavesItToTheNextBoot(t *testi
 		t.Helper()
 		at := time.Now()
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
-		w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger(), release: "v2"}
+		w := &workflowRuntime{pool: pool, records: records, engine: engine, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(), release: "v2"}
 		if err := w.recordBoot(ctx, st, stateTestRun, api.Settings{}); err != nil {
 			t.Fatalf("record a boot of release v2: %v", err)
 		}

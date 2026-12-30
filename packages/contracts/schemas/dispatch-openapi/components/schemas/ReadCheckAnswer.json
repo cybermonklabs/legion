@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "admitted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "admitted"
+  ],
+  "type": "object"
+}

@@ -9,7 +9,7 @@ For the API's refusal codes and their comments, read [`apicode`](https://github.
 For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes`, or where it has none its description, in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
 
 Never change the name or the status that a code answers under `/api/v1`, because clients of that version read both.
-The Legion daemon ends an outbox row on `STEP_WRITER` at 403, and on `STEP_OTHER_ISSUE` or `PLAN_OTHER_ISSUE` at 409, by status and code together (`recordRefused` in `packages/daemon/internal/daemon/outbox.go`).
+The Legion daemon ends some outbox rows by status and code together, for example on `STEP_WRITER` at 403 and on `STEP_OTHER_ISSUE` or `PLAN_OTHER_ISSUE` at 409 (`recordRefused` in `packages/daemon/internal/daemon/outbox.go`).
 It shares the names as constants but not the statuses, so a changed status breaks the daemon.
 
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
@@ -45,5 +45,5 @@ If the refusal asks you to save the issue's links, repository, or parent separat
 
 For a close sent with an `Idempotency-Key`, retry a `503` or `409 KEY_IN_FLIGHT` with the same key.
 After `409 KEY_COMMITTED` the close was made and only its answer was lost, so read the issue instead of sending the close again.
-A `409` that refuses the close itself is replayed under that key; after you fix the cause, send the close with a new key.
+A `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
 See [Statuses](/legion/dispatch/issues-and-projects/#statuses).
