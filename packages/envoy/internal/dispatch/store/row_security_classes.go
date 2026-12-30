@@ -788,6 +788,7 @@ var RowSecurityClasses = RowSecurityList{
 	"ask_block_texts":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"ask_blocks":                     {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"ask_followers":                  {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true, KeyOrder: []string{"ask_id", "session_id"}, OrdersRestamp: true},
+	"ask_question_refs":              {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Surface: askReferencesSurface, Activated: true},
 	"ask_rewrites":                   {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"asks":                           {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), postDocumentOf("artifact_id")}, KeyOrder: []string{"id"}, LockOrder: 400},
 	"branch_commits":                 {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},

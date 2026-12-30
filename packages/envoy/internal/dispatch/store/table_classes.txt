@@ -41,7 +41,7 @@ ask_block_state project content
 ask_block_texts project content
 ask_blocks project content
 ask_followers project content
-ask_question_refs server content
+ask_question_refs project content
 ask_rewrites project content
 asks project content
 backlink_count_epochs server repositories

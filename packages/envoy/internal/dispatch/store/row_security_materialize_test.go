@@ -57,6 +57,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
+	matchAskQuestionRefStamps(t)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {
@@ -142,6 +143,20 @@ func matchIssueListStamps(t *testing.T) {
 		written += stamp
 	}
 	matchContentMigration(t, path, triggersAtOnce(written))
+}
+
+func matchAskQuestionRefStamps(t *testing.T) {
+	t.Helper()
+	const path = "migrations/20261230082337_ask_question_refs.up.sql"
+	written, _, _ := strings.Cut(heldMigration(t, path), "lock table ")
+	rendered, err := RowSecurityAskQuestionRefsSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(rendered, "lock table ") {
+		t.Fatalf("the render of %s does not begin with the lock of its table: %.120s", path, rendered)
+	}
+	matchContentMigration(t, path, written+rendered)
 }
 
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there
