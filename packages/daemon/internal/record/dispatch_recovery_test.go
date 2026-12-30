@@ -79,10 +79,12 @@ func TestDispatchRecoveryPublishesWholeGenerationsAndRollsBackOnlyPublishedRows(
 			t.Fatalf("rollback left status=%s applied=%d labels=%v in the base", status, applied, labels)
 		}
 		var remaining bool
+		// The way back has dropped the recovery tables, so a select from one of them would end the
+		// transaction with an undefined relation. to_regclass names a relation that is gone as null.
 		must(t, tx.QueryRow(ctx, `select exists (select 1 from dispatch_issues where key = $1)
-			or exists (select 1 from dispatch_recovery_generations)`, abandoned).Scan(&remaining))
+			or to_regclass('dispatch_recovery_generations') is not null`, abandoned).Scan(&remaining))
 		if remaining {
-			t.Fatal("rollback exposed an incomplete key or left a recovery generation behind")
+			t.Fatal("rollback exposed an incomplete key or left the recovery schema behind")
 		}
 		must(t, tx.QueryRow(ctx, `select status from dispatch_issues where key = $1`, added).Scan(&status))
 		if status != "done" {

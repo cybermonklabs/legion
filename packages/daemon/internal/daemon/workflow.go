@@ -146,6 +146,8 @@ type workflowRuntime struct {
 	refreshClock                                            legionclock.Clock
 	listedWritesMu                                          sync.Mutex
 	listedWritesOwed                                        map[string]listedWriteOwed
+	recoveryReclaimMu                                       sync.Mutex
+	recoveryReclaimOwed                                     bool
 	issueReconcileWake                                      chan struct{}
 	issueReconcileMu                                        sync.Mutex
 	issueReconcileOwed                                      issueReconcileOwed
@@ -618,9 +620,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
 	}
 	if boot || options.repositoryRecovery {
-		if err := w.reclaimRecoveryListings(parent); err != nil {
-			w.log.Warn("workflow: the daemon could not reclaim a Dispatch recovery generation", "error", err)
-		}
+		w.reclaimRecoveryOrOweIt(parent)
 	}
 	return refused, leftOut, nil
 }
@@ -673,6 +673,61 @@ func (w *workflowRuntime) reclaimRecoveryListings(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// reclaimRecoveryOrOweIt folds what a published generation still holds into the base tables, and
+// where that fails leaves the remaining rows owed. The rows a copy left behind are in no listing
+// and in no repository's recovery, so once the last repository settles nothing would list them
+// again; the refresh loop retries the copy on its own instead (refreshRepositories).
+func (w *workflowRuntime) reclaimRecoveryOrOweIt(ctx context.Context) {
+	if err := w.reclaimRecoveryListings(ctx); err != nil {
+		w.log.Warn("workflow: the daemon could not copy what a Dispatch recovery generation still holds into its base tables; it copies them again on its own",
+			"error", err)
+		w.oweRecoveryReclaim()
+		return
+	}
+	w.clearRecoveryReclaimOwed()
+}
+
+// settleRecoveryAtBoot ends a repository recovery this daemon's last run left unfinished. The boot
+// listing has recorded everything Dispatch shows, so a generation still preparing carries nothing
+// the record needs: it is discarded. The rows of every generation no longer preparing then leave in
+// bounded batches, a published one into the base tables and a discarded one into nothing.
+func (w *workflowRuntime) settleRecoveryAtBoot(ctx context.Context) {
+	if err := w.recoveryMirrorTransaction(ctx, "discard an interrupted Dispatch recovery", func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.AbandonDispatchRecovery(ctx, tx, w.dispatchProject)
+	}); err != nil {
+		w.log.Warn("workflow: the boot could not discard the Dispatch recovery generation its last run left preparing; the next boot discards it",
+			"error", err)
+		w.oweRecoveryReclaim()
+		return
+	}
+	w.reclaimRecoveryOrOweIt(ctx)
+}
+
+func (w *workflowRuntime) oweRecoveryReclaim() {
+	w.recoveryReclaimMu.Lock()
+	defer w.recoveryReclaimMu.Unlock()
+	w.recoveryReclaimOwed = true
+}
+
+func (w *workflowRuntime) clearRecoveryReclaimOwed() {
+	w.recoveryReclaimMu.Lock()
+	defer w.recoveryReclaimMu.Unlock()
+	w.recoveryReclaimOwed = false
+}
+
+func (w *workflowRuntime) owesRecoveryReclaim() bool {
+	w.recoveryReclaimMu.Lock()
+	defer w.recoveryReclaimMu.Unlock()
+	return w.recoveryReclaimOwed
+}
+
+func (w *workflowRuntime) retryRecoveryReclaimOnce(ctx context.Context) {
+	if !w.owesRecoveryReclaim() {
+		return
+	}
+	w.reclaimRecoveryOrOweIt(ctx)
 }
 
 func (w *workflowRuntime) recoveryMirrorTransaction(ctx context.Context, what string, write func(context.Context, pgx.Tx) error) error {

@@ -626,7 +626,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	}()
 	defer func() { <-issuesDone }()
 	retry := w.reads().retry
-	var reread, recovery, live, follow, listedWrites retrying
+	var reread, recovery, live, follow, listedWrites, reclaim retrying
 	liveFailed := false
 	for {
 		now := clockNow()
@@ -638,13 +638,14 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		owed := w.followReasons()
 		follow.stand(len(owed) != 0, now, retry)
 		listedWrites.stand(w.owesListedWrites(), now, retry)
+		reclaim.stand(w.owesRecoveryReclaim(), now, retry)
 		recoverAt, cut := recovery.due, false
 		if left, due := w.recoveryHoldLeft(); due && !recoverAt.IsZero() && now.Add(left).Before(recoverAt) {
 			recoverAt, cut = now.Add(left), true
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due} {
+		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due, reclaim.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -704,6 +705,12 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			if isDue(listedWrites.due, now) {
 				w.retryListedWritesOnce(ctx)
 				listedWrites.ran(retry)
+			}
+			if isDue(reclaim.due, now) {
+				w.log.Info("workflow: copying again what a Dispatch recovery generation still holds into its base tables",
+					"waited", reclaim.wait.String())
+				w.retryRecoveryReclaimOnce(ctx)
+				reclaim.ran(retry)
 			}
 		}
 		if armed != nil {

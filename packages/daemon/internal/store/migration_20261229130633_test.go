@@ -34,7 +34,7 @@ func TestTheDispatchRecoveryWayBackLetsTheNextUpgradeMakeTheSchemaAgain(t *testi
 	if got, want := rowsAsText(t, st, statuses), []string{"ACME-1 done at 9"}; !slices.Equal(got, want) {
 		t.Fatalf("the base table after the way back = %q; want %q folded out of the published generation", got, want)
 	}
-	if got := rowsAsText(t, st, `select to_regclass('dispatch_recovery_generations')::text`); len(got) != 1 || got[0] != "" {
+	if got := rowsAsText(t, st, `select coalesce(to_regclass('dispatch_recovery_generations')::text, 'dropped')`); !slices.Equal(got, []string{"dropped"}) {
 		t.Fatalf("the recovery tables after the way back = %q; want the way back to have dropped them", got)
 	}
 

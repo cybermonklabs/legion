@@ -1017,6 +1017,25 @@ func summaryCancelsUnderParent(summary intake.DispatchIssue) bool {
 }
 
 func (a *Admission) recoveryListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
+	return a.listingSequencesWithoutAdmission(ctx, tx, summaries, "recovery")
+}
+
+// heldListingSequences reads what the release of the held summaries would otherwise read one key at
+// a time. A consumer that falls far behind can hold every unrecorded closed summary of a listing,
+// and the release runs inside the transaction that holds the project's event-processing lock: at
+// 350,000 held summaries the per-key reads of applySummary are 700,000 queries under that lock.
+// These two queries take their place, and only a summary that can admit or wake a parent still
+// goes through applySummary.
+func (a *operation) heldListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
+	return a.listingSequencesWithoutAdmission(ctx, tx, summaries, "the release of the held summaries")
+}
+
+// listingSequencesWithoutAdmission answers, for each listed summary that admits nothing and wakes
+// nobody, how far the daemon has applied that issue's facts, and leaves out every summary the
+// record holds an issue row for. Those rows are what applySummary would read key by key; a summary
+// this map names needs no read of its own, since applyListed does nothing for it beyond the
+// comparison with that sequence. It reads issues by key alone, as applySummary's own read does.
+func (a *Admission) listingSequencesWithoutAdmission(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, what string) (map[string]int64, error) {
 	var inactive []string
 	for _, summary := range summaries {
 		if !summaryNeedsApply(summary) {
@@ -1026,13 +1045,13 @@ func (a *Admission) recoveryListingSequences(ctx context.Context, tx pgx.Tx, sum
 	if len(inactive) == 0 {
 		return nil, nil
 	}
-	stored, err := a.store.IssuesOf(ctx, tx, a.project, inactive)
+	stored, err := a.store.IssuesByKey(ctx, tx, inactive)
 	if err != nil {
-		return nil, fmt.Errorf("read recovery's recorded issues: %w", err)
+		return nil, fmt.Errorf("read %s's recorded issues: %w", what, err)
 	}
 	applied, err := a.store.DispatchIssuesApplied(ctx, tx, inactive)
 	if err != nil {
-		return nil, fmt.Errorf("read recovery's applied Dispatch sequences: %w", err)
+		return nil, fmt.Errorf("read %s's applied Dispatch sequences: %w", what, err)
 	}
 	for _, issue := range stored {
 		delete(applied, issue.Key)
@@ -3275,9 +3294,17 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			held = append(held, hold.summary)
 		}
 		slices.SortFunc(held, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
+		withoutAdmission, err := a.heldListingSequences(ctx, tx, held)
+		if err != nil {
+			return nil, err
+		}
 		for _, summary := range parentsFirst(held) {
-			outcome, err := a.applySummary(ctx, tx, summary, live, false)
-			if err != nil {
+			var outcome summaryOutcome
+			if applied, found := withoutAdmission[summary.Key]; found {
+				if a.summaryOutdated(summary, applied) {
+					outcome = summaryStale
+				}
+			} else if outcome, err = a.applySummary(ctx, tx, summary, live, false); err != nil {
 				return nil, err
 			}
 			if outcome == summaryStale {

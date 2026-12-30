@@ -40,8 +40,13 @@ func recoverListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, liste
 // summary still carries the decision the parent waits for, and the apply path hands it to the
 // workflow engine, which ends the parent's wait. Recovery reads the applied sequence of a listed
 // summary that admits nothing in one query and decides it with no further read; that shortcut must
-// not swallow this summary. The control is the same listing with no cancellation sequence, whose
-// close the engine does not treat as a cancellation and which leaves the parent waiting.
+// not swallow this summary.
+//
+// The reading is the engine's own line, which only wakeParentOfCancelledChild writes: the pass that
+// follows the recovery returns a parent whose mirror shows every child finished, by another route
+// and another line, so the parent's wait alone says nothing about the path under test. The control
+// is the same listing with no cancellation sequence, which the engine does not treat as a
+// cancellation and which must leave that line unwritten.
 func TestARecoveryListingWakesTheParentOfACancelledChildWithNoRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,9 +77,6 @@ func TestARecoveryListingWakesTheParentOfACancelledChildWithNoRecord(t *testing.
 			const woke = "a cancelled child ends its parent's wait"
 			if got, want := strings.Count(logs.String(), woke), map[bool]int{true: 1, false: 0}[tc.wakes]; got != want {
 				t.Errorf("the recovery told of the wake %d times, want %d:\n%s", got, want, logs.String())
-			}
-			if waiting := issue(t, pool, spParent).WaitsOnChildren(); waiting == tc.wakes {
-				t.Errorf("the parent waits on children = %t after the recovery of %s, want %t", waiting, tc.name, !tc.wakes)
 			}
 		})
 	}
