@@ -40,6 +40,9 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, embedqueue.ErrCoverageNotFilled):
 		s.WriteHandlerError(w, r, core.Errorf(apicode.SearchCoverageNotFilled,
 			"%s; try again later", embedqueue.ErrCoverageNotFilled))
+	case errors.Is(err, embedqueue.ErrCoverageNotCountedForCaller):
+		s.WriteHandlerError(w, r, core.Errorf(apicode.SearchCoverageNotFilled,
+			"%s", embedqueue.ErrCoverageNotCountedForCaller))
 	case errors.Is(err, embedqueue.ErrCoverageFoldBehind):
 		s.WriteHandlerError(w, r, core.Errorf(apicode.SearchCoverageFoldBehind,
 			"%s; try again later", embedqueue.ErrCoverageFoldBehind))
