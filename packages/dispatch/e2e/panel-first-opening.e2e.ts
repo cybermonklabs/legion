@@ -401,10 +401,10 @@ test("a dialog whose script comes after the reader has gone on to type opens not
 });
 
 // SLOW(>=2s): the page is loaded, refused its script, and loaded again.
-test("a dialog whose script is refused says so in a dialog, whose Close gives the focus back and whose Reload to retry brings it @webkit @firefox", async ({
+test("a dialog whose script is refused says so in a dialog of the same place and width, whose Close gives the focus back and whose Reload to retry brings it @webkit @firefox", async ({
   browser,
 }) => {
-  const context = await asUser(browser, "alice");
+  const context = await asUser(browser, "alice", { viewport: { height: 800, width: 1000 } });
   try {
     const page = await context.newPage();
     await page.route(PANELS, (route) => route.fulfill({ status: 404 }));
@@ -422,11 +422,14 @@ test("a dialog whose script is refused says so in a dialog, whose Close gives th
     await page.keyboard.press("Enter");
     const reload = dialog.getByRole("button", { name: "Reload to retry" });
     await expect(reload).toBeVisible();
+    const refused = await dialog.boundingBox();
     await page.unroute(PANELS);
     await Promise.all([page.waitForEvent("load"), reload.click()]);
     await settingsDrawn(page);
     await opener.click();
     await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
+    const { width, x } = (await dialog.boundingBox()) ?? {};
+    expect(refused, "the refused dialog's place and width").toMatchObject({ width, x });
   } finally {
     await context.close();
   }

@@ -44,13 +44,13 @@ export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
 
 const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
 
-interface ReturnTarget {
+export interface ReturnTarget {
   readonly element: HTMLElement;
   readonly fromPlace: () => void;
   readonly readLoss: (() => boolean) | null;
 }
 
-function returnTarget(element: HTMLElement): ReturnTarget {
+export function returnTarget(element: HTMLElement): ReturnTarget {
   return { element, fromPlace: returnFromPlaceOf(element), readLoss: focusLossOwnerOf(element) };
 }
 
@@ -177,8 +177,7 @@ function closeKey(
 function recordOpening(
   container: HTMLElement | null,
   opener: HTMLElement | null,
-  initialFocusRef: RefObject<HTMLElement | null> | undefined,
-  focusesItself: boolean
+  initialFocusRef: RefObject<HTMLElement | null> | undefined
 ): FocusRecord {
   if (container !== null) {
     tellPanelsDialogOpens(container);
@@ -209,7 +208,7 @@ function recordOpening(
       named.focus();
       record.namedFieldTookFocus = document.activeElement === named;
     }
-    if (focusesItself && !container.contains(document.activeElement)) {
+    if (!container.contains(document.activeElement)) {
       makeFocusableFor(container, record);
       container.focus({ preventScroll: true });
     }
@@ -220,6 +219,35 @@ function recordOpening(
   }
   focusRecords.set(container, record);
   return record;
+}
+
+function stopBeingFocusable(container: HTMLElement, record: FocusRecord): void {
+  if (!record.madeFocusable) return;
+  container.removeAttribute("tabindex");
+  record.madeFocusable = false;
+}
+
+function focusFieldNextFrame(
+  container: HTMLElement,
+  record: FocusRecord,
+  initialFocusRef: RefObject<HTMLElement | null> | undefined
+): () => void {
+  const frame = window.requestAnimationFrame(() => {
+    record.firstFramePending = false;
+    const field = initialFocusRef?.current ?? ownField(container);
+    if (field === undefined) return;
+    const active = document.activeElement;
+    if (
+      active === container ||
+      (!record.namedFieldTookFocus && !dialogOwnsFocus(container, active))
+    ) {
+      field.focus();
+    } else {
+      giveBackToField(container, field);
+    }
+    if (document.activeElement !== container) stopBeingFocusable(container, record);
+  });
+  return () => window.cancelAnimationFrame(frame);
 }
 
 function giveFocusBack(
@@ -307,7 +335,7 @@ export function useDialog<T extends HTMLElement>({
       return;
     }
     const container = containerRef.current;
-    const record = recordOpening(container, openerRef.current, initialFocusRef, true);
+    const record = recordOpening(container, openerRef.current, initialFocusRef);
     focusRecord.current = record;
     if (container === null) {
       return;
@@ -323,37 +351,10 @@ export function useDialog<T extends HTMLElement>({
     }
     const container = containerRef.current;
     const record = focusRecord.current;
-    const stopBeingFocusable = () => {
-      if (container !== null && record?.madeFocusable === true) {
-        container.removeAttribute("tabindex");
-        record.madeFocusable = false;
-      }
-    };
-
-    const initialFocusFrame = window.requestAnimationFrame(() => {
-      if (record !== null) {
-        record.firstFramePending = false;
-      }
-      if (container === null) {
-        return;
-      }
-      const active = document.activeElement;
-      const field = initialFocusRef?.current ?? ownField(container);
-      if (field === undefined) {
-        return;
-      }
-      if (
-        active === container ||
-        (record?.namedFieldTookFocus !== true && !dialogOwnsFocus(container, active))
-      ) {
-        field.focus();
-      } else {
-        giveBackToField(container, field);
-      }
-      if (document.activeElement !== container) {
-        stopBeingFocusable();
-      }
-    });
+    const dropFrame =
+      container === null || record === null
+        ? undefined
+        : focusFieldNextFrame(container, record, initialFocusRef);
 
     const releaseModal = container === null ? undefined : holdModal(container);
 
@@ -384,10 +385,10 @@ export function useDialog<T extends HTMLElement>({
     container?.addEventListener("keydown", handleTab);
 
     return () => {
-      window.cancelAnimationFrame(initialFocusFrame);
+      dropFrame?.();
       releaseModal?.();
       container?.removeEventListener("keydown", handleTab);
-      stopBeingFocusable();
+      if (container !== null && record !== null) stopBeingFocusable(container, record);
       giveFocusBack(container, record, restoreFocusToRef.current?.());
     };
   }, [open, initialFocusRef]);
@@ -402,7 +403,8 @@ export interface PackageDialogOptions {
 
 export interface PackageDialogHandle {
   popup: {
-    initialFocus?: RefObject<HTMLElement | null>;
+    initialFocus: false;
+    keepMounted?: true;
     ref: (element: HTMLElement | null) => void;
   };
   root: Required<Pick<DialogProps, "onOpenChange" | "open" | "restoreFocusTo">>;
@@ -433,7 +435,7 @@ export function usePackageDialog({
       return;
     }
     const before = focusRecord.current;
-    const record = recordOpening(container, openerRef.current, initialFocusRef, false);
+    const record = recordOpening(container, openerRef.current, initialFocusRef);
     if (before !== null) record.giveBackTo = before.giveBackTo;
     focusRecord.current = record;
     return () => {
@@ -446,19 +448,16 @@ export function usePackageDialog({
       return;
     }
     const record = focusRecord.current;
-    const firstFrame = window.requestAnimationFrame(() => {
-      if (record !== null) {
-        record.firstFramePending = false;
-      }
-    });
+    const dropFrame =
+      record === null ? undefined : focusFieldNextFrame(container, record, initialFocusRef);
     return () => {
-      window.cancelAnimationFrame(firstFrame);
+      dropFrame?.();
       if (!awayRef.current) giveFocusBack(container, record, undefined);
     };
-  }, [container]);
+  }, [container, initialFocusRef]);
 
   return {
-    popup: { initialFocus: initialFocusRef, ref: setPopup },
+    popup: { initialFocus: false, ref: setPopup, ...(away && { keepMounted: true }) },
     root: {
       onOpenChange: (next, details) => {
         if (next) return;

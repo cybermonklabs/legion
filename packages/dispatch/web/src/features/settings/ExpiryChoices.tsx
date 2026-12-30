@@ -14,7 +14,7 @@ export function ExpiryChoices({
   onChoose: (choice: ExpiryChoice) => void;
 }): ReactNode {
   const parts = usePanelParts();
-  if (parts === undefined) return null;
+  if (parts === undefined) throw new Error("the expiry choices are drawn before their script");
   const { Radio, RadioGroup } = parts;
   return (
     <RadioGroup<ExpiryChoice>

@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useEffect, useRef, useState } from "react";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import * as loader from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
@@ -53,8 +54,8 @@ function Rename({ label, onClose }: { label: string; onClose: () => void }) {
   );
 }
 
-function OtherDialog() {
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => undefined, open: true });
+function OtherDialog({ onClose }: { onClose: () => void }) {
+  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
     <div aria-label="Other" aria-modal="true" ref={dialog.containerRef} role="dialog">
       <button type="button">Other action</button>
@@ -62,7 +63,7 @@ function OtherDialog() {
   );
 }
 
-function Page({ other = false }: { other?: boolean }) {
+function Page({ closeOther }: { closeOther?: () => void }) {
   const [open, setOpen] = useState<string>();
   const [menu, setMenu] = useState(true);
   const actions = useRef<HTMLButtonElement>(null);
@@ -86,7 +87,7 @@ function Page({ other = false }: { other?: boolean }) {
           Rename in the menu
         </button>
       ) : null}
-      {other ? <OtherDialog /> : null}
+      {closeOther === undefined ? null : <OtherDialog onClose={closeOther} />}
       <button type="button">Elsewhere</button>
       <input aria-label="Search" />
       {open === undefined ? null : <Rename label={open} onClose={() => setOpen(undefined)} />}
@@ -106,7 +107,7 @@ function openPage(): OpenedPage {
   const { rerender } = render(<Page />);
   return {
     elsewhere: screen.getByRole("button", { name: "Elsewhere" }),
-    openOther: () => rerender(<Page other />),
+    openOther: () => rerender(<Page closeOther={() => rerender(<Page />)} />),
     opener: screen.getByRole("button", { name: "Rename…" }),
     search: screen.getByRole("textbox", { name: "Search" }),
     user: userEvent.setup(),
@@ -199,6 +200,59 @@ test("a dialog that opened before the code has come keeps the screen and the foc
   expect(action).toHaveFocus();
 });
 
+test("Escape before the code has come closes a dialog that has opened meanwhile, which gives the focus back", async () => {
+  const { openOther, opener, user } = openPage();
+  await user.click(opener);
+  openOther();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Other action" })).toHaveFocus());
+
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "Other" })).toBeNull();
+  expect(opener).toHaveFocus();
+  await arrives();
+  expect(dialog()).toBeNull();
+});
+
+function RowOrCard() {
+  const [open, setOpen] = useState(false);
+  const [card, setCard] = useState(false);
+  useEffect(() => {
+    const turn = () => setCard(true);
+    window.addEventListener("resize", turn);
+    return () => window.removeEventListener("resize", turn);
+  }, []);
+  return (
+    <KeymapProvider>
+      <main>
+        <button type="button">Before</button>
+        {card ? null : (
+          <button onClick={() => setOpen(true)} type="button">
+            Edit
+          </button>
+        )}
+        <button type="button">After</button>
+      </main>
+      {open ? <Rename label="Rename" onClose={() => setOpen(false)} /> : null}
+    </KeymapProvider>
+  );
+}
+
+test("a control that a resize takes away before the code has come leaves the focus beside its place as the dialog closes", async () => {
+  const user = userEvent.setup();
+  render(<RowOrCard />);
+  await user.click(screen.getByRole("button", { name: "Edit" }));
+  act(() => {
+    window.dispatchEvent(new Event("resize"));
+  });
+  expect(document.body).toHaveFocus();
+
+  await arrives();
+  expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(dialog()).toBeNull();
+  expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
+});
+
 for (const [how, moveOn] of Object.entries({
   "presses another control": (user: UserEvent, { elsewhere }: OpenedPage) => user.click(elsewhere),
   "presses the page itself": (user: UserEvent) => user.click(document.body),
@@ -287,6 +341,7 @@ function RenameInAPanel() {
         </button>
         {open ? (
           <AppDialog initialFocusRef={field} label="Rename" onClose={() => setOpen(false)}>
+            <button type="button">Clear</button>
             <input
               aria-label="Name"
               onChange={(event) => setName(event.target.value)}
@@ -332,6 +387,8 @@ test("a dialog of a panel that is hidden is gone with its hold on the page, and 
 
   moveInHistory();
   await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus());
+  await afterFrameAndTasks();
+  expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
   expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Half typed");
   await user.keyboard("{Escape}");
   await waitFor(() => expect(dialog()).toBeNull());

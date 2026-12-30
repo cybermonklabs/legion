@@ -1,20 +1,20 @@
-import { Button, innermostModal } from "@legion/design/ui";
+import { Button, dialogBackdropLook, dialogLook, innermostModal } from "@legion/design/ui";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { LONE_MODIFIERS } from "../../components/focus-place";
+import { focusLost, LONE_MODIFIERS } from "../../components/focus-place";
 import { loadPanelParts } from "../../components/panel-parts-store";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { backdrop50, card, dangerText } from "../../theme/shell-classes";
+import { dangerText } from "../../theme/shell-classes";
 import { takesText } from "./keymap";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
-import { useDialog } from "./useDialog";
+import { type ReturnTarget, returnTarget, useDialog } from "./useDialog";
 
-function pressedControl(): HTMLElement | null {
+function pressedControl(): ReturnTarget | null {
   const focused = document.activeElement;
   return focused instanceof HTMLElement && focused !== document.body && !takesText(focused)
-    ? focused
+    ? returnTarget(focused)
     : null;
 }
 
@@ -32,7 +32,9 @@ export function WaitingDialog({
   const [opener] = useState(pressedControl);
 
   const focusOpener = () => {
-    if (opener?.isConnected === true) opener.focus({ preventScroll: true });
+    if (opener === null) return;
+    if (opener.element.isConnected) opener.element.focus({ preventScroll: true });
+    else if (focusLost() && opener.readLoss?.() !== true) opener.fromPlace();
   };
   const end = useEffectEvent((loaded: boolean) => {
     if (innermostModal() !== under) {
@@ -45,11 +47,15 @@ export function WaitingDialog({
   });
   const moveOn = useEffectEvent((event: Event) => {
     const { target, type } = event;
-    if (!(target instanceof Element) || opener?.contains(target) === true) return;
+    if (!(target instanceof Element) || opener?.element.contains(target) === true) return;
     if (type === "focusin" && !takesText(target)) return;
     onClose();
   });
   const press = useEffectEvent((event: KeyboardEvent) => {
+    if (innermostModal() !== under) {
+      onClose();
+      return;
+    }
     if (LONE_MODIFIERS[event.key] === true) return;
     if (event.key !== "Escape") {
       moveOn(event);
@@ -98,16 +104,12 @@ function FailedDialog({ label, onClose }: { label: string; onClose: () => void }
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
     <>
-      <div
-        aria-hidden="true"
-        className={`fixed inset-0 z-(--layer-modal) ${backdrop50}`}
-        onClick={onClose}
-      />
+      <div aria-hidden="true" className={dialogBackdropLook(50)} onClick={onClose} />
       {/* biome-ignore lint/plugin: the code of the package's dialog is what could not load */}
       <div
         aria-label={label}
         aria-modal="true"
-        className={`fixed inset-x-0 top-0 z-(--layer-modal) mx-auto max-h-dvh w-full max-w-lg space-y-3 overflow-y-auto border p-4 shadow-2xl xl:top-20 xl:rounded-lg ${card}`}
+        className={`${dialogLook("top", "lg")} space-y-3`}
         ref={dialog.containerRef}
         role="dialog"
       >

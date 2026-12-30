@@ -4,7 +4,7 @@ import { act, type RenderResult, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { closeUnderDialogs } from "../../components/panel-nesting";
 import { KeymapProvider } from "./KeymapProvider";
 import { DIALOG_SCOPE, useKeymap } from "./keymap";
@@ -77,6 +77,69 @@ test("a package dialog is in the register that dialogOpen reads while it is open
   expect(view.queryByRole("dialog")).toBeNull();
   expect(dialogOpen()).toBe(false);
   expect(document.activeElement).toBe(view.getByRole("button", { name: "Open rename" }));
+  view.unmount();
+});
+
+function Confirm({ onClose }: { onClose: () => void }) {
+  const dialog = usePackageDialog({ onClose });
+  return (
+    <Dialog {...dialog.root}>
+      <DialogPopup {...dialog.popup} aria-label="Revoke?">
+        <button onClick={onClose} type="button">
+          Cancel
+        </button>
+        <button type="button">Revoke</button>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function ConfirmPage() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Ask
+      </button>
+      <button type="button">Behind</button>
+      {open && <Confirm onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+test("a package dialog without a text field has the focus before the next frame, and a reader who goes on with Tab stays where they went", async () => {
+  const view = render(
+    <KeymapProvider>
+      <ConfirmPage />
+    </KeymapProvider>
+  );
+  const user = userEvent.setup();
+  view.getByRole("button", { name: "Ask" }).focus();
+  const release = holdFrames();
+  try {
+    await user.keyboard("{Enter}");
+    expect(view.getByRole("dialog", { name: "Revoke?" }).contains(document.activeElement)).toBe(
+      true
+    );
+    await user.tab();
+    await user.tab();
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Revoke" }));
+  } finally {
+    await release();
+  }
+  expect(document.activeElement).toBe(view.getByRole("button", { name: "Revoke" }));
+  view.unmount();
+});
+
+test("a package dialog without a text field gives its first control the focus with the next frame", async () => {
+  const view = render(
+    <KeymapProvider>
+      <ConfirmPage />
+    </KeymapProvider>
+  );
+  await userEvent.setup().click(view.getByRole("button", { name: "Ask" }));
+  await act(afterFrameAndTasks);
+  expect(document.activeElement).toBe(view.getByRole("button", { name: "Cancel" }));
   view.unmount();
 });
 
