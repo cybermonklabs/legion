@@ -84,9 +84,6 @@ const ScopeLegionStatus = cipheroauth.ScopeLegionStatus
 // requires it, so no recorded act names it either.
 const ScopeRead = "read"
 
-// ReadTokenScopes are the words a read-only personal token may hold.
-var ReadTokenScopes = []string{ScopeRead, ScopePerson}
-
 // ActorAct names the credential or session that acted: a person's agent, an owned session's
 // own broker credential, or the daemon acting for a delegated session. TokenID and TokenName
 // name a personal token. Scopes snapshots the credential's scopes that an approval reader

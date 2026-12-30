@@ -32,10 +32,6 @@ const (
 	ChangeKindIssueFilings = "issue_filings"
 )
 
-var ChangeKinds = []string{ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings, ChangeKindIssueFacts, ChangeKindIssueFilings}
-
-var PendingChangeKinds = []string{ChangeKindIssueFacts, ChangeKindIssueFilings}
-
 const ChangeRetention = 24 * time.Hour
 
 const ChangesChannel = "delivery_changes"

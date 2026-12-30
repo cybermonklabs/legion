@@ -143,7 +143,7 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, on
 func definitionClass(definition string, list map[string]Class) (Class, error) {
 	class := Read
 	err := eventidtest.Walk(definition, eventidtest.Visitor{
-		SQLNode: func(kind string, body json.RawMessage, _ string, _ int) error {
+		SQLNode: func(kind string, body json.RawMessage, _ string) error {
 			switch kind {
 			case "FuncCall":
 				fields, _ := eventidtest.ObjectFields(body)

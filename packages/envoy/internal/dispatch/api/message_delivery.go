@@ -155,8 +155,6 @@ func messageRetryProvenance(ctx context.Context, tx pgx.Tx, message model.Messag
 
 const acceptedAsUserTurn = "user_turn"
 
-var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
-
 const acceptFresh = `created_at >= now() - interval '` + contracts.DeliveryAcceptWindowInterval + `'`
 
 const acceptByAuthor = `coalesce(

@@ -153,7 +153,6 @@ import {
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
-import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
@@ -910,17 +909,6 @@ const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 // it.
 var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
-}
-
-// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
-// search keeps versions of: an issue's title or primary document, or the body of a comment, a
-// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
-// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
-// types and for no other.
-var DispatchTextEventTypes = []string{
-${DISPATCH_EVENT_TYPES.filter((type) => EVENT_TYPE_MEMBERS[type] === "changes_text")
-  .map((type) => `\t${JSON.stringify(type)},`)
-  .join("\n")}
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a

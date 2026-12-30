@@ -1010,8 +1010,8 @@ const searchCausePrefix = "search_"
 // NoteSearchDegraded records the mark of a search's answer on its request's line: reason, the value
 // of the answer's degraded member, which the line names as search_degraded, and cause, the
 // reason's cause, which it names under the field search_<reason> and leaves out where it is empty.
-// A later call replaces what an earlier one recorded. Both are words of fixed lists (api's
-// SearchRecordDegradedReasons and SearchRecordDegradedCauses), never text a caller wrote.
+// A later call replaces what an earlier one recorded. Both are fixed words, never text a caller
+// wrote.
 func NoteSearchDegraded(ctx context.Context, reason, cause string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {

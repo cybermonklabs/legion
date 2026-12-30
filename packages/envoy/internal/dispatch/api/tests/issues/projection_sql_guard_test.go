@@ -47,7 +47,7 @@ func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 	columns := censustest.ProjectedColumns()
 	var out sqlProjectionReport
 	err := eventidtest.Walk(sql, eventidtest.Visitor{
-		SQLNode: func(kind string, body json.RawMessage, statement string, _ int) error {
+		SQLNode: func(kind string, body json.RawMessage, statement string) error {
 			switch kind {
 			case "InsertStmt":
 				if table, ok := projectedTargetRelation(body, "relation", columns); ok {
@@ -515,7 +515,7 @@ func sameSQLTree(left, right string) bool {
 		var roots []json.RawMessage
 		current := ""
 		err := eventidtest.Walk(sql, eventidtest.Visitor{
-			SQLNode: func(kind string, body json.RawMessage, statement string, _ int) error {
+			SQLNode: func(kind string, body json.RawMessage, statement string) error {
 				if current != statement {
 					current = statement
 					root, _ := json.Marshal(map[string]json.RawMessage{kind: body})

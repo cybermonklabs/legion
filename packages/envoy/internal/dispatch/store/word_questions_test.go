@@ -9,6 +9,11 @@ import (
 
 const wordQuestionsVersion = 20261119050003
 
+const (
+	WordQuestionFromDefine = "define"
+	WordQuestionDone       = "done"
+)
+
 type recordRow struct {
 	Key, Person, State, Verdict, Day string
 	EventID                          int64

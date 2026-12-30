@@ -15,13 +15,12 @@ type DynamicEvent struct {
 	Execute     bool
 	PLpgSQLTree json.RawMessage
 	Statement   string
-	Location    int
 }
 
 // Visitor observes PostgreSQL nodes and accounts for unresolved SQL. An error from either callback
 // stops the traversal and is returned unchanged by Walk.
 type Visitor struct {
-	SQLNode    func(kind string, body json.RawMessage, statement string, location int) error
+	SQLNode    func(kind string, body json.RawMessage, statement string) error
 	DynamicSQL func(event DynamicEvent) error
 }
 
@@ -52,7 +51,7 @@ func terminalWalkError(err error) bool {
 func (w *sqlWalker) unreadable(reason, query string, expression json.RawMessage, execute bool) error {
 	event := DynamicEvent{
 		Reason: reason, Query: query, Expr: expression, Execute: execute,
-		PLpgSQLTree: w.plpgsqlTree, Statement: w.statement, Location: w.location,
+		PLpgSQLTree: w.plpgsqlTree, Statement: w.statement,
 	}
 	if w.visitor.DynamicSQL == nil {
 		return &visitorError{fmt.Errorf("unresolved %s: %s", reason, query)}
@@ -65,7 +64,7 @@ func (w *sqlWalker) unreadable(reason, query string, expression json.RawMessage,
 
 func (w *sqlWalker) visitNode(kind string, body json.RawMessage) error {
 	if visit := w.visitor.SQLNode; visit != nil {
-		if err := visit(kind, body, w.statement, w.location); err != nil {
+		if err := visit(kind, body, w.statement); err != nil {
 			return &visitorError{err}
 		}
 	}

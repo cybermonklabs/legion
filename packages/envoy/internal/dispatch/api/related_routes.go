@@ -150,17 +150,6 @@ func (s *server) requireProjectIssues(r *http.Request, project string, keys []st
 
 var relatedSourceKinds = map[string]bool{"issue": true, "ask": true, "decision_block": true}
 
-var (
-	RelatedCheckOutcomes    = []string{core.RelatedFound, core.RelatedNone, core.RelatedNotMade}
-	RelatedCheckSearchModes = []string{core.RelatedMeaningAndKeywords, core.RelatedKeywordsOnly}
-)
-
-var RelatedCheckReasons = []string{
-	core.RelatedReasonBlankText, core.RelatedReasonTimeout, core.RelatedReasonCancelled, core.RelatedReasonSearchFailed,
-	core.RelatedReasonAlreadyExists, core.RelatedReasonProjectUnresolved, core.RelatedReasonNoEmbedder, core.RelatedReasonMeaningTimeout,
-	core.RelatedReasonEmbedFailed, core.RelatedReasonMeaningFailed, core.RelatedReasonKeywordsRequested, core.RelatedReasonTooManyBlocks,
-}
-
 func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	var report model.RelatedChecksReport

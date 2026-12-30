@@ -10,14 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const WordQuestionFromDefine = "define"
-
-var WordQuestionSources = []string{WordQuestionFromDefine}
-
-const WordQuestionDone = "done"
-
-var WordQuestionStates = []string{WordQuestionDone}
-
 type DefineUse struct {
 	DefinitionID string
 	Person       string

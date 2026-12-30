@@ -54,8 +54,6 @@ const (
 	CallUnknown    CallState = "unknown"
 )
 
-var CallStates = []CallState{CallAttempting, CallAnswered, CallUnknown}
-
 var ErrNotOwner = errors.New("merge group cancel: the owner token does not hold the event")
 
 type DB interface {

@@ -3,7 +3,6 @@ package eventidtest
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -14,7 +13,7 @@ func TestWalkReadsNestedRoutineWrites(t *testing.T) {
 		`create function outer_writer() returns void language sql as $outer$ create function nested_writer() returns void language plpgsql as $inner$ begin delete from comments; end $inner$; $outer$`,
 	} {
 		writes := 0
-		if err := Walk(sql, Visitor{SQLNode: func(kind string, body json.RawMessage, statement string, _ int) error {
+		if err := Walk(sql, Visitor{SQLNode: func(kind string, body json.RawMessage, statement string) error {
 			if kind == "DeleteStmt" {
 				fields, _ := objectFields(body)
 				relation, _ := relationFields(fields["relation"])
@@ -32,18 +31,18 @@ func TestWalkReadsNestedRoutineWrites(t *testing.T) {
 	}
 }
 
-func TestWalkGivesEachStatementItsTextAndOffset(t *testing.T) {
+func TestWalkGivesEachStatementItsText(t *testing.T) {
 	t.Parallel()
 	const routine = "create function f() returns bigint language plpgsql as $$ begin return nextval('events_id_seq'); end $$"
 	const sql = "select 1;\n\n" + routine + ";\nselect\n  nextval('events_id_seq')"
 	visits := 0
-	if err := Walk(sql, Visitor{SQLNode: func(kind string, _ json.RawMessage, statement string, location int) error {
+	if err := Walk(sql, Visitor{SQLNode: func(kind string, _ json.RawMessage, statement string) error {
 		if kind != "CreateFunctionStmt" {
 			return nil
 		}
 		visits++
-		if want := strings.Index(sql, routine); statement != routine || location != want {
-			t.Errorf("the routine's statement is %q at %d, want %q at %d", statement, location, routine, want)
+		if statement != routine {
+			t.Errorf("the routine's statement is %q, want %q", statement, routine)
 		}
 		return nil
 	}}); err != nil {
@@ -58,7 +57,7 @@ func TestWalkKeepsNestedCallbackErrors(t *testing.T) {
 	t.Parallel()
 	want := errors.New("reject the nested write")
 	err := Walk(`do $$ begin execute 'delete from comments'; end $$`, Visitor{
-		SQLNode: func(kind string, _ json.RawMessage, _ string, _ int) error {
+		SQLNode: func(kind string, _ json.RawMessage, _ string) error {
 			if kind == "DeleteStmt" {
 				return want
 			}

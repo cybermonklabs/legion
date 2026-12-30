@@ -103,8 +103,6 @@ type Tool struct {
 	Spec   toolspec.DispatchTool
 	Routes []Route
 	Class  WriteClass
-	Undo   UndoKind
-	Event  string
 }
 
 // Lookup returns a bound tool. A write awaiting a v2 route has a nil route slice.
