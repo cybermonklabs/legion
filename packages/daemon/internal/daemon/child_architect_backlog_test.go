@@ -70,8 +70,8 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 	rig.personMoves("rerun-redelivered", childAt("todo", 4), doorRootArchitect)
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
-	if child.Phase != phase.Planning || child.Generation <= started.Generation {
-		t.Fatalf("the rerun child = %s at generation %d, want planning at a generation past %d", child.Phase, child.Generation, started.Generation)
+	if child.Phase != phase.Admitted || child.Status != "in_progress" || child.Generation <= started.Generation {
+		t.Fatalf("the rerun child = %s, %s at generation %d, want admitted in_progress at a generation past %d", child.Phase, child.Status, child.Generation, started.Generation)
 	}
 	if again := rig.machine(doorChild, claim.RoleArchitect); again != machine {
 		t.Fatal("the rerun made the child's architect a new claim, want the claim whose session the backlog ended")

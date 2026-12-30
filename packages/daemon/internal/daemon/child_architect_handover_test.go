@@ -29,7 +29,6 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 		t.Fatalf("the child's first phase start launched its architect %+v, want one spawn", first)
 	}
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 	before, started := machine.Claim(), readIssue(t, rig.pool, doorChild)
 	if before.Tree != doorRoot || before.Session != "ses-child-architect" {
