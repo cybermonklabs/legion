@@ -67,6 +67,8 @@ var (
 
 	CheckRunNotTheRuns = v1Only("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden)
 
+	// No route answers CheckRunNotShown: Dispatch reads no check run from GitHub, and takes a
+	// result's check run from its own record.
 	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
 	SpecFilesRefused = v1Only("SPEC_FILES_REFUSED", http.StatusConflict)
 
@@ -74,9 +76,9 @@ var (
 
 	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
-	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the read of
-	// the check run, the spec files or the workflow file: the result was not judged, and the job
-	// writes it again.
+	// CheckRunUnreadable is Dispatch holding no readable record of the token's check run, and
+	// FilesUnreadable and WorkflowUnreadable are GitHub not answering the read of the spec files or
+	// the workflow file: the result was not judged, and the job writes it again.
 	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
