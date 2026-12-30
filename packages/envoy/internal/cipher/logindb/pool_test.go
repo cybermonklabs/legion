@@ -208,6 +208,33 @@ func TestAConnectionThatOpensWhileTheTablesAreMadeIsPrepared(t *testing.T) {
 	require.Equal(t, 3, made.soFar()-before, "the trips to the database of the first sign-in once the tables are made")
 }
 
+func TestAPoolWhoseConnectionsWentSilentIsWholeAgainBeforeTheFirstSignIn(t *testing.T) {
+	t.Parallel()
+	login := open(t, storetest.URL(t))
+	prepare := sessionpath.Store{Schema: login.Schema}.PrepareAdmit
+	var opened atomic.Int64
+	silent := sync.Map{}
+	pool, err := login.OpenPool("the paths", 3, func(ctx context.Context, conn *pgx.Conn) error {
+		if _, before := silent.Load(conn); before {
+			_, err := conn.Exec(ctx, `select pg_sleep(600)`, pgx.QueryExecModeSimpleProtocol)
+			return err
+		}
+		if opened.Add(1) <= 3 {
+			silent.Store(conn, true)
+		}
+		return prepare(ctx, conn)
+	})
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	openAll(t, pool)
+	require.NoError(t, login.Migrate(t.Context()))
+
+	login.PreparePools(t.Context())
+	require.EqualValues(t, 3, pool.Stat().IdleConns(), "the open connections once the pool is prepared")
+	require.EqualValues(t, 6, pool.Stat().NewConnsCount(), "the connections that the pool opened, of which 3 went silent")
+	requirePrepared(t, pool, "that took the place of a silent one")
+}
+
 func TestAConnectionThatGoesSilentAtItsStartLeavesThePool(t *testing.T) {
 	t.Parallel()
 	address, silent, _ := silentFrom(t, storetest.URL(t), "session_paths")

@@ -1,0 +1,14 @@
+# nats-session-path-login-somebody-serves-before-the-first-head: a copy of a stack without a policy head asks for one that serves it.
+# package: ./cmd/cipherd/
+# must fail: TestNobodyServesBeforeTheFirstPolicyHead
+--- a/packages/envoy/cmd/cipherd/activation.go
++++ b/packages/envoy/cmd/cipherd/activation.go
+@@ -247,7 +247,7 @@
+ // is made current, the processes of the one before still say that they serve, and answer POLICY_STALE.
+ func (r *policyReplica) anotherServes(ctx context.Context) (bool, error) {
+ 	head, err := r.store.PolicyIdentity(ctx)
+-	if err != nil || head.Revision == 0 {
++	if err != nil {
+ 		return false, err
+ 	}
+ 	return r.store.ServingSuccessor(ctx, r.row.Serves, head)
