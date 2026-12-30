@@ -360,7 +360,18 @@ run_cmd do
 {}  unless (← System.FilePath.pathExists "shared/done") do
     IO.FS.writeFile "shared/done" "done"
 """.format
-LISTS = """import Lean.Elab.Command
+# The same for the rights to a file alone: one module sets them, and the other says whether it can open the file to write.
+SHUTS = """import Lean.Elab.Command
+
+run_cmd do
+  IO.FS.createDirAll "shared"
+  unless (← System.FilePath.pathExists "shared/one") do
+    IO.FS.writeFile "shared/one" "one"
+  IO.setAccessRights "shared/one" {{ user := {{ read := true, write := {} }} }}
+  unless (← System.FilePath.pathExists "shared/done") do
+    IO.FS.writeFile "shared/done" "done"
+""".format
+WAITS = """import Lean.Elab.Command
 open Lean Elab Command
 
 run_cmd do
@@ -374,7 +385,12 @@ run_cmd do
       IO.sleep 100
   unless there do
     throwError "the mark of the other module never came"
-  logInfo m!"{(← dir.readDir).size}"
+"""
+OPENS = WAITS + """  match ← (discard <| IO.FS.Handle.mk (dir / "one") .readWrite).toBaseIO with
+  | .ok _ => logInfo "well"
+  | .error e => logInfo m!"{toString e}"
+"""
+LISTS = WAITS + """  logInfo m!"{(← dir.readDir).size}"
 """
 # Each way to put an empty file at a path so that Lean's record of the compile does not hold it, as `put`. No module then says who
 # wrote it, so nothing has the engine decide a module again that listed that directory before. Of the rename the
@@ -882,6 +898,19 @@ CASES = {
         "",
         # Lean's record says that nothing was there, so only what does not ask for it before the end misses the change.
         fault="late",
+    ),
+    "rights-beside": Case(
+        "compile-time code changes nothing but the rights to a file that compile-time code of another module opens",
+        files(**{"Garden/Give.lean": SHUTS("true"), "Garden/Open.lean": OPENS}),
+        [
+            ("nothing changes", nothing),
+            ("nobody may write it", write("Garden/Give.lean", SHUTS("false"))),
+            ("and its owner may", write("Garden/Give.lean", SHUTS("true"))),
+        ],
+        # Lake keeps `Garden.Open`: it compares what a module read before anything of this build ran, and never the rights.
+        lake=False,
+        rights=True,
+        found_by=("rights-beside",),
     ),
     "outside": Case(
         "a module reads a file above the project",

@@ -711,11 +711,24 @@ impl Lake {
                 answer(shared.node(name).and_then(|node| shared.steady(node).inputs.clone()))
             }
             Question::Own(kind, path) if kind == opens::OPENS => {
-                Given::Answer(opens::answer(&shared.project.root.join(path)))
+                resting(opens::answer(&shared.project.root.join(path)), opens::rests_on(path))
             }
             _ => Given::Answer(Answer::Unknown),
         }
     }
+}
+
+/// An answer that rests on these questions and on nothing else. The engine keeps it for as long as theirs stay the same.
+fn resting(answer: Answer, rests_on: Vec<Question>) -> Given {
+    Given::Full(Full {
+        answer: Some(answer),
+        text: None,
+        value: None,
+        file: None,
+        by_asker: false,
+        rests_on,
+        complete: Complete::Yes,
+    })
 }
 
 /// What a unit is until it did its work.
@@ -809,15 +822,7 @@ impl Plugin for Lake {
                 return self.known(question);
             };
             let below = below.next().expect("there is one for each");
-            Given::Full(Full {
-                answer: Some(Shared::below_text(below)),
-                text: None,
-                value: None,
-                file: None,
-                by_asker: false,
-                rests_on: vec![Question::View(self.shared.list_of(node))],
-                complete: Complete::Yes,
-            })
+            resting(Shared::below_text(below), vec![Question::View(self.shared.list_of(node))])
         });
         Ok(answers.collect())
     }

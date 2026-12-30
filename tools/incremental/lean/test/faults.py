@@ -140,6 +140,10 @@ FAULTS = {
             )
         ],
     ),
+    "rights-beside": (
+        "nobody notices that another module of the same build changed how a file can be opened, once it is decided who opened it",
+        [("plug.rs", "Question::Own(kind, path) if kind == opens::OPENS => {\n", 'Question::Own(kind, path) if kind == opens::OPENS => {\n                if crate::fault("rights-beside") {\n                    return Given::Answer(opens::answer(&shared.project.root.join(path)));\n                }\n')],
+    ),
     "denied": (
         "nothing is said of the files that a compile read by itself, nor of how they can be opened",
         [
@@ -263,7 +267,7 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
-OF_SURROUNDINGS = {"rights", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "leftover", "unread", "settled"}
+OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "all-again", "leftover", "unread", "settled"}
 
 
 def names():
