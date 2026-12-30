@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -78,7 +79,7 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			for _, id := range slices.Sorted(maps.Keys(state.Interests)) {
 				topics := state.Interests[id]
 				if state.Filters && subject != "" {
-					if topics = apitest.ListenerTopicsMatching(topics, subject); len(topics) == 0 {
+					if topics = envoystore.MatchingTopics(topics, subject); len(topics) == 0 {
 						continue
 					}
 				}
@@ -104,7 +105,7 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			return
 		}
 		if state.Filters && subject != "" {
-			topics = apitest.ListenerTopicsMatching(topics, subject)
+			topics = envoystore.MatchingTopics(topics, subject)
 		}
 		core.WriteJSON(w, http.StatusOK, map[string]any{"session_id": sessionID, "topics": topics, "updated_at": 1700000000000})
 	})
