@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,7 +39,9 @@ func seedVersions(t *testing.T, database *store.Store) {
 			('acme/window-app', '5555555555555555555555555555555555555555', 'blob-self', 15368, '{"merge-window":15368}', '{}', '{}', null, null),
 			('acme/bot-rename', '6666666666666666666666666666666666666666', 'blob-self', 15368, '{}', '{"test / test":["merge-bot"]}', '{}', null, null),
 			('acme/bot-workflow', '7777777777777777777777777777777777777777', 'blob-self', 15368, '{}', '{}', '{"merge-bot":".github/workflows/merge.yaml"}', null, null),
-			('acme/verification-rename', '8888888888888888888888888888888888888888', 'blob-self', 15368, '{}', '{"test / test":["Dispatch verification"]}', '{}', null, null);
+			('acme/verification-rename', '8888888888888888888888888888888888888888', 'blob-self', 15368, '{}', '{"test / test":["Dispatch verification"]}', '{}', null, null),
+			('acme/verification-app', '9999999999999999999999999999999999999999', 'blob-self', 15368, '{"Legion verification":5341240}', '{}', '{}', null, null),
+			('acme/verdict-workflow', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'blob-self', 15368, '{}', '{}', '{"legion-verdict":".github/workflows/verdict.yaml"}', null, null);
 		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
 			select repo, id, commit_sha, nextval('ci_check_map_read_seq') from ci_check_maps where blob_sha in ('blob-widgets-two', '', 'blob-self');
 		insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
@@ -51,9 +54,7 @@ func seedVersions(t *testing.T, database *store.Store) {
 // Each repository asked for that has a head row reads the version its head row names, keyed by its
 // lower-cased owner/name whatever case the caller wrote, with the Apps, the rename entries in the
 // file's order, the workflows and the status creator the row holds; a repository with versions and
-// no head row, one whose head row names no version, and one with neither, are absent. So is each
-// repository whose version names a check that Dispatch's or Legion's own processes post, in apps,
-// in a rename or in workflows, which Parse refuses and an importer that did not refuse it stored. A
+// no head row, one whose head row names no version, and one with neither, are absent. A
 // transaction reads the same.
 func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 	t.Parallel()
@@ -72,7 +73,7 @@ func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 		},
 		"acme/gadgets": {Apps: map[string]int64{}, Checks: map[string][]string{}, Workflows: map[string]string{}},
 	}
-	repos := []string{"Acme/Widgets", "acme/gadgets", "acme/sprockets", "acme/sprockets-retired", "acme/absent", "acme/window-app", "acme/bot-rename", "acme/bot-workflow", "acme/verification-rename"}
+	repos := []string{"Acme/Widgets", "acme/gadgets", "acme/sprockets", "acme/sprockets-retired", "acme/absent"}
 
 	got, err := ReadHeads(ctx, database.Pool, repos)
 	if err != nil {
@@ -93,6 +94,35 @@ func TestReadHeadsReadsTheVersionEachHeadRowNames(t *testing.T) {
 	}
 	if !reflect.DeepEqual(inTx, want) {
 		t.Fatalf("ReadHeads in a transaction = %#v, want %#v", inTx, want)
+	}
+}
+
+// A stored version that names a check that Dispatch's or Legion's own processes post, in apps, in a
+// rename or in workflows, which Parse refuses and an importer that did not refuse it stored, fails
+// the whole read, naming the repository and the check, as a version that does not decode does: no
+// map of the read is used, since dropping that version alone would drop the apps pins of its other
+// names too. The same read without that repository answers (the control).
+// Mutant: the version dropped and the read answered, as before (no error; fails).
+func TestReadHeadsFailsOnAStoredVersionNamingASelfPostedCheck(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedVersions(t, database)
+	for _, row := range []struct{ repo, name string }{
+		{"acme/window-app", "merge-window"},
+		{"acme/bot-rename", "merge-bot"},
+		{"acme/bot-workflow", "merge-bot"},
+		{"acme/verification-rename", "Dispatch verification"},
+		{"acme/verification-app", "Legion verification"},
+		{"acme/verdict-workflow", "legion-verdict"},
+	} {
+		got, err := ReadHeads(ctx, database.Pool, []string{"acme/widgets", row.repo})
+		if err == nil || got != nil || !strings.Contains(err.Error(), row.repo) || !strings.Contains(err.Error(), strconv.Quote(row.name)) {
+			t.Errorf("%s: ReadHeads = %#v, %v; want no map and a failure naming %s and %q", row.repo, got, err, row.repo, row.name)
+		}
+	}
+	if got, err := ReadHeads(ctx, database.Pool, []string{"acme/widgets"}); err != nil || len(got) != 1 {
+		t.Fatalf("the read without those repositories = %#v, %v; want the map of acme/widgets alone", got, err)
 	}
 }
 

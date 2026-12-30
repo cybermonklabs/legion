@@ -133,7 +133,7 @@ func TestParseApprovalCheckRefusesTheWindowsOwnNames(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := ParseApprovalCheck(row.name, "7", []string{"acme/widgets"})
+			got, err := ParseApprovalCheck(row.name, 7, []string{"acme/widgets"})
 			if row.refusal != "" {
 				if err == nil || err.Error() != row.refusal {
 					t.Fatalf("ParseApprovalCheck(%q) = %+v, %v; want %q", row.name, got, err, row.refusal)

@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -17,6 +16,13 @@ import (
 // WindowSourceLane is the Source of a view WindowView took from Dispatch's CI record. A stored view
 // with another Source, or none, was written by an older build from the listener's record.
 const WindowSourceLane = "lane"
+
+// WindowProjection is the Projection of a view WindowView takes: the rules it reads the record by.
+// It grows whenever a rule changes what a view of the same record holds, as when the window stopped
+// reading statuses of the checks Dispatch's and Legion's own processes post (spec R32). The window
+// serves no stored view of another Projection: an older build took it by rules this build does not
+// keep, and the window's repair pass takes it again from the record.
+const WindowProjection = 1
 
 // WindowChecks is the merge window's view of one head's checks (WindowView). Each check name is in
 // at most one of Passed, Failed, Running and NotPassed, with a detail:
@@ -34,6 +40,8 @@ const WindowSourceLane = "lane"
 // the base branch's rules pin to an App is judged by (mergewindow.CheckRun); Statuses each
 // context's newest status, in context order. Generation and StreamEpoch describe the newest
 // fact's position, not projection order. Evidence comes from the window reader's database snapshot.
+// Projection is WindowProjection in a view WindowView took, and 0 in one an older build stored
+// before views named their rules.
 type WindowChecks struct {
 	Passed      map[string]string `json:"passed"`
 	Failed      map[string]string `json:"failed"`
@@ -46,6 +54,7 @@ type WindowChecks struct {
 	StreamEpoch int64             `json:"stream_epoch"`
 	Evidence    json.RawMessage   `json:"evidence,omitempty"`
 	Source      string            `json:"source"`
+	Projection  int               `json:"projection"`
 }
 
 // RunRef is one check run as the window keeps it: its id, name, the App that created it (AppID,
@@ -84,18 +93,19 @@ const windowPending = "pending"
 // cancellation of any App's newest run fails it, though another App's run of it is newer and
 // passed, and it passes only where every App's newest run passed (#11225, #11280); each context's
 // newest status merges with the runs of its name (MergeStatuses); and a name a gap of the record
-// touches reads unread, whatever its runs and status say. A gap that statuses alone caused
-// (Gap.FromStatus), whatever context it names and also where it holds the head as a whole, hides
-// nothing of a name checknames.DispatchWritten holds: the window reads no status of such a name
-// (spec R32), so no gap in statuses can hide evidence of it. No rule of INFRA-7388's selection
-// (cichecks.Select, which the results routes and the settler apply) and no list of the runs
-// Dispatch writes apply here: the window leaves out its own checks by its own rule, and takes the
-// approval check from the trusted App's run.
+// touches reads unread, whatever its runs and status say. A gap of a context alone (Gap.FromStatus
+// with the context's name) hides nothing of a name checknames.DispatchWritten holds: the window
+// reads no status of such a name (spec R32), so no gap in the statuses of that context can hide
+// evidence of it. A hold of the head as a whole hides every name, statuses alone its cause or not:
+// it says the head is older than the CI lane's activation, so a delivery of any run of it may have
+// been lost. No rule of INFRA-7388's selection (cichecks.Select, which the results routes and the
+// settler apply) and no list of the runs Dispatch writes apply here: the window leaves out its own
+// checks by its own rule, and takes the approval check from the trusted App's run.
 func WindowView(h Head, verdictAppID string) WindowChecks {
 	view := WindowChecks{
 		Passed: map[string]string{}, Failed: map[string]string{}, Running: map[string]string{}, NotPassed: map[string]string{},
 		Runs: newestRuns(h.Runs, h.Missing, verdictAppID, false), AppRuns: newestRuns(h.Runs, h.Missing, verdictAppID, true),
-		Statuses: []WindowStatus{}, Generation: h.Generation, StreamEpoch: h.StreamEpoch, Source: WindowSourceLane,
+		Statuses: []WindowStatus{}, Generation: h.Generation, StreamEpoch: h.StreamEpoch, Source: WindowSourceLane, Projection: WindowProjection,
 	}
 	for start := 0; start < len(view.AppRuns); {
 		end := start + 1
@@ -113,7 +123,7 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	names := slices.Concat(slices.Collect(maps.Keys(view.Passed)), slices.Collect(maps.Keys(view.Failed)), slices.Collect(maps.Keys(view.Running)))
 	for _, name := range names {
 		for _, gap := range h.Touching(name) {
-			if gap.FromStatus && checknames.DispatchWritten(name) {
+			if gap.FromStatus && gap.Name == name && checknames.DispatchWritten(name) {
 				continue
 			}
 			delete(view.Passed, name)
@@ -127,57 +137,6 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 }
 
 const unreadPrefix = "unread: "
-
-// RedecideSelfPosted takes the decision of each name checknames.DispatchWritten holds that v holds
-// a status of from that name's runs alone (AppRuns), as WindowView now takes it. A view stored before
-// statuses of those names were left out (spec R32) can still hold such a name passed, failed or
-// running by its status; a reader of a stored view calls this before it reads the four sets. A name
-// that a gap left unread stays unread, the safe side, until the record is projected again (the merge
-// window's repair takes each stored view that Unread holds again); a name with no run is in no set.
-func (v *WindowChecks) RedecideSelfPosted() {
-	for _, status := range v.Statuses {
-		name := status.Context
-		if !checknames.DispatchWritten(name) || strings.HasPrefix(v.NotPassed[name], unreadPrefix) {
-			continue
-		}
-		for _, set := range []map[string]string{v.Passed, v.Failed, v.Running, v.NotPassed} {
-			delete(set, name)
-		}
-		var runs []RunRef
-		for _, run := range v.AppRuns {
-			if run.Name == name {
-				runs = append(runs, run)
-			}
-		}
-		if len(runs) == 0 {
-			continue
-		}
-		if v.Passed == nil {
-			v.Passed = map[string]string{}
-		}
-		if v.Failed == nil {
-			v.Failed = map[string]string{}
-		}
-		if v.Running == nil {
-			v.Running = map[string]string{}
-		}
-		v.decide(runs)
-	}
-}
-
-// Unread reports whether v leaves any name unread. A view stored by an older build can leave a name
-// unread by a gap that this build reads otherwise (a gap in a status of a name that
-// checknames.DispatchWritten holds, or such a status from before the CI lane's activation, which
-// held the whole head), and the view does not say which gap it was, so only a new view of the
-// record tells; the merge window's repair takes each such stored view again once in each process.
-func (v WindowChecks) Unread() bool {
-	for _, reason := range v.NotPassed {
-		if strings.HasPrefix(reason, unreadPrefix) {
-			return true
-		}
-	}
-	return false
-}
 
 func (v *WindowChecks) decide(runs []RunRef) {
 	var failed, running, passed *RunRef

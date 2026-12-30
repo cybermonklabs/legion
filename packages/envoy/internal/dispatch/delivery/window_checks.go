@@ -360,17 +360,6 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 	return statuses
 }
 
-func legacyWindowFailedChecks(s cistore.Summary) []string {
-	statuses := make([]cistore.StatusRef, 0, len(s.Statuses))
-	for _, status := range s.Statuses {
-		if !checknames.DispatchWritten(status.Context) {
-			statuses = append(statuses, status)
-		}
-	}
-	s.Statuses = statuses
-	return s.FailedChecks()
-}
-
 func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
@@ -387,7 +376,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	}
 	tag, err := tx.Exec(ctx, `
 		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
-		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, legacyWindowFailedChecks(first))
+		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks())
 	if err != nil {
 		return false, err
 	}
@@ -396,10 +385,9 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	}
 	var raw []byte
 	var unread bool
-	var storedFailed []string
 	if err := tx.QueryRow(ctx, `
-		select settlement, unread, failed_checks from pull_request_window_checks
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread, &storedFailed); err != nil {
+		select settlement, unread from pull_request_window_checks
+		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
 		return false, err
 	}
 	var held cistore.Summary
@@ -408,13 +396,6 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	}
 	view := reduceWindowChecks(&held, in)
 	if !unread && windowViewsEqual(held, view) {
-		if failed := legacyWindowFailedChecks(view); !slices.Equal(storedFailed, failed) {
-			if _, err := tx.Exec(ctx, `
-				update pull_request_window_checks set failed_checks = $4
-				where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, failed); err != nil {
-				return false, err
-			}
-		}
 		return false, commitWindowObservation(ctx, tx, then)
 	}
 	if encoded, err = json.Marshal(view); err != nil {
@@ -422,7 +403,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	}
 	if _, err := tx.Exec(ctx, `
 		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
-		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, legacyWindowFailedChecks(view)); err != nil {
+		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
 		return false, err
 	}
 	return true, commitWindowObservation(ctx, tx, then)

@@ -116,14 +116,15 @@ func TestTheRecordMarksEachGapACommitStatusAloneHolds(t *testing.T) {
 	}
 }
 
-// A commit status of a check that Dispatch's or Legion's own processes post is no evidence of any
-// check (spec R32), so one made before the lane's activation holds its own context alone: it does
-// not hold the head as a whole, so no head gap touches the name of a run made after the activation,
-// and a newer status that replaces it writes no hold of the head either. A status of an ordinary
-// context does both (the control).
-// Mutants: a status of one of the six held as a whole head gap's cause; the replacement of one of
-// the six writing a hold.
-func TestAStatusOfASelfPostedCheckMadeBeforeTheActivationHoldsNoOtherName(t *testing.T) {
+// A commit status proves no check, but its time proves the age of the head: a status of a check that
+// Dispatch's or Legion's own processes post, made before the lane's activation, holds the head as a
+// whole (head_before_activation) as a status of any other context does, so the head gap touches the
+// name of a run made after the activation and the head is not whole, which the backfill reads
+// (backfillOwed). A newer status that replaces it writes a hold of the head (ci_lane_head_holds), and
+// the head stays held.
+// Mutants: a status of one of the six holding only its own context (Read's head gap left out; the
+// six rows fail); the replacement of one of the six writing no hold (applyStatus; the six rows fail).
+func TestAStatusOfASelfPostedCheckMadeBeforeTheActivationHoldsTheHead(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {
 		t.Fatal(err)
@@ -135,36 +136,28 @@ func TestAStatusOfASelfPostedCheckMadeBeforeTheActivationHoldsNoOtherName(t *tes
 	headGap := func(gaps []Gap) bool {
 		return slices.ContainsFunc(gaps, func(gap Gap) bool { return gap.Reason == GapHeadBeforeActivation })
 	}
-	for i, row := range []struct {
-		context string
-		held    bool
-	}{
-		{checknames.DispatchVerificationCheck, false},
-		{checknames.LegionVerificationCheck, false},
-		{checknames.LegionVerdictCheck, false},
-		{checknames.MergeOrderCheck, false},
-		{checknames.MergeWindowCheck, false},
-		{checknames.MergeBotCheck, false},
-		{"ci/early", true},
+	for i, context := range []string{
+		checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck, checknames.LegionVerdictCheck,
+		checknames.MergeOrderCheck, checknames.MergeWindowCheck, checknames.MergeBotCheck, "ci/early",
 	} {
 		sha := headSHA(90 + i)
 		run := testRun{id: int64(900 + 10*i), suite: int64(9000 + 100*i), sha: sha, repo: testRepo}
 		applyEach(t, pool, runAt(t, run, late, late, next()))
 		name := storedName(t, pool, run.id)
-		statusAt(t, pool, sha, row.context, int64(901+10*i), early, next())
-		if !nameHeld(t, pool, sha, row.context) {
-			t.Errorf("%s: its status made before the activation does not hold its own context: %v", row.context, reasonsAt(t, pool, sha))
+		statusAt(t, pool, sha, context, int64(901+10*i), early, next())
+		if !nameHeld(t, pool, sha, context) {
+			t.Errorf("%s: its status made before the activation does not hold its own context: %v", context, reasonsAt(t, pool, sha))
 		}
-		if got := headGap(laneHead(t, pool, sha).Touching(name)); got != row.held {
-			t.Errorf("%s: a status made before the activation holds the run %q by the head gap %t, want %t", row.context, name, got, row.held)
+		if head := laneHead(t, pool, sha); !headGap(head.Touching(name)) || head.Whole() {
+			t.Errorf("%s: a status made before the activation leaves the run %q untouched by a head gap, or the head whole: %v", context, name, head.Missing)
 		}
-		statusAt(t, pool, sha, row.context, int64(902+10*i), late, next())
+		statusAt(t, pool, sha, context, int64(902+10*i), late, next())
 		var holds int
 		if err := pool.QueryRow(t.Context(), `select count(*) from ci_lane_head_holds where head_sha = $1`, sha).Scan(&holds); err != nil {
 			t.Fatal(err)
 		}
-		if (holds != 0) != row.held || headHeld(t, pool, sha) != row.held {
-			t.Errorf("%s: its replacement wrote %d holds and holds the head %t, want held %t", row.context, holds, headHeld(t, pool, sha), row.held)
+		if holds == 0 || !headHeld(t, pool, sha) {
+			t.Errorf("%s: its replacement wrote %d holds and holds the head %t, want a hold and the head held", context, holds, headHeld(t, pool, sha))
 		}
 	}
 }

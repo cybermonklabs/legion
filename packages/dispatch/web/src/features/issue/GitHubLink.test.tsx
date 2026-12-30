@@ -228,7 +228,12 @@ test("a remount inside thirty seconds reuses both GitHub answers", async () => {
     if (path.endsWith("/pulls/7")) {
       return json({ head: { sha: "abc123" }, state: "open", title: "Shared answer" });
     }
-    return json({ check_runs: [], workflow_runs: [] });
+    return json({
+      check_runs: path.includes("check-runs")
+        ? [{ id: 1, name: "build", status: "completed", conclusion: "success" }]
+        : [],
+      workflow_runs: [],
+    });
   });
   const client = appQueryClient();
   const link: ExternalLink = { kind: "github_pr", url: "https://github.com/acme/widgets/pull/7" };

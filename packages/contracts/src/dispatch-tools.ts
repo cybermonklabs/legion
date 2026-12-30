@@ -24,6 +24,7 @@ import {
   COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
+  DISPATCH_WRITTEN_CHECKS,
   ISSUE_COMPONENTS_MODES,
   ISSUE_STATUSES,
   MAX_COMMENT_MENTIONS,
@@ -773,14 +774,13 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 
 const SPEC_WRITING_POINTER = "Follow skill://dispatch-writing-specs when writing a spec.";
 
-const SELF_POSTED_CHECKS =
-  "Dispatch verification, Legion verification, legion-verdict, Legion merge order, merge-window or merge-bot";
+const SELF_POSTED_CHECKS = `${DISPATCH_WRITTEN_CHECKS.slice(0, -1).join(", ")} or ${DISPATCH_WRITTEN_CHECKS.at(-1)}`;
 
 const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
   "To add or change ci_check when a result already exists, write a new check with a new ID. " +
   "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
-  "Use a specific job name, not a check that Dispatch's or Legion's own processes post " +
+  "Use a specific job name, not ci, not a check that Dispatch's or Legion's own processes post " +
   `(${SELF_POSTED_CHECKS}), ` +
   "and not ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
   "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
@@ -795,14 +795,14 @@ const CHECK_BRANCHES_RULE =
 const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
 const PLAN_ROLE_WRITE_RULE =
-  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::. ' +
+  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::; open and close with more colons than any fence in the prompt has. ' +
   "A plan_task can name the role in steps. ";
 
 const PLAN_TASK_WRITE_RULES =
   'Set plan_task size to a whole number of minutes from 1 to 10000, such as size="90". Omit signs and units. ' +
   "The plan_task issue attribute names one issue as dispatch://<KEY>. The attests attribute names plan_task blocks in the same document. " +
   "Set workspace to issue for the issue's working copy, worktree for its own working copy, or pod for its own pod. " +
-  "Omitting workspace uses issue. To add pull_request, use block schema 23 or later. To add attests or workspace, use schema 24 or later. " +
+  "Omitting workspace uses issue. To first add attests, use block schema 25 or later; to first add pull_request or workspace, use 26 or later. " +
   "Reads show attests and pull_request from schema 20, and workspace from schema 22. " +
   PLAN_ROLE_WRITE_RULE;
 
@@ -1982,7 +1982,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Use retype to change a paragraph or typed block to a supported typed block. " +
       "Use delete_row or delete_column with a table ID and zero-based index from dispatch doc-read --blocks. " +
       "The table keeps its ID. Dispatch refuses removal of cells with open asks or unresolved comments. Resolve them first. " +
-      "Dispatch refuses removal or retyping of open ask blocks. A session also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
+      "Dispatch refuses removal or retyping of open ask blocks. A session without the person scope also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
       "Each operation sees the previous operations' changes. A block delete removes its original descendants but keeps blocks inserted or moved there earlier in the batch. " +
       "If the block field names a block deleted earlier by ID, INVALID_OP identifies that delete. Reorder only if that still makes the intended edit. " +
       "Other missing targets get TARGET_NOT_FOUND, including anchors or text removed earlier in the batch. Nothing was written. Fix the batch before retrying.\n\n" +
@@ -2495,8 +2495,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string()
         .describe(
           "Required with issue for every pass from a run, whatever the check's when. A fail can omit it. " +
-            "Omit it with project, and with carried_from, which copies the source pass's control. Say how you broke the behavior and saw the check fail. " +
-            "Remove the property the check proves or use an input the rule must reject. Missing or invalid input alone is not enough."
+            "Omit it with project, and with carried_from, which copies the source pass's control. " +
+            "Say what the reading shows: the run of a test that failed before the code existed, or the tests this run named and how many it executed."
         )
         .optional(),
       failed: z
@@ -3485,19 +3485,18 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "For an issue comment POST with an Idempotency-Key, use dispatch proxy. " +
       "This command sends no Idempotency-Key and follows no redirects. " +
       "\n\nA complete HTTP 2xx response exits 0 unless the body echoes a credential. " +
-      "Dispatch JSON prints indented. A host configuration warning can precede JSON on standard output. " +
-      "Other bodies and attachments print byte for byte. For raw bytes, CLI warnings go to standard error. " +
+      "Dispatch JSON prints indented. Other bodies and attachments print byte for byte. CLI warnings go to standard error. " +
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
-      "Claude Code may write a JSON response above its output limit to the file it names. Raw bodies print in full. " +
-      "\n\nThe command retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
+      "The command never cuts a successful response. For a session move it prints the status and leaves out the body. " +
+      "\n\nThe command sends a session move once. For any other request, it retries OVERLOADED and EDIT_QUEUE_FULL before Dispatch runs the request. " +
       "For GET, it also retries DATABASE_BUSY and REQUEST_TIMEOUT. " +
       "It uses Retry-After and makes at most three sends for these refusals, within the command deadline. " +
-      "If Dispatch says the token is no longer live, nothing ran. The command retries once if it can refresh the credential. " +
+      "If Dispatch says the token is no longer live, nothing ran. " +
       "\n\nA sent write may have taken effect after an in-flight timeout, a lost or partial response, or a Dispatch server error. " +
       "Read the affected record before retrying, even if you received a status. " +
       "CREDENTIAL_ECHOED suppresses a response containing the request token or proof. Check the record before retrying a write. " +
-      "A request failure exits 1 and reports the Dispatch code and any hint, or just the HTTP status for other responses. " +
+      "A request failure exits 1 and reports the Dispatch code and any hint, or just the HTTP status for other responses and a refused session move. " +
       "For SEARCH_BUSY or SEARCH_TIMEOUT on GET, it prints dispatch search's retry advice. Invalid usage exits 2. " +
       "\n\nWhen no session host runs the command, for example in GitHub Actions, use the Dispatch environment settings. " +
       "For broker authentication, set DISPATCH_SESSION_ID or use AGENT_SECRETS_SESSION as the fallback.",

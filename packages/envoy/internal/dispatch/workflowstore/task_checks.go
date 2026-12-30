@@ -468,7 +468,7 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 			if err != nil {
 				return nil, err
 			}
-			if !held.Known && saved != report.TaskWaiting {
+			if !reviewCIKnown(held) && saved != report.TaskWaiting {
 				continue
 			}
 			read.Reason, read.Checks = reviewCheckReason(held)
@@ -480,8 +480,20 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 	return reads, nil
 }
 
+// reviewCIKnown reports whether held is a record of the head's CI for this gate: the record holds a
+// row of the head, and a check run or a commit status of it that checknames.DispatchWritten does not
+// name. A run or a status of a check that Dispatch's or Legion's own processes post is no CI evidence
+// (spec R32), so a head whose record holds only those reads as a head the record holds no row of. A
+// check suite alone does not make the head known either: the gate judges runs and statuses alone
+// (reviewCheckReason), so a head with a suite and no run would read checks_complete with no run seen,
+// and a suite names no check for checknames.DispatchWritten to name.
+func reviewCIKnown(held ReviewCIEvidence) bool {
+	return held.Known && (slices.ContainsFunc(held.Runs, func(run cievidence.CheckRun) bool { return !checknames.DispatchWritten(run.Name) }) ||
+		slices.ContainsFunc(held.Statuses, func(status cievidence.Status) bool { return !checknames.DispatchWritten(status.Context) }))
+}
+
 func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
-	if !held.Known {
+	if !reviewCIKnown(held) {
 		return "checks_unread", nil
 	}
 	type checkSource struct {

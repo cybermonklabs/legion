@@ -1,3 +1,4 @@
+import { DISPATCH_WRITTEN_CHECKS } from "@legion/contracts/dispatch-tools-constants";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -141,6 +142,8 @@ function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): Ch
   return [...newest.values()];
 }
 
+const selfPostedChecks: ReadonlySet<string> = new Set(DISPATCH_WRITTEN_CHECKS);
+
 export function isPullRequestLink(link: ExternalLink): boolean {
   return parseGitHubAddress(link.url)?.kind === "pull";
 }
@@ -170,7 +173,15 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     queryKey: ["github-link-checks", link.url, headSHA],
     queryFn: async () => {
       const head = await readHeadChecks(`repos/${address?.owner}/${address?.name}`, headSHA ?? "");
-      const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
+      // A run of a check that Dispatch's or Legion's own processes post is no CI evidence, from
+      // any App, as the server's CI selection holds it; so the chip judges only the other runs,
+      // and a head with none of them has no checks to judge.
+      const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns).filter(
+        ({ name }) => !selfPostedChecks.has(name)
+      );
+      if (checkRuns.length === 0) {
+        return "none";
+      }
       if (
         checkRuns.some(({ conclusion }) =>
           ["action_required", "cancelled", "failure", "timed_out"].includes(conclusion ?? "")
