@@ -250,8 +250,12 @@ Use them only if the new result is the same as one from nothing.
   A path is where the thing really is, with no link on the way to it, from the root or absolute.
   `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
   Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.
-  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it with nothing beside it.
-  So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
+  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, and the run says so and names the other unit and the place.
+  In the next run both start again, and can meet there again. With `--take-turns` they take turns in it: one of them starts only when the other one has ended, and all others run beside them. Where a place was free for one that waits, standard error says so once in the run: how many take turns, two of them, and the place. Where one needs what the other one makes there, name it in `needs`: then they come one after the other in each run, and none runs again for that.
+  This only saves runs, and it has two bounds, each for the whole run.
+  Where a unit for which others wait runs for more than three times as long as the last time, and for at least 10 seconds, nobody waits any more in that run: the unit may itself wait for one of them. So name each unit in `needs` for which another one waits; if you do not, such a run can take that much longer once.
+  And the turns may make a run as much longer as its units take without them, by their last `took_ms`, or a minute longer where that is more. Once it is over that, nobody waits any more, and the rest has its turn in the next runs.
+  Where the two run again all the same because of that place, as with a database that both change, they run at once again until one of them was kept or runs for another reason, and after the first of the two bounds until it was kept.
   The other unit loses nothing by that, and neither do two units that only write to one place.
 
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.

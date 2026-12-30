@@ -30,6 +30,7 @@ pub mod start;
 pub mod stays;
 pub mod store;
 pub mod today;
+pub mod turns;
 pub mod views;
 pub mod world;
 

@@ -48,6 +48,7 @@ create_exception!(
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Said {
+    Begins(String),
     Ran(Box<Ran>),
     Done(u64),
 }
@@ -70,7 +71,8 @@ struct Sink {
 
 #[pymethods]
 impl Sink {
-    /// Takes `{"ran": …}` or `{"done": …}`. An output has the time of this call, as a line has the time when it comes.
+    /// Takes `{"ran": …}` or `{"done": …}`, and `{"begins": <unit>}` where the host was handed more units than it runs at once
+    /// and starts this one now (`take_turns` of [`settle`]). An output has the time of this call, as a line has the time when it comes.
     fn say(&self, py: Python, said: Bound<PyAny>) -> PyResult<()> {
         let mut said: Said = depythonize(&said)?;
         py.detach(|| {
@@ -164,6 +166,7 @@ impl Inside {
 
     fn take(&mut self, said: Said) -> Result<()> {
         let event = match said {
+            Said::Begins(unit) => Event::Begins(unit),
             Said::Ran(ran) => {
                 if !self.open.values_mut().any(|units| units.remove(&ran.unit)) {
                     return Err(python(format!(
@@ -487,6 +490,8 @@ struct Asked {
     start: Vec<(PathBuf, StartPut)>,
     /// The directories whose owner write bit the start of the run sets, which a status foresees.
     writable: Vec<PathBuf>,
+    /// How many units run at once where those that disturbed each other take turns ([`Engine::take_turns`]), and 0 where none does.
+    takes_turns: usize,
 }
 
 /// What became of a unit: how, its name, and why.
@@ -631,6 +636,9 @@ fn whole(
     drop(open);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
     let told = if asked.does_run {
+        if asked.takes_turns > 0 {
+            engine.take_turns(asked.takes_turns);
+        }
         let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
         let told = |(unit, end): (String, End)| {
             let restores = engine.restored(&unit);
@@ -712,9 +720,16 @@ fn whole(
 /// nothing; the store's own are then neither read nor written. A file that is not there, can not be read or is damaged is
 /// as none, and one that can not be written is not written: a stamp is only a reason not to read a file again.
 ///
+/// `take_turns` has two units that disturbed each other when they ran side by side run one after the other in the next run, so
+/// that the run after it can keep both ([`Engine::take_turns`]). It is how many units the host runs at once, and with 0, or
+/// without it, such units start again in each run. A host whose `jobs` is larger than that keeps units waiting itself. It then
+/// says `{"begins": <unit>}` when it starts one, or a unit that only waited counts as one that runs much longer than the last
+/// time, and nobody waits for it any more. That word is for the turns alone, and with whom a unit ran at the same time does not
+/// rest on it. A call that runs nothing takes no notice of `take_turns`.
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None, take_turns = 0))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -742,6 +757,7 @@ fn settle(
     checkouts: Vec<PathBuf>,
     start: Vec<(PathBuf, String, Option<PathBuf>)>,
     stamps: Option<PathBuf>,
+    take_turns: usize,
 ) -> PyResult<Py<PyAny>> {
     if does_run && !start.is_empty() {
         return Err(PyValueError::new_err(
@@ -804,6 +820,7 @@ fn settle(
         checkouts,
         start: puts,
         writable,
+        takes_turns: take_turns,
     };
     let told = py.detach(|| whole(asked, host, from, clock));
     if profile::is_on() {

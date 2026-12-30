@@ -75,7 +75,12 @@ impl Scratch {
 
     pub fn engine<'a>(&self, plugin: &'a mut Closures) -> Engine<'a> {
         plugin.root = Some(self.path(""));
-        Engine::new(World::new(self.path("")), self.store(), Some(plugin), Maker::default()).unwrap()
+        let takes_turns = plugin.takes_turns;
+        let mut engine = Engine::new(World::new(self.path("")), self.store(), Some(plugin), Maker::default()).unwrap();
+        if takes_turns {
+            engine.take_turns(usize::MAX);
+        }
+        engine
     }
 
     /// An engine for a host that gives all answers.
@@ -148,6 +153,8 @@ pub struct Closures<'a> {
     pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
     pub claims: RefCell<Vec<String>>,
+    /// Whether the units take turns in a run ([`Engine::take_turns`]).
+    pub takes_turns: bool,
     /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
     pub hears_later: Option<HearsLater<'a>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
@@ -162,7 +169,8 @@ pub struct Closures<'a> {
     clock: Option<Clock>,
     /// How many requests it takes at a time.
     pub takes: usize,
-    /// The unit whose end comes only once nothing else is there to tell and the engine waits for it alone.
+    /// The unit whose end comes only once nothing else is there to tell and the engine waits for it alone, or some seconds more
+    /// before it starts those that wait for this one.
     pub slowest: Option<String>,
     /// How many questions were asked when the first end of that unit came.
     pub asked_by_slowest: Option<usize>,
@@ -198,6 +206,7 @@ impl<'a> Closures<'a> {
             loaded: None,
             claim: None,
             claims: RefCell::default(),
+            takes_turns: false,
             hears_later: None,
             without_run: RefCell::default(),
             foreseen: Vec::new(),
@@ -333,7 +342,9 @@ impl Plugin for Closures<'_> {
 
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
         let event = self.events.pop_front();
-        if event.is_some() || until.is_some() {
+        // The engine lets go of a unit for which others wait after 10 s, and not sooner. All else for which it waits comes sooner.
+        let waits_for_it = until.is_none_or(|until| until > Instant::now() + Duration::from_secs(5));
+        if event.is_some() || !waits_for_it {
             return Ok(event);
         }
         let mut event = self.last.pop_front();

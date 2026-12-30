@@ -19,6 +19,7 @@ use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
+use crate::turns::Turns;
 use crate::world::{self, At, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, World, Write};
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
@@ -190,6 +191,8 @@ pub struct Engine<'a> {
     is_beside: bool,
     /// Whether an output of a settled unit was gone or another one then.
     is_old: bool,
+    /// How many units run at once in a run in which they take turns ([`Engine::take_turns`]), and none where they do not.
+    takes_turns: Option<usize>,
     /// Whether [`Engine::look_back`] was called.
     looks_back: bool,
     /// How often it had all units of this run decided once more.
@@ -212,8 +215,8 @@ pub struct Engine<'a> {
     races: Races,
     /// The units of this run whose records are not used, because another unit changed what they looked at.
     struck: BTreeSet<String>,
-    /// With whom each unit that runs in this run raced, in this run and by its last record ([`Gap::Raced`]).
-    raced: HashMap<String, BTreeSet<String>>,
+    /// Which units take turns in this run.
+    turns: Turns,
 }
 
 /// What the next run does with a unit that ran in this one and stays as it ended, though something is wrong with its record.
@@ -415,6 +418,8 @@ impl Walk {
 pub enum Heard {
     /// Something that counts later.
     More,
+    /// A unit begins, says a host that is handed more than it runs at once.
+    Begins(String),
     /// A unit ended. Its record is written with those of its request.
     Ended {
         /// Its name.
@@ -597,6 +602,7 @@ impl<'a> Engine<'a> {
             is_careful: false,
             is_beside: false,
             is_old: false,
+            takes_turns: None,
             looks_back: false,
             looked_back: 0,
             ended_by: HashMap::new(),
@@ -607,7 +613,7 @@ impl<'a> Engine<'a> {
             later: BTreeMap::new(),
             races: Races::default(),
             struck: BTreeSet::new(),
-            raced: HashMap::new(),
+            turns: Turns::default(),
         })
     }
 
@@ -787,6 +793,17 @@ impl<'a> Engine<'a> {
         self.looks_back = true;
     }
 
+    /// Has units take turns in each run from now on, where they disturbed each other when they ran side by side before: one starts
+    /// only when the other one has ended, so that the run can keep both afterwards. A host that does not call this has all start as
+    /// soon as they can, and each run starts such units again. It costs at most as much time as such a run takes without it, or a
+    /// minute, and three times as long as a unit took last (10 seconds at least) where units wait for each other and do not say so.
+    ///
+    /// `places` is how many units run at once. A host may be handed more units than that and keep them waiting itself. It then
+    /// says when each really begins ([`Event::Begins`]), since the time that a unit waited is no time that it ran.
+    pub fn take_turns(&mut self, places: usize) {
+        self.takes_turns = Some(places.max(1));
+    }
+
     /// Begins a run: no unit ran in it yet.
     pub(crate) fn begin_run(&mut self) {
         self.looked_back = 0;
@@ -795,7 +812,7 @@ impl<'a> Engine<'a> {
         self.told_old.clear();
         self.later.clear();
         self.struck.clear();
-        self.raced.clear();
+        self.turns = Turns::begin(self.store.tried(), self.takes_turns);
         self.wrote_first = Some(HashMap::new());
     }
 
@@ -804,6 +821,8 @@ impl<'a> Engine<'a> {
     /// decided as in a run of its own.
     pub(crate) fn end_run(&mut self) -> Result<()> {
         self.wrote_first = None;
+        // Without it the next run waits once more than it has to, so that it can't be written is no error.
+        let _ = self.turns.end().map(|tried| self.store.keep_tried(tried));
         let starts = self.later.iter().filter(|(_, later)| later.starts);
         let starts: Vec<StartsLater> =
             starts.map(|(unit, Later { why, .. })| StartsLater { unit: unit.clone(), why: why.clone() }).collect();
@@ -3453,6 +3472,7 @@ impl<'a> Engine<'a> {
                 }
             }
             Event::Stamps(stamps) => self.world.learn(stamps),
+            Event::Begins(unit) => return Ok(Heard::Begins(unit)),
             Event::Shared(name, asked) => {
                 let asked = asked.into_iter().map(|one| self.told(one)).collect::<Result<_>>()?;
                 if self.shared.insert(name.clone(), asked).is_some() {
@@ -3613,6 +3633,13 @@ impl<'a> Engine<'a> {
         {
             wrote.entry(unit.clone()).or_insert(first);
         }
+        // The recorder names those of this run. The names from the runs before stay with them.
+        if let Complete::No(missing) = &mut ran.complete
+            && let Gap::Raced { path, unit: first, others } = &mut *missing.gap
+        {
+            let all = self.turns.note(&unit, path, others.drain(..).chain([first.clone()]));
+            *others = all.iter().filter(|one| *one != first).cloned().collect();
+        }
         let own = ran.own.take().map_or_else(Own::default, |own| *own);
         let raced = if matches!(ran.ended, Ended::NotRun | Ended::Again) {
             self.races.did_not_run(&unit);
@@ -3647,8 +3674,7 @@ impl<'a> Engine<'a> {
             .to_string();
         let why =
             format!("{other} changed {path} while it ran, where it looked once more after it had changed that itself");
-        let all = self.raced.entry(unit.clone()).or_default();
-        all.insert(other.clone());
+        let all = self.turns.note(&unit, &path, [other.clone()]);
         let others: Vec<String> = all.iter().filter(|one| **one != other).cloned().collect();
         // What it misses for another reason stays. The other unit has the gap then, and one of the two is enough.
         let note = |complete: &mut Complete| match complete {
@@ -3679,21 +3705,57 @@ impl<'a> Engine<'a> {
         self.struck.insert(unit);
     }
 
-    /// Reads with whom a unit that is to run raced when it ran last, so that nothing runs beside it now.
-    pub(crate) fn note_raced(&mut self, unit: &str) {
+    /// Notes that this unit is to run for this reason, and by its last record whom it met when it ran last: one with which it
+    /// raced, or one that makes what changed while it ran.
+    pub(crate) fn note_to_run(&mut self, unit: &str, why: &Why) {
+        self.turns.runs(unit, why);
         let last = self.pending.iter().rfind(|record| record.unit == unit).map(|record| &record.complete);
         let last = last.or_else(|| self.store.records(unit).first().map(|record| &record.complete));
-        if let Some(Complete::No(missing)) = last
-            && let Gap::Raced { unit: other, others, .. } = &*missing.gap
-        {
-            let all = others.iter().chain([other]).cloned();
-            self.raced.entry(unit.to_owned()).or_default().extend(all);
+        let gap = match last {
+            Some(Complete::No(missing)) => Gap::clone(&missing.gap),
+            _ => Gap::Said,
+        };
+        match gap {
+            Gap::Raced { path, unit: other, others } => {
+                self.turns.note(unit, &path, others.into_iter().chain([other]));
+            }
+            Gap::Changed { question } => {
+                let at = Ways::new(&self.world).of(&question).map(At::with_below);
+                if let (Some(path), Some(at)) = (world::path_of(&question), at) {
+                    let of_run = self.listed.values().flat_map(|(_, units)| units.iter());
+                    let units: Vec<&str> = of_run.map(|one| one.unit.as_str()).collect();
+                    let makers = self.reads.makers_of(&self.store, &self.world, &at, units.into_iter());
+                    let others: Vec<String> = makers.into_iter().filter(|maker| maker != unit).collect();
+                    // What somebody outside the run changed is changed whoever runs beside the unit.
+                    if !others.is_empty() {
+                        self.turns.note(unit, path, others);
+                    }
+                }
+            }
+            _ => {}
         }
+        let took = self.took(unit);
+        self.turns.is_given_out(unit, took);
     }
 
-    /// Whether a unit raced that [`Engine::note_raced`] was asked about, or raced in this run.
-    pub(crate) fn has_raced(&self, unit: &str) -> bool {
-        self.raced.contains_key(unit)
+    /// Which units take turns in this run.
+    pub(crate) fn turns(&self) -> &Turns {
+        &self.turns
+    }
+
+    /// The same, to note what becomes of it.
+    pub(crate) fn turns_mut(&mut self) -> &mut Turns {
+        &mut self.turns
+    }
+
+    /// Notes how a unit ended, for the turns.
+    pub(crate) fn note_end(&mut self, unit: &str, is_kept: bool) {
+        self.turns.ends(unit, is_kept);
+    }
+
+    /// How long this unit took when it ran last.
+    pub(crate) fn took(&self, unit: &str) -> Duration {
+        self.store.records(unit).first().map_or(Duration::ZERO, |record| Duration::from_millis(record.took_ms))
     }
 
     /// Notes what the next run does with the units whose records this run took back ([`Engine::strike`]), and with those that ran

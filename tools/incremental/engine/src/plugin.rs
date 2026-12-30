@@ -9,6 +9,7 @@ use crate::message::{
 };
 use crate::place::Places;
 use crate::profile::{self, Class, Span};
+use crate::reason::{Gap, Missing};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
 use crate::world::Stamps;
 use crate::{Error, On, Result};
@@ -189,6 +190,8 @@ pub enum Event {
     Facts(Vec<Asked>),
     /// What several units of one process share.
     Shared(String, Vec<Asked>),
+    /// The host really started this unit, which it had kept waiting for a place.
+    Begins(String),
     /// A unit ended.
     Ran(Ran),
     /// A unit ended, and the engine itself saw what it used, which comes beside it. The last says whether something of that
@@ -750,7 +753,15 @@ pub fn watched(
     ran.complete = match (ran.complete, seen.missing) {
         // The plug-in knows of something that nobody can see.
         (Complete::No(why), _) => Complete::No(why),
-        (_, Some(why)) => Complete::No(why.into()),
+        (_, Some(why)) => {
+            let mut raced = seen.raced.into_iter();
+            Complete::No(match raced.next() {
+                Some((path, unit)) => {
+                    Missing::new(Gap::Raced { path, unit, others: raced.map(|(_, unit)| unit).collect() }, why)
+                }
+                None => why.into(),
+            })
+        }
         (_, None) => Complete::Yes,
     };
     // What was not seen can be another program that used the same files.

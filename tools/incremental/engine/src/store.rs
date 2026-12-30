@@ -9,6 +9,7 @@ use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::Search;
 use crate::profile::{self, Class, Span};
 use crate::today::{Key, Layer};
+use crate::turns::Tried;
 use crate::views::{self, Digest, ViewNo, Views};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
@@ -33,6 +34,9 @@ fn engine() -> String {
     // The number of the process is asked each time: a copy after a `fork(2)` has another one, and the rest is the same.
     format!("{}-{}", std::process::id(), *SINCE)
 }
+
+/// The file with what [`Store::tried`] gives.
+const TRIED: &str = "tried";
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -573,6 +577,16 @@ impl Store {
     /// The layers that were kept last for this version of this plug-in.
     pub fn layers(&mut self, maker: &Maker, asker_no: impl FnMut(String) -> u32) -> Result<Map<Key, Layer>> {
         self.read(&layers_of(maker), |facts, bytes| file::read_layers(facts, maker, asker_no, bytes))
+    }
+
+    /// The places at which it brought nothing that a unit waited for others. Where that can not be read, nothing was tried.
+    pub fn tried(&self) -> Tried {
+        fs::read(self.dir.join(TRIED)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    /// Keeps these in place of those before.
+    pub fn keep_tried(&self, tried: &Tried) -> Result<()> {
+        self.replace(&self.dir.join(TRIED), &serde_json::to_vec(tried).on(TRIED)?)
     }
 
     /// The stamps of files that were kept last. Of a file that the host named, one that is not there, can not be read or is
