@@ -165,11 +165,15 @@ func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*
 
 func (r *ciRig) startLane(durable string) (*CIIntake, func()) {
 	r.t.Helper()
+	return r.startLaneOn(r.connectIntake(), durable)
+}
+
+func (r *ciRig) startLaneOn(client *envoybustest.Client, durable string) (*CIIntake, func()) {
+	r.t.Helper()
 	for _, lane := range dedicatedCILanes {
 		if lane.durable != durable {
 			continue
 		}
-		client := r.connectIntake()
 		intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
 		met := metrics.New()
 		intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, func() map[string]int { return nil })

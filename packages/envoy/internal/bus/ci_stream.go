@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -138,6 +139,51 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
 	}, nil
+}
+
+// PublishedAt reads from stream's leader when it stored its message at sequence seq. A sequence that
+// holds no message is ErrNoMessage. The server answers a request the grant does not hold with no
+// reply, so that read ends with the refusal once the connection reports it.
+func (c *Client) PublishedAt(ctx context.Context, stream string, seq uint64) (time.Time, error) {
+	published, err := func() (time.Time, error) {
+		if err := checkName("stream", stream); err != nil {
+			return time.Time{}, err
+		}
+		subject := jsAPI("STREAM.MSG.GET", stream)
+		request := append(strconv.AppendUint([]byte(`{"seq":`), seq, 10), `,"no_hdr":true}`...)
+		reply, err := refusedByContext(c, ctx, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
+			return c.requestConfirmed(ctx, subject, request)
+		})
+		if err != nil {
+			return time.Time{}, err
+		}
+		var response struct {
+			Message *struct {
+				Sequence uint64    `json:"seq"`
+				Time     time.Time `json:"time"`
+			} `json:"message"`
+			Error *jetstream.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &response); err != nil {
+			return time.Time{}, fmt.Errorf("decode the stream's answer: %w", err)
+		}
+		if response.Error != nil {
+			eventline.APIErrorCode("Client.PublishedAt", "STREAM.MSG.GET", int(response.Error.ErrorCode))
+		}
+		switch {
+		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+			return time.Time{}, fmt.Errorf("%w: %w", ErrNoMessage, response.Error)
+		case response.Error != nil:
+			return time.Time{}, response.Error
+		case response.Message == nil || response.Message.Sequence != seq || response.Message.Time.IsZero():
+			return time.Time{}, errors.New("the stream's answer names no publish time of that sequence")
+		}
+		return response.Message.Time, nil
+	}()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("bus: read when %s published its message at sequence %d: %w", stream, seq, err)
+	}
+	return published, nil
 }
 
 func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found bool, err error) {

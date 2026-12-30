@@ -216,8 +216,13 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 				}
 				requireRefusal("Publish to", pull)
 			}
-			if user.name == "session" || user.name == "host" || user.name == "dispatch" {
-				for _, get := range []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.DIRECT.GET.ENVOY_CI_COPIES"} {
+			refusedGets := map[string][]string{
+				"session":  {"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.DIRECT.GET.ENVOY_CI_COPIES"},
+				"host":     {"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.DIRECT.GET.ENVOY_CI_COPIES"},
+				"dispatch": {"$JS.API.DIRECT.GET.ENVOY_CI_COPIES"},
+			}
+			if gets, ok := refusedGets[user.name]; ok {
+				for _, get := range gets {
 					if err := conn.Publish(get, []byte(`{"seq":1}`)); err != nil {
 						t.Fatal(err)
 					}
@@ -228,7 +233,7 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 	}
 }
 
-func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
+func TestTheCopyGetIsTheListenersAndDispatchsGrantNotABaseGrant(t *testing.T) {
 	t.Parallel()
 	const (
 		stream = "ENVOY_CI_COPIES"
@@ -252,9 +257,8 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 		{"static listener", natsgrant.ListenerHost("copy-get-static"), true},
 		{"edge", edge, true},
 		{"host", host, false},
-		{"dispatch", dispatch, false},
+		{"dispatch", dispatch, true},
 		{"host with base row fault", withBaseGrantFault(host), true},
-		{"dispatch with base row fault", withBaseGrantFault(dispatch), true},
 	}
 	seeds := make([]string, len(users))
 	grants := make([]testnats.GrantedUser, len(users))

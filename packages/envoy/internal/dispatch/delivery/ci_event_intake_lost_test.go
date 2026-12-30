@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -17,11 +19,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -640,6 +645,196 @@ func TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt(t *testing
 	if want := []string{fmt.Sprintf("repair-before-handover@%d", before), fmt.Sprintf("repair-after-handover@%d", after)}; !slices.Equal(applied, want) {
 		t.Errorf("applied %v, want %v: each repair applied once, from the sequence it was published at", applied, want)
 	}
+}
+
+func TestAStreamThatLostItsEndAndGrewAgainRecordsAGap(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	r := newCIRigOn(t, uri, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
+	if _, err := r.js.AddStream(&natsgo.StreamConfig{
+		Name: cievidence.CopiesStream, Subjects: []string{cievidence.CopiesSubjects}, Storage: natsgo.FileStorage,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, envoybustest.DispatchCIDurable, cievidence.CopiesSubjects)
+	durable, err := r.js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := func() *natsgo.StreamInfo {
+		t.Helper()
+		info, err := r.js.StreamInfo(cievidence.CopiesStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	write := func(phase string, count int, last uint64) {
+		t.Helper()
+		for i := range count {
+			r.publishCopy(fmt.Sprintf("%s-%d", phase, i))
+		}
+		if got := stream().State.LastSeq; got != last {
+			t.Fatalf("the copy stream ends at %d after the %s writes, want %d", got, phase, last)
+		}
+	}
+	copied := filepath.Join(t.TempDir(), "store")
+	whileStopped := func(change func() error) {
+		t.Helper()
+		r.admin.Close()
+		server.Stop(t)
+		if err := change(); err != nil {
+			t.Fatal(err)
+		}
+		server.Start(t)
+		r.reconnect()
+	}
+
+	write("kept", 15, 15)
+	created := stream().Created
+	whileStopped(func() error { return os.CopyFS(copied, os.DirFS(server.StoreDir())) })
+	lane, stop := r.startLane(envoybustest.DispatchCIDurable)
+	r.awaitLane(lane, 15, durable.Created)
+	write("lost", 5, 20)
+	r.awaitLane(lane, 20, durable.Created)
+	lost, err := r.js.GetMsg(cievidence.CopiesStream, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	whileStopped(func() error {
+		return errors.Join(os.RemoveAll(server.StoreDir()), os.CopyFS(server.StoreDir(), os.DirFS(copied)))
+	})
+	if state := stream(); state.State.LastSeq != 15 || !state.Created.Equal(created) {
+		t.Fatalf("the stream after the crash ends at %d and was created at %v, want 15 and %v", state.State.LastSeq, state.Created, created)
+	}
+	write("after", 10, 25)
+	if gaps := r.gapRows(); len(gaps) != 0 {
+		t.Fatalf("gaps before the crash's first watch: %+v", gaps)
+	}
+
+	lane, _ = r.startLane(envoybustest.DispatchCIDurable)
+	r.awaitLane(lane, 25, durable.Created)
+	r.awaitFetches(2)
+	gaps := r.gapRows()
+	if len(gaps) != 1 || len(r.logged(ciGapsLost)) != 1 {
+		t.Fatalf("a stream of the same creation time that lost 16 to 20 and grew to 25 recorded the gaps %+v and %d ERROR lines, want one of each",
+			gaps, len(r.logged(ciGapsLost)))
+	}
+	if from := lost.Time.Truncate(time.Microsecond); gaps[0].epoch != envoybustest.StreamEpoch(created) || !gaps[0].from.Equal(from) || !gaps[0].to.After(from) {
+		t.Errorf("the gap is %+v, want epoch %d and a time from %v, when the last message Dispatch applied was published",
+			gaps[0], envoybustest.StreamEpoch(created), from)
+	}
+}
+
+func TestOnlyALaterMessageAtTheAppliedSequenceShowsALostEnd(t *testing.T) {
+	t.Parallel()
+	applied := time.Date(2026, 1, 1, 0, 0, 0, 5000, time.UTC)
+	stored := ciPosition{stored: true, epoch: 1, fetchedSeq: 20, lastAppliedSeq: 20, lastAppliedPublishedAt: applied, consumerCreated: 7, behindSince: applied}
+	for _, c := range []struct {
+		name string
+		at   time.Time
+		lost bool
+	}{
+		{"a message published later", applied.Add(time.Microsecond), true},
+		{"the applied message, whose time the database cut to microseconds", applied.Add(999 * time.Nanosecond), false},
+		{"a message from before a first or reset position", applied.Add(-time.Minute), false},
+		{"no answer", time.Time{}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			reading := ciStreamReading{epoch: 1, firstSeq: 1, lastSeq: 25, ackFloor: 15, consumerCreated: 7,
+				metadataOnly: true, quiet: true, now: applied.Add(time.Hour), atApplied: c.at}
+			finding := findCIGaps(stored, reading, reading.now)
+			want := stored
+			want.behindSince = reading.now
+			if c.lost {
+				want.fetchedSeq, want.lastAppliedSeq, want.lastAppliedPublishedAt = 15, 15, reading.now
+			}
+			if finding.recreated != c.lost || (len(finding.gaps) == 1) != c.lost || finding.position != want {
+				t.Errorf("found %+v, want a gap %t and the position %+v", finding, c.lost, want)
+			}
+		})
+	}
+}
+
+func TestAReadOfTheLastAppliedCopyThatTheGrantRefusesIsOneWarningAndNoFailedWatch(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		refused bool
+		warned  int
+	}{
+		{"the grant holds the read", false, 0},
+		{"the grant is older than the read", true, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			seed, public := testnats.User(t)
+			permissions := natsgrant.Dispatch("ci-intake")
+			if c.refused {
+				held := len(permissions.Publish)
+				permissions.Publish = slices.DeleteFunc(permissions.Publish, func(subject string) bool {
+					return subject == "$JS.API.STREAM.MSG.GET."+cievidence.CopiesStream
+				})
+				if len(permissions.Publish) != held-1 {
+					t.Fatal("Dispatch's grant does not hold the read of one copy")
+				}
+			}
+			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+				Publish:   testnats.GrantRules{Allow: permissions.Publish, Deny: permissions.PublishDeny},
+				Subscribe: testnats.GrantRules{Allow: permissions.Subscribe, Deny: permissions.SubscribeDeny},
+			}})
+			r := newCIRigOn(t, server.AdminURL, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
+			makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
+			makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, envoybustest.DispatchCIDurable, cievidence.CopiesSubjects)
+			durable, err := r.js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := envoybustest.Connect([]string{server.URL()}, envoybustest.WithName(ciIntakeConnectionName),
+				envoybustest.WithEnvironment(testnats.SeedOnly(seed)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lane, _ := r.startLaneOn(client, envoybustest.DispatchCIDurable)
+			r.publishCopy("first")
+			last := r.publishCopy("second")
+			r.awaitLane(lane, last, durable.Created)
+			r.awaitFetches(3)
+			if err := r.js.DeleteMsg(cievidence.CopiesStream, last); err != nil {
+				t.Fatal(err)
+			}
+			r.awaitFetches(3)
+			if got := len(r.logged(ciAppliedUnread)); got != c.warned {
+				t.Errorf("%d lines %q, want %d", got, ciAppliedUnread, c.warned)
+			}
+			for _, record := range loggedRecords(r.logs) {
+				if record["level"] == "ERROR" {
+					t.Errorf("the lane logged the error %v", record)
+				}
+			}
+			if gaps := r.gapRows(); len(gaps) != 0 {
+				t.Errorf("a stream that lost nothing recorded the gaps %+v", gaps)
+			}
+		})
+	}
+}
+
+func (r *ciRig) publishCopy(delivery string) uint64 {
+	r.t.Helper()
+	item := ciEnvelope(ciTestKind, delivery, `{}`)
+	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
+	return r.publish(item)
+}
+
+func (r *ciRig) reconnect() {
+	r.t.Helper()
+	r.admin = testnats.Connect(r.t, r.url)
+	js, err := r.admin.JetStream(testnats.MaxWait(r.t))
+	if err != nil {
+		r.t.Fatalf("open JetStream: %v", err)
+	}
+	r.js = js
 }
 
 func laneReceipt(delivery string, object, rawSeq int) contracts.Envelope {

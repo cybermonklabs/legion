@@ -38,6 +38,11 @@ type ciStreamReading struct {
 	quiet               bool
 	oldest              time.Time
 	oldestFound         bool
+	// publishedAt reads when the stream published its message at a sequence, zero when that is not
+	// known. It is nil for a stream whose messages the intake does not read by sequence.
+	publishedAt func(ctx context.Context, seq uint64) time.Time
+	// atApplied is publishedAt's answer for the stored position's last applied sequence.
+	atApplied time.Time
 }
 
 type ciPosition struct {
@@ -78,7 +83,11 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 			lastAppliedPublishedAt: now, consumerCreated: reading.consumerCreated, behindSince: now,
 		}}
 	}
-	if stored.epoch != reading.epoch || reading.lastSeq < stored.fetchedSeq {
+	// A crash that loses confirmed writes leaves the stream its epoch. Once the stream has grown past
+	// the position, only a later message at the applied sequence shows the loss. An earlier one
+	// shows nothing: a first or reset position stores its own time, not a message's.
+	lostEnd := reading.atApplied.Truncate(time.Microsecond).After(stored.lastAppliedPublishedAt.Truncate(time.Microsecond))
+	if stored.epoch != reading.epoch || reading.lastSeq < stored.fetchedSeq || lostEnd {
 		start := reading.lastSeq
 		if reading.metadataOnly {
 			start = ciPositionStart(reading)
@@ -157,6 +166,10 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	reading, err := read(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
+	}
+	if reading.publishedAt != nil && stored.epoch == reading.epoch &&
+		stored.lastAppliedSeq >= max(reading.firstSeq, 1) && stored.lastAppliedSeq <= reading.lastSeq {
+		reading.atApplied = reading.publishedAt(ctx, stored.lastAppliedSeq)
 	}
 	finding := findCIGaps(stored, reading, now)
 	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition

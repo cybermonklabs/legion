@@ -599,6 +599,7 @@ func Dispatch(machineID string) Permissions {
 	notificationConsumer := bus.Stream + "." + bus.DispatchCINotificationsDurable
 	publish = append(publish,
 		jsAPI+"STREAM.INFO."+topology.CICopiesStream,
+		jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream,
 		jsAPI+"CONSUMER.INFO."+copyConsumer,
 		jsAPI+"CONSUMER.MSG.NEXT."+copyConsumer,
 		jsAck+copyConsumer+".>",

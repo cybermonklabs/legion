@@ -958,6 +958,12 @@
   {
     "kind": "dispatch",
     "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
     "subject": "$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci",
     "crosses": true
   },

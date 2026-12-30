@@ -1263,6 +1263,15 @@ The release that grants Dispatch its reply prefix adds the subscribe
 alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
 a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that lets Dispatch read one CI copy by its sequence adds
+`$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES` to `DispatchPermissions` and to the auth service's
+`dispatch` kind, and to no other set. It changes the rendered user of every hub with a
+`dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub
+without one keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). Dispatch may be deployed before the
+grant: until its user holds the read, each Dispatch process that takes the CI lane logs one warning,
+`dispatch ci intake: cannot read the last applied copy again`, works on, and records no gap for a
+copy stream that lost its end in a crash and grew past it.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

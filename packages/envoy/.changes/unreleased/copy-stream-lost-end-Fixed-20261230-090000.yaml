@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  Dispatch records a gap when the CI copy stream loses its end in a NATS crash and then grows past it. Such a stream keeps its creation time, so once it was as long again as what Dispatch had read, the messages it had lost left no gap and the heads they were about could read as whole. The CI intake now reads the copy at the last applied sequence again: one published later than the time it recorded is another message, and the gap runs from that time to the watch. The read needs `$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES`, which this release adds to Dispatch's NATS user. Where a hub refuses it, the intake logs one warning and goes on without the check.
+time: 2026-12-30T09:00:00.000000000Z

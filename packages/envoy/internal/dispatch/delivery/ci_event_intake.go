@@ -122,6 +122,8 @@ type CIIntake struct {
 	working     sync.WaitGroup
 	open        ciOpenMessages
 	openHeads   openHeadMarks
+	// appliedUnread is set while copyPublishedAt's reads fail, so that they log once.
+	appliedUnread bool
 
 	heldMu  sync.Mutex
 	held    map[uint64]bool
@@ -892,6 +894,26 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 	}, consumer, nil
 }
 
+const ciAppliedUnread = "dispatch ci intake: cannot read the last applied copy again, so it cannot see that the stream lost its end and grew past it"
+
+// copyPublishedAt reads when the copy stream published its message at seq, and answers zero when it
+// holds none there or the read fails. A failed read does not fail the watch: a hub whose grant is
+// older than this release refuses it.
+func (c *CIIntake) copyPublishedAt(ctx context.Context, seq uint64) time.Time {
+	bounded, cancel := context.WithTimeout(ctx, ciAppliedReadWait)
+	defer cancel()
+	published, err := c.nats.PublishedAt(bounded, c.stream, seq)
+	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
+		if !c.appliedUnread && ctx.Err() == nil {
+			c.tuning.log.Warn(ciAppliedUnread, "durable", c.durable, "stream_seq", seq, "error", err)
+			c.appliedUnread = true
+		}
+		return time.Time{}
+	}
+	c.appliedUnread = false
+	return published
+}
+
 func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 	defer func() {
 		if hook := c.tuning.watched.Load(); hook != nil {
@@ -954,8 +976,8 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 	return nil
 }
 
-// readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
-// copies, so its retained head and the first unacknowledged delivery can supply age evidence.
+// readDedicatedCIStream takes its age evidence from no message it retrieves by sequence. The copy
+// stream contains only copies, so its retained head and the first unacknowledged delivery supply it.
 func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIMessage) (ciStreamReading, bus.CIConsumerState, error) {
 	stream, err := c.nats.CIStreamInfo(ctx, c.stream)
 	if err != nil {
@@ -980,6 +1002,9 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
 		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true,
 		quiet: consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+	}
+	if c.stream == cievidence.CopiesStream {
+		reading.publishedAt = c.copyPublishedAt
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {
 		next := consumer.AckFloorStreamSeq + 1

@@ -20,6 +20,9 @@ const (
 	ciFailureBackoffCap  = 30 * time.Second
 	// ciReplayRetryPause is the least time between a replay batch that failed and the next try.
 	ciReplayRetryPause = 30 * time.Second
+	// ciAppliedReadWait bounds the watch's read of the last applied copy, under the 5 seconds
+	// (intakeHoldRenew) of its other reads, since a hub that refuses the read may send no answer.
+	ciAppliedReadWait = time.Second
 )
 
 type ciIntakeTuning struct {
