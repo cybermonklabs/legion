@@ -1,0 +1,3 @@
+v1 v2 SEARCH_COVERAGE_FOLD_BEHIND 503, v1 SEARCH_COVERAGE_FOLD_BEHIND 503	503	application/json	{}	{"code":"SEARCH_COVERAGE_FOLD_BEHIND","error":"m"}
+v2 problem v2 SEARCH_COVERAGE_FOLD_BEHIND 503, v1 SEARCH_COVERAGE_FOLD_BEHIND 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#search_coverage_fold_behind","title":"Service Unavailable","status":503,"detail":"m","code":"SEARCH_COVERAGE_FOLD_BEHIND","error":"m"}
+v2 v2 SEARCH_COVERAGE_FOLD_BEHIND 503, v1 SEARCH_COVERAGE_FOLD_BEHIND 503	503	application/json	{}	{"code":"SEARCH_COVERAGE_FOLD_BEHIND","error":"m"}
