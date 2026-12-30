@@ -1,8 +1,7 @@
 -- 20261229080236_derived_row_trigger_owners.up.sql - triggers that derive rows from a saved row run as their owner.
 --
 -- With the caller's rights, a derived row lacks what its writer cannot see, and each statement of the
--- function asks again what the writer sees. The trigger functions that keep the caller's rights stand in
--- callersTriggers (storetest), each with its reason.
+-- function asks again what the writer sees.
 alter function public.artifact_deletions_question_revisions() security definer;
 alter function public.artifact_deletions_question_revisions() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.artifact_deletions_question_revisions() from public;
@@ -30,6 +29,9 @@ revoke all on function public.artifact_versions_issues_search() from public;
 alter function public.artifact_versions_question_revisions() security definer;
 alter function public.artifact_versions_question_revisions() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.artifact_versions_question_revisions() from public;
+alter function public.artifact_versions_search_items_queue() security definer;
+alter function public.artifact_versions_search_items_queue() set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.artifact_versions_search_items_queue() from public;
 alter function public.artifact_versions_version_count() security definer;
 alter function public.artifact_versions_version_count() set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.artifact_versions_version_count() from public;
