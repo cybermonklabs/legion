@@ -1,8 +1,6 @@
-//go:build cistore_check_written
-
 package cistore
 
-// A build with the cistore_check_written tag checks each record the store takes from its own
-// write in place of a decode (writtenRecords) against the decode, as the package's own tests do,
-// so another package's tests can run with the check.
+// TEMPORARY (INFRA-9347): every build checks each record the store takes from its own write in
+// place of a decode (writtenRecords) against the decode, so this pull request's Full CI runs every
+// package that uses cistore with the check. The next commit restores the cistore_check_written tag.
 func init() { checkWritten = failWrittenDifference }
