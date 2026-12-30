@@ -507,24 +507,28 @@ export async function focusAfterStaleness(page: Page): Promise<void> {
 
 export interface DocumentTextRead {
   readonly refuse: () => Promise<void>;
+  readonly refused: () => boolean;
   readonly serve: () => Promise<void>;
 }
 
 export function documentTextRead(page: Page, artifactId: string): DocumentTextRead {
   const read = `**/api/v1/artifacts/${artifactId}/text`;
+  let refused = false;
   return {
     refuse: async () => {
-      await page.route(read, (route) =>
-        route.fulfill({
+      await page.route(read, async (route) => {
+        await route.fulfill({
           body: JSON.stringify({
             code: "DOCUMENT_UNLOADABLE",
             error: "the stored history cannot load",
           }),
           contentType: "application/json",
           status: 409,
-        })
-      );
+        });
+        refused = true;
+      });
     },
+    refused: () => refused,
     serve: () => page.unroute(read),
   };
 }

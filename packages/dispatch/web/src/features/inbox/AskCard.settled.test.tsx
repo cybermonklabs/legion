@@ -1,8 +1,9 @@
-import { beforeAll, expect, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { screen, waitFor, within } from "@testing-library/react";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import type { Ask, AskRead, Comment } from "../../api/types";
+import { api } from "../../api/client";
+import type { Artifact, Ask, AskRead, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
@@ -131,3 +132,69 @@ test("an unframed card's answered ask keeps main's reply box, with no Reaches be
     view.unmount();
   }
 });
+
+test("a framed card's withdrawn ask says when it was withdrawn", async () => {
+  const { view } = renderCard(
+    <AskCard ask={withdrawn} head={HEAD} initialThread={thread(withdrawn)} />
+  );
+  try {
+    const record = await screen.findByTestId("ask-ask-1");
+    expect(record).toHaveTextContent("Withdrawn");
+    expect(record.querySelector('time[datetime="2026-10-08T03:00:00Z"]')).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const [state, answer] of [
+  ["open", null],
+  ["answered", { ...answeredAsk().answer, selected: ["Approve"], text: null }],
+] as const) {
+  test(`a framed card's ${state} approval of two documents links each at its own page`, async () => {
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+      id: "artifact-2",
+      issue_key: "CORE-1",
+      primary: false,
+      project: "CORE",
+      slug: "verification-md",
+    } as Artifact);
+    const ask = answeredAsk({
+      answer: answer as Ask["answer"],
+      approval: {
+        artifact_id: "artifact-1",
+        documents: [
+          { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+          { artifact_id: "artifact-2", name: "verification.md", requested_version: 3, version: 3 },
+        ],
+        name: "spec.md",
+        requested_version: 12,
+        version: 12,
+      },
+      approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec-md" },
+      kind: "approval",
+      options: [{ label: "Approve" }, { label: "Request changes" }],
+      question: "Approve both?",
+      state,
+    });
+    const { view } = renderCard(<AskCard ask={ask} head={HEAD} initialThread={thread(ask)} />);
+    try {
+      const links = await waitFor(() => {
+        const drawn = [...view.container.querySelectorAll("a")].filter((link) =>
+          link.textContent?.includes(", version ")
+        );
+        expect(drawn).toHaveLength(2);
+        return drawn;
+      });
+      expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+        ["spec.md, version 12", "/issues/CORE-1/spec?ask=ask-1"],
+        ["verification.md, version 3", "/issues/CORE-1/artifacts/verification-md?ask=ask-1"],
+      ]);
+      expect(links[0]?.parentElement).toHaveTextContent(
+        "spec.md, version 12 and verification.md, version 3"
+      );
+    } finally {
+      view.unmount();
+      getArtifact.mockRestore();
+    }
+  });
+}

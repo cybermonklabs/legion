@@ -13,7 +13,7 @@ import {
 } from "react";
 import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
-import { artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
+import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -45,13 +45,7 @@ import { useBlockQuestionHeld } from "./block-question";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
-import {
-  artifactQueryOptions,
-  DocumentLoading,
-  DocumentPane,
-  PaneFrame,
-  useSettledOnDocument,
-} from "./PaneDocument";
+import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";

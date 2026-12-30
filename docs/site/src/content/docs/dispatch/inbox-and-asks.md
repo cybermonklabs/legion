@@ -665,8 +665,10 @@ For other refusals from Dispatch, you see Dispatch's reason in the card's foot, 
 **Approve**. Where Dispatch refuses **Approve** because of the form of The Spec, **Request
 changes** opens with that reason filled in.
 
-Where you approved the document before, every block that changed since the version you approved is
-marked, and **Next change** moves the column to the next one.
+Where a person approved an earlier version of the document shown, every block that changed since is
+marked, a line over the text counts the changes and names who approved that version, and **Next
+change** moves the column to the next one. When you pick a version older than the approved one, the
+line counts its differences from the approved version.
 
 In the drawer, on the issue page and in a document's margin the request is a card with no reading column of its own.
 Its question is `Approve <document> (version N)?`, followed by the agent's summary of what that version proposes.
@@ -675,7 +677,7 @@ The card offers two fixed choices and no Other row:
 - **Approve** approves that version.
 - **Request changes** needs a reason, which goes back to the agent.
 
-The card also names the document and the version it asks about as a link (everywhere except the
+The card also names each document and the version it asks about as a link (everywhere except the
 document's own margin, where you're already on it): opening the ask from the Inbox, the drawer, or
 its `dispatch://.../ask/<id>` reference takes you to that document with the approve controls in
 view, instead of the issue's Conversation turn. If the document has moved past the version the

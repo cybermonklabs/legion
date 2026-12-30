@@ -258,7 +258,7 @@ function AskRecordContext({
   palette,
   place,
 }: {
-  // biome-ignore lint/plugin/free-element-prop: the accepted card's approvalState place (15ef9fcf, preview d49eae81), which holds the ApprovalLines the Inbox draws
+  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
   approvalState: ReactNode;
   artifactSlug?: string | undefined;
   ask: Ask;
@@ -317,12 +317,12 @@ function AnsweredAsk({
 }: {
   agentNames: AgentNames;
   answers: AskAnswerWithTrees[];
-  // biome-ignore lint/plugin/free-element-prop: the accepted card's approvalState place (15ef9fcf, preview d49eae81), which holds the ApprovalLines the Inbox draws
+  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
   approvalState?: ReactNode;
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   documentLink: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the accepted card's documentPanel place (15ef9fcf, preview d49eae81), which holds the document the Inbox's PaneDocument draws
+  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
   documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame: AskFrame;
@@ -485,11 +485,11 @@ function ResolvedAsk({
   renderText,
 }: {
   agentNames: AgentNames;
-  // biome-ignore lint/plugin/free-element-prop: the accepted card's approvalState place (15ef9fcf, preview d49eae81), which holds the ApprovalLines the Inbox draws
+  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
   approvalState?: ReactNode;
   ask: AskWithTrees & { resolution: AskResolution };
   documentLink: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the accepted card's documentPanel place (15ef9fcf, preview d49eae81), which holds the document the Inbox's PaneDocument draws
+  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
   documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame: AskFrame;
@@ -533,6 +533,12 @@ function ResolvedAsk({
             <>
               {RECORD_DOT}
               <AskResolutionActor agentNames={agentNames} resolution={resolution} />
+              {framed ? (
+                <>
+                  {" "}
+                  <Timestamp at={resolution.at} />
+                </>
+              ) : null}
               {reason === undefined ? null : (
                 <>
                   {" "}
@@ -591,12 +597,12 @@ export type AskFrame = "card" | "block" | "inset";
 interface AskCompletionCardProps {
   agentNames?: AgentNames;
   answers?: AskAnswerWithTrees[];
-  // biome-ignore lint/plugin/free-element-prop: the accepted card's approvalState place (15ef9fcf, preview d49eae81), which holds the ApprovalLines the Inbox draws
+  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
   approvalState?: ReactNode;
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   documentLink?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the accepted card's documentPanel place (15ef9fcf, preview d49eae81), which holds the document the Inbox's PaneDocument draws
+  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
   documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame?: AskFrame;
