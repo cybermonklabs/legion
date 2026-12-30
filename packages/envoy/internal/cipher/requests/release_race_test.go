@@ -623,6 +623,7 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 	fixed := clocktest.New(start)
 	var state atomic.Int32
 	var reads atomic.Int32
+	var atRead atomic.Pointer[func(context.Context)]
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+workerReader {
 			t.Error("worker request did not use the broker's existing reader")
@@ -651,6 +652,9 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 			}})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/engineering/pods/"+podName:
 			reads.Add(1)
+			if hook := atRead.Load(); hook != nil {
+				(*hook)(r.Context())
+			}
 			metadata := map[string]string{"name": podName, "namespace": "engineering", "uid": podUID}
 			switch state.Load() {
 			case 1:
@@ -902,6 +906,122 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 							t.Error("proofless legacy release performed a Pod lookup")
 						}
 					})
+				}
+			})
+		}
+	})
+	t.Run("grant end during the final recipient read", func(t *testing.T) {
+		const token = "fixture-access-token"
+		type answer struct {
+			release Release
+			cache   map[string]AirlockSecret
+			version string
+			err     error
+		}
+		revoke := `update grants set revoked_at=now(), revoked_by='human:` + fixtureOperator + `' where id=$1`
+		expire := `update grants set expires_at=now()-interval '1 second' where id=$1`
+		revokeEnrollment := `update enrollments set revoked_at=now() where id=$1`
+		lapseLease := `update enrollments set lease_expires_at=now()-interval '1 hour' where id=$1`
+		cases := []struct {
+			name, route, companion, statement string
+			enrollment                        bool
+		}{
+			{"direct revoke", "direct", "REVOKED_DIRECT_LOGIN", revoke, false},
+			{"direct expiry", "direct", "EXPIRED_DIRECT_LOGIN", expire, false},
+			{"cache revoke", "cache", "REVOKED_CACHE_LOGIN", revoke, false},
+			{"cache expiry", "cache", "EXPIRED_CACHE_LOGIN", expire, false},
+			{"direct enrollment revoke", "direct", "REVOKED_ENROLLMENT_DIRECT_LOGIN", revokeEnrollment, true},
+			{"direct lease lapse", "direct", "LAPSED_LEASE_DIRECT_LOGIN", lapseLease, true},
+			{"cache enrollment revoke", "cache", "REVOKED_ENROLLMENT_CACHE_LOGIN", revokeEnrollment, true},
+			{"cache lease lapse", "cache", "LAPSED_LEASE_CACHE_LOGIN", lapseLease, true},
+		}
+		retag(t, m,
+			policytest.TypeSecret(name, fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("REVOKED_DIRECT_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("EXPIRED_DIRECT_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("REVOKED_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("EXPIRED_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("REVOKED_ENROLLMENT_DIRECT_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("LAPSED_LEASE_DIRECT_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("REVOKED_ENROLLMENT_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+			policytest.TypeSecret("LAPSED_LEASE_CACHE_LOGIN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
+		)
+		minters, giveBacks := m.Minters[policy.TypeGoogleLogin], m.GiveBacks
+		t.Cleanup(func() { m.Minters[policy.TypeGoogleLogin], m.GiveBacks = minters, giveBacks })
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				fixed.Set(start)
+				state.Store(0)
+				_, ending := grantOf(t, m, enrollment, key, "read the session and proxy logins", name, tc.companion)
+				target := ending
+				if tc.enrollment {
+					target = enrollment
+					var revokedAt, lease *time.Time
+					if err := m.Store.Pool.QueryRow(t.Context(), `select revoked_at, lease_expires_at from enrollments where id=$1`, enrollment).Scan(&revokedAt, &lease); err != nil {
+						t.Fatalf("read the enrollment before it ends: %v", err)
+					}
+					t.Cleanup(func() {
+						if _, err := m.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at=$2, lease_expires_at=$3 where id=$1`, enrollment, revokedAt, lease); err != nil {
+							t.Errorf("restore the enrollment: %v", err)
+						}
+					})
+				}
+				mintName := tc.companion
+				if tc.route == "cache" {
+					mintName = name
+				}
+				var minted, givenBack, wrongGiveBack atomic.Int32
+				m.Minters[policy.TypeGoogleLogin] = TypeMinter{
+					Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+						if req.Name != mintName {
+							return secrets.Minted{}, errors.New("mint reached the wrong secret for this release")
+						}
+						minted.Add(1)
+						return secrets.Minted{Value: token}, nil
+					},
+					Metadata: func(context.Context, secrets.MintRequest) (secrets.Metadata, error) {
+						return secrets.Metadata{}, nil
+					},
+				}
+				m.GiveBacks = map[string]GiveBack{policy.TypeGoogleLogin: func(_ context.Context, name, value, _ string) {
+					givenBack.Add(1)
+					if name != mintName || value != token {
+						wrongGiveBack.Add(1)
+					}
+				}}
+				var ended atomic.Bool
+				endAfterAudit := func(ctx context.Context) {
+					var audited bool
+					if err := m.Store.Pool.QueryRow(ctx, `select exists (select 1 from audit where kind='grant.used' and grant_id=$1)`, ending).Scan(&audited); err != nil {
+						t.Errorf("read the grant.used row during the recipient read: %v", err)
+						return
+					}
+					if !audited || !ended.CompareAndSwap(false, true) {
+						return
+					}
+					if _, err := m.Store.Pool.Exec(ctx, tc.statement, target); err != nil {
+						t.Errorf("end the grant during the final recipient read: %v", err)
+					}
+				}
+				atRead.Store(&endAfterAudit)
+				defer atRead.Store(nil)
+				var got answer
+				if tc.route == "cache" {
+					values, version, err := m.AirlockValues(WithAirlockPodToken(t.Context(), podProof), ending)
+					got = answer{cache: values, version: version, err: err}
+				} else {
+					release, err := m.Values(t.Context(), ending, enrollment, ReleaseCall{PodToken: podProof})
+					got = answer{release: release, err: err}
+				}
+				m.WaitGiveBacks()
+				if !ended.Load() {
+					t.Fatalf("no recipient read after the grant.used row ended the grant: %v", got.err)
+				}
+				if !errors.Is(got.err, ErrGrantNotLive) || len(got.release.Values) != 0 || got.release.Airlock != nil || len(got.cache) != 0 || got.version != "" {
+					t.Errorf("release after the grant's %s returned %v, %d direct values, placeholders=%t, %d cache values, version=%t; want ErrGrantNotLive and no release", tc.name, got.err, len(got.release.Values), got.release.Airlock != nil, len(got.cache), got.version != "")
+				}
+				if minted.Load() != 1 || givenBack.Load() != 1 || wrongGiveBack.Load() != 0 {
+					t.Errorf("refused release minted %d values and gave back %d (%d unexpected); want its one mint given back", minted.Load(), givenBack.Load(), wrongGiveBack.Load())
 				}
 			})
 		}
