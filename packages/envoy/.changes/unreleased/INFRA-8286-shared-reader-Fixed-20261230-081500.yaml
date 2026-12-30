@@ -4,8 +4,8 @@ body: |-
     session's reader starts no longer goes back up to 20 times with an ERROR at each try.
     The listener skips that session at each delivery of the message and logs INFO `listener
     skipped a message stored before the session's consumer starts`, with the message's
-    `stream_seq` and the reader's `consumer_start`, so no `listener delivery failed` line
-    names such a message. These messages now count under `delivery_status="skipped"` of
+    `stream_seq` and the reader's `consumer_start`, and logs no `listener delivery failed`
+    line for that session. These messages now count under `delivery_status="skipped"` of
     `envoy_listener_durable_outcomes_total` and no longer under `failed`. The listener's
     shared reader sets no limit on the deliveries of a message (`max_deliver` is -1), so
     deliveries that a dead connection spent no longer lose the message. The first pod of
