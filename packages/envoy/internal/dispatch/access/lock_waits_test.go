@@ -16,8 +16,9 @@ import (
 // and gives its transaction back the bound in force before (store.ExecLockWait): another write of
 // the same group, channel list or owner holds it through its whole transaction, and an owner write
 // holds the person it names for share (OwnerAllowed) through its own, which a change of that
-// person's kind waits behind (storetest.RequireLockWaitsPastTheRolesDefault). The session owners'
-// lock that accessrule.RecordReachedProjects takes is held to the same in its own package.
+// person's kind and an invited person's passkey sign-in (PrepareInvitedMember) wait behind
+// (storetest.RequireLockWaitsPastTheRolesDefault). The session owners' lock that
+// accessrule.RecordReachedProjects takes is held to the same in its own package.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -36,6 +37,10 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		_, err := SetMemberKind(ctx, tx, member, model.MemberFull)
 		return err
 	}
+	invitedMember := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := PrepareInvitedMember(ctx, tx, member)
+		return err
+	}
 	sessionTie := func(ctx context.Context, tx pgx.Tx) error {
 		return tieSession(ctx, tx, "ses_lock_wait", member)
 	}
@@ -44,6 +49,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the Slack channels (lockSlackChannels)", Hold: lockSlackChannels, Wait: lockSlackChannels},
 		{Name: "an owner's groups (roomForAGroup)", Hold: owner, Wait: owner},
 		{Name: "a member's row behind an owner write (SetMemberKind)", Hold: ownerWrite, Wait: memberKind},
+		{Name: "an invited person's row behind an owner write (PrepareInvitedMember)", Hold: ownerWrite, Wait: invitedMember},
 		{Name: "a session's person and proof (TieSession)", Hold: sessionTie, Wait: sessionTie},
 	})
 }
