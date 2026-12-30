@@ -36,8 +36,6 @@ type BodyKindForTest = bodyKind
 
 var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
-var BoundedTransactionForTest = boundedTransaction
-
 type CallerWriterForTest = callerWriter
 
 type CheckResultRecordedForTest = checkResultRecorded
