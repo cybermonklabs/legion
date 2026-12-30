@@ -438,6 +438,82 @@ func TestTheIdleRigsDispatchFakeRefusesABindOrMismatchDispatchCallsStale(t *test
 			t.Errorf("the checkout mismatch left the launches %+v, want launch 1 retired with the result checkout_mismatch", rows)
 		}
 	})
+	t.Run("a checkout mismatch of a launch placed at a revision that has a session is refused", func(t *testing.T) {
+		t.Parallel()
+		w := fake(t, held, idleRigTaskSlot{})
+		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), report.Binding{BindingID: "b1", Session: "ses_1", TeamRun: team, ReadinessRevision: 4, Revision: repositoriesGitHubHead}), http.StatusOK,
+			"the bind of a session at a revision")
+		want(t, callTaskFake(t, w, http.MethodDelete, launchPath(attempt, "1")+"?result=checkout_mismatch", nil, "b1"), http.StatusConflict,
+			"the checkout mismatch of a launch placed at a revision that has a session")
+		if rows := w.launchesOf(issue, attempt); len(rows) != 1 || rows[0].Retired || rows[0].Session != "ses_1" || rows[0].Placement == nil ||
+			rows[0].Placement.Revision != repositoriesGitHubHead {
+			t.Errorf("the refused checkout mismatch left the launches %+v, want launch 1 unretired, with the session ses_1, at the revision %s", rows, repositoriesGitHubHead)
+		}
+	})
+	t.Run("a second bind of a launch that names another revision is refused", func(t *testing.T) {
+		t.Parallel()
+		w := fake(t, held, idleRigTaskSlot{})
+		first := report.Binding{BindingID: "b1", TeamRun: team, ReadinessRevision: 4, Revision: repositoriesGitHubHead}
+		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), first), http.StatusOK, "the first bind at a revision")
+		moved := first
+		moved.Session, moved.Revision = "ses_1", strings.Repeat("b", 40)
+		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), moved), http.StatusConflict,
+			"the second bind of launch 1 with a session at another revision")
+		if rows := w.launchesOf(issue, attempt); len(rows) != 1 || rows[0].Session != "" || rows[0].Placement == nil ||
+			rows[0].Placement.Revision != repositoriesGitHubHead {
+			t.Errorf("the refused second bind left the launches %+v, want launch 1 with no session at the revision %s", rows, repositoriesGitHubHead)
+		}
+		same := first
+		same.Session = "ses_1"
+		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), same), http.StatusOK,
+			"the second bind of launch 1 with a session at its own revision")
+		unnamed := same
+		unnamed.Revision = ""
+		want(t, callTaskFake(t, w, http.MethodPut, launchPath(attempt, "1"), unnamed), http.StatusOK,
+			"a bind of launch 1 again that names no revision")
+	})
+}
+
+func TestTheIdleRigsDispatchFakeCountsAWorkflowReadOnlyOnceItsAnswerIsWritten(t *testing.T) {
+	t.Parallel()
+	const issue, task, attempt = "T-9", "implementer", "a-1"
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	fault := errors.New("the disk under the answer failed")
+	for _, tc := range []struct {
+		name  string
+		write error
+		ended bool
+		folds int
+	}{
+		{name: "a read whose answer was written whole counts", folds: 1},
+		{name: "a read whose answer failed while the request was live does not count", write: fault},
+		{name: "a read the daemon hung up on does not count", write: fmt.Errorf("write tcp: %w", syscall.EPIPE)},
+		{name: "a read the daemon reset does not count", write: fmt.Errorf("write tcp: %w", syscall.ECONNRESET)},
+		{name: "a read whose request ended before its answer does not count", write: fault, ended: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			board := newLiveDispatch(t, "LEGION")
+			board.showWorkflow(issue, dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Status: liveInFlight[0]})
+			w := &idleRigTaskWork{rig: &idleWakeRig{t: t, board: board}, t: t, fail: func(string, ...any) {},
+				held: map[string][]idleRigTaskGiven{issue: {{key: task, attempt: attempt, team: "team-1", revision: 4}}},
+				runs: map[string]string{}, folds: map[string]int{}, launches: map[string][]dispatch.WorkflowLaunch{},
+				attempts: map[string]string{issue + "/" + attempt: task}, slots: map[string]idleRigTaskSlot{}, takes: map[string]idleRigTaskTake{}}
+			asked := httptest.NewRequest(http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil)
+			if tc.ended {
+				asked = asked.WithContext(ended)
+			}
+			var rw http.ResponseWriter = httptest.NewRecorder()
+			if tc.write != nil {
+				rw = failingAnswerWriter{ResponseRecorder: httptest.NewRecorder(), err: tc.write}
+			}
+			w.serve(rw, asked)
+			if got := w.foldsOf(issue, attempt); got != tc.folds {
+				t.Errorf("the read left %d counted reads of the attempt %s, want %d", got, attempt, tc.folds)
+			}
+		})
+	}
 }
 
 type failingAnswerWriter struct {
