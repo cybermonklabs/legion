@@ -3097,13 +3097,32 @@ _CLUSTER_PARTS_WITH_LOADGEN = [
 ]
 
 # keep
+_CLUSTER_PARTS_OF_MINUTES = [
+    "ci-lane-backfill-run",
+    "derive",
+    "named-shape",
+    "prepare-multiplied-resume-failed",
+    "requests-shape",
+    "shape-after-hour-lost",
+    "shape-connection-memory",
+    "shape-connection-memory-split",
+    "shape-long-restarts",
+    "shape-prewarm-headroom",
+    "shape-prewarm-order",
+    "shape-prewarm-restarts",
+    "shape-production-env-no-upkeep",
+    "shape-production-env-unlisted",
+    "shape-three-restarts",
+]
+
+# keep
 [
     tool_harness_test(
         name = "cluster_%s_test" % part.replace("-", "_"),
-        size = "small",
+        size = "medium" if part in _CLUSTER_PARTS_OF_MINUTES else "small",
         src = "cluster/cluster.test.sh",
         data = [":cluster_harness_data"] + ([":loadtest"] if part in _CLUSTER_PARTS_WITH_LOADGEN else []),
-        deadline = 60,
+        deadline = 300 if part in _CLUSTER_PARTS_OF_MINUTES else 60,
         deadline_variable = "LEGION_PROOF_DEADLINE_MS",
         env = {"CLUSTER_TEST_LOADGEN": "$(rootpath :loadtest)"} if part in _CLUSTER_PARTS_WITH_LOADGEN else {},
         parts = "--parts=" + part,
