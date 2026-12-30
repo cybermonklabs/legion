@@ -118,6 +118,8 @@ pub struct Engine<'a> {
     settled_since: Vec<String>,
     /// The unit that each output in the project is of.
     made: Makers,
+    /// The unit that each output is of, of the units with a record that no list of this run names ([`Engine::take_gone`]).
+    gone: Makers,
     /// The unit that wrote at each path that no output stands for ([`Ran::touched`]), for the reads alone.
     touched: Makers,
     /// Those paths by the unit that wrote them, for [`Engine::reads`]. A unit that ran twice has them once.
@@ -530,6 +532,7 @@ impl<'a> Engine<'a> {
             settled: HashMap::new(),
             settled_since: Vec::new(),
             made: Makers::default(),
+            gone: Makers::default(),
             touched: Makers::default(),
             touched_by: BTreeMap::new(),
             turn: 0,
@@ -1404,6 +1407,28 @@ impl<'a> Engine<'a> {
         Ok(self.reads.of(&self.store, &self.world, units, makers, &self.touched_by, rests_on))
     }
 
+    /// Takes the units that have a record but that no list of this run names, for [`Engine::reads`] and for
+    /// [`Engine::sees_another`]: the list of their maker took their outputs away, or left them, maybe after a unit had read
+    /// them. Such a unit is settled at no time in this run, so whoever read from it is asked whether it sees another thing
+    /// there now ([`crate::drive`]).
+    pub fn take_gone(&mut self) -> Result<()> {
+        let listed: HashSet<&str> =
+            self.listed.values().flat_map(|(_, units)| units.iter().map(|unit| unit.unit.as_str())).collect();
+        let gone: BTreeSet<String> =
+            self.store.units().filter(|unit| !listed.contains(unit.as_str())).cloned().collect();
+        let mut made = Makers::default();
+        for unit in &gone {
+            let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
+            let Some(record) = done.cloned() else { continue };
+            let name: Rc<str> = unit.as_str().into();
+            let ats = self.ats_of(&record.outputs);
+            ats.iter().flatten().flat_map(At::as_output).for_each(|at| made.insert(at, &name));
+        }
+        self.gone = made;
+        self.reads(&[], gone.iter().map(String::as_str))?;
+        Ok(())
+    }
+
     /// From which units the units of the project read, as far as that is another thing since they were listed: `did` are all
     /// that did something since then. For these it is all from which they read, and for the others only that on which an
     /// answer of the plug-in rests, which may have come only now. `None` where it can be more than that: an output is at a path
@@ -1516,7 +1541,9 @@ impl<'a> Engine<'a> {
             let mut places = at.places();
             let around =
                 |makers: &Makers, place: &Path| makers.around(place).into_iter().any(|unit| others.contains(unit));
-            places.any(|(place, _)| around(&self.made, place) || around(&self.touched, place))
+            places.any(|(place, _)| {
+                around(&self.made, place) || around(&self.touched, place) || around(&self.gone, place)
+            })
         };
         let (facts, asker) = (&self.store.facts, self.held.get(unit).and_then(|held| held.asker));
         let mut ways = Ways::new(&self.world);

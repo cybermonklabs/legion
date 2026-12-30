@@ -618,6 +618,9 @@ impl<'a, 'b> Drive<'a, 'b> {
         if otherwise.is_empty() && self.is_still_in_order()? {
             return Ok(false);
         }
+        // A unit can have read the output of one that its maker lists only later in the run, or no more: what each reads is
+        // asked about in the round below, whenever that one was listed.
+        self.engine.take_gone()?;
         self.plan = Plan::default();
         self.list(None)?;
         // Each unit that this round holds back, with what it waits for.
