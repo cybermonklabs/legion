@@ -145,12 +145,43 @@ func TestEngineStoreEntryOrigins(t *testing.T) {
 	if err := os.Mkdir(engineDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateMarksRead(t.Context(), engineDir, marksRead{}); err != nil {
+	prefix, err := RepositoryObjectPrefix("", objectTestRepo, objectTestRepositoryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository, readAt := strings.TrimSuffix(prefix, "/"), time.Now().UnixMilli()
+	if err := updateMarksRead(t.Context(), engineDir, marksRead{repository: {objectTestBucket: readAt}}); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(engineDir)
-	if err != nil || len(entries) == 0 {
-		t.Fatalf("Go engine store entries: got %d, err=%v", len(entries), err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writerWaitsFor := func(path string) bool {
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		return errors.Is(updateMarksRead(ctx, engineDir, nil), context.DeadlineExceeded)
+	}
+	var clock, lock string
+	for _, entry := range entries {
+		path := filepath.Join(engineDir, entry.Name())
+		if stored, err := readJSONFile[marksRead](path); err == nil && stored[repository][objectTestBucket] == readAt {
+			clock = entry.Name()
+		}
+		if writerWaitsFor(path) {
+			lock = entry.Name()
+		}
+	}
+	if clock == "" || lock == "" {
+		t.Fatalf("marks writer entries in %d engine store entries: read clock %q, lock %q", len(entries), clock, lock)
 	}
 	hosts := []string{"build.lock", "rebuild.lock"}
 	written := make(map[string]bool, len(entries))
