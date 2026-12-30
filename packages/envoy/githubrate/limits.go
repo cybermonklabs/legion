@@ -283,6 +283,16 @@ func QueryHoldOf(status int, header http.Header, body []byte, whole bool, now ti
 	return hold
 }
 
+// QueryEnvelopeNamesLimit reports a spent budget or secondary limit in a complete GraphQL
+// envelope. A pause requested only by the response headers can accompany a successful query.
+func QueryEnvelopeNamesLimit(body []byte) bool {
+	if !mentionsLimit(body) {
+		return false
+	}
+	envelope := readQueryEnvelope(body)
+	return envelope.spent || envelope.worded
+}
+
 // mentionsLimit is whether body mentions a limit anywhere: the type RATE_LIMITED, or a phrase
 // BodyReading.MentionsRateLimit names. A body that mentions none names no limit in its envelope.
 func mentionsLimit(body []byte) bool {
