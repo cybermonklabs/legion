@@ -321,6 +321,13 @@ func (r *agingRig) hourPasses(t *testing.T) {
 	}
 }
 
+func (r *expiryRig) judgeStop(t testing.TB) {
+	t.Helper()
+	evidence := r.relays.watchStop(r.sessionID)
+	defer evidence.release()
+	r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+}
+
 // A machine can sleep between what its listener knows of a session and the write of it. The session's mail grows old
 // meanwhile, another listener's walk records it, and the first of it is answered: then the open set alone stands for the
 // rest, and what was known before the sleep would close that set.
@@ -344,7 +351,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			return err
 		}},
 		{"at a stop", false, func(t *testing.T, rig *expiryRig) error {
-			rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.sessionID)
+			rig.judgeStop(t)
 			return nil
 		}},
 	} {
@@ -1056,6 +1063,11 @@ func TestAMessageShownInThePullThatWithheldItIsStillTold(t *testing.T) {
 	rig, _, frame := receivedRigOn(t, relay)
 	streamID := rig.streamID(t)
 	rig.relays.expirySettled(rig.sessionID, session.ExpiryKey{StreamID: streamID, Sequence: frame.seq})
+	rig.relays.framesMu.Lock()
+	for record := range rig.relays.expiryRecordsLocked(rig.sessionID, streamID) {
+		record.settledOn(streamID).withheld.add(frame.seq)
+	}
+	rig.relays.framesMu.Unlock()
 	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return !rig.relays.answeredExpiry(rig.sessionID, streamID)(frame.seq) }) {
 		t.Fatalf("%s after the listener withheld the message at %d, which comes again every %s, the message still counts as settled", answerSoon, frame.seq, answerRepeatWait)
 	}
@@ -1112,9 +1124,7 @@ func TestARelayThatLosesItsConnectionForgetsWhatItWithheld(t *testing.T) {
 	rig, _, withheld := socketWithheldUnsaved(t)
 	streamID := rig.streamID(t)
 	settled := func() bool { return rig.relays.answeredExpiry(rig.sessionID, streamID)(withheld) }
-	if !settled() {
-		t.Fatalf("UNKNOWN: before the relay loses its connection the message at %d, which it withheld, does not count as settled", withheld)
-	}
+	testwait.Eventually(t, "the message that the relay withheld to count as settled before the relay loses its connection", settled)
 	after := make(chan bool, 1)
 	rig.relays.beforeReconnectWait = func(string) {
 		select {

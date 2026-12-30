@@ -95,6 +95,12 @@ func (p *ExpiryProgress) Lose(first uint64) {
 	}
 }
 
+// Waits reports whether the message at sequence waits for its answer.
+func (p *ExpiryProgress) Waits(sequence uint64) bool {
+	_, waits := p.unanswered[sequence]
+	return waits
+}
+
 // Unanswered is each message that waits for its answer and was stored at old or before.
 func (p *ExpiryProgress) Unanswered(old time.Time) []ExpiryCandidate {
 	var waiting []ExpiryCandidate
@@ -150,8 +156,23 @@ func (p *ExpiryProgress) judge(position bus.SessionPosition, front, young uint64
 		}
 		p.join()
 	}
+	proof := ExpiryProof{From: p.from, Through: position.Floor, At: position.At}
+	if p.through >= position.Consumer {
+		proof.Through = max(proof.Through, position.Stream)
+		proof.CaughtUp = young > 0 && position.Stream >= young
+		if p.last <= position.Stream {
+			proof.StoredAt = p.lastAt
+			proof.CaughtUp = proof.CaughtUp || p.lastAt > old.UnixMilli()
+		}
+	}
+	return p.Limit(proof, front, old)
+}
+
+// Limit is proof ended before the first message that waits for its answer. The server moves a consumer past a message that
+// was deleted, as if it had been acknowledged. While a message stored at old or before waits, the proof does not say that
+// the session has caught up. A message before front has left the stream and waits no more.
+func (p *ExpiryProgress) Limit(proof ExpiryProof, front uint64, old time.Time) ExpiryProof {
 	first := ExpiryCandidate{Sequence: math.MaxUint64}
-	waits := false
 	for sequence, message := range p.unanswered {
 		if sequence < front {
 			continue
@@ -159,16 +180,7 @@ func (p *ExpiryProgress) judge(position bus.SessionPosition, front, young uint64
 		if sequence < first.Sequence {
 			first = message
 		}
-		waits = waits || message.StoredAt <= old.UnixMilli()
-	}
-	proof := ExpiryProof{From: p.from, Through: position.Floor, At: position.At}
-	if p.through >= position.Consumer {
-		proof.Through = max(proof.Through, position.Stream)
-		proof.CaughtUp = !waits && young > 0 && position.Stream >= young
-		if p.last <= position.Stream {
-			proof.StoredAt = p.lastAt
-			proof.CaughtUp = proof.CaughtUp || !waits && p.lastAt > old.UnixMilli()
-		}
+		proof.CaughtUp = proof.CaughtUp && message.StoredAt > old.UnixMilli()
 	}
 	if first.Sequence <= proof.Through+1 {
 		proof.Through, proof.StoredAt = first.Sequence-1, first.StoredAt
