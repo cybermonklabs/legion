@@ -23,6 +23,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 ## Invariants
 
+- A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.
+  Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
+
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
   Claude Code holds a message that waits for the running turn in memory, a person's prompt and a row of the mod alike, so its frame stays open until a request of the model carried it or Claude Code says that the conversation kept it, and the transcript holds it, or until a Stop withdraws it.
   Of the cards of other agents, the newest eight wait so, and an older one closes at once.
@@ -45,7 +48,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A label without an attempt, which an earlier release wrote, stands for the latest attempt accepted before the row.
   The reader takes each rollout of the thread whole, and each rollout of another thread only up to the point that names it, so a message that the source got after the fork still reaches the fork.
   A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
-  Outside a pod, all reads of what a fork came from have one minute together (`src/codex/codex-source-reads.ts`): the fork then goes on without that source and the recorded rows behind it, the log names it, and a message in it can show a second time.
+  Outside a pod, a fork waits a minute at most for a source that it cannot read (`src/codex/codex-source-reads.ts`).
+  Sources that it has not read yet share that minute, and one that it read before gets a minute of its own.
+  The fork then goes on without that source and the recorded rows behind it, the log names it, and a message in it can show a second time.
   A rollout of the thread, or of an older thread of the session, that is there only in Codex's compressed form counts as unreadable, since a row that no record names would otherwise show again.
   Codex names a new session's rollout before the file exists, so a missing file at that path alone does not make the records unavailable.
   When a fork's records open, one look at its rollouts is enough, since Codex queues the SessionStart hook only once the fork's own rollout holds [its history or the reference to it](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/session/session.rs#L2162-L2179), and no hook of the fork runs before that one.
@@ -70,6 +75,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Mail that is its own from the start, such as a post on a topic that both sessions follow, shows in each of them.
   A session before that cannot be read holds the new one's mail for a minute at most, and the log names it.
   An older thread of a pod's own session has no such limit, since its messages are this session's own.
+  Only a rollout of such a thread that is damaged from its first row does not hold the session: it goes on without what lies behind that rollout, and the log names it.
 
 - A person's words carry no mark in a Codex rollout, so the server records each `codex queue` run of them before the run starts.
   A run without Codex's own answer that it stored nothing counts as one that Codex can hold.
@@ -96,6 +102,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A card that has no row stays with a hook that still runs, however long that takes; later mail passes it.
   It goes back at once when the hook ended without the second note, since Codex takes a hook's output only after exit code 0.
   After a finished hook it goes back once that Codex process has ended or has left the thread, or once that same turn has ended and the `tool_use_id` stands in a call row of the rollout.
+  With a shared app server the server does not see that the thread was left, so there one message of a turn that stays open can wait until the app server ends.
   In code mode a tool inside a script stands in no call row and can outlive its turn, so there the card goes back once the turn has ended and the note is ten minutes old, which is Codex's default limit for a hook.
   A server that starts again leaves such a card with its hook too: the card that comes again waits for that take, and does not enter the inbox a second time.
   The notes of a take go once the message has its row, or once it goes back.

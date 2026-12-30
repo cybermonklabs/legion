@@ -641,7 +641,7 @@ plugin({
           if (phase === "after") {
             await begin(next, stateOf(), env)
             await waitFor(
-              async () => Bun.file(observed).exists(),
+              async () => Bun.file(observed).size > 0,
               "the record watcher to finish taking the next thread while registration is held",
               () => "",
             )
