@@ -237,7 +237,7 @@ FAULTS = {
     ),
     "answered": (
         "a module that ran in a build does not start again in it for what the plug-in answers, whatever that rests on",
-        [("engine/engine.rs", "                    && below(unit, number).into_iter().any(&mut others_make)\n", '                    && !crate::fault("answered")\n                    && below(unit, number).into_iter().any(&mut others_make)\n')],
+        [("engine/engine.rs", "Question::Own(..) => grounds.have(number, &mut others_make),", 'Question::Own(..) => !crate::fault("answered") && grounds.have(number, &mut others_make),')],
     ),
     "leftover": (
         "what a second compile in one build made counts as what a build from nothing makes, whatever the first one left",
