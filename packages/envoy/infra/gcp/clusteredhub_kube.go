@@ -62,7 +62,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	provider, err := kubernetes.NewProvider(ctx, s.name+"-kubernetes", &kubernetes.ProviderArgs{
 		// The kubeconfig stays as secret as the caller gave it: a plain one lets a preview read
 		// the namespace of each object through this provider.
-		Kubeconfig:             refuseDispatchSeed(args.Kubeconfig, clusteredHubType+" "+name, "kubeconfig"),
+		Kubeconfig:             refuseDispatchBlankOrSeed(args.Kubeconfig, clusteredHubType+" "+name, "kubeconfig"),
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
 		EnableSecretMutable:    pulumi.Bool(true),
