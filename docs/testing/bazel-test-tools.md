@@ -87,6 +87,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   Bazel 8.9 assigns those names in declaration order.
   Moving the comparison proxy ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
 
+- `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that runs `go` with it sets `GOCACHE` and `GOPATH` under `TEST_TMPDIR`.
+  A check that reads only import lines names it and sets `GOPROXY=off`, as `//packages/envoy/checks/subject-order` does: with `go`, each run would first unpack every module that the packages import.
+
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
@@ -210,6 +213,7 @@ The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DI
 Tool declaration alone does not install or start a service.
 With `--config=ci`, tests start with a fixed system `PATH` by default.
 `bazel/sh/test-path.sh` shadows the names it lists when they resolve on the system path.
+`bazel/sh/test-path.sh`, which runs every test, also exports `LEGION_ACTION_DEADLINE_MS`, about 1 s before Bazel's TERM: a Go test binary that rules_go builds cuts `-test.timeout` to the time left until it each time the flag is set, and a deadline's budget ends there, rounded down to the second and at least 1 s long, where it comes first ([What a test's deadline does when it passes](bazel-test-deadlines.md)).
 Declare what a cacheable test reads as a Bazel input, and use test-owned services for servers it needs.
 Connection addresses configure connections; they do not establish that a server belongs to the test.
 

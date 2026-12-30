@@ -62,5 +62,8 @@ export GOSUMDB=off
 export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
 export PATH="$work/bin:${go%/go}:$PATH"
 export FORCED_ORDER_PLAN=$plan
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
+echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 
 bash "$ws/packages/envoy/scripts/forced-order.sh" -C "$ws/$module" -norace -build "$build" -build-only "$output" "$@"

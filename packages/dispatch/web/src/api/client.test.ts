@@ -17,6 +17,7 @@ import {
   isNoRoute,
   type UploadImplementation,
 } from "./client";
+import { dispatchNow } from "./dispatch-clock";
 import type { CommentRead, MessageRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
@@ -518,3 +519,16 @@ for (const kind of ["comment", "message"] as const) {
     }
   });
 }
+
+test("the read of an agent's stored messages tells the page Dispatch's time by its Date header", async () => {
+  const served = Date.parse("2026-09-27T21:16:16Z");
+  const api = createApiClient(
+    scriptedFetch([() => Response.json([], { headers: { Date: new Date(served).toUTCString() } })])
+      .fetch
+  );
+  expect(dispatchNow()).toBeUndefined();
+  await api.listAgentMessages("planner-session");
+  const read = dispatchNow() ?? Number.NaN;
+  expect(read - served).toBeGreaterThanOrEqual(0);
+  expect(read - served).toBeLessThan(1_000);
+});

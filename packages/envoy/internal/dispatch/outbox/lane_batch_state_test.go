@@ -621,6 +621,31 @@ func TestALaneBatchSettlesItsOwnerWithoutWaitingForAnotherOwner(t *testing.T) {
 	})
 }
 
+// TestAnEventWhoseFirstCopyWaitsOnAMentionIsNotHeldByItself puts two copies of one event on one
+// chain, the first of which waits on a mention. The second is held behind it, and the event must
+// wait for the mention's delay: an event that counts as its own blocker is released, with no time at
+// which it is looked at again.
+func TestAnEventWhoseFirstCopyWaitsOnAMentionIsNotHeldByItself(t *testing.T) {
+	t.Parallel()
+	subject := contracts.LegacyAgentSubject("ses-mentioned")
+	c := laneStateChainOf("T-1",
+		destination{subject: subject, intent: &model.DeliveryIntent{ID: "waiting"}}, destination{subject: subject})
+	event, second := c.sends[0].event, c.sends[1]
+	second.event, event.sends = event, c.sends
+	deps := Deps{Intents: func(context.Context, model.DeliveryIntent, *model.SendTurn, model.Fence) (model.IntentOutcome, error) {
+		return model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}, nil
+	}}
+
+	sendChains(t.Context(), deps, unfenced{}, uuid.Nil, &laneStateSender{}, []*chain{c}, func(string) {})
+
+	if second.state != held || second.heldBy != event {
+		t.Fatalf("setup: the second copy settled in state %d, want it held by its own event's first copy", second.state)
+	}
+	if settled := deps.settleEvent(event, false); settled.state != blocked || settled.delay == nil || *settled.delay != mentionPendingDelay {
+		t.Fatalf("the event settled %+v, want it blocked for the mention's delay, %s", settled, mentionPendingDelay)
+	}
+}
+
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheFastBatchWarningFollowsTheNewestGateRead(t *testing.T) {
 	const (
