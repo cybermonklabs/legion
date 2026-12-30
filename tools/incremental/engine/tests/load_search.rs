@@ -116,7 +116,8 @@ struct Spec {
 }
 
 /// The words of a unit: the sources of its param, what it needs, and whether it fails, writes to `gen`, makes others, or
-/// answers without the load.
+/// answers without the load. Each unit with an odd number says where it writes, so that a unit that reads there waits for
+/// it while it has no result (`says`); the others say nothing, as a plug-in may.
 fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
     let (mut words, mut needs) = (Vec::new(), BTreeSet::new());
     if number > 0 && random.below(2) == 0 {
@@ -171,6 +172,10 @@ fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
     }
     if maker {
         words.push("makes".to_owned());
+    }
+    // Not drawn, so that each seed makes the same steps as before.
+    if number % 2 == 1 {
+        words.push("says".to_owned());
     }
     words
 }
@@ -316,6 +321,11 @@ impl State {
             todo.extend(needs.chain(spec.words.iter().filter_map(read)));
         }
         false
+    }
+
+    /// Whether a unit reads the output of another, at the load or when the question comes.
+    fn reads_output(&self, unit: &str, of: &str) -> bool {
+        self.spec(unit).is_some_and(|spec| spec.words.iter().any(|word| word.ends_with(&format!(":out:{of}"))))
     }
 
     /// Whether each of these units reads the output of another of them, and is read by one: none settles before the
@@ -605,6 +615,8 @@ struct Counts {
     said_then: usize,
     said_restores: usize,
     said_waits: usize,
+    /// Units that it said hold and that the run ran, behind a unit with no result that does not say where it writes.
+    said_unplaced: usize,
     /// Runs that ended well, after which a status and a second run were held against Main's rule; of them those after
     /// which two units that read each other's outputs ran once more.
     settled: usize,
@@ -646,6 +658,7 @@ impl Counts {
         self.said_then += other.said_then;
         self.said_restores += other.said_restores;
         self.said_waits += other.said_waits;
+        self.said_unplaced += other.said_unplaced;
         self.settled += other.settled;
         self.each_other += other.each_other;
     }
@@ -667,7 +680,8 @@ impl Counts {
              nothing on the load was kept {}, second passes {}; starts of the plug-in {}, of them anew in \
              a run {}, with a worker {}; plug-in mute at its second start: the run ended with the error {}, no second \
              start {}; runs that ended with the error that a unit made anew what the load had read {}; units of a status \
-             held against the next run {}, of them it said restore {}, wait or unknown {}; runs that ended well, with a status \
+             held against the next run {}, of them it said restore {}, wait or unknown {}, hold behind a unit with no result \
+             and no place said, and ran {}; runs that ended well, with a status \
              and a second run after them {}, two units that read each other ran once more {}; steps: {}",
             self.sequences,
             self.runs,
@@ -701,6 +715,7 @@ impl Counts {
             self.said_then,
             self.said_restores,
             self.said_waits,
+            self.said_unplaced,
             self.settled,
             self.each_other,
             kinds.collect::<Vec<_>>().join(", "),
@@ -734,6 +749,8 @@ struct Search {
     counts: Counts,
     /// The units that ran on an early read, until a run settles them again.
     early: BTreeMap<String, Early>,
+    /// The units that a run ran, kept or restored: the store has a result of each, and so where it writes.
+    placed: BTreeSet<String>,
 }
 
 impl Search {
@@ -805,19 +822,10 @@ impl Search {
             Some((unit.to_owned(), need.trim().to_owned()))
         });
         let needs = needs.collect();
-        Said {
-            code,
-            units: ends(&printed),
-            errors,
-            asked,
-            ran,
-            wrote,
-            starts,
-            before,
-            second: second > 0,
-            twice,
-            needs,
-        }
+        let units = ends(&printed);
+        let has_result = units.iter().filter(|(_, word)| ["ran", "kept", "restored"].contains(&word.as_str()));
+        self.placed.extend(has_result.map(|(unit, _)| unit.clone()));
+        Said { code, units, errors, asked, ran, wrote, starts, before, second: second > 0, twice, needs }
     }
 
     fn engine(&mut self, verb: &str, words: &[String], jobs: usize) -> Said {
@@ -1236,7 +1244,28 @@ impl Search {
     }
 
     /// Holds what a `status` said of each unit against what the run right after it did (the module's doc).
-    fn as_said(&mut self, status: &Said, ran: &Said) -> Result<(), String> {
+    /// The units that a status may say hold and that the next run runs (the engine's `Unit::writes`): nobody waits for a
+    /// unit that has no result and does not say where it writes, so each unit that reads its output holds, and in turn
+    /// each that reads the output of such a reader.
+    fn behind_unplaced(&self, status: &Said) -> BTreeSet<String> {
+        let units = (0..self.state.units.len()).map(|unit| format!("u{unit}"));
+        let unplaced: Vec<String> =
+            units.filter(|unit| !self.state.has(unit, "says") && !self.placed.contains(unit)).collect();
+        let mut behind = BTreeSet::new();
+        loop {
+            let reads = |unit: &String| {
+                unplaced.iter().chain(&behind).any(|writer| writer != unit && self.state.reads_output(unit, writer))
+            };
+            let more: Vec<String> =
+                status.units.keys().filter(|unit| !behind.contains(*unit) && reads(unit)).cloned().collect();
+            if more.is_empty() {
+                return behind;
+            }
+            behind.extend(more);
+        }
+    }
+
+    fn as_said(&mut self, status: &Said, ran: &Said, unplaced: &BTreeSet<String>) -> Result<(), String> {
         for (unit, now) in &status.units {
             let did = ran.units.get(unit).map_or("-", String::as_str);
             let is_as_said = match now.as_str() {
@@ -1251,6 +1280,10 @@ impl Search {
             };
             self.counts.said_then += 1;
             self.counts.said_restores += usize::from(now == "restores");
+            if !is_as_said && unplaced.contains(unit) {
+                self.counts.said_unplaced += 1;
+                continue;
+            }
             if !is_as_said {
                 return Err(format!("{unit}: status says \"{now}\", and the run right after it says \"{did}\""));
             }
@@ -1582,8 +1615,9 @@ impl Search {
                     self.steps.push(format!("{number:>3} planted after the status: {what}"));
                 }
                 self.steps.push(format!("{number:>3} run after the status: {some:?} --jobs {jobs}"));
+                let unplaced = self.behind_unplaced(&said);
                 match self.run_said(&some, jobs)? {
-                    Some(ran) => self.as_said(&said, &ran),
+                    Some(ran) => self.as_said(&said, &ran, &unplaced),
                     None => Ok(()),
                 }
             }
@@ -1718,6 +1752,7 @@ fn sequence(seed: u64, steps: usize) -> (Counts, Result<(), String>) {
         steps: Vec::new(),
         counts: Counts::default(),
         early: BTreeMap::new(),
+        placed: BTreeSet::new(),
     };
     fs::create_dir_all(search.root()).unwrap();
     search.state.put(&search.root());
