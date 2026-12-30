@@ -294,9 +294,8 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 					problems.add(name, "conflict", devSignInAppFence(boot, app, source))
 				}
 			}
-			if app != nil && app.PEM != "" && strings.TrimSpace(env.get(gitHubReadProfileSetting)) != "" {
-				problems.add(gitHubReadProfileSetting, "conflict", api.ErrMixedGitHubCredentials)
-			}
+			reader := strings.TrimSpace(env.get(gitHubReadProfileSetting)) != ""
+			problems.add(gitHubReadProfileSetting, "conflict", api.RefuseMixedGitHubCredentials(app, reader))
 			_, err := githubapp.New(app, "")
 			problems.invalid("DISPATCH_APP_CLIENT_ID", err)
 			return app
