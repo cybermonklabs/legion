@@ -6,7 +6,9 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  dashboardOrigin,
   editArtifact,
+  resolveComment,
 } from "./api";
 import { documentEditor, indexedBlockAsk, markSpan } from "./editor";
 import { expect, test } from "./test";
@@ -184,3 +186,98 @@ Should we ship now?
     await alice.close();
   }
 });
+
+for (const journey of [
+  { name: "reject then resolve", action: "reject", outcome: "Rejected", reopen: false },
+  { name: "reject then reopen then resolve", action: "reject", outcome: "Rejected", reopen: true },
+  { name: "accept then reopen then resolve", action: "accept", outcome: "Accepted", reopen: true },
+] as const) {
+  test(`suggestion decision stays with its actor after ${journey.name}`, async ({ browser }) => {
+    await createProject({ key: "SUGG", name: "Suggestion decisions" });
+    const issue = await createIssue({ project: "SUGG", title: journey.name, spec: original });
+    const suggestion = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote: original },
+      body: "Consider the other wording.",
+      suggestion: { replace_with: replacement },
+    });
+    const conversation = `/issues/${issue.key}/conversation`;
+    const alice = await asUser(browser, "alice");
+    const bob = await asUser(browser, "bob");
+    try {
+      const alicePage = await alice.newPage();
+      const bobPage = await bob.newPage();
+      const turnSelector = `[data-turn="comment:${suggestion.id}"]`;
+      const aliceTurn = alicePage.locator(turnSelector);
+      const status = new RegExp(`${journey.outcome} by bob`, "i");
+      const check = async (stage: string, resolvedByAlice: boolean) => {
+        await expect(aliceTurn).toContainText("Consider the other wording.");
+        const expand = aliceTurn.getByRole("button", { name: "Expand thread" });
+        if (await expand.count()) await expand.click();
+        await expect.soft(aliceTurn.getByText(status), stage).toBeVisible({ timeout: 3000 });
+        if (resolvedByAlice) {
+          await expect
+            .soft(aliceTurn.getByText(/Resolved by alice/i), stage)
+            .toBeVisible({ timeout: 3000 });
+        }
+      };
+      await bobPage.goto(conversation);
+      const [decision] = await Promise.all([
+        bobPage.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            new URL(response.url()).pathname ===
+              `/api/v1/comments/${suggestion.id}/${journey.action}`
+        ),
+        bobPage
+          .locator(turnSelector)
+          .getByRole("button", {
+            name: journey.action === "reject" ? "Reject suggestion" : "Accept suggestion",
+          })
+          .click(),
+      ]);
+      expect(decision.ok()).toBe(true);
+      expect(await decision.json()).toMatchObject({ resolved_by: { id: "bob" } });
+
+      await alicePage.goto(conversation);
+      await check("after Bob's decision", false);
+      if (journey.reopen) {
+        const changedRead = alicePage.waitForResponse(async (response) => {
+          if (
+            !response.ok() ||
+            response.request().method() !== "GET" ||
+            new URL(response.url()).pathname !== `/api/v1/issues/${issue.key}/comments`
+          ) {
+            return false;
+          }
+          const page: { threads?: { comment: { id: string; resolved: boolean } }[] } =
+            await response.json();
+          return (
+            page.threads?.some(
+              ({ comment }) => comment.id === suggestion.id && !comment.resolved
+            ) ?? false
+          );
+        });
+        const reopened = await alice.request.post(`/api/v1/comments/${suggestion.id}/reopen`, {
+          data: {},
+          headers: { Origin: dashboardOrigin },
+        });
+        expect(reopened.ok()).toBe(true);
+        expect(await reopened.json()).toMatchObject({
+          resolved: false,
+          resolved_by: null,
+          resolved_at: null,
+        });
+        await changedRead;
+        await check("immediately after Alice reopens", false);
+        await alicePage.reload();
+        await check("after Alice reloads the reopened thread", false);
+      }
+      const resolved = await resolveComment(suggestion.id, { login: "alice" });
+      expect(resolved).toMatchObject({ resolved_by: { id: "alice" } });
+      await alicePage.reload();
+      await check("after Alice resolves and reloads", true);
+    } finally {
+      await Promise.all([alice.close(), bob.close()]);
+    }
+  });
+}

@@ -121,7 +121,15 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 
 func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 	ctx := context.Background()
-	database := storetest.Open(t)
+	for _, guard := range repeatGuards {
+		t.Run(guard.name, func(t *testing.T) {
+			requireTheClaimArmsProbeEachClaimOnce(t, ctx, guard.open(t, ctx), guard.indexes)
+		})
+	}
+}
+
+func requireTheClaimArmsProbeEachClaimOnce(t *testing.T, ctx context.Context, database *store.Store, repeatIndexes []string) {
+	t.Helper()
 	pool := database.Pool
 	analyzeNearEmpty(t, ctx, pool)
 	keys := explaintest.NewIndexKeys(pool)
@@ -158,6 +166,7 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 	}
 	claimArms := explaintest.Statement{SQL: "with " + arms + "\nselect 1", Args: params}
 	explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the claim arms", prior, claimArms)
+	requireRepeatProbedThrough(t, ctx, database, repeatIndexes, prior, claimArms)
 	explaintest.RequireTheCheckFails(t, ctx, pool, keys, storeKeys, "the claim arms as they stood",
 		explaintest.PlanCacheModes, prior, explaintest.Statement{SQL: "with " + claimArmsBefore(first) + "\nselect 1", Args: params})
 }
@@ -249,6 +258,6 @@ graph_claims_written as (
 			and once.to_kind <> '` + KindValue + `' and once.source_event <> 0
 		where restated.position = stated.position
 	)
-	order by position, step` + relationRepeatKey + `
+	order by position, step` + repeatKey + `
 )`
 }

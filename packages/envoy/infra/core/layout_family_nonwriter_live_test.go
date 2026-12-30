@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -192,9 +193,9 @@ func familyName(pattern string) string {
 // that its writer may not see (listenerExposedFamilies), as they reach them with no layout; the
 // test holds that exposure to them rather than drives it. The other families that
 // cross from CLIENTS - the kept lane's expiry, role, for and cursor families, the takeover lane,
-// both exception families and a project's wake lane - need no row: Dispatch, the listener and the
-// webhook listener write each of them, the host's and the listener host's users are the
-// listener's, and no other grant in CLIENTS reaches them, since the session pattern's and a
+// the notice lane, both exception families and a project's wake lane - need no row: Dispatch, the
+// listener and the webhook listener write each of them, the host's and the listener host's users
+// are the listener's, and no other grant in CLIENTS reaches them, since the session pattern's and a
 // session's publish only reply inboxes and agent stream frames, the daemon's only its JetStream
 // calls and the github_rate lane it writes, the edge listener's only the lanes it writes, and
 // every other kind's only JetStream calls and its own inbox. A family a CLIENTS writer
@@ -213,7 +214,8 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 			sides, added := storeSides(t, natsLayout(t, step), bus.Stream)
 			r := startStepRig(t, step, nil, "", added...)
 			side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
-			notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+			captures := append(bus.StreamCarriedSubjects(), native.NoticePrefix+">")
+			notifications := createIn(t, side.Conn, bus.Stream, captures...)
 			grants := clientsGrants(t, r, step)
 			conns := map[string]*rigClient{}
 			for _, g := range grants {
@@ -242,7 +244,7 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 						rows++
 						writer := slices.IndexFunc(grants, func(w clientsGrant) bool { return writes(w) && w.admits(subject) })
 						t.Run(familyName(f.Pattern)+"/"+g.name, func(t *testing.T) {
-							require.True(t, bus.StreamCaptures(subject), "the notification stream does not capture %s", subject)
+							require.True(t, slices.ContainsFunc(captures, func(pattern string) bool { return natsserver.SubjectMatchesFilter(subject, pattern) }), "the notification stream does not capture %s", subject)
 							before := streamMsgs(t, notifications)
 							requireRefusedBeside(t, conns[g.name].Conn, subject, []byte("non-writer"), natsgo.ErrPermissionViolation, func(t *testing.T) {
 								require.Equal(t, before, streamMsgs(t, notifications), "%s's publish of %s was stored", g.name, subject)

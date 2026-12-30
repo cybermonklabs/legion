@@ -41,7 +41,8 @@ var runtimeControls = map[string]runtimeControl{
 	"always-split":              {"red", "one", "server", []runtimeMutation{{runtimeBot + "cause.go", "if len(leave) > 0 {", "if len(leave) > 0 { return CauseSplits, nil }; if len(leave) > 0 {"}}},
 	"never-split":               {"red", "two", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several { return CauseLands, nil }; if several || !c.Complete {"}}},
 	"hold-unrelated":            {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
-	"hold-ignored":              {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)", "out.Members = kept"}}},
+	"hold-ignored":              {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, nil, true)"}}},
+	"hold-ignored-in-store":     {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, nil, true)"}, {runtimeBot + "mergebotstore/staging.go", "if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {", "if false && len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {"}}},
 	"stale-metadata":            {"red", "stale", "server", []runtimeMutation{{runtimeBot + "cause.go", "if member.Truncated {", "if false && member.Truncated {"}}},
 	"missing-metadata":          {"red", "missing", "server", []runtimeMutation{{runtimeBot + "cause.go", "if c.Unknown != \"\" {", "if false && c.Unknown != \"\" {"}, {runtimeBot + "cause_projection.go", "if cause.Unknown != \"\" {", "if false && cause.Unknown != \"\" {"}}},
 	"incomplete-work":           {"red", "incomplete", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several {"}}},
@@ -116,13 +117,13 @@ var runtimeControls = map[string]runtimeControl{
 		"facts.Records[pr.Number] = version", "_ = version"}}},
 	"agent-pass-for-red-group": {"group-ci-and-results", "", "server", []runtimeMutation{
 		{runtimeBot + "ready.go", "type IssueResults struct {", "type IssueResults struct {\n\tCurrentAgentPass bool"},
-		{"packages/envoy/internal/dispatch/api/gate_results.go", "results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)", `results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+		{"packages/envoy/internal/dispatch/api/gate_results.go", "results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)", `results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
 	for _, check := range atHead {
 		if check.BlockID != "` + runtimeGroupCheck + `" || check.CI != nil || check.PassStands.Answer != model.PassStandsYes {
 			continue
 		}
 		results.CurrentAgentPass = slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-			return result.Session != "" && result.CommitSHA == head && result.Verdict == "pass" && standingCommit(result) == model.CommitAtBasis
+			return result.Session != "" && result.CommitSHA == head && result.Verdict == "pass" && core.StandingCommit(result) == model.CommitAtBasis
 		})
 	}`},
 		{runtimeBot + "staging.go", "cause := Cause{Complete: true}\n\tif state == RunRed {", `if state == RunRed && len(s.Members) == 1 {
@@ -545,7 +546,7 @@ func runtimeStaging(t *testing.T) {
 				otherProceeded = true
 			}
 		}
-		h.assert("held-unit-is-omitted", "c-staging-runtime", []string{"hold-ignored"}, !heldAgain, rows)
+		h.assert("held-unit-is-omitted", "c-staging-runtime", []string{"hold-ignored-in-store"}, !heldAgain, rows)
 		h.assert("other-ready-unit-proceeds", "c-staging-runtime", []string{"hold-ignored"}, otherProceeded, rows)
 		mainAfter := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
 		h.assert("held-unit-main-unchanged", "c-staging-runtime", nil, sameBase && mainBefore == mainAfter, map[string]any{"before": mainBefore, "after": mainAfter, "same_base": sameBase})
