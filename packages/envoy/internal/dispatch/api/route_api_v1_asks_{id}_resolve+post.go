@@ -31,6 +31,4 @@ var routePostV1AsksIdResolve = core.DeclareRoute(core.RouteDecl{
 	ID:         &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,
 	Shape:      core.RouteShape{Status: http.StatusOK, Response: core.ShapedAsk{}, Request: resolveAskInput{}},
-
-	DecisionBlockExempt: "a resolution's reason is a person's or a session's own wording on an ask that already reached a person",
 })

@@ -41,6 +41,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
 			core.SpecFormBrokenRefusal,
 		},
-		DecisionBlockExempt: reviewExemption,
 	}
 })
