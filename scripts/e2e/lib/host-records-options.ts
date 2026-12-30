@@ -1,0 +1,268 @@
+import { resolve } from "node:path";
+import { claudeInstall, isClaudeAtLeast } from "./host-records-claude-version";
+import { Refusal } from "./host-records-runtime";
+
+export type Placement = "local" | "pod";
+export type Host = "pi" | "claude" | "codex";
+export type Selection = {
+  placement: Placement;
+  host?: Host;
+  case: string;
+  schedule?: string;
+  base?: string;
+  baseImage?: string;
+  /** The version of Claude Code that runs. */
+  claude: string;
+  evidence: string;
+};
+/**
+ * `base` marks a schedule that starts on the base release: `--base` locally, `--base-image` in a pod.
+ * `claude` is the least version of Claude Code that the schedule needs.
+ */
+export type Schedule = {
+  case: string;
+  name: string;
+  placement: readonly Placement[];
+  base?: true;
+  claude?: string;
+};
+
+const schedules: readonly Schedule[] = [
+  { case: "startup", name: "keeper-message", placement: ["local"] },
+  { case: "startup", name: "new-workspace", placement: ["local"] },
+  { case: "conformance", name: "store-unavailable", placement: ["local", "pod"] },
+  { case: "conformance", name: "read-failure", placement: ["local", "pod"] },
+  { case: "conformance", name: "effect-before-record", placement: ["local", "pod"] },
+  { case: "conformance", name: "replacement-fence", placement: ["pod"] },
+  { case: "conformance", name: "queue-operation-only", placement: ["local", "pod"] },
+  { case: "handled", name: "effect-before-record", placement: ["local", "pod"] },
+  { case: "handled", name: "record-before-answer", placement: ["local", "pod"] },
+  { case: "handled", name: "after-answer", placement: ["local", "pod"] },
+  { case: "handled", name: "before-effect", placement: ["local", "pod"] },
+  { case: "handled", name: "message-kinds", placement: ["local", "pod"] },
+  { case: "handled", name: "side-question", placement: ["local", "pod"] },
+  { case: "handled", name: "answer-not-taken", placement: ["local"] },
+  { case: "handled", name: "answer-waits", placement: ["local"] },
+  { case: "handled", name: "answer-not-taken-by-bridge", placement: ["local"] },
+  { case: "handled", name: "answer-waits-by-bridge", placement: ["local"] },
+  { case: "handled", name: "answer-behind-a-proxy", placement: ["pod"] },
+  { case: "handled", name: "kill-at-the-row", placement: ["local"] },
+  { case: "handled", name: "burst-admission", placement: ["local"] },
+  { case: "handled", name: "over-20000-records", placement: ["local"] },
+  { case: "handled", name: "source-collisions", placement: ["local"] },
+  { case: "handled", name: "two-routes", placement: ["local"] },
+  { case: "handled", name: "later-attempts", placement: ["local"] },
+  { case: "handled", name: "retry-in-the-other-mode", placement: ["local"] },
+  { case: "handled", name: "retry-in-the-other-mode-by-bridge", placement: ["local"] },
+  { case: "handled", name: "nats-restore", placement: ["local", "pod"] },
+  { case: "handled", name: "terminal-retained-handle", placement: ["local"] },
+  { case: "handled", name: "bridge-repeat-echo", placement: ["local"] },
+  { case: "handled", name: "cut-off-turn", placement: ["local"] },
+  { case: "handled", name: "held-card", placement: ["local"], claude: "2.1.326" },
+  { case: "handled", name: "saved-cards-kill", placement: ["local"] },
+  { case: "handled", name: "saved-cards-clear", placement: ["local"] },
+  { case: "handled", name: "saved-cards-resume", placement: ["local"] },
+  { case: "handled", name: "outage-line", placement: ["local"] },
+  { case: "outage", name: "before-admission", placement: ["local"] },
+  { case: "outage", name: "after-exposure", placement: ["local"] },
+  { case: "outage", name: "records-silent", placement: ["local"] },
+  { case: "outage", name: "records-damaged", placement: ["local"] },
+  { case: "outage", name: "line-stops-nothing", placement: ["local"] },
+  { case: "outage", name: "line-stops-nothing-by-bridge", placement: ["local"] },
+  { case: "handled", name: "retry-with-its-own-key", placement: ["local"] },
+  { case: "handled", name: "retry-with-its-own-key-by-bridge", placement: ["local"] },
+  { case: "handled", name: "corrected-words", placement: ["local"] },
+  { case: "handled", name: "corrected-words-by-bridge", placement: ["local"] },
+  { case: "handled", name: "late-while-dispatch-is-away", placement: ["local"] },
+  { case: "handled", name: "late-while-dispatch-is-away-by-bridge", placement: ["local"] },
+  { case: "upgrade", name: "other-mode-after-the-upgrade", placement: ["local"], base: true },
+  { case: "upgrade", name: "other-mode-after-the-upgrade-by-bridge", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-at-the-take", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-at-the-take-by-bridge", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-after-the-note", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-after-the-note-by-bridge", placement: ["local"], base: true },
+  { case: "handled", name: "command-delay-restart", placement: ["local"] },
+  { case: "handled", name: "command-delay-restart-by-bridge", placement: ["local"] },
+  { case: "handled", name: "command-delay-store", placement: ["local"] },
+  { case: "handled", name: "command-delay-store-by-bridge", placement: ["local"] },
+  { case: "handled", name: "command-delay-turn", placement: ["local"] },
+  { case: "handled", name: "command-delay-turn-by-bridge", placement: ["local"] },
+  { case: "upgrade", name: "early-return", placement: ["local"], base: true },
+  { case: "upgrade", name: "early-return-synthetic-resume-only", placement: ["local"], base: true },
+  { case: "upgrade", name: "early-return-missing-records", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-after-accept-before-note", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-after-accept-before-note-by-bridge", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-after-accept-before-note-command", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-after-accept-before-note-command-by-bridge", placement: ["local"], base: true },
+  { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true },
+  { case: "upgrade", name: "return-and-back", placement: ["local"], base: true },
+  { case: "upgrade", name: "return-on-the-database", placement: ["local"], base: true },
+  { case: "upgrade", name: "cut-command", placement: ["local", "pod"], base: true },
+  { case: "upgrade", name: "pasted-card", placement: ["local"], base: true },
+  {
+    case: "upgrade",
+    name: "waiting-message",
+    placement: ["local"],
+    base: true,
+    claude: "2.1.333",
+  },
+  { case: "upgrade", name: "card-in-a-turn", placement: ["local"], base: true, claude: "2.1.326" },
+  { case: "upgrade", name: "keeper-blank-line", placement: ["local", "pod"] },
+  { case: "lost-record", name: "marked-card-fork", placement: ["local"] },
+  { case: "lost-record", name: "record-deleted", placement: ["local", "pod"] },
+  { case: "lost-record", name: "quoted-native-line", placement: ["local", "pod"] },
+  { case: "lost-record", name: "unseen-post", placement: ["local", "pod"], base: true },
+  { case: "lost-record", name: "old-launcher-saves", placement: ["pod"] },
+  { case: "lost-record", name: "old-pod-saves", placement: ["pod"] },
+  { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
+  { case: "follows", name: "new-session", placement: ["local", "pod"] },
+  { case: "follows", name: "fork-keeps-topics", placement: ["local"] },
+  { case: "follows", name: "fork-killed-before-registration", placement: ["local"] },
+  { case: "follows", name: "clear-after-fork", placement: ["local"] },
+  { case: "follows", name: "fork-in-a-new-process", placement: ["local"] },
+  { case: "follows", name: "role-message", placement: ["local"] },
+  { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
+  { case: "upgrade", name: "older-bridge", placement: ["local"], base: true },
+  { case: "stop", name: "still-in-envoy", placement: ["local"] },
+  { case: "stop", name: "still-in-envoy-by-bridge", placement: ["local", "pod"] },
+  { case: "stop", name: "stop-not-known-retry", placement: ["local"] },
+  { case: "stop", name: "released-plugin-stop", placement: ["local"], base: true },
+  { case: "stop", name: "stop-unechoed", placement: ["local"] },
+  { case: "stop", name: "main-early", placement: ["local"], claude: "2.1.311" },
+  { case: "stop", name: "main-late", placement: ["local"], claude: "2.1.311" },
+  { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
+  { case: "expiry", name: "reconnect-losses", placement: ["local"] },
+  { case: "expiry", name: "unread-losses", placement: ["local"] },
+  { case: "receipt-time", name: "requested-save", placement: ["local", "pod"] },
+  { case: "receipt-time", name: "terminal-save", placement: ["local"] },
+  { case: "receipt-time", name: "database-save", placement: ["local"] },
+  { case: "receipt-time", name: "periodic-save-control", placement: ["local", "pod"] },
+  { case: "event-restore", name: "database-restore", placement: ["local"] },
+  { case: "rollback", name: "new-old-new", placement: ["pod"] },
+];
+const relayCases = [
+  "startup",
+  "conformance",
+  "handled",
+  "repeat",
+  "outage",
+  "upgrade",
+  "lost-record",
+  "follows",
+  "origin",
+  "stop",
+  "gap",
+  "expiry",
+  "receipt-time",
+  "event-restore",
+  "all",
+];
+const podCases = [
+  "conformance",
+  "handled",
+  "upgrade",
+  "lost-record",
+  "follows",
+  "stop",
+  "rollback",
+  "receipt-time",
+  "all",
+];
+
+export async function select(args: string[], placement: Placement): Promise<Selection> {
+  const fields = new Map<string, string>();
+  const allowed = new Set([
+    "--case",
+    "--schedule",
+    "--host",
+    "--evidence-dir",
+    ...(placement === "pod" ? ["--base-image"] : ["--base", "--claude-version"]),
+  ]);
+  for (let index = 0; index < args.length; index += 2) {
+    const key = args[index]!;
+    const value = args[index + 1];
+    if (!allowed.has(key)) throw new Refusal(`Unknown option ${key}`);
+    if (!value || value.startsWith("--")) throw new Refusal(`${key} requires a value`);
+    if (fields.has(key)) throw new Refusal(`${key} was supplied twice`);
+    fields.set(key, value);
+  }
+  const chosen = fields.get("--case") ?? "all";
+  if (!(placement === "pod" ? podCases : relayCases).includes(chosen))
+    throw new Refusal(`Unknown ${placement} case ${chosen}`);
+  const host = fields.get("--host");
+  if (
+    host !== undefined &&
+    !["pi", "claude", ...(placement === "local" ? ["codex"] : [])].includes(host)
+  )
+    throw new Refusal(`Unsupported ${placement} host ${host}`);
+  const base = fields.get("--base");
+  if (base !== undefined && !/^[0-9a-f]{40}$/.test(base))
+    throw new Refusal("--base requires an exact 40-character commit");
+  const baseImage = fields.get("--base-image");
+  if (baseImage !== undefined && !/^\S+@sha256:[0-9a-f]{64}$/.test(baseImage))
+    throw new Refusal("--base-image requires an immutable image digest");
+  const claudeVersion = fields.get("--claude-version");
+  if (claudeVersion !== undefined && host !== "claude")
+    throw new Refusal("--claude-version requires --host claude");
+  const evidence = fields.get("--evidence-dir");
+  if (!evidence)
+    throw new Refusal("--evidence-dir is required; use a new directory outside the checkout");
+  const selection: Selection = {
+    placement,
+    host: host as Host | undefined,
+    case: chosen,
+    schedule: fields.get("--schedule"),
+    base,
+    baseImage,
+    claude: claudeInstall(claudeVersion).version,
+    evidence: resolve(evidence),
+  };
+  const selected = await selectedSchedules(selection);
+  if (selected.length === 0) {
+    const least = schedules.find(
+      (item) => item.case === chosen && item.name === selection.schedule
+    )?.claude;
+    throw new Refusal(
+      least !== undefined && !isClaudeAtLeast(selection.claude, least)
+        ? `${chosen}/${selection.schedule} needs --claude-version ${least} or newer`
+        : `Case or schedule does not apply to ${placement}/${host ?? "all"}/${chosen}/${selection.schedule ?? "all"}`
+    );
+  }
+  const startsOnBase = selected.some((item) => item.base);
+  if (placement === "local" && startsOnBase && !base)
+    throw new Refusal(`${chosen} requires --base <exact commit>`);
+  if (
+    placement === "pod" &&
+    (startsOnBase || selected.some((item) => item.case === "rollback")) &&
+    !baseImage
+  )
+    throw new Refusal(`${chosen} requires --base-image <image@sha256:digest>`);
+  return selection;
+}
+
+export async function selectedSchedules(
+  selection: Selection
+): Promise<(Schedule & { host: Host })[]> {
+  const [{ piSchedules }, { codexSchedules }] = await Promise.all([
+    import("./host-records-pi-schedules"),
+    import("./host-records-codex-schedules"),
+  ]);
+  return [
+    ...schedules.map((item) => ({ ...item, host: "claude" as const })),
+    ...piSchedules,
+    ...codexSchedules,
+  ]
+    .filter(
+      (item) =>
+        (selection.host === undefined || item.host === selection.host) &&
+        item.placement.includes(selection.placement) &&
+        (selection.case === "all" || item.case === selection.case) &&
+        (selection.schedule === undefined || item.name === selection.schedule) &&
+        (!["main-early", "main-late"].includes(item.name) ||
+          (item.host === "claude" && selection.claude === "2.1.311")) &&
+        (item.claude === undefined || isClaudeAtLeast(selection.claude, item.claude))
+    )
+    .sort(
+      (left, right) => Number(left.case === "receipt-time") - Number(right.case === "receipt-time")
+    );
+}
