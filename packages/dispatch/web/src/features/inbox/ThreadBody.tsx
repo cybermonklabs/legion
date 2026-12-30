@@ -362,8 +362,10 @@ function ThreadTurns({
               threadId={threadId}
               unread={unread.has(newest.id)}
             >
-              {fold}
-              {shown.length === 0 ? null : <div className="space-y-4">{shown.map(turnView)}</div>}
+              <FramedThread value={true}>
+                {fold}
+                {shown.length === 0 ? null : <div className="space-y-4">{shown.map(turnView)}</div>}
+              </FramedThread>
             </FootConversation>
           )}
           <HeldFootBox>{composer}</HeldFootBox>
