@@ -1,0 +1,10 @@
+{
+  "type": "message.withdrawn",
+  "payload": {
+    "message_id": "77777777-7777-4777-8777-777777777777",
+    "attempt": 1,
+    "session_id": "session-review",
+    "target": "session:session-review",
+    "turn_id": "turn-example"
+  }
+}
