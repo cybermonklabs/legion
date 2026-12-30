@@ -85,7 +85,6 @@ func TestEachDependencyWriteHoldsTheTreesOfItsRow(t *testing.T) {
 			if answer := write.answers(t); answer.Code/100 != 2 {
 				t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
 			}
-			t.Logf("the first lock that %s asks for: %s", kind.name, write.waits.beforeTrees[0].sql)
 			for _, lock := range write.waits.beforeTrees {
 				if !lock.noted {
 					t.Errorf("%s is not noted as a dependency write when it asks for a lock: %s", kind.name, lock.sql)

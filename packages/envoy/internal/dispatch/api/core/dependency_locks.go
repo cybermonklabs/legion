@@ -45,8 +45,10 @@ func isDependencyWrite(ctx context.Context) bool {
 }
 
 // LockDependencyWrite is treelocks.Lock with refusals: tooMany is the code of a write that would
-// lock more trees than one write may.
+// lock more trees than one write may. It notes the write as MarkDependencyWrite does, so that a write
+// without a note of its own is known at least from its trees on.
 func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treelocks.Write, tooMany apicode.Code) (*treelocks.Trees, error) {
+	MarkDependencyWrite(ctx)
 	trees, err := treelocks.Lock(ctx, tx, write)
 	if many, ok := errors.AsType[*treelocks.TooManyError](err); ok {
 		s.TreeLocks.RoundsRepeated.Add(int64(many.Rounds - 1))

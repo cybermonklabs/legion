@@ -223,6 +223,9 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
+	if lock != nil {
+		core.MarkDependencyWrite(ctx)
+	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -254,7 +257,6 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	if lock != nil {
-		core.MarkDependencyWrite(ctx)
 		if err := lock(ctx, tx, writer, project); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

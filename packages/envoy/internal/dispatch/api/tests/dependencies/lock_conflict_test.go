@@ -398,7 +398,7 @@ func TestAWriteOverTheTreeLimitIsRefused(t *testing.T) {
 		visible      []int
 		naming       func(visible []string, guess string) *http.Request
 	}{
-		{"a link", hidden.key("secret"), []int{1}, func(visible []string, guess string) *http.Request {
+		{"a link beside a blocker that waits on 1,024 trees", hidden.key("secret"), []int{0}, func(visible []string, guess string) *http.Request {
 			return roles.as(roles.daemon, http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{"blocked_by": []string{roles.key("blocker"), guess}})
 		}},
 		{"a plan", hidden.key("secret"), []int{1023, 1024}, func(visible []string, guess string) *http.Request {
@@ -424,7 +424,7 @@ func TestAWriteOverTheTreeLimitIsRefused(t *testing.T) {
 		}},
 	} {
 		for _, count := range write.visible {
-			t.Run(fmt.Sprintf("%s beside %d issues tells no private issue from a missing one", write.name, count), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, with %d more issues, tells no private issue from a missing one", write.name, count), func(t *testing.T) {
 				visible := make([]string, count)
 				for i := range visible {
 					visible[i] = fmt.Sprintf("%s-%d", roles.project, 101+i)
