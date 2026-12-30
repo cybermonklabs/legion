@@ -257,6 +257,7 @@ func newIssueCreateClientsFront(conn *pgx.Conn) *issueCreateClientsFront {
 			}
 			f.wire.mu.Unlock()
 			request.SetURL(target)
+			request.Out.Host = request.In.Host
 		},
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
