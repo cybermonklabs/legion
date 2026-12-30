@@ -360,16 +360,19 @@ run_cmd do
 {}  unless (← System.FilePath.pathExists "shared/done") do
     IO.FS.writeFile "shared/done" "done"
 """.format
-# The same for the rights to a file alone: one module sets them, and the other says whether it can open the file to write.
+# The same for the rights to a file alone: one module sets them, once for each turn that its source names, and the other says whether
+# it can open the file to write.
 SHUTS = """import Lean.Elab.Command
 
 run_cmd do
-  IO.FS.createDirAll "shared"
-  unless (← System.FilePath.pathExists "shared/one") do
-    IO.FS.writeFile "shared/one" "one"
-  IO.setAccessRights "shared/one" {{ user := {{ read := true, write := {} }} }}
-  unless (← System.FilePath.pathExists "shared/done") do
-    IO.FS.writeFile "shared/done" "done"
+  unless (← System.FilePath.pathExists "shared/turn-{1}") do
+    IO.FS.createDirAll "shared"
+    unless (← System.FilePath.pathExists "shared/one") do
+      IO.FS.writeFile "shared/one" "one"
+    IO.setAccessRights "shared/one" {{ user := {{ read := true, write := {0} }} }}
+    IO.FS.writeFile "shared/turn-{1}" ""
+    unless (← System.FilePath.pathExists "shared/done") do
+      IO.FS.writeFile "shared/done" "done"
 """.format
 WAITS = """import Lean.Elab.Command
 open Lean Elab Command
@@ -905,12 +908,16 @@ CASES = {
     ),
     "rights-beside": Case(
         "compile-time code changes nothing but the rights to a file that compile-time code of another module opens",
-        files(**{"Garden/Give.lean": SHUTS("true"), "Garden/Open.lean": OPENS}),
+        files(**{"Garden/Give.lean": SHUTS("true", 1), "Garden/Open.lean": OPENS}),
         [
+            # In the first build the file comes while `Open` waits for it. Here nobody touches it, so the record of `Open` is whole.
             ("nothing changes", nothing),
-            ("nobody may write it", write("Garden/Give.lean", SHUTS("false"))),
-            ("and its owner may", write("Garden/Give.lean", SHUTS("true"))),
+            ("nobody may write it", write("Garden/Give.lean", SHUTS("false", 2))),
+            ("nothing changes after it", nothing),
         ],
+        # So `Open` is kept until `Give` has set the rights, and only they can have it compile then. Lean writes down that nothing was
+        # there for `Open` then, so it starts at once in each later build, and a third change of the rights would come beside it.
+        because={"nobody may write it": {"Garden.Open": '"opens","shared/one"'}},
         # Lake keeps `Garden.Open`: it compares what a module read before anything of this build ran, and never the rights.
         lake=False,
         rights=True,
