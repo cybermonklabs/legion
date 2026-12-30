@@ -677,12 +677,22 @@ for (const newPage of [false, true]) {
     await expect(show(target.key)).toHaveCount(0);
     only(root.key, right.key);
 
+    const progress = page.getByTestId("issue-progress-subtree");
+    if (newPage) await expect(progress).toHaveText("All issues under it 0 of 29");
+
     traffic.reset();
-    await patchIssue(unseen.key, { parent: outside.key });
+    await patchIssue(unseen.key, { parent: null });
     await expect.poll(() => olderRemovals, { message: "the removal had its older shape" }).toBe(1);
-    await expectNothingLater(page, traffic, () =>
-      expect(closed.getByText("0/2 done", { exact: true })).toBeVisible()
-    );
+    await expectNothingLater(page, traffic, async () => {
+      await expect(closed.getByText("0/2 done", { exact: true })).toBeVisible();
+      if (newPage) await expect(progress).toHaveText("All issues under it 0 of 28");
+    });
+    expect(
+      traffic.requests.some(
+        ({ method, path }) =>
+          method === "GET" && new URL(path, baseUrl).pathname === `/api/v1/issues/${root.key}`
+      )
+    ).toBe(true);
     await expect(show(folded.key)).toHaveAttribute("aria-expanded", "false");
     only(root.key, left.key);
 

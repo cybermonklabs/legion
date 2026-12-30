@@ -118,6 +118,7 @@ const READS = {
     key: ["references", "to", "dispatch://CORE/artifact/plan-md"],
   },
   grandparent: { key: issueQuery("CORE-00").queryKey },
+  grandparentFull: { key: issueQuery("CORE-00", true).queryKey },
   handoffs: { key: ["handoffs", "CORE-1"] },
   inbox: { key: inboxQuery().queryKey },
   inboxThreads: { key: inboxThreadsQuery().queryKey },
@@ -847,6 +848,11 @@ const rules: Record<string, Rule> = {
     event: event("child.added", { child_key: "CORE-1" }, { issue_key: "CORE-0" }),
     refreshes: ["parent", "parentPanel"],
     spares: ["issuePanel", "detail"],
+  },
+  "a child removal with visible ancestry refreshes ancestor issue details": {
+    event: event("child.removed", { ancestors: ["CORE-0", "CORE-00"], child_key: "CORE-2" }),
+    refreshes: ["parent", "grandparent", "grandparentFull"],
+    spares: ["unrelatedDetail", "unrelatedFullDetail"],
   },
   "a claim refreshes the issue, its collaborators, its steps, its project list and its ancestor rows":
     {

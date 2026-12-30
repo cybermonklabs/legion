@@ -8,7 +8,7 @@ import {
 import { useMemo } from "react";
 
 import { api } from "./client";
-import { refreshQueries, type RefreshTarget } from "./query-refresh";
+import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import type { DispatchEvent, IssueChild, IssueDetails } from "./types";
 
 export const childBranchKey = ["issue-child-branch"] as const;
@@ -171,7 +171,8 @@ async function refreshLegacyChildRemovalAncestors(
     !hasOtherDetails &&
     cache.findAll({ queryKey: childBranchKey }).every((branch) => {
       const parent = branch.queryKey[childBranchKey.length];
-      const pages = (branch.state.data as InfiniteData<IssueTreeRead> | undefined)?.pages ?? [];
+      const pages = (branch.state.data as InfiniteData<IssueTreeRead> | undefined)?.pages;
+      if (pages === undefined) return true;
       const last = pages.at(-1);
       return (
         typeof parent === "string" &&
