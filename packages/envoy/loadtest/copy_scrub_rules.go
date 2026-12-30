@@ -12,6 +12,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"io/fs"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,19 +23,22 @@ import (
 
 const copyStepScrubRules = "scrub-rules"
 
-// copyScrubSources is the code and the words that decide which rows a scrub takes as private and
-// what stands in their place. What the scrub calls in Dispatch's own packages is not in it.
+// copyScrubSources is the code that decides which rows a scrub takes as private and what stands in
+// their place. The digest also holds copyServerVocabulary, the words that the scrub keeps. What the
+// scrub calls in Dispatch's own packages is in neither, nor are the triggers that the multiply pauses.
 //
 //go:embed copy_checkpoint.go copy_private_ids.go copy_private_text.go copy_references.go copy_rename.go
 //go:embed copy_rules.go copy_scrub.go copy_version_forms.go copy_version_text.go copy_vocabulary.go
-//go:embed copy_vocabulary.txt copy_workflow.go
+//go:embed copy_workflow.go
 var copyScrubSources embed.FS
 
-var copyScrubRules = sync.OnceValues(func() (string, error) { return digestSources(copyScrubSources) })
+var copyScrubRules = sync.OnceValues(digestScrubRules)
 
-// digestSources digests the files of sources, a Go file by its tokens: another comment leaves a copy
-// usable, and any other change needs no number that somebody must remember to raise.
-func digestSources(sources fs.FS) (string, error) {
+func digestScrubRules() (string, error) { return digestSources(copyScrubSources, copyServerVocabulary) }
+
+// digestSources digests the Go files of sources by their tokens, and words: another comment leaves a
+// copy usable, and any other change needs no number that somebody must remember to raise.
+func digestSources(sources fs.FS, words map[string]bool) (string, error) {
 	files, err := fs.ReadDir(sources, ".")
 	if err != nil {
 		return "", err
@@ -46,10 +50,6 @@ func digestSources(sources fs.FS) (string, error) {
 			return "", err
 		}
 		fmt.Fprintf(digest, "%s\n", file.Name())
-		if !strings.HasSuffix(file.Name(), ".go") {
-			digest.Write(text)
-			continue
-		}
 		var tokens scanner.Scanner
 		tokens.Init(token.NewFileSet().AddFile(file.Name(), -1, len(text)), text, nil, 0)
 		for {
@@ -62,6 +62,9 @@ func digestSources(sources fs.FS) (string, error) {
 			}
 			fmt.Fprintf(digest, "%s %s\n", tok, literal)
 		}
+	}
+	for _, word := range slices.Sorted(maps.Keys(words)) {
+		fmt.Fprintf(digest, "%s\n", word)
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
@@ -100,7 +103,7 @@ func (o copyOptions) scrubIdentity() (copyScrubIdentity, error) {
 // requireScrubIdentity refuses a database that another scrub than opts's has written: its names are
 // replaced, and no rule can tell again which of them were private. A restore that no scrub has
 // written passes, whatever it holds and however old it is. -check-complete may leave out which
-// projects were private, since a start on a finished copy knows only their made-up keys.
+// projects were private, and then compares the rules and the seed alone.
 func (p copyProgress) requireScrubIdentity(ctx context.Context, opts copyOptions) error {
 	var scrubbed, foreign bool
 	if err := p.pool.QueryRow(ctx, `select coalesce(bool_or(copy_id = $1), false), coalesce(bool_or(copy_id <> $1), false)

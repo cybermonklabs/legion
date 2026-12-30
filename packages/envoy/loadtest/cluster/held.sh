@@ -171,7 +171,7 @@ snapshot_adopt() {
 }
 
 cmd_snapshot() {
-  parse "namespace run snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
+  parse "namespace run private-projects snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
   positional 0 "no positional arguments"
   local name=${OPT[name]:-} said
   if [ -n "${OPT[delete]:-}" ]; then
@@ -183,6 +183,7 @@ cmd_snapshot() {
     note "snapshot: deleted ${OPT[delete]}"
     return
   fi
+  private_projects_check snapshot
   OPT[snapshot-class]=${OPT[snapshot-class]:-$SNAPSHOT_CLASS_DEFAULT}
   valid pod "${OPT[snapshot-class]}" || die "snapshot: --snapshot-class '${OPT[snapshot-class]}' is no name of a VolumeSnapshotClass"
   use_run
@@ -323,10 +324,23 @@ held_wait() {
   done
 }
 
+held_words() {
+  local word hide="" words=()
+  for word; do
+    case $word in
+      --private-projects) hide=1 ;;
+      --*) hide="" ;;
+      *) [ -z "$hide" ] || word="(not printed)" ;;
+    esac
+    words+=("$word")
+  done
+  printf '%s\n' "${words[*]}"
+}
+
 held_command() {
   local repeat=$1 rc=0 why
   shift
-  note "HOLD: the command is: $*"
+  note "HOLD: the command is: $(held_words "$@")"
   case $1 in
     repeat)
       if [ -n "$repeat" ]; then HELD_NEXT=repeat; else note "HOLD: no step failed, so there is none to repeat"; fi
@@ -364,7 +378,7 @@ held_window_options() {
   for ((i = 1; i < ${#words[@]}; i += 2)); do
     flag=${words[i]#--}
     [[ ${words[i]} == --* && " $REPLAY_MIX_VALUE_FLAGS api-replicas worker-replicas " == *" $flag "* && $flag != db-reading ]] ||
-      die "tenfold: window ${words[0]} takes no ${words[i]}: it takes replay-mix's flags, --api-replicas and --worker-replicas, each with its value"
+      die "tenfold: window ${words[0]} takes no ${words[i]%%=*}: it takes replay-mix's flags, --api-replicas and --worker-replicas, each with its value"
     ((i + 1 < ${#words[@]})) || die "tenfold: window ${words[0]}: ${words[i]} needs a value"
     case $flag in
       report-note) REPORT_NOTES+=("${words[i + 1]}") ;;
@@ -493,8 +507,18 @@ held_priorities_vacuum() {
     psql_maintenance dispatch 'vacuum (analyze) public.priority_members' >/dev/null || die "tenfold: vacuuming priority_members after the migrate step failed"
 }
 
+held_copy_check() {
+  local copy_id
+  postgres_up
+  put_loadgen
+  copy_id=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .copy_id) ||
+    die "tenfold: reading the finished copy's id from $COPY_DIR/copy.json in the runner failed, so no server was started"
+  reuse_check_complete "$copy_id" tenfold
+}
+
 held_copy_up() {
   local file=$RUN_DIR/tmp/held-copy.json
+  held_copy_check
   if [ "$(state '.copy_up == true and .window_open == null')" = true ] && [ -n "$(find_pod dispatch 2>/dev/null)" ]; then return 0; fi
   state_set 'del(.copy_up)'
   stop_copy
@@ -675,6 +699,7 @@ held_take_over() {
   ensure_daemons
   held_postgres_private
   put_loadgen
+  [ "$(state '[.steps.copy, .steps.start] | any(.ended_at != null and .passed_over != true)')" != true ] || held_copy_check
   [ "$(state '.listeners == null')" != true ] || apply_manifest dispatch-listener.yaml
   for log in $(state 'select(.from_snapshot == null) | (.copy.migrate_jobs // {})[] | .log'); do
     kube_read exec "$RUNNER_POD" -c runner -- cat "$STAGE_LOG_DIR/$log" >"$RUN_DIR/stage-logs/$log" ||
@@ -697,7 +722,10 @@ cmd_next() {
     down) [[ "${inner[*]}" =~ ^down(\ --discard-copy)?$ ]] || die "next: down takes no argument but --discard-copy" ;;
     window) valid step "${inner[1]:-}" || die "next: window needs a NAME of letters, digits, '.', '_' and '-'" ;;
     restore | copy | snapshot | start | replay-mix) ;;
-    *) die "next: '${inner[0]:-}' is no command of a held tenfold: give repeat, go-on, window, restore, copy, snapshot, start, replay-mix, release or down after --" ;;
+    *)
+      a=${inner[0]:-}
+      die "next: '${a%%=*}' is no command of a held tenfold: give repeat, go-on, window, restore, copy, snapshot, start, replay-mix, release or down after --"
+      ;;
   esac
   use_run
   [ -f "$RUN_DIR/held" ] || die "next: tenfold holds run $RUN only where its log says HOLD, and it does not now; nothing was given to it"
