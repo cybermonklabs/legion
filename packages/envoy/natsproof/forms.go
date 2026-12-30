@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
@@ -78,7 +77,7 @@ func (o *otherForms) keys(at string, block map[string]any, taken ...string) {
 
 func (o *otherForms) text(where, what string, value any, form *regexp.Regexp) string {
 	text, _ := value.(string)
-	if !utf8.ValidString(text) || !form.MatchString(text) {
+	if !form.MatchString(text) {
 		o.add(where + ": " + what)
 	}
 	return text

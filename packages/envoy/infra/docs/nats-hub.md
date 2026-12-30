@@ -2032,7 +2032,7 @@ A refusal names each server, each account and the kind of what differs:
   - In a subject: words between dots, `*` for one word, and `>` at the end.
     A word is `$` with capital letters, such as `$JS`, or plain text.
     In plain text, a `%` has two hex digits after it, as in `%2E`.
-    Plain text has no U+FFFD, since a server shows each byte that is no text as that character.
+    Plain text has no byte that is not UTF-8, and no U+FFFD, since a server shows each such byte as that character.
     So the name of a machine cannot have `$`, `{`, `}`, `"`, U+FFFD or an invisible character here, though the component takes it.
   - In a mapping: one target, or a list of targets with a whole number as the `weight` of each.
     A target may have `$1` as a word, for what the first wildcard of its source took, and so on.
