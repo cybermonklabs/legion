@@ -795,6 +795,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
 });
 
 for (const width of [360, 1280]) {
+  // SLOW(>=2s): two sessions seeded, one page load, then six taps beside three boxes and two on names.
   test(`by touch at ${width} px a tap beside an agent's box ticks it, and the names and the next row keep their own taps`, async ({
     browser,
   }) => {

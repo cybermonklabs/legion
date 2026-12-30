@@ -766,6 +766,7 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
 });
 
 for (const width of [390, 1280]) {
+  // SLOW(>=2s): a project and two issues seeded, one page load, then six taps beside three boxes.
   test(`by touch at ${width} px a tap beside a 16 px box of the table's header or rows ticks that box alone`, async ({
     browser,
   }) => {
