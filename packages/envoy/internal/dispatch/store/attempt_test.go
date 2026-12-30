@@ -272,6 +272,67 @@ func TestAnAttemptHoldsItsConflictWhereverItsCallerReadsIt(t *testing.T) {
 	}
 }
 
+func TestAnAttemptHoldsTheConflictsOfTheRequestPool(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Request(t, openAttemptStore(t)).Pool
+	viewed := store.WithViewer(t.Context(), store.Viewer{})
+	inATransaction := func(sends ...func(context.Context, pgx.Tx) error) func(context.Context) error {
+		return func(ctx context.Context) error {
+			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				for _, send := range sends {
+					if err := send(ctx, tx); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}
+	}
+	inASavepoint := func(ctx context.Context, tx pgx.Tx) error {
+		return pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error { return execOf(conflictInTheSecond)(ctx, savepoint) })
+	}
+	const refusedAtItsClose = `insert into attempt_items (note) values ('` + noteRefusedAtItsClose + `')`
+	for _, work := range []struct {
+		name string
+		run  func(context.Context) error
+		at   store.RefusalPlace
+	}{
+		{"a statement after a write", inATransaction(execOf(attemptWrite), execOf(conflictInTheSecond)), store.AtStatement},
+		{"a row after a write", inATransaction(execOf(attemptWrite), func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, conflictInTheOnlyRow).Scan(new(int32))
+		}), store.AtRowRead},
+		{"a batch after a write", inATransaction(execOf(attemptWrite), batchOf(conflictInTheOnlyRow)), store.AtBatchItem},
+		{"a savepoint after a write", inATransaction(execOf(attemptWrite), inASavepoint), store.AtStatement},
+		{"a commit", inATransaction(execOf(refusedAtItsClose)), store.AtCommit},
+		{"a row on the pool itself", func(ctx context.Context) error {
+			return pool.QueryRow(ctx, conflictInTheOnlyRow).Scan(new(int32))
+		}, store.AtRowRead},
+		{"the rows of a batch on the pool itself", func(ctx context.Context) error {
+			return batchItem(ctx, pool, conflictInTheSecond, func(results pgx.BatchResults) error { return collectNumbers(results.Query()) })
+		}, store.AtRowRead},
+	} {
+		t.Run(work.name, func(t *testing.T) {
+			ctx, attempt := store.WithAttempt(viewed)
+			err := work.run(ctx)
+			if held := attempt.Refusals(); !attempt.RefusedWith(err) || len(held) != 1 || held[0].Place != work.at {
+				t.Errorf("the attempt holds %+v after its caller read %v, want that one refusal, at %q", held, err, work.at)
+			}
+			if reasons := attempt.Durable(); len(reasons) != 0 {
+				t.Errorf("work that Postgres refused made the attempt durable: %q", reasons)
+			}
+			if beside := work.run(store.AsideFromRequest(ctx)); beside == nil || attempt.RefusedWith(beside) {
+				t.Errorf("a conflict beside the attempt (%v) is held as the attempt's own", beside)
+			}
+		})
+	}
+	t.Run("a write that committed", func(t *testing.T) {
+		ctx, attempt := store.WithAttempt(viewed)
+		if err := inATransaction(execOf(attemptWrite))(ctx); err != nil || len(attempt.Durable()) == 0 {
+			t.Errorf("the attempt is durable by %q after its write answered %v, want a stored write that makes it durable", attempt.Durable(), err)
+		}
+	})
+}
+
 func TestAnAttemptThatStoredAWriteOrMayHaveIsDurable(t *testing.T) {
 	t.Parallel()
 	database := openAttemptStore(t)

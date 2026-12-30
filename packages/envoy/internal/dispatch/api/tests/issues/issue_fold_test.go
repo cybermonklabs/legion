@@ -449,7 +449,7 @@ func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 	apitest.RequireRefused(t, <-apitest.StartResultRequest(handler, fold), http.StatusBadRequest, "INVALID_ISSUE")
 }
 
-func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *testing.T) {
+func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testing.T) {
 	rig := testserver.ChildStatusRig(t)
 	ctx := context.Background()
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
@@ -496,8 +496,12 @@ func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *te
 		if err := gate.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		apitest.RequireRefusedNaming(t, "the fold after its deadlock",
-			testwait.Receive(t, "the fold's answer", fold), http.StatusBadRequest, "INVALID_ISSUE", unborn)
+		apitest.RequireTaken(t, "the fold after its deadlock", testwait.Receive(t, "the fold's answer", fold), http.StatusOK)
+		(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "done", parent)
+		mark, ok := apitest.NewestEventPayload[map[string]any](t, rig.Database, "issue.closed", child)["close"].(map[string]any)
+		if !ok || mark["disposition"] != "cancelled" || mark["folded_into"] != unborn {
+			t.Fatalf("the stored close has mark %v, want cancelled into %s", mark, unborn)
+		}
 		return
 	}
 	t.Fatal("in each of 3 rounds Postgres broke the cycle in the test's transaction, so no round reached the fold's deadlock")
