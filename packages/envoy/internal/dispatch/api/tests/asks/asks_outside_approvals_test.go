@@ -372,6 +372,48 @@ func requireV2ApprovalRefusal(
 	}
 }
 
+func TestAWriteThatWaitedBehindTheRemovalOfItsDocumentFindsNoVersion(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	first, second := rig.backends(t)
+	alice, session := apitest.OutsidePerson("alice"), apitest.OutsideSession("session-behind-a-removal")
+	for _, write := range []struct {
+		name, route string
+		caller      apitest.OutsideCaller
+		body        map[string]any
+	}{
+		{name: "a review", route: "reviews", caller: alice, body: map[string]any{"state": "approved"}},
+		{name: "an approval request", route: "approval-requests", caller: session},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(write.name+" on "+version, func(t *testing.T) {
+				issue := apitest.CreateOutsideIssue(t, rig.handler, "BEHIND", "Behind a removal: "+write.name+" on "+version, "A spec.\n")
+				document := apitest.EmptyDocument(t, rig.handler, issue.Key, "notes.md").ID
+				at := "/api/" + version + "/artifacts/" + document
+
+				answers := rig.queue(t, issue.Key,
+					outsideWriter{backend: first, send: func(handler http.Handler) *httptest.ResponseRecorder {
+						return alice.Send(t, handler, http.MethodDelete, at, nil)
+					}},
+					outsideWriter{backend: second, send: func(handler http.Handler) *httptest.ResponseRecorder {
+						return write.caller.Send(t, handler, http.MethodPost, at+"/"+write.route, write.body)
+					}})
+
+				if answers[0].Code != http.StatusNoContent {
+					t.Fatalf("the removal: status=%d body=%s, want 204", answers[0].Code, answers[0].Body.String())
+				}
+				requireAgreementRefusal(t, write.name, answers[1], http.StatusConflict, "NO_VERSION")
+				if asks := apitest.OutsideAsksOf(t, rig.handler, issue.Key, "all"); len(asks) != 0 {
+					t.Errorf("the refusal leaves the asks %s, want none", apitest.AsJSON(t, asks))
+				}
+				if events := outsideEventsOf(t, rig.handler, issue.Key); events[len(events)-1].Type != "artifact.removed" {
+					t.Errorf("the last event of the issue is %s, want the removal's: the refusal writes none", events[len(events)-1].Type)
+				}
+			})
+		}
+	}
+}
+
 func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
