@@ -424,7 +424,7 @@ func TestAMarginCommitAfterAnInstallChangesNoContentAndRendersNothing(t *testing
 			service, id := newResidentReadService(t, calloutsDocument)
 			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 			waitForLandedAppends(t, service, id)
-			installRespellingSchema(t)
+			installNow(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 			notes := make(chan []byte, 8)
 			service.OnCommitNoteForTest(func(room string, note []byte) {
 				if room == id {
@@ -474,7 +474,7 @@ func TestAReadThatTookTheEarlierSchemaLeavesTheInstalledSchemasReadingHeld(t *te
 	room := newRoomPeer(t, service, id, 1, reuseAlice, nil).room()
 	waitForLandedAppends(t, service, id)
 	rendering, earlier := service.renderingOf(room), pmdoc.ServedSchema()
-	installRespellingSchema(t)
+	installNow(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	renders := countRenders(t)
 	read := func(when string) {
 		t.Helper()

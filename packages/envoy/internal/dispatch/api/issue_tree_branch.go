@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
@@ -84,31 +85,31 @@ func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope str
 	digest := sha256.Sum256(append(append(identity, 0), projectScope...))
 	asked.reader = hex.EncodeToString(digest[:16])
 	if asked.view != "" && (asked.branch != "" || asked.kind != "" || query.CommentsBefore != "") {
-		return treeQuery{}, errorf(apicode.InvalidQuery, "view=plan does not go beside branch, kind or comments_before")
+		return treeQuery{}, core.Errorf(apicode.InvalidQuery, "view=plan does not go beside branch, kind or comments_before")
 	}
 	if before := query.CommentsBefore; before != "" {
 		if asked.branch != "" || asked.kind != "" {
-			return treeQuery{}, errorf(apicode.InvalidQuery, "comments_before does not go beside branch or kind")
+			return treeQuery{}, core.Errorf(apicode.InvalidQuery, "comments_before does not go beside branch or kind")
 		}
 		at, id, _ := strings.Cut(before, ",")
-		stamp, timeErr := time.Parse(threadActivityTime, at)
+		stamp, timeErr := time.Parse(core.ThreadActivityTime, at)
 		parsed, idErr := uuid.Parse(id)
-		if timeErr != nil || idErr != nil || stamp.UTC().Format(threadActivityTime)+","+parsed.String() != before {
-			return treeQuery{}, errorf(apicode.InvalidQuery, "comments_before must be <made_at>,<id>")
+		if timeErr != nil || idErr != nil || stamp.UTC().Format(core.ThreadActivityTime)+","+parsed.String() != before {
+			return treeQuery{}, core.Errorf(apicode.InvalidQuery, "comments_before must be <made_at>,<id>")
 		}
 		asked.before = &treeCommentPosition{madeAt: stamp, id: parsed.String()}
 	}
 	if text := query.Cursor; text != "" {
 		if len(text) > 4096 {
-			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor")
+			return treeQuery{}, core.Errorf(apicode.InvalidQuery, "invalid cursor")
 		}
 		data, err := base64.RawURLEncoding.DecodeString(text)
 		var cursor treeCursor
 		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.View != asked.view || cursor.Before != query.CommentsBefore {
-			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
+			return treeQuery{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
 		if cursor.SourceArtifact != "" && (cursor.Source != "" || uuid.Validate(cursor.SourceArtifact) != nil) {
-			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
+			return treeQuery{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
 		asked.cursor = &cursor
 	}
@@ -141,37 +142,37 @@ type treeCommentPosition struct {
 }
 
 func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.readyPool(); err != nil {
-		s.writeHandlerError(w, r, err)
+	if _, err := s.ReadyPool(); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	who, viewer, ok := s.actingViewer(w, r)
+	who, viewer, ok := s.ActingViewer(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[issueTreeQuery](r)
-	decoded, _ := decodedV2(r)
-	if _, present := decoded.values["session"]; present {
-		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "unknown issue tree query parameter %q", "session"))
+	query := core.V2Query[issueTreeQuery](r)
+	decoded, _ := core.DecodedV2(r)
+	if _, present := decoded.Values["session"]; present {
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "unknown issue tree query parameter %q", "session"))
 		return
 	}
 	for _, name := range []string{"branch", "cursor", "comments_before"} {
-		if values := decoded.values[name]; len(values) != 0 && values[0] == "" {
-			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "%s is a nonempty value given once", name))
+		if values := decoded.Values[name]; len(values) != 0 && values[0] == "" {
+			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "%s is a nonempty value given once", name))
 			return
 		}
 	}
 	asked, err := parseIssueTreeQuery(query, who, treeProjectScope(r))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
-	if err := s.refuseMissingIssueOnPool(r.Context(), key); errors.Is(err, pgx.ErrNoRows) {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "issue not found"))
+	if err := s.RefuseMissingIssueOnPool(r.Context(), key); errors.Is(err, pgx.ErrNoRows) {
+		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "issue not found"))
 		return
 	} else if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if asked.kind == "issue" {
@@ -179,35 +180,35 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	answer, _, err := prepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (displaymodel.IssueTreeRead, error) {
+	answer, _, err := core.PrepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (displaymodel.IssueTreeRead, error) {
 		source := issuetree.NewStoreSource(tx, key, who, viewer)
 		if asked.view == "plan" {
 			return s.issuePlanPage(r.WithContext(attempt), source, key, asked, tx)
 		}
-		return s.issueTreePage(attempt, source, tx, key, query, asked, wantsDisplayTrees(r))
+		return s.issueTreePage(attempt, source, tx, key, query, asked, core.WantsDisplayTrees(r))
 	})
 	if asked.view != "plan" && errors.Is(err, issuetree.ErrNodeTooLarge) {
-		err = errorf(apicode.TreeNodeTooLarge, "a tree node cannot fit on a page")
+		err = core.Errorf(apicode.TreeNodeTooLarge, "a tree node cannot fit on a page")
 	}
 	if errors.Is(err, issuetree.ErrDocumentOrderOwed) {
-		refusal := errorf(apicode.BlockIndexOwed, "the tree's document order is still being indexed")
+		refusal := core.Errorf(apicode.BlockIndexOwed, "the tree's document order is still being indexed")
 		if asked.view == "plan" {
-			refusal = errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
+			refusal = core.Errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
 		}
-		refusal.retryAfter = blockIndexOwedRetryAfter
+		refusal.RetryAfter = core.BlockIndexOwedRetryAfter
 		err = refusal
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) issueTreePage(ctx context.Context, source *issuetree.StoreSource, tx store.Queryer, key string, query issueTreeQuery, asked treeQuery, trees bool) (displaymodel.IssueTreeRead, error) {
@@ -219,18 +220,18 @@ func (s *server) issueTreePage(ctx context.Context, source *issuetree.StoreSourc
 			return displaymodel.IssueTreeRead{}, err
 		}
 		if position.ID == "" {
-			return displaymodel.IssueTreeRead{}, errorf(apicode.NotFound, "no visible branch of this issue")
+			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.NotFound, "no visible branch of this issue")
 		}
 	}
 	before := query.CommentsBefore
 	if c := asked.cursor; c != nil {
 		if c.Issue != key || !c.matchesBranch(position.ID) {
-			return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "cursor does not match this branch")
+			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "cursor does not match this branch")
 		}
 		position.After = c.Source
 		if c.SourceArtifact != "" {
 			if position.Kind != "issue" || position.ID != key {
-				return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
+				return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 			}
 			var found bool
 			var err error
@@ -239,7 +240,7 @@ func (s *server) issueTreePage(ctx context.Context, source *issuetree.StoreSourc
 				return displaymodel.IssueTreeRead{}, err
 			}
 			if !found {
-				return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
+				return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 			}
 		}
 	}
@@ -259,7 +260,7 @@ func (s *server) issueTreePage(ctx context.Context, source *issuetree.StoreSourc
 			window = asked.cursor.Window
 		}
 		if !validCommentWindow(window, asked.before) {
-			return displaymodel.IssueTreeRead{}, errorf(apicode.InvalidQuery, "the comment window does not match this request")
+			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "the comment window does not match this request")
 		}
 		source.UseCommentWindow(window)
 	}
@@ -272,7 +273,7 @@ func (s *server) issueTreePage(ctx context.Context, source *issuetree.StoreSourc
 		return c.encode(nil)
 	}
 	if window != nil && window.HasOlder {
-		value := window.Oldest.MadeAt.UTC().Format(threadActivityTime) + "," + window.Oldest.ID
+		value := window.Oldest.MadeAt.UTC().Format(core.ThreadActivityTime) + "," + window.Oldest.ID
 		answer.CommentsBefore = &value
 	}
 	var root *displaymodel.IssueTreeNode

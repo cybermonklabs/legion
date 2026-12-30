@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -71,9 +70,7 @@ type Ledger struct {
 	askAuthors   map[string]map[string]model.Actor
 	owners       map[string]artifactOwner
 	lockedOwners map[string]lockedOwner
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	liveAhead    *[]processes.Process
 	membersAhead map[string]roomMembersRead
 }
 
@@ -597,11 +594,10 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // (UnderWriteSchema); where the served schema is no longer the one the step's document was last
 // written under, the whole step runs once more under the served schema and its second result
 // replaces the first, so no step stores what it read or decided under two schemas. A second
-// install during that run answers ErrSchemaChangedDuringWrite. Across steps, the write stores its
-// rows in the order its steps made them, each spelled whole under the one schema its step ran
-// under, and the commit refuses no install on its own: a row made before an install keeps its
-// spelling, and the next writer that meets it runs whole once. A read inside the write runs under
-// its own schema (underOneSchema).
+// install during that run answers ErrSchemaChangedDuringWrite. Across steps, each row the write
+// stores is spelled whole under the one schema its step ran under, and the commit refuses no
+// install on its own: a row made before an install keeps its spelling, and the next writer that
+// meets it runs whole once. A read inside the write runs under its own schema (underOneSchema).
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx, schema: pmdoc.ServedSchema(), pinned: true}
 	ledger.openQueue(tx, writequeue.Hooks{
@@ -857,7 +853,6 @@ func (l *Ledger) release() {
 	l.lockedRooms = nil
 	l.owners = nil
 	l.lockedOwners = nil
-	l.liveAhead = nil
 	l.membersAhead = nil
 	l.events = nil
 	l.Asks = asks.NewUnsent(l.writes)
