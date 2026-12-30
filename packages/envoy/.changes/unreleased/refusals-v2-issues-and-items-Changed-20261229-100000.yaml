@@ -8,10 +8,7 @@ body: |-
   `/api/v2/block-schema`, `/api/v2/words` and the markdown round trips) now answer each refusal the
   API writes as an RFC 9457 problem under `application/problem+json`: `type`, `title`, `status` and
   `detail` (equal to `error`), then `code`, `error` and every member the refusal carried before, in
-  the same order. The router's own refusals at those paths stay `{code, error}` under
-  `application/json` until every route answers problems: the cookie-origin 403 `ORIGIN_REFUSED`,
-  the 400 `FORWARDED_FOR_INVALID` of an invalid `X-Forwarded-For` and the dev-host 421
-  `HOST_MISMATCH`. Every `/api/v1` route and every other `/api/v2` route keeps `{code, error}`.
+  the same order. Every `/api/v1` route keeps `{code, error}`.
 
   These refusals no longer carry an upstream's words, on `/api/v1` and `/api/v2` alike:
   `GITHUB_UNREADABLE` for a read of a linked repository that GitHub did not answer,

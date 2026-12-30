@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-const sessionMoveWatch = "system:serviceaccount:workspaces:move-watch"
+const sessionMoveWatch = apitest.SessionMoveWatch
 
 // Only the watch's own projected token, for Dispatch's audience, from the issuer its entry pins,
 // under the exact subject listed, consumes a session move, and on the consume route alone. A token

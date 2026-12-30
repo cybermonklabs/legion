@@ -22,11 +22,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AuthorizeRequestKey:    (&server{Server: s}).authorizeGoingPlanKey,
 		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredGoingPlan,
 		IDs:                    &core.IdRoute{Reason: "review changes only the signed-in person's run"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal,
-			{Condition: apicode.GoingPlanMissing, Code: apicode.GoingPlanNotFound},
-			{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput},
-			{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
-			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired},
-			core.EnvoyUnreachableRefusal, core.TransactionPastBoundRefusal, core.CommitPastBoundRefusal},
+		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, goingRunMissingRefusal,
+			apicode.Refusal{Condition: apicode.GoingPlanMissing, Code: apicode.GoingPlanNotFound},
+			apicode.Refusal{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput},
+			apicode.Refusal{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
+			apicode.Refusal{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired},
+			core.EnvoyUnreachableRefusal, core.TransactionPastBoundRefusal, core.CommitPastBoundRefusal),
 	}
 })

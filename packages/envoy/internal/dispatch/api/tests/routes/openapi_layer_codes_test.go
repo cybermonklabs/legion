@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type layerRefusal struct {
@@ -294,7 +295,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 				t.Fatalf("%s %s answered %d %s %q, want the layer's %s", refusal.method, refusal.pattern, response.Code, code, text, refusal.code)
 			}
 			want := "application/json"
-			if testserver.RefusesInProblems(refusal.method, "/api/v2"+refusal.pattern) {
+			if testserver.RefusesInProblems(apptest.ReadOnlyTable(), refusal.method, "/api/v2"+refusal.pattern) {
 				want = apirefusal.ProblemContentType
 			}
 			if media := response.Header().Get("Content-Type"); media != want {

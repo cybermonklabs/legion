@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -454,7 +455,7 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 		handler := testserver.AgentsHandlerWithStore(t, listener.URL, database)
 		for _, path := range []string{"/api/v1/agents", "/api/v2/agents"} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-			testserver.RequireEnvoyRefilling(t, path, response, want)
+			testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), path, response, want)
 		}
 	}
 

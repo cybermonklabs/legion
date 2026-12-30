@@ -15,7 +15,9 @@ body: |-
 
   A multipart upload that its client cuts short answers `REQUEST_BODY_UNREADABLE` on `/api/v2`, and
   a malformed one answers `INVALID_BODY` in fixed words. A live-socket refusal written with a code
-  that no frame carries is sent as `INTERNAL`, and the server logs the line that wrote it.
+  that no frame carries is sent as `INTERNAL`, and the server logs the line that wrote it. The log
+  line of a refusal whose Envoy listener call Dispatch's own window ended names that window in
+  `call_window`.
 time: 2026-12-30T18:00:00Z
 custom:
     Issue: every-v2-refusal-a-problem

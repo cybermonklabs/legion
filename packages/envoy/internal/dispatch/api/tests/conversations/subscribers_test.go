@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -395,7 +396,7 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 			refuse(path, refilling)
 			response, refillingLines := read(route)
 			pattern := strings.ReplaceAll(strings.ReplaceAll(route, key, "{key}"), document.ID, "{id}")
-			testserver.RequireEnvoyRefilling(t, pattern, response, "7")
+			testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), pattern, response, "7")
 
 			refuse(path, plain)
 			response, plainLines := read(route)
