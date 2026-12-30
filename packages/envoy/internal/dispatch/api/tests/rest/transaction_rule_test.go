@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -556,6 +558,8 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 	running, endRunning := context.WithTimeoutCause(context.Background(), time.Hour, core.ErrTransactionPastBoundForTest)
 	defer endRunning()
 	underWay := context.WithValue(running, core.TransactionBoundKeyForTest{}, struct{}{})
+	left, leave := context.WithCancel(underWay)
+	leave()
 	other, endOther := context.WithDeadline(context.Background(), past)
 	defer endOther()
 	commit := func(ctx context.Context, err error) error {
@@ -570,13 +574,15 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 	}{
 		{"the bound's deadline", bound, fmt.Errorf("lock the issue's owner: %w", context.DeadlineExceeded),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"Postgres's statement_timeout under the bound", underWay, &pgconn.PgError{Code: "57014"},
+		{"Postgres's statement_timeout under the bound", underWay, &pgconn.PgError{Code: pgerrcode.QueryCanceled},
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"Postgres's statement_timeout read once the bound's deadline passed", bound, &pgconn.PgError{Code: "57014"},
+		{"Postgres's statement_timeout read once the bound's deadline passed", bound, &pgconn.PgError{Code: pgerrcode.QueryCanceled},
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"Postgres's lock_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: "55P03"}),
+		{"a statement Postgres cancelled under the bound once the client left", left, &pgconn.PgError{Code: pgerrcode.QueryCanceled},
+			http.StatusInternalServerError, "INTERNAL"},
+		{"Postgres's lock_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: pgerrcode.LockNotAvailable}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"Postgres's transaction_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: "25P04", Severity: "FATAL"}),
+		{"Postgres's transaction_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: sqlstate.TransactionTimeout, Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a COMMIT whose answer the bound cut off", bound, commit(bound, fmt.Errorf("commit: %w", context.DeadlineExceeded)),
 			http.StatusServiceUnavailable, "TRANSACTION_OUTCOME_UNKNOWN"},
@@ -588,13 +594,13 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 		{"a commit step the bound ended before the COMMIT was sent", bound,
 			commit(bound, &store.BeforeCommitError{Err: fmt.Errorf("mark an idempotency key committed: %w", context.DeadlineExceeded)}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"a COMMIT Postgres refused at its statement_timeout", underWay, commit(underWay, &pgconn.PgError{Code: "57014"}),
+		{"a COMMIT Postgres refused at its statement_timeout", underWay, commit(underWay, &pgconn.PgError{Code: pgerrcode.QueryCanceled}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"a COMMIT Postgres ended at its transaction_timeout", underWay, commit(underWay, &pgconn.PgError{Code: "25P04", Severity: "FATAL"}),
+		{"a COMMIT Postgres ended at its transaction_timeout", underWay, commit(underWay, &pgconn.PgError{Code: sqlstate.TransactionTimeout, Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a deadline of another's", other, fmt.Errorf("lock the issue's owner: %w", context.DeadlineExceeded),
 			http.StatusInternalServerError, "INTERNAL"},
-		{"a lock_timeout of a request with no bound", other, &pgconn.PgError{Code: "55P03"},
+		{"a lock_timeout of a request with no bound", other, &pgconn.PgError{Code: pgerrcode.LockNotAvailable},
 			http.StatusInternalServerError, "INTERNAL"},
 		{"an error of its own once the bound ended", bound, errors.New("remove the document: connection reset"),
 			http.StatusInternalServerError, "INTERNAL"},

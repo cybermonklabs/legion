@@ -574,14 +574,8 @@ func (i *Importer) project(
 	changed := locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
 	var event model.Event
 	if changed {
-		event, err = i.events.Append(ctx, tx, model.Event{
-			ProjectKey: &source.Project,
-			Type:       "architecture.synced",
-			Actor:      SystemActor,
-			Payload: map[string]any{
-				"repo": source.Repo, "branch": source.Branch, "commit": commit, "components": len(parsed.Components),
-			},
-		})
+		event, err = i.events.Append(ctx, tx, model.ArchitectureSynced.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+			model.ArchitectureSyncedEventPayload{Repo: source.Repo, Branch: source.Branch, Commit: commit, Components: len(parsed.Components)}))
 		if err != nil {
 			return model.ArchitectureSource{}, fmt.Errorf("append architecture.synced: %w", err)
 		}
@@ -741,12 +735,8 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	changed := locked.lastError == nil || *locked.lastError != message
 	var event model.Event
 	if changed {
-		event, err = i.events.Append(ctx, tx, model.Event{
-			ProjectKey: &source.Project,
-			Type:       "architecture.sync_failed",
-			Actor:      SystemActor,
-			Payload:    map[string]any{"repo": source.Repo, "branch": source.Branch, "error": message},
-		})
+		event, err = i.events.Append(ctx, tx, model.ArchitectureSyncFailed.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+			model.ArchitectureSyncFailedEventPayload{Repo: source.Repo, Branch: source.Branch, Error: message}))
 		if err != nil {
 			return model.ArchitectureSource{}, fmt.Errorf("append architecture.sync_failed: %w", err)
 		}

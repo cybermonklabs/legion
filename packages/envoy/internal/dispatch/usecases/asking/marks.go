@@ -68,10 +68,9 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 	if err != nil || !changed {
 		return stored, nil, err
 	}
-	return stored, &model.Event{
-		ProjectKey: &project, Type: "user_state.updated", Actor: who,
-		Payload: map[string]any{"login": login, "changed": []string{"snoozed"}},
-	}, nil
+	event := model.UserStateUpdated.New(model.Event{ProjectKey: &project}, who,
+		model.UserStateEventPayload{Login: login, Changed: []string{"snoozed"}})
+	return stored, &event, nil
 }
 
 // Agreement is what a person's mark on an answer came to.
@@ -108,7 +107,7 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 	}
 	mark := asks.Agreement{Login: model.CanonicalLogin(who.ID), AskID: askID, AnswerEvent: answerEvent, AnsweredAt: marked.At}
 	if act := who.Act; act != nil {
-		mark.TokenID, mark.Session = named(act.TokenID), named(act.Session)
+		mark.TokenID, mark.TokenName, mark.Session = named(act.TokenID), named(act.TokenName), named(act.Session)
 	}
 	agreement := Agreement{Agreed: agreed}
 	if agreed {

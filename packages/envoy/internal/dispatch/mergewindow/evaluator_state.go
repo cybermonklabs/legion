@@ -148,33 +148,17 @@ func (e *Evaluator) broker() *events.Broker {
 	return e.ownEvents
 }
 
-const StackLendingChangedEventType = "merge_window.stack_lending_changed"
-
-type StackLendingChangedPayload struct {
-	Repo    string             `json:"repo"`
-	Pass    int64              `json:"pass"`
-	PassAt  time.Time          `json:"pass_at"`
-	Lending []StackLendingEdge `json:"lending"`
-}
-
-type StackLendingEdge struct {
-	Lower  int    `json:"lower"`
-	Lender int    `json:"lender"`
-	Stack  int    `json:"stack"`
-	Trunk  string `json:"trunk"`
-}
-
 func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, lending []deliveryrank.StackLending, passAt time.Time, told bool) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `select lower_pr, lender_pr, stack_number, stack_trunk from merge_window_stack_lending
 		where repo = $1 order by lower_pr, lender_pr`, repo)
 	if err != nil {
 		return nil, err
 	}
-	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackLendingEdge])
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[model.StackLendingEdge])
 	if err != nil {
 		return nil, err
 	}
-	edges := make([]StackLendingEdge, len(lending))
+	edges := make([]model.StackLendingEdge, len(lending))
 	batch := &pgx.Batch{}
 	batch.Queue(`delete from merge_window_stack_lending where repo = $1`, repo)
 	for i, l := range lending {
@@ -182,12 +166,12 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			(repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
 			values ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
-		edges[i] = StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
+		edges[i] = model.StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
-	slices.SortFunc(edges, func(a, b StackLendingEdge) int {
+	slices.SortFunc(edges, func(a, b model.StackLendingEdge) int {
 		if a.Lower != b.Lower {
 			return a.Lower - b.Lower
 		}
@@ -204,8 +188,8 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	if err := tx.QueryRow(ctx, `select nextval('merge_window_judgements')`).Scan(&pass); err != nil {
 		return nil, err
 	}
-	return broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: StackLendingChangedEventType,
-		Actor: model.Actor{Kind: "system", ID: "merge-window"}, Payload: StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}})
+	return broker.AppendOnProjects(ctx, tx, projects, model.StackLendingChanged.New(model.Event{}, model.Actor{Kind: "system", ID: "merge-window"},
+		model.StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}))
 }
 
 func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
