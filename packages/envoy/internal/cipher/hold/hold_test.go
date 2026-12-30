@@ -846,6 +846,54 @@ func TestHoldGateRefusesWhenAHeldAnswerCannotBeWritten(t *testing.T) {
 	})
 }
 
+// TestAReleaseThatCannotBeSavedIsNotRefusedOnTheSavedHold: Dispatch releases a person whose held
+// answer person_standing keeps, while person_standing refuses writes. A check with no time left to
+// ask Dispatch (projectaccess.Fresh, as a relayed approval near its deadline reads) is answered
+// from the answer kept, not from the cache, and the kept row still holds her. With nothing to save
+// the release again, she would stay refused until something else asked Dispatch about her, where
+// R4 ends a hold within 40 seconds of its release. The gate serves the release it could not save,
+// and the first such check that can write saves it.
+func TestAReleaseThatCannotBeSavedIsNotRefusedOnTheSavedHold(t *testing.T) {
+	ctx := t.Context()
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{ada: projectaccess.MemberFull})
+	dispatch.SetHeld(ada, true)
+	r := newRig(dispatch.URL, dispatch.Account, st)
+	if err := r.gate.Check(ctx, ada); !isHeld(err) {
+		t.Fatalf("Check(%s) held = %v, want hold.ErrHeld", ada, err)
+	}
+	if held, _, found := standing(t, st, ada); !found || !held {
+		t.Fatalf("person_standing for %s after the held answer = held %t (found %t), want held: the checks below would prove nothing", ada, held, found)
+	}
+
+	dispatch.SetHeld(ada, false)
+	r.clock.Advance(projectaccess.CacheTTL)
+	refuseWrites(t, st)
+	if err := r.gate.Check(ctx, ada); err != nil {
+		t.Fatalf("Check(%s) released by Dispatch, its save refused = %v, want nil", ada, err)
+	}
+	if held, _, found := standing(t, st, ada); !found || !held {
+		t.Fatalf("person_standing for %s while it refuses writes = held %t (found %t), want the held row still: the checks below would prove nothing", ada, held, found)
+	}
+	noTimeLeft := func() error {
+		t.Helper()
+		short, cancel := context.WithTimeout(projectaccess.Fresh(ctx), 300*time.Millisecond)
+		defer cancel()
+		return r.gate.Check(short, ada)
+	}
+	if err := noTimeLeft(); err != nil {
+		t.Fatalf("a fresh Check(%s) with 0.3 s left, after a release whose save failed = %v, want nil: Dispatch's latest answer releases her", ada, err)
+	}
+
+	allowWrites(t, st)
+	if err := noTimeLeft(); err != nil {
+		t.Fatalf("a fresh Check(%s) with 0.3 s left once the store takes writes = %v, want nil", ada, err)
+	}
+	if held, _, found := standing(t, st, ada); !found || held {
+		t.Fatalf("person_standing for %s once the store takes writes = held %t (found %t), want not held: the check saved the release again", ada, held, found)
+	}
+}
+
 type heldSaveGate struct {
 	*store.Store
 	started, release, done chan struct{}
