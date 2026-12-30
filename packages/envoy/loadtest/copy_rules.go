@@ -458,6 +458,22 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "per-process queue of pending human-edit notices; kept, the copy's first boot would append stale artifact.human_edited events",
 	},
+	"key_fills": {
+		Table: copyRuleOmit,
+		Why:   "probe",
+	},
+	"session_history_complete": {
+		Table: copyRuleOmit,
+		Why:   "probe",
+	},
+	"question_document_removals": {
+		Table: copyRuleOmit,
+		Why:   "probe",
+	},
+	"session_tuple_marks": {
+		Table: copyRuleOmit,
+		Why:   "probe",
+	},
 	"dpop_proofs": {
 		Table: copyRuleOmit,
 		Why:   "credentials: DPoP replay nonces",
