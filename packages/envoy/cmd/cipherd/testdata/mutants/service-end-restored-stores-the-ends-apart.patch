@@ -1,0 +1,19 @@
+# service-end-restored-stores-the-ends-apart: the ends of the log are stored in a transaction of their own, so a command that fails leaves them.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsOnABackupOfAnotherRelease/one_of_this_release_keeps_its_rights_and_no_end_where_the_last_step_fails
+# must fail: TestEndRestoredRightsOnABackupOfAnotherRelease/a_stop_after_the_tables_ends_nothing_and_the_next_run_finishes
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -112,6 +112,12 @@
+ 	if err != nil {
+ 		return enroll.RestoredRights{}, err
+ 	}
++	if err := pgx.BeginTxFunc(ctx, st.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
++		_, err := serviceends.StoreEnds(ctx, tx, log.ends)
++		return err
++	}); err != nil {
++		return enroll.RestoredRights{}, err
++	}
+ 	err = pgx.BeginTxFunc(ctx, st.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+ 		if ended, err = enrollments.EndRestoredRights(ctx, tx, log.keys, log.ends); err != nil {
+ 			return err

@@ -1,0 +1,14 @@
+# service-end-stop-counts-no-revoked-sign-in: a revoked sign-in is not in the number of a copy that stops.
+# package: ./cmd/cipherd/
+# must fail: TestACopyThatStopsLogsHowManyActLinesItWrote/requests_that_end_within_the_shutdown
+--- a/packages/envoy/internal/cipher/api/handlers_ui_personsignin.go
++++ b/packages/envoy/internal/cipher/api/handlers_ui_personsignin.go
+@@ -88,7 +88,7 @@
+ 		writeInternal(w, "revoke person sign-in", err)
+ 		return
+ 	}
+-	s.deps.ActLines.write(SignInRevokedMessage, "caller", callerName, SignInPersonField, person, "signin", id, SignInThumbprintField, revoked.Thumbprint, "tokens_ended", revoked.Tokens)
++	(*ActLines)(nil).write(SignInRevokedMessage, "caller", callerName, SignInPersonField, person, "signin", id, SignInThumbprintField, revoked.Thumbprint, "tokens_ended", revoked.Tokens)
+ 	writeJSON(w, http.StatusOK, personSignInRevokedResponse{State: "revoked", TokensEnded: revoked.Tokens})
+ }
+ 

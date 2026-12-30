@@ -520,15 +520,11 @@ A refusal ends it immediately.
 New requests still require a successful check.
 An earlier person-hold deadline still applies.
 
-**What stays, and what a restore must keep.**
-The ends of pods and accounts stay for ever, in the broker's database and in the login's own tables.
+**What stays.**
+The ends of pods and accounts stay for ever, in the broker's tables and in the login's.
 The end of a path is deleted a day after its connections were cut.
-Where `BROKER_NATS_LOGIN_DATABASE_URL` names another database and only one of the two is restored, `envoy-broker reconcile-service-ends` gives the restored one the ends that it lost ([Bring the ends of pods and accounts together](#bring-the-ends-of-pods-and-accounts-together)).
-While both stand in one database, bring back [the broker's tables alone](#the-brokers-tables-alone-from-a-database-that-has-both).
-Do not roll the shared database back: neither side then has the ends since the backup.
-Whichever way the broker's own tables came back, follow [After a restore of the broker's database](#after-a-restore-of-the-brokers-database).
 
-**The program's log has each act of the operator that was stored**, in one line at INFO, `login: an operator's act was stored`, so it can be read when the database is lost:
+**The program's log has each act of the operator that was stored**, in one line at INFO, `login: an operator's act was stored`, so it can be read when the database is lost ([After a restore of a database](#after-a-restore-of-a-database)):
 
 |`act`|Its fields beside `by`, the operator's account, and `at`, the time by the database's clock|
 |---|---|
@@ -2604,355 +2600,353 @@ It reads only `BROKER_DATABASE_URL`, binds no listener and applies no migration.
 It exits 0 after printing the counts, 2 for a usage error or a database setting that `config.LoadDatabase` refuses, and 3 for a failure to open or read the database.
 [Running a subcommand](#running-a-subcommand) says where to run it.
 
-### After a restore of the broker's database
+### After a restore of a database
 
 A backup gives back each right that was revoked since it was made, and no record in the database says which.
-So end them all, before any copy of the broker starts on the restored database.
+It also lacks each end of a pod or an account since then.
 
-**The login's tables** are those that `BROKER_NATS_LOGIN_DATABASE_URL` names, or that stand in the broker's own database where it is not set.
+**First find your case.**
+The login's tables are those of the sign-in at the Envoy hub.
+They stand in the database that `BROKER_NATS_LOGIN_DATABASE_URL` names or, where it is not set, in the broker's own.
 
-- To bring back both kinds of tables, take every step.
+|What was lost or came back older|The login's tables|Your steps|
+|---|---|---|
+|The whole server, or one database that holds both kinds of tables|A new, empty database|[Both kinds of tables](#both-kinds-of-tables)|
+|The broker's database alone, and the login's own one lives|They stay where they are|[The broker's database alone](#the-brokers-database-alone)|
+|The login's database alone|A new, empty database|[The login's database alone](#the-logins-database-alone)|
 
-- To bring back the broker's tables alone, leave out each step that begins with "Login's tables".
+**Never load a backup of the login's tables.**
+It does not know which sessions were moved since, or whether a maintenance stop stands.
 
-- To bring back the login's tables alone, take the steps of `packages/envoy/infra/docs/nats-hub.md`, "After a restore of the database that holds the paths", instead of these.
+**The words in these steps:**
 
-**Since the backup** means from the moment that the restored data shows until the old database was closed or, if you cannot close it, until the last copy with its address has ended.
-That moment is the beginning of the backup, or the point in time that you restored to; with two backups the earlier one counts, and where a part of the log is missing, always take the wider step.
+- **A copy** is one run of the broker.
+  A container that started again in the same pod is another copy.
+
+- **An older copy** is one that ran on the data from before the restore.
+
+- **Since the backup** means from the moment that the restored data shows until the last older copy ended.
+  That moment is the beginning of the backup, or the point in time that you restored to.
+
+- **The upgrade** is the one to the release with `reconcile-service-ends`.
+  Its last run comes one hour after the last older release ([Bring the ends of pods and accounts together](#bring-the-ends-of-pods-and-accounts-together)).
+
+#### Both kinds of tables
 
 1. Tell people in one message that each of them signs in again once on each machine and approves secrets again.
 
-2. Login's tables: with `BROKER_NATS_HOLD_READ=true`, see before you stop anything that `envoy-infra hold` works, since step 10 needs it:
+2. End each run of the tool that moves sessions, and start none before step 12.
 
-   ```sh
-   envoy-infra hold status --broker-url <address of the broker> \
-     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS>
+3. Stop every copy of the broker, and let none start on the old data again.
+   Go on when no pod of the broker runs, in any cluster that has one: `kubectl -n <namespace> get pods` lists none of them.
+   Look for yourself: a command of the broker sees only the copies that use the database whose address it has.
+
+4. Restore the backup of the broker's database into another database, not over the old one, so that the old one can still be read.
+   Make a new, empty database for the login, whose user may make tables there.
+   From now on `BROKER_DATABASE_URL` names the first, and `BROKER_NATS_LOGIN_DATABASE_URL` the second, also on a stack that did not set it before.
+
+5. [See that the log is complete](#see-that-the-log-is-complete).
+
+6. [End every right of the backup](#end-every-right-of-the-backup), before any copy starts.
+
+   If the last `reconcile-service-ends` of the upgrade had not ended when the backup was made, the broker's database may lack ends that only the login's tables had.
+   Then put the lines on ends into the file from as far back as the log reaches, and replace each pod of a service that is older than the log.
+
+7. See that Dispatch answers, where `BROKER_PROJECT_ACCESS_URL` names it: `GET /healthz` there, from where the broker runs.
+   The backup does not know whom Dispatch has held since, and while Dispatch cannot be asked, the broker can serve such a person.
+
+8. [Start the copies away from the hub](#start-the-copies-away-from-the-hub).
+   If `broker_hold_unchecked_total` rises, Dispatch does not answer them: stop them until it does.
+
+9. Run `envoy-broker reconcile-service-ends`, and go on only when it has left with 0.
+   It gives the login's new tables the ends that step 6 stored.
+
+10. [Write the row of the writer hold](#the-row-of-the-writer-hold-after-a-restore).
+
+11. [Give the address of the hub back](#give-the-address-of-the-hub-back).
+
+12. [Set the paths of the sessions](#set-the-paths-of-the-sessions).
+
+13. [Bring back what the restore took](#bring-back-what-the-restore-took).
+
+#### The broker's database alone
+
+1. Tell people in one message that each of them signs in again once on each machine and approves secrets again.
+
+2. Stop every copy of the broker, and let none start on the old data again, as in step 3 above.
+
+3. Restore the backup into another database, not over the old one.
+   The login keeps its own database: it is alive, and has the paths, the row of the writer hold and the ends.
+
+4. [See that the log is complete](#see-that-the-log-is-complete).
+
+5. [End every right of the backup](#end-every-right-of-the-backup), before any copy starts.
+
+6. Run `envoy-broker reconcile-service-ends`, still before any copy starts.
+   It gets the broker's new address and the login's own, and brings the ends that the login's database has.
+
+   Go on only when it has left with 0.
+   If it leaves with 3 and says that the login's database has no table of the ends, no end stands there: go on without it.
+
+7. See that Dispatch answers, as in step 7 above.
+   Then start the copies with the broker's new address, at the hub as always.
+
+8. [Bring back what the restore took](#bring-back-what-the-restore-took).
+
+#### The login's database alone
+
+**Never run `end-restored-rights` here.**
+It ends every right in the broker's own database, which is the live one.
+
+1. End each run of the tool that moves sessions, and start none before step 8.
+
+2. Make a new, empty database, whose user may make tables there.
+
+3. [Start the copies away from the hub](#start-the-copies-away-from-the-hub), in one ordinary rollout.
+   The old database does not count any more, whether it is closed, away or still open.
+   Go on once no older copy runs.
+
+4. [See that the log is complete](#see-that-the-log-is-complete), for the changes of the writer hold alone.
+
+5. Run `envoy-broker reconcile-service-ends`, and go on only when it has left with 0.
+   It gives the login's new tables the ends that the broker's database has.
+
+6. Give each end that was answered with 503, or got no answer, again with `POST /v1/nats/ends`.
+   Ask each operator for theirs, since the log has no line for them.
+
+   If the last `reconcile-service-ends` of the upgrade had not ended when the database was lost, see that the log is complete for the ends too.
+   Then give each end that the log names again, with an account as `google:<email>`, and replace each pod of a service that is older than the log.
+
+7. [Write the row of the writer hold](#the-row-of-the-writer-hold-after-a-restore), then [give the address of the hub back](#give-the-address-of-the-hub-back).
+
+8. [Set the paths of the sessions](#set-the-paths-of-the-sessions).
+
+#### See that the log is complete
+
+A line that reaches the log store late is missing in what you read.
+The broker then lets that pod or account in again, and nothing reports it.
+
+1. List each older copy that ran at or after the backup, by its `broker listening` line and by what your deployment knows of its pods.
+   For the writer hold, list each that ran at or after the newest `hold_changed` line.
+
+2. Wait until the log holds `broker stopped` of each.
+
+3. Count the lines `login: an operator's act was stored` and `person sign-in revocation relayed` of that copy, from its start to its end.
+   There have to be as many as `act_lines` in its `broker stopped` says.
+
+4. See what counts as lost:
+
+   |What you find|What counts as lost|
+   |---|---|
+   |No `broker stopped` ten minutes after the copy ended. It was killed, or a request still ran when its time to stop was over, or its release does not write the line yet|Its lines from ten minutes before the newest line that the log has of it until its end|
+   |Fewer lines than the number says|Its lines for its whole time|
+
+5. For each such time:
+
+   - Whoever ended a pod or an account in it writes a line for it into the file, as [below](#end-every-right-of-the-backup).
+     For the login's database alone, they give the end again instead.
+
+   - Whoever revoked a person's sign-in in it asks that person to look at their sign-ins until that machine shows up there, and to revoke it.
+     A machine shows up there only once it signs in again.
+
+   - A stop counts as one that stood, unless a `hold_changed` line has an `at` after that time, or everybody who may set a stop says that they set none in it.
+
+**The number does not settle every case.**
+In these, those who run the stack decide, and what nobody can vouch for counts as lost:
+
+- **A copy ended with an error while it started.**
+  It writes no `broker stopped`.
+  If it never served, it had no line to lose.
+
+- **The log store kept a line twice.**
+  The second one can hide a missing one, so count lines that are the same in every field, `time` too, as one.
+
+- **The log has no line at all of a copy.**
+  Only the deployment's own record of its pods shows that it ran.
+
+- **A container started again in its pod.**
+  Each `broker listening` begins another copy with a number of its own.
+
+- **Somebody got an error for a revoked sign-in.**
+  It may be stored all the same, without a line.
+  Whoever sent it sends it again, and the log then has its line.
+
+#### End every right of the backup
+
+**First see whether your own account or pod was ended since the backup.**
+The restore keeps each end with its own time, also yours:
+
+- **Your account has ended:** sign in at Google again, and go on with the new token.
+  The end refuses only the tokens that were issued at its time or before.
+
+- **The pod that you call from has ended:** somebody else goes on, or you go on from another pod.
+  A pod stays ended for ever.
+
+1. Make one file of these log lines of every copy since the backup, one JSON object in each line, as the broker wrote them:
+
+   - `person sign-in revocation relayed`, for each machine that a person signed out
+
+   - `login: an operator's act was stored`, for each end of a pod or an account
+
+   Lines with the act `hold_changed` may stay in the file.
+   If your log store wraps the broker's object in an entry of its own, take the object out first.
+   Start a little before the moment of the backup: a line too many does no harm, and neither does one that comes twice.
+
+   **An end that was answered with 503, or got no answer, has no such line.**
+   Ask each operator for theirs.
+   Whoever sent it writes a line into the file, with the present time.
+   This is the line for a pod, and the one for an account, whose address stands there without `google:`:
+
+   ```json
+   {"message":"login: an operator's act was stored","act":"pod_ended","pod_uid":"<uid>","at":"<time, RFC 3339 in UTC>"}
+   {"message":"login: an operator's act was stored","act":"account_ended","account":"<email>","at":"<time, RFC 3339 in UTC>"}
    ```
 
-   It prints the row.
-   If a database or the broker is away already, it cannot: go on.
-   Correct every other error first.
+   Leave no end out, also not your own.
+   If the log has none of these lines, make an empty file.
 
-3. Login's tables: end each run of the tool that moves sessions, and start none before step 12.
-   Then set `BROKER_NATS_SESSION_PROFILES=restore` on every copy: from then on the hub lets no session in.
-   Note the time at which the last copy without that value ended.
-   If this rollout does not end, as when the login's database is already away, go on: step 4 stops every copy, and each copy that you start later gets the value.
+2. Run `envoy-broker end-restored-rights <file>`.
+   No copy runs that you could exec into, so run it in a pod or a job of its own, with the command `envoy-broker`, and the restored database's `BROKER_DATABASE_URL` with what signs in to it ([Running a subcommand](#running-a-subcommand), its first item).
+   It reads no other setting, and signs in as the user that the copies sign in as.
 
-4. Stop every copy of the broker, and let no deploy start one before step 11.
-   Go on when no pod of the broker runs.
+   **Take the image that is about to serve.**
+   If you go back to an older release, take the image of the newest release that has run on the data of the backup, here and for `reconcile-service-ends`: an older one refuses the database.
 
-5. Where one database holds both kinds of tables and only the broker's are to come back, do [The broker's tables alone, from a database that has both](#the-brokers-tables-alone-from-a-database-that-has-both) instead of this step.
+   Mount the file into that pod, for example from a Kubernetes Secret, which holds 1 MiB at most, and delete the Secret afterwards: the file names persons, accounts and pods.
 
-   Close each old database that you replace: take the right to connect from the user that the broker signs in as, and end that user's connections, or stop the database.
-   If you cannot close it, see that no copy with its address can start.
-   Then restore the backup into another database, never over the old one.
-   From now on, each command and each copy gets the address of each restored database.
-
-6. Login's tables: delete the row of the writer hold in the restored database, after every restore: `delete from nats_hold`.
-   If the backup has no such table, there is nothing to delete.
-   It is safe to delete it first: without the row, each copy with `BROKER_NATS_HOLD_READ=true` lets nobody in at the hub but the operator and the login that cuts connections.
-   A `released` row that stays counts as genuine, although a stop may stand, and step 10 cannot put the right one in its place.
-   If you forgot this step, stop every copy but the lone one, delete the row, restart the lone copy, and go on with step 10.
-
-7. Take each log line `person sign-in revocation relayed` since the backup, and put them into one file, one JSON object in each line, as the broker wrote them.
-   If your log store wraps the broker's object in an entry of its own, take the object out first.
-   Start a little before the moment of the backup: a line too many does no harm.
-   If a part of the log is missing, use the lines that you have, and do step 13 for everybody.
-
-8. Run `envoy-broker end-restored-rights <file>`, or without any such line `envoy-broker end-restored-rights --no-revoked-signins`.
-   No copy runs that you could exec into, so run it in a pod or a job of its own, with the image that is about to serve, the command `envoy-broker`, and the restored database's `BROKER_DATABASE_URL` with what signs in to it ([Running a subcommand](#running-a-subcommand), its first item).
-   Mount the file into that pod, for example from a Kubernetes Secret, which holds 1 MiB at most, and delete the Secret afterwards: the file names persons.
+   The command makes the tables that an older backup lacks, then ends every right and stores each end of the file, all of them or nothing.
 
    **Go on only when it has left with 0.**
 
    |Exit code|What it means|What to do|
    |---|---|---|
-   |1, and it names processes|A broker still counts as serving on this database, so nothing was changed. A backup can hold such a sign of life too|Stop the brokers that it names, wait for the time that it prints, and run it again|
-   |1, and it says that the backup is too old|The last migration of the backup is older than `0065` (`envoy-broker versions` shows it, with all the settings that [Running a subcommand](#running-a-subcommand) names), so nothing was changed|Start no copy. Take a younger backup, and begin again with step 5|
-   |1, with another message|The database refused the work, or the connection to it broke. Nothing was changed, unless it broke while the work was being stored|Correct what the message says, and run it again in both cases|
-   |2|The arguments, the file or `BROKER_DATABASE_URL` cannot be used, so nothing was changed. For a line of the file, the message has its number|Correct it, and run it again|
+   |1, and it names processes|A broker still counts as serving on this database, so nothing was changed. A backup can hold such a sign of life too|Stop every broker on this database, wait for the time that it prints, and run it again|
+   |1, and it says `a backup from before migration 0019 is not supported`, with `relation "broker_serving" does not exist`|The backup has no record of the brokers that serve on it, so nothing was changed|Start no copy. Take a younger backup, and begin again. A database has that migration once a release from after 27 October 2026 has run on it|
+   |1, and it says `changed nothing` with another reason|The message names the reason. A newer release has made versions that this image does not know, or no broker has ever used this database (`records no version`), or the user may not make a missing table (`lacks the right`)|Take the image of that release, correct the address, or take the user that the copies sign in as. Then run it again|
+   |1, with another message|It ended nothing and stored nothing, but some tables of this release may be there. If the connection broke while the work was being stored, all of it may be done|Correct what the message says, and run it again in each case|
+   |2|The arguments, the file or `BROKER_DATABASE_URL` cannot be used, so nothing was changed. For a line of the file, the message has its number. A file that has lines, but none of the two kinds, is refused too|Correct it, and run it again. Where the log has none of these lines, give an empty file|
    |3|The database cannot be opened, so nothing was changed|Correct the address or the sign-in, and run it again|
 
-   It ends all rights or none, and a second run changes nothing.
+3. Compare what it printed with the file.
+   It printed first how many rights of each kind it ended, and then the lines of the file, such as:
 
-9. Login's tables: start **the lone copy**, one pod of the broker that gets no other calls.
-   It has the settings of the other copies, those for the cut and `BROKER_NATS_SESSION_PROFILES=restore` among them, but its `BROKER_NATS_URLS` names an address at which nothing listens, such as `nats://127.0.0.1:1`.
-   It reports itself healthy, so give its pod no label by which the broker's Service finds its pods, and reach it by a port-forward.
-
-   Send it each end since the backup again, with `POST /v1/nats/ends` and a `reason`, until each one has its 200.
-   The program's log lines `login: an operator's act was stored` with the act `pod_ended` or `account_ended` have the ends: take `pod_uid` as it is, and write `account` as `google:<email>`.
-   An end that was answered with 503 or got no answer may have no such line, so whoever sent it sends it again.
-   If a part of the log is missing, ask each operator which pods and accounts they ended.
-   Keep back an end of the pod or the account that you call from until step 11: from then on your calls get 403 `service_ended`.
-   An account that you end again ends from that moment on, so each of its machines needs a newer Google token once more.
-
-10. Login's tables: with `BROKER_NATS_HOLD_READ=true`, write the row of the writer hold anew at the lone copy, by [The row of the writer hold after a restore](#the-row-of-the-writer-hold-after-a-restore).
-    No other copy starts before that section sends you on.
-
-11. If step 9 left the end of your own pod or account, send it now.
-    Then run `envoy-broker reconcile-service-ends`, in the lone copy or in a pod of its own as in step 8, there with all the settings that [Running a subcommand](#running-a-subcommand) names.
-
-    **Go on only when it has left with 0.**
-    If it leaves with 3 and says that a database has no table of the ends, the backup is of an older release: start a lone copy as in step 9, whose start makes the table, and run it again.
-    For every other code, do what [its table](#bring-the-ends-of-pods-and-accounts-together) says.
-
-    See that Dispatch answers, where `BROKER_PROJECT_ACCESS_URL` names it: `GET /healthz` there, from where the broker runs.
-    The backup does not know whom Dispatch has held since, and while Dispatch cannot be asked, the broker can serve such a person.
-
-    Then stop the lone copy if you started one, and start the other copies.
-    Where the login's tables came back too, none of them starts without `BROKER_NATS_SESSION_PROFILES=restore`.
-    If `broker_hold_unchecked_total` rises, Dispatch does not answer them: stop them until it does.
-
-    If step 6 of [The row of the writer hold after a restore](#the-row-of-the-writer-hold-after-a-restore) looked at a stop, end that look now, by step 7 or 8 there.
-
-12. Login's tables: once 12 minutes have passed since the time that you noted in step 3, or since step 4 if that rollout did not end, set the paths of the sessions.
-    As long as the hub lets no program in, since the row of the writer hold is not written or says `held`, keep `restore`, go on with steps 13 and 14, and take this step afterwards.
-    Take steps 3 to 5 of `packages/envoy/infra/docs/nats-hub.md`, "After a restore of the database that holds the paths", and come back here.
-    The last of them gives `BROKER_NATS_SESSION_PROFILES` its former value back, and lets the sessions in.
-
-13. If a part of the log was missing in step 7, ask every person to look at their sign-ins and to revoke each machine that they had revoked before.
-    If step 8 printed `log lines without a thumbprint`, ask the persons below that line: an older release wrote those lines, and they do not say which machine was revoked.
-    A machine shows up there only once it signs in again, so ask them to look until it does.
-
-14. Restart each daemon that registers pods or panes.
-    One whose own data came back older first compares it with the pods that run, by its own guide.
-    Let each actor's registrar register the next generation, and start each agent that runs in a pod in a new process.
-
-If you took a stop out by hand, run `envoy-infra topology check` before the next one: it shows what the old stop may have left at the hub, such as a raised limit.
-If the old stop converted a store or took that back, `nats_cutover` does not show it: tell whoever plans the next one.
-
-### The broker's tables alone, from a database that has both
-
-Every copy is stopped, and this database stays open: each command and each copy keeps its address.
-The login's tables in it are newer than the backup, so none of them may come from there.
-They are the 15 names in `LOGIN` below.
-
-1. Restore the backup into a second database beside it.
-   No copy and no command gets that one's address.
-
-2. See what stands beside the login's tables in the open database (`$OPEN`):
-
-   ```sh
-   LOGIN='connection_label_key|nats_cut_looks|nats_cutover|nats_cuts|nats_ended|nats_hold|nats_hold_log|nats_hold_record_deletes|nats_hold_records|nats_login_schema_migrations|session_list_looks|session_lists|session_path_changes|session_path_refusals|session_paths'
-   psql -At "$OPEN" <<SQL
-   select o.type, o.identity
-   from pg_depend d, pg_identify_object(d.classid, d.objid, 0) o
-   where d.refclassid = 'pg_namespace'::regclass and d.refobjid = 'public'::regnamespace and o.type <> 'extension'
-     and o.identity !~ '^public[.]($LOGIN|session_lists_[^(]*)([(]|\$)'
-     and not exists (select from pg_depend e where e.classid = d.classid and e.objid = d.objid and e.deptype = 'e')
-   order by 1, 2;
-   SQL
+   ```text
+   lines of the file: 14
    ```
 
-   The broker has only tables, their sequences, and functions.
-   Add the name of everything else in this list to `LOGIN`, also of each table, sequence and function that is not the broker's, until the list has only the broker's: what `LOGIN` names stays as it is.
-   Where the tables stand in another schema than `public`, name that one here and in steps 3 and 4.
+   `lines of the file` is the number that `grep -c '' <file>` prints.
+   Every line is in one of the counts below it.
+   Each end that was stored has a line of its own, with its time.
+   Of two ends of a pod the earlier one counts, and of two ends of an account the later one.
+   If an end is missing here that you know of, write its line into the file, and run the command again: it stores what is new, and changes nothing else.
 
-3. Take the broker's tables out of the second database (`$BACKUP`), without what `LOGIN` names:
+#### Start the copies away from the hub
 
-   ```sh
-   pg_dump -Fc -n public --exclude-table="($LOGIN)" -f broker.dump "$BACKUP"
-   pg_restore -l broker.dump | grep -v -E " (SCHEMA|EXTENSION) | ($LOGIN|session_lists_[a-z_]*)[( ]" > broker.list
-   ```
+Each copy gets the new addresses, and each copy at the hub gets these settings in the same step:
 
-4. Save the open database, then drop the broker's tables and functions in it, also those that the backup does not have:
+- **`BROKER_NATS_URLS`** names an address at which nothing listens, such as `nats://127.0.0.1:1`.
 
-   ```sh
-   pg_dump -Fc -f open-before.dump "$OPEN"
-   psql -v ON_ERROR_STOP=1 --single-transaction "$OPEN" <<SQL
-   do \$\$
-   begin
-     execute (select 'drop table ' || string_agg(c.oid::regclass::text, ', ') from pg_class c
-       where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relname !~ '^($LOGIN)\$');
-     execute (select 'drop function ' || string_agg(p.oid::regprocedure::text, ', ') from pg_proc p
-       where p.pronamespace = 'public'::regnamespace and p.proname !~ '^($LOGIN|session_lists_.*)\$'
-         and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'));
-   end \$\$;
-   SQL
-   ```
+- **`BROKER_NATS_SESSION_PROFILES=restore`**, so that the hub lets no session in before its path is set again.
 
-   If it leaves with another code than 0, nothing was dropped.
-   Where it names something of yours that depends on a table of the broker, such as a view, drop that yourself, run it again, and make it anew after step 5.
+  Where `BROKER_NATS_NATIVE_INSTALL` is empty, every session is on the old path, so no path has to be set again: leave the value as it is.
+  But if Dispatch's own database came back older too, set `restore` there as well.
 
-5. Put the backup's tables in their place:
+- **The settings for the cut** stay as they are.
 
-   ```sh
-   pg_restore -L broker.list --single-transaction --exit-on-error -d "$OPEN" broker.dump
-   ```
+A copy that has no `BROKER_NATS_URLS` stays without it, and gets `restore` where the others get it.
 
-   If it leaves with another code than 0, nothing was stored: correct what it says and run it again.
+These copies make the tables in the new database, and then write `the NATS login's database` with `state` `ready` to the log.
+If one says instead that the database cannot be read, correct its address, or the right of its user to make tables.
 
-6. Run `envoy-broker versions` with the open database's address and all the settings that [Running a subcommand](#running-a-subcommand) names.
-   `broker_schema_migrations` has the migrations of the backup, and `nats_login_schema_migrations` still those from before.
-   Then go on with step 7 of [After a restore of the broker's database](#after-a-restore-of-the-brokers-database).
+They report themselves healthy and give out secrets, and nobody gets in at the hub yet.
+Do not run the job that makes the hub's stores (`envoy-infra topology apply`) in that time.
 
-### The row of the writer hold after a restore
-
-This is step 10 of [After a restore of the broker's database](#after-a-restore-of-the-brokers-database).
-A restore of the login's tables alone comes here from step 2 of "After a restore of the database that holds the paths" in `packages/envoy/infra/docs/nats-hub.md`.
+#### The row of the writer hold after a restore
 
 The row says whether a maintenance stop stands.
 With `BROKER_NATS_HOLD_READ=false`, the default, no copy reads it: go on without it.
-Write it before you set `true`, and keep the log lines since the backup until then.
+Before you set `true` later, take these steps, and keep the log lines since the backup until then.
 
-1. Read the newest entry that came back with the backup, and the time of its journal:
+Until the row is written, the hub lets in only the operator and the login that cuts connections.
+Take the broker's ordinary address for `--broker-url` below.
 
-   ```sql
-   select l.gen, l.phase, l.hold_id, r.written_at at time zone 'UTC' as journal_utc
-   from nats_hold_log l left join nats_hold_records r on r.hold_id = l.hold_id and r.kind = 'done'
-   order by l.gen desc limit 1;
-   ```
+1. **See whether a stop stood when the last older copy ended.**
+   [The log has to be complete](#see-that-the-log-is-complete) for it.
+   Take the line `login: an operator's act was stored` with the act `hold_changed` that has the latest `at`:
 
-   If the phase is `held`, note `hold_id` and `journal_utc` for the look at this stop, from step 6 on.
+   |What the log shows|Did a stop stand?|
+   |---|---|
+   |`phase=held`|Yes|
+   |`phase=prepare`|No. Whoever prepared the stop starts again with a new id|
+   |`phase=released`, or no such line|No|
+   |A held command ended with an error after the newest such line|Count it as yes: the command may have changed the row and got no answer|
 
-2. Read in the program's log what happened since the backup: the lines `login: an operator's act was stored` with the act `hold_changed`.
-   The line with the highest `gen` is the newest.
-   `phase=held` begins the stop that `hold` names, `phase=released` ends it, and `phase=prepare` alone is no stop.
-   A copy of an older release writes no such line: for its time, the output of each held command counts like one.
+   **A held command** is an `envoy-infra` command that works under a stop: `hold set`, `hold prove`, `hold release`, `hold abort`, and the work that the stop was taken for.
+   A copy of an older release writes no such line: for its time, take the output of each held command.
 
-   **A held command** is an `envoy-infra` command that works under a stop: `hold set`, `hold prove`, `hold release`, `hold abort`, and the work that the stop was taken for, such as a census of the streams.
-
-   **Count a stop as standing** also if a part of these lines is missing, or if a held command ended in that time with an error: it may have changed the row and got no answer.
-   Nothing is missing if those who run the maintenance name each held command that ran in that time and how it ended.
-
-3. If the newest entry is `held` or `prepare`, and a line shows that this stop was released, take it out by hand ([below](#a-stop-that-was-released-since-the-backup)).
-   Then begin again with step 1.
-
-4. If a stop counts as standing and the newest entry is not `held`, **do not write the row**: a new stop is needed, and this release has no command that sets one without the hub.
-   Without the row, the other copies give out secrets and tokens as usual, but the hub lets in only the operator and the login that cuts connections, so nobody's mail moves.
-   So go on with the restore (step 11, or the next point in `nats-hub.md` if you came from there), and start the other copies like this.
-
-   It ends in one of two ways:
-
-   - Those who run the maintenance name each held command after all, and no stop stands by that.
-     Then write the row by step 5.
-
-   - A release has `envoy-infra hold set --without-hub`.
-     Then stop the other copies, start the lone copy again, write the row by step 5, set the new stop there, and start the others.
-
-5. Write the row by the newest entry.
-   This command finds the number and the phase itself, and opens no connection to the hub.
-   Where the other copies serve already, take their address for `--broker-url`, here and in step 6:
+2. **No stop stood: write the first row.**
+   It is always `released`.
+   This needs an `envoy-infra` with the `hold` commands:
 
    ```sh
-   envoy-infra hold restore --reason <why> --broker-url <address of the lone copy> \
+   envoy-infra hold restore --bootstrap --reason <why> --broker-url <address of the broker> \
      --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS> \
      --signing-key-secret <Secret Manager name of the signing key>
    ```
 
-   |Newest entry|Add|The row then says|
-   |---|---|---|
-   |`held`|`--hold <its hold_id>`|`held`. The stop goes on under its own id|
-   |`prepare`|`--hold <its hold_id>`|`released`, since the command sends that first. End the prepared stop at once, as below|
-   |`released`|nothing|`released`|
-   |none|`--bootstrap`|`released`|
+   It prints `wrote the first row: gen 1, phase released`.
+   Go on with the address of the hub.
 
-   It prints `restored the row: gen <n>, phase <phase>, hold "<id>"`, or with `--bootstrap` `wrote the first row: gen 1, phase released`.
-   If it answers `row_exists`, the row was not deleted after the restore: delete it and run the command again.
-   If it answers `below_floor`, a copy that has read a newer row still runs, or an entry does not verify: restart the lone copy and run it again, and if the answer stays, repair the rows that its message names ("Restoring a lost hold row" in `packages/envoy/infra/README.md`).
+3. **A stop stood: write no row.**
+   The copies get the address of the hub back all the same, and the services stay out as during a stop.
+   Write the first row by step 2 once those who run the maintenance say that it is over.
 
-   After a `prepare` entry, run `envoy-infra hold abort --hold <its hold_id>` with the same options and `--nats nats://127.0.0.1:1`.
-   It opens no connection to the hub for such a stop, but it needs the Kubernetes and Google credentials of each `hold` command.
+   What the stop had done stands in its journal, the table `nats_hold_records` of the old database or of its backup.
+   Read it there before anybody goes on with that work.
+   If neither has it, nobody goes on before those who run the maintenance have settled how far it had come.
 
-   If step 4 sent you here to set a new stop, set it now, before any other copy starts.
-   Else, if the row says `released`, go on with the restore (step 11, or the next point in `nats-hub.md` if you came from there).
+#### Give the address of the hub back
 
-6. **If the newest entry is `held`, nobody starts a held command for this stop before a look at its journal:**
+Only once all of this is true, on every stack:
 
-   ```sh
-   envoy-infra hold status --hold <its hold_id> --broker-url <address of the lone copy> \
-     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS>
-   ```
+- `reconcile-service-ends` has left with 0.
 
-   If it prints `hold set done`, step 7 ends the look, else step 8.
-   Both need the hub, so go on with the restore (step 11, or the next point in `nats-hub.md` if you came from there), and do that step once the other copies serve.
-   The hub lets no program in until then.
+- Each end that has to be given again is given.
 
-7. **The journal shows `hold set done`:** no program was connected any more.
-   Read the newest message at the hub, as the user `service`, or `operator-notifications` where the hub has an `accountLayout`:
+- With `BROKER_NATS_HOLD_READ=true`, the row is written, or a stop stood.
 
-   ```sh
-   export TZ=UTC NATS_URL=<address of the hub> NATS_USER=service NATS_PASSWORD="$(cat <file with the operator's platform token>)"
-   nats --inbox-prefix _INBOX_envoy._operator stream info ENVOY_NOTIFICATIONS
-   nats --inbox-prefix _INBOX_envoy._operator stream get ENVOY_NOTIFICATIONS <Last Sequence>
-   ```
+- 15 minutes have passed since the last older copy ended.
+  The new database has a new key for the labels of the connections, so the cut does not know a connection from before.
 
-   `stream get` prints the time and the subject of the message.
-   Take the next lower sequence as long as it finds no message, since that one was deleted, or prints the subject `notifications.envoy.hold.barrier` or `notifications.envoy.agentinput.cut`, since a held command may have written that one.
-   Stop at `First Sequence`, or at once if the stream holds no message: then the stop goes on.
+Then give each copy its `BROKER_NATS_URLS` back.
+`restore` stays.
 
-   - If the message is younger than `journal_utc`, the stop was released: take it out by hand, as below.
+**Before the job that makes the hub's stores runs again,** run `envoy-infra topology check`.
+No store may be missing, except one that the command itself reports as owed.
+The new database does not know which stores there were, so the job would make a lost one again, empty.
 
-   - Else the stop goes on, and ends in the ordinary way.
+#### Set the paths of the sessions
 
-8. **The journal does not show `hold set done`:** no other held command had begun when the backup was made.
-   See that no maintenance job runs, and that none can start.
-   Then set the stop once more, in a job in the broker's own cluster ("The commands" in `packages/envoy/infra/writerhold/README.md`):
+If `BROKER_NATS_SESSION_PROFILES` was not changed for the restore, there is nothing to do.
 
-   ```sh
-   envoy-infra hold set --hold <its hold_id> --reason <why> --broker-url <address of the broker> \
-     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS> \
-     --signing-key-secret <Secret Manager name of the signing key> \
-     --nats <address of the hub> --probe-token-file <file with the hold probe's platform token> \
-     --broker-cluster <the broker's cluster> --broker-namespace <its namespace> \
-     --broker-deployment <its Deployment> --broker-digest sha256:<digest of the image that serves>
-   ```
+Else take steps 3 to 5 of "After a restore of the login's database" in `packages/envoy/infra/docs/nats-hub.md`.
+Where every session is on the old path, take its step 5 alone.
+It gives `BROKER_NATS_SESSION_PROFILES` its former value back, and lets the sessions in.
+If Dispatch's own database came back older too, wait with it until Dispatch has compared its data and given out its list.
 
-   **End the stop only if those who run the maintenance say that it may end now.**
-   Else it goes on, and ends in the ordinary way.
+#### Bring back what the restore took
 
-   ```sh
-   envoy-infra hold release --hold <its hold_id> --reason <why> --broker-url <address of the broker> \
-     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS> \
-     --signing-key-secret <Secret Manager name of the signing key> \
-     --nats <address of the hub>
-   ```
+1. If `end-restored-rights` printed names below `without a thumbprint`, an older release wrote these lines, and they do not say which machine was revoked.
+   Ask each of these persons to look at their sign-ins until that machine shows up there, and to revoke it.
 
-   If that `hold set` stopped, this ends it instead:
+2. Restart each daemon that registers pods or panes.
+   One whose own data came back older first compares it with the pods that run, by its own guide.
 
-   ```sh
-   envoy-infra hold abort --hold <its hold_id> --reason <why> --broker-url <address of the broker> \
-     --token-file <file with the operator's platform token> --verify-keys <value of BROKER_NATS_HOLD_SIGNING_KEYS> \
-     --signing-key-secret <Secret Manager name of the signing key> \
-     --nats <address of the hub>
-   ```
+3. Let each actor's registrar register the next generation, and start each agent that runs in a pod in a new process.
 
-   None of them changes a stored message.
-   The servers restart once for it, and programs stay out meanwhile.
-   `envoy-infra topology check` then shows what a later command may have left behind.
-
-#### A stop that was released since the backup
-
-Do not end it with a command: its journal in the backup does not show what came later, so `hold release` can refuse, and `hold abort` could undo work that was finished.
-An admin of the database takes it out by hand.
-
-1. Have one of these proofs.
-   Without one, the stop still stands.
-
-   - A line with the act `hold_changed`, the id of this stop in `hold` and `phase=released`.
-
-   - The output of the command that ended it.
-
-   - A message at the hub that is younger than its journal, by step 7 above.
-
-2. See that no maintenance job runs, and that none can start.
-
-3. Save the rows of this stop from the four tables below, then delete them in this order:
-
-   ```sql
-   delete from nats_hold where hold_id = '<id of the stop>';
-   delete from nats_hold_records where hold_id = '<id of the stop>';
-   delete from nats_hold_record_deletes where hold_id = '<id of the stop>';
-   delete from nats_hold_log where hold_id = '<id of the stop>' and phase in ('prepare', 'held');
-   ```
-
-   The first one finds nothing where the row is deleted already.
-
-4. Restart each copy that runs on this database: one that has read the deleted rows refuses the shortened `nats_hold_log` until then.
-
-5. Begin again with step 1 above.
-   Where a part of the log is missing, a stop still counts as standing: the row is not written yet, and step 4 says what to do.
-   The hub lets no program in until the row is written.
+**An end that turns up later** goes to `POST /v1/nats/ends`, with an account as `google:<email>`.
+Until then the broker serves that pod or account.
+An account that you end again ends from that moment on, so each of its machines needs a newer Google token once more.
 
 ### Bring the ends of pods and accounts together
 
@@ -2960,12 +2954,18 @@ The ends that an operator gave stand in two tables: one in the broker's own data
 `envoy-broker reconcile-service-ends` gives each of them what the other has.
 Of two ends of a pod the earlier one counts, and of two ends of an account the later one.
 The time of the run never counts.
-It then ends again what those ends take: the machine logins, their tokens and the enrollments of each ended pod, and the machine logins of each ended account from before its end.
+For each end that it brings to the login's table, the broker also cuts the connections that are open at the hub.
+The command then ends again what those ends take: the machine logins, their tokens and the enrollments of each ended pod, and the machine logins of each ended account from before its end.
+It does not know which clock difference this stack allows, so it also ends a login whose Google token is up to five minutes younger than its account's end.
+That machine logs in once more.
 Everything else goes on.
+
+It reads no setting but the two addresses.
+Without `BROKER_NATS_LOGIN_DATABASE_URL` it takes the login's table from the broker's database, and says so.
 
 Copies may run meanwhile, and you may run it as often as you want.
 A run that finds nothing to do prints four zeros.
-It applies no migration.
+It makes no table: where one of the two databases has no table of the ends, it stops and changes nothing.
 
 **Where a broker of an older release stored ends**, it stored them for the NATS login alone:
 
@@ -2981,14 +2981,15 @@ It applies no migration.
 The routes of the operator and of the tool that moves sessions refuse an ended caller at the older copies too.
 From the first private project on, never roll back below this release: an older one does not refuse an ended pod or account at its other HTTP routes.
 
-**After a restore of one of the two databases or of both**, run it as step 11 of [After a restore of the broker's database](#after-a-restore-of-the-brokers-database) says, with the other steps there: where both came back, neither has the ends since the backup.
+**After a restore,** run it where the steps for [your case](#after-a-restore-of-a-database) say so, and not before: where both databases were lost, neither has the ends since the backup until `end-restored-rights` has stored them from the log.
 
 |Exit code of `reconcile-service-ends`|What it means|What to do|
 |---|---|---|
 |0|Both tables have the same ends, and what they take has ended|Go on|
 |1|It says `not finished: run it again`. Each end that failed has a line of its own. The others are stored, and the four numbers count them|Correct what the lines say, and run it again|
-|2|The arguments or the settings cannot be used, so nothing was changed|Correct them, and run it again|
-|3|One of the two databases cannot be opened or read, so nothing was changed|Correct what the message says, and run it again|
+|2|The arguments or one of the two addresses cannot be used, so nothing was changed|Correct them, and run it again|
+|3, and it says `has no table of the ends`|No copy of this release has started on the database that it names, so nothing was changed|Start a copy of this release, which makes the table, and run it again. After a restore of the broker's database alone, go on without it|
+|3, with another message|One of the two databases cannot be opened or read, so nothing was changed|Correct what the message says, and run it again|
 
 ### Running a subcommand
 
@@ -2996,8 +2997,8 @@ The broker takes the subcommands `end-sessions`, `versions` ([A migration record
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
 rolling `BROKER_DISPATCH_SIGNIN` back, above), `old-sessions`, which counts the sessions the broker
 knew before it kept what each session's tokens were issued for, by kind of principal and by service
-account, and names none, `end-restored-rights` ([After a restore of the broker's
-database](#after-a-restore-of-the-brokers-database)), `reconcile-service-ends` ([Bring the ends of
+account, and names none, `end-restored-rights` ([After a restore of a
+database](#after-a-restore-of-a-database)), `reconcile-service-ends` ([Bring the ends of
 pods and accounts together](#bring-the-ends-of-pods-and-accounts-together)), `issuer-keys` ([Rotating the token-signing
 key](#rotating-the-token-signing-key)), `profiles check`, which reads the
 file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
@@ -3008,9 +3009,9 @@ committed policy head's identity ([The committed policy head](#the-committed-pol
 revision fence](#the-revision-fence)); the removed `airlock-check` is refused naming `profiles
 check`, anything else is refused with a usage line, and `envoy-broker` with no argument serves.
 The first seven, `policy-head` and `policy-addresses` read the broker's database, sign in to it as the server does, and bind no listener.
-`end-sessions`, `versions` and `reconcile-service-ends` read the broker's settings, so each runs in any one-off process of the image that has what the serving broker has, all three items below.
-`revoke-dispatch-signins`, `old-sessions`, `end-restored-rights`, `issuer-keys`, `policy-head` and `policy-addresses` read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so each
-needs the first item alone, signing in by RDS IAM token or by password as that item says:
+`end-sessions` and `versions` read the broker's settings, so each runs in any one-off process of the image that has what the serving broker has, all three items below.
+`revoke-dispatch-signins`, `old-sessions`, `end-restored-rights`, `issuer-keys`, `policy-head` and `policy-addresses` read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), and `reconcile-service-ends` none but that one and `BROKER_NATS_LOGIN_DATABASE_URL` (`config.LoadDatabases`).
+So each of these needs the first item alone, signing in by RDS IAM token or by password as that item says:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -3033,7 +3034,8 @@ run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
 one-off pod, job or container of the image with those settings in its environment.
 `end-sessions` writes through that login, and `revoke-dispatch-signins`, `issuer-keys`, `end-restored-rights` and `reconcile-service-ends` through the broker itself; `versions` and `policy-head` write nothing.
-Run `end-sessions`, `revoke-dispatch-signins` and `issuer-keys` with the image that serves now, `end-restored-rights` and `reconcile-service-ends` with the image that is about to serve, `versions` with the image you mean to roll out, and `policy-head` with a released image, never a build of a branch.
+`end-restored-rights` also makes the tables that a database of an older release lacks, while no copy serves, so its user needs the right to `CREATE` in the schema and has to own the tables that are there, as the user of the serving broker does.
+Run `end-sessions`, `revoke-dispatch-signins` and `issuer-keys` with the image that serves now, `end-restored-rights` and `reconcile-service-ends` with the image that is about to serve, or that of a newer release that has run on the database, `versions` with the image you mean to roll out, and `policy-head` with a released image, never a build of a branch.
 
 ### A broker that signs nobody in
 
@@ -4420,6 +4422,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: could not read which callers with an open answer have ended error=…` | At ERROR, every 3 seconds while a pod with open answers cannot read the ends in the broker's database. It closes no answer for it, and the next reading asks again. |
 | `broker draining drain=<drain>` | SIGTERM or SIGINT: from here on `GET /healthz` answers `503 SHUTTING_DOWN` while every other route is served and the listener stays open, for `BROKER_DRAIN_SECONDS`. A second signal ends the wait at once, logged as `broker: a second signal ended the drain early`. |
 | `broker shutting down` | The drain is over: the broker stops accepting, and the requests still in flight get 60 seconds to finish. That is the server's own `WriteTimeout` — the 45-second request deadline plus the 15 seconds a handler needs to write its answer — because it is the longest exchange the broker allows a request past its headers: one admitted in the drain's last instant still gets its whole deadline. Shutdown closes idle connections at once, and one that has gone five seconds without sending its headers counts as idle, so the budget covers the requests in flight rather than every connection open. |
+| `broker stopped` | A copy that stopped, once every request to its API had ended. `act_lines` is the number of its lines `login: an operator's act was stored` and `person sign-in revocation relayed` since its start, and after it the copy writes none of them, so whoever reads the log sees whether one is missing ([See that the log is complete](#see-that-the-log-is-complete)). A copy that was killed does not write it, and neither does one with an API request that still ran when the 60 seconds of its shutdown were over, which `broker: shutdown` says at WARN, with an `error`. |
 | `broker: listening for the other pods' secret rereads channel=…` | The reread fan-out's receiving half has its `LISTEN` connection. The boot waits up to five seconds for this line before it binds, so on a healthy pod it comes just before `broker listening`; after that it reappears on every redial. |
 | `broker: a Postgres listener has no connection; redialing channels=… error=… attempt=… wait_ms=…` | At WARN, from `pglisten`: this pod has lost its `LISTEN` connection and is redialing with a backoff that reaches thirty seconds. **A pod logging this is outside the fan-out for every name** — losing the `LISTEN` does not by itself fail readiness, so the pod can go on passing `/healthz` and serving the whole time while a retag another pod rereads does not reach it until its own five-minute reload. It often does fail readiness at the same time, since `/healthz` pings Postgres and a database the pod cannot reach is the commonest reason the `LISTEN` went: a 200 beside this line is the case to worry about, not the normal one. It is not the only way a pod falls outside: the three rows below leave one behind for at least one name, and of the four only `the other pods were not told to reread a secret` and `a notification's reread of a secret did not run` can be matched to a secret. Repeating lines mean the database is not carrying `LISTEN` sessions for this pod; one or two around a failover are expected. |
 | `broker: binding before the reread listener has had an answer waited=5s` | At WARN: the boot's five-second wait for that `LISTEN` ran out, so this pod began serving before it could hear its peers. It serves normally and the listener keeps redialing; what it loses is the notifications sent in the gap, with its own five-minute reload as the backstop. A pod that logs this takes no catch-up load either, there being no subscription to order a read after. |

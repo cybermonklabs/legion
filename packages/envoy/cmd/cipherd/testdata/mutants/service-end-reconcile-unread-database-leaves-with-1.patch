@@ -4,7 +4,7 @@
 # must fail: TestReconcileServiceEndsNamesWhatItCannotUse/the_broker_database_has_no_table
 --- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
 +++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
-@@ -60,7 +60,7 @@
+@@ -65,7 +65,7 @@
  	changed, failed, err := r.run(ctx)
  	if err != nil {
  		fmt.Fprintf(stderr, "%s: changed nothing: %v\n", reconcileServiceEndsCommand, err)

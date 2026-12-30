@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -299,12 +298,12 @@ func (s *server) acceptWritten(row natshold.Row) error {
 // logHoldChange writes the log's line for a change of the hold row where stored is the very row that
 // the operator signed. A repeat of a stored change is refused and meets that row, so a change whose
 // answer was lost gets its line from the repeat.
-func logHoldChange(asked natshold.Row, stored *natshold.Row, more ...any) {
+func (s *server) logHoldChange(asked natshold.Row, stored *natshold.Row, more ...any) {
 	if stored == nil || stored.Sig != asked.Sig || !slices.Equal(holdRowLines(*stored), holdRowLines(asked)) {
 		return
 	}
-	slog.Info(operatorActMessage, append([]any{"act", "hold_changed", "hold", stored.HoldID, "phase", stored.Phase,
-		"gen", stored.Gen, "by", stored.UpdatedBy, "at", pathTime(stored.UpdatedAt)}, more...)...)
+	s.deps.ActLines.write(OperatorActMessage, append([]any{ActField, ActHoldChanged, "hold", stored.HoldID, "phase", stored.Phase,
+		"gen", stored.Gen, ActByField, stored.UpdatedBy, ActAtField, pathTime(stored.UpdatedAt)}, more...)...)
 }
 
 // holdMoveBody is PUT /v1/nats-hold's body.
@@ -441,7 +440,7 @@ func (s *server) moveNATSHold(w http.ResponseWriter, r *http.Request, operator s
 		s.writeHoldConflict(w, http.StatusNotFound, "no_row", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrGenMismatch):
-		logHoldChange(asked, conflict.Current)
+		s.logHoldChange(asked, conflict.Current)
 		s.writeHoldConflict(w, http.StatusConflict, "gen_mismatch", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrHoldMismatch):
@@ -454,7 +453,7 @@ func (s *server) moveNATSHold(w http.ResponseWriter, r *http.Request, operator s
 		writeInternal(w, "move the hold row", err)
 		return
 	}
-	logHoldChange(asked, &row)
+	s.logHoldChange(asked, &row)
 	if err := s.acceptWritten(row); err != nil {
 		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the move's row reads as unknown: "+err.Error(), nil)
 		return

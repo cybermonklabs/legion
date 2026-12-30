@@ -7,8 +7,8 @@
  		writeInternal(w, "restore the hold row", err)
  		return
  	}
--	logHoldChange(asked, &row, "restored", true)
-+	logHoldChange(asked, &row)
+-	s.logHoldChange(asked, &row, "restored", true)
++	s.logHoldChange(asked, &row)
  	if err := s.acceptWritten(row); err != nil {
  		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the restored row reads as unknown: "+err.Error(), nil)
  		return

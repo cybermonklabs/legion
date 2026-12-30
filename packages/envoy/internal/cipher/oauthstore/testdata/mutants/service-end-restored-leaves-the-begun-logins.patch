@@ -3,11 +3,11 @@
 # must fail: TestARestoredBackupGivesNoRight/it_ends_every_right
 --- a/packages/envoy/internal/cipher/oauthstore/restored.go
 +++ b/packages/envoy/internal/cipher/oauthstore/restored.go
-@@ -53,7 +53,6 @@
- 		into  *int
+@@ -31,7 +31,6 @@
+ 		into *int
  	}{
- 		{"tokens", "oauth_access_tokens", endAllTokens, &ended.Tokens},
--		{"begun machine logins", "oauth_device_codes", s.endAllDeviceCodes, &ended.DeviceCodes},
- 		{"pod registrations", "oauth_pod_sessions", endAllPodSessions, &ended.PodSessions},
- 		{"pane registrations", paneSessionsTable, s.endAllPaneSessions, &ended.PaneSessions},
- 		{"actor bindings", actorBindingsTable, endAllActorBindings, &ended.ActorBindings},
+ 		{"tokens", endAllTokens, &ended.Tokens},
+-		{"begun machine logins", s.endAllDeviceCodes, &ended.DeviceCodes},
+ 		{"pod registrations", endAllPodSessions, &ended.PodSessions},
+ 		{"pane registrations", s.endAllPaneSessions, &ended.PaneSessions},
+ 		{"actor bindings", endAllActorBindings, &ended.ActorBindings},

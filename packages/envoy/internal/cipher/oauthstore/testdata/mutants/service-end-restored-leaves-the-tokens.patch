@@ -4,11 +4,11 @@
 # must fail: TestARestoredBackupGivesNoRight/no_right_of_the_backup_is_served
 --- a/packages/envoy/internal/cipher/oauthstore/restored.go
 +++ b/packages/envoy/internal/cipher/oauthstore/restored.go
-@@ -52,7 +52,6 @@
- 		end   func(ctx context.Context, tx pgx.Tx) (int, error)
- 		into  *int
+@@ -30,7 +30,6 @@
+ 		end  func(ctx context.Context, tx pgx.Tx) (int, error)
+ 		into *int
  	}{
--		{"tokens", "oauth_access_tokens", endAllTokens, &ended.Tokens},
- 		{"begun machine logins", "oauth_device_codes", s.endAllDeviceCodes, &ended.DeviceCodes},
- 		{"pod registrations", "oauth_pod_sessions", endAllPodSessions, &ended.PodSessions},
- 		{"pane registrations", paneSessionsTable, s.endAllPaneSessions, &ended.PaneSessions},
+-		{"tokens", endAllTokens, &ended.Tokens},
+ 		{"begun machine logins", s.endAllDeviceCodes, &ended.DeviceCodes},
+ 		{"pod registrations", endAllPodSessions, &ended.PodSessions},
+ 		{"pane registrations", s.endAllPaneSessions, &ended.PaneSessions},
