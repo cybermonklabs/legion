@@ -1,0 +1,15 @@
+# nats-people-older-revision-is-no-loss: a project whose revision is lower than in the list before, as after a restore of Dispatch, gets no semantic loss event.
+# package: ./cmd/cipherd/
+# must fail: TestOneLostProjectGetsNewAuthority
+--- a/packages/envoy/internal/login/people/apply.go
++++ b/packages/envoy/internal/login/people/apply.go
+@@ -52,6 +52,9 @@
+ 			prepared[old.Key] = old.Revision
+ 		}
+ 		project := now[old.Key]
++		if project != nil && project.Revision < old.Revision {
++			continue
++		}
+ 		newPreparation := project != nil && project.State == accesswire.Preparing && (old.State != accesswire.Preparing || old.Revision != project.Revision)
+ 		if !newPreparation && (project == nil || old.State == accesswire.Public && project.State != accesswire.Public ||
+ 			slices.ContainsFunc(old.Named, func(person string) bool { return !slices.Contains(project.Named, person) })) {
