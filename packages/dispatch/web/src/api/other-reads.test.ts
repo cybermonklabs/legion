@@ -33,6 +33,11 @@ const pairs = [
     issueListingQuery({ advances: "ship-it" }, true),
     listingFirstPageQuery({ advances: "ship-it" }, true),
   ],
+  [
+    "the work of a priority whose id is pages, closed issues included, and its first page",
+    issueListingQuery({ advances: "pages" }),
+    listingFirstPageQuery({ advances: "pages" }),
+  ],
   ["two pages of the members", membersQuery(100), membersQuery(100, 100)],
   [
     "a document by its address and by its id",

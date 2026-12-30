@@ -3,10 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
-import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
-import { listingFirstPageQuery } from "../../api/queries";
+import { issueListingQuery, listingFirstPageQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { IssueSummary } from "../../api/types";
@@ -91,7 +91,7 @@ function renderPages(
     hook.unmount();
     client.clear();
   });
-  return { result: hook.result, client };
+  return { result: hook.result, client, unmount: hook.unmount };
 }
 
 test("a paged read sends the first page and one whole read together, then swaps to the whole list", async () => {
@@ -188,6 +188,51 @@ test("a first page that Dispatch refuses while the whole read is out is refused,
   expect(keys(result.current.data)).toEqual(keys(rows));
 });
 
+test.each([
+  ["the first page, the whole list without an answer", noAnswer, refusal],
+  ["the whole list, the first page then without an answer", refusal, noAnswer],
+])(
+  "a reader who comes back once the whole list has expired and the first page has not still sees that Dispatch refused %s, until the first page is read",
+  async (_, wholeEnd, firstEnd) => {
+    answerReads([() => Promise.reject(noAnswer())]);
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const listing = { advances: "ship-it" };
+    const whole = () => client.getQueryState(issueListingQuery(listing, true).queryKey);
+    const first = () => client.getQueryState(listingFirstPageQuery(listing, true).queryKey);
+    await onFakeClock(async () => {
+      const { result, unmount } = renderPages(client);
+      await onRealTurns(
+        () => result.current.kind === "old",
+        "the first page without the whole list"
+      );
+      const late = Promise.withResolvers<never>();
+      const pages = spyOn(api, "listIssuePage").mockImplementation((options) =>
+        readsWhole(options) ? Promise.reject(wholeEnd()) : late.promise
+      );
+      act(() => void client.refetchQueries({ queryKey: ["issues", "advances", "ship-it"] }));
+      await onRealTurns(() => whole()?.errorUpdateCount === 2, "the whole list's second failure");
+      unmount();
+      await tick(10_000);
+      late.reject(firstEnd());
+      await onRealTurns(() => first()?.status === "error", "the end of the first page's read");
+      await jump(295_000);
+      expect(whole()).toBeUndefined();
+      expect(first()?.data).toBeDefined();
+
+      const again = Promise.withResolvers<void>();
+      pages.mockImplementation(async (options) => {
+        await (readsWhole(options) ? new Promise(() => {}) : again.promise);
+        return issuePageOf(rows, options);
+      });
+      const { result: back } = renderPages(client);
+      expect([back.current.kind, back.current.replaced]).toEqual(["refused", true]);
+      await act(async () => again.resolve());
+      await onRealTurns(() => back.current.kind === "current", "the first page, read again");
+      expect(keys(back.current.data)).toEqual(keys(rows.slice(0, 200)));
+    });
+  }
+);
+
 test("a refresh while the whole read is in flight reads it again after it lands, and never the first page once it is in", async () => {
   const first = Promise.withResolvers<IssueSummary[]>();
   const asked = answerReads([() => first.promise, async () => rows, async () => rows]);
@@ -195,7 +240,10 @@ test("a refresh while the whole read is in flight reads it again after it lands,
   const { result } = renderPages(client);
   await waitFor(() => expect(result.current.data?.length).toBe(200));
   expect(asked().whole).toEqual([0]);
-  const refreshed = client.invalidateQueries({ queryKey: ["issues", "advances", "ship-it"] });
+  let refreshed = Promise.resolve();
+  act(() => {
+    refreshed = client.invalidateQueries({ queryKey: ["issues", "advances", "ship-it"] });
+  });
   expect(asked().whole).toEqual([0]);
   expect(result.current.allIn).toBe(false);
   await act(async () => first.resolve(rows.slice(0, 449)));

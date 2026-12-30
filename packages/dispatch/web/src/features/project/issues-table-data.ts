@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
-import { type PageRead, usePageRead } from "../../api/page-error";
+import { type PageRead, usePageReads } from "../../api/page-error";
 import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../../components/list/holder";
@@ -48,8 +48,9 @@ export type ListingRead = PageRead & {
 export function useListingRead(listing: IssueListing, open: boolean, enabled = true): ListingRead {
   const query = issueListingQuery(listing, open);
   const whole = useQuery({ ...query, enabled });
+  const firstPage = listingFirstPageQuery(listing, open);
   const first = useInfiniteQuery({
-    ...listingFirstPageQuery(listing, open),
+    ...firstPage,
     enabled: enabled && readsInPages(listing) && whole.data === undefined,
   });
   const page = first.data?.pages[0];
@@ -58,12 +59,13 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   const allIn = whole.data !== undefined || complete;
   const total = whole.data?.length ?? page?.total;
   const { error: ended, fetchStatus, refetch } = whole;
-  const { error, hash, kind, replaced, stateNow } = usePageRead(query.queryKey, {
-    data: rows,
-    error: ended,
-    fetchStatus,
-    refetch,
-  });
+  const [wholeRead, firstRead] = usePageReads(
+    [query.queryKey, firstPage.queryKey],
+    [{ data: rows, error: ended, fetchStatus, refetch }, first]
+  ) as [PageRead, PageRead];
+  const firstRefused = whole.data === undefined && firstRead.kind === "refused";
+  const { error, kind, replaced, stateNow } = firstRefused ? firstRead : wholeRead;
+  const { hash } = wholeRead;
   const latest = useRef(stateNow);
   latest.current = stateNow;
   return useMemo(
