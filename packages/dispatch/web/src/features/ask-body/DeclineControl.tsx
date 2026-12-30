@@ -177,7 +177,7 @@ function DeclineDialog({
           <h2 className={`text-sm font-semibold ${tones.heading}`} {...marks?.pageChrome}>
             {ASK_DECLINE_WORDS.decline}
           </h2>
-          <div className="-m-1 min-h-0 space-y-3 overflow-y-auto p-1">
+          <div className="-m-1 min-h-0 scroll-p-1 space-y-3 overflow-y-auto p-1">
             <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
               {ASK_DECLINE_WORDS.explained}
             </p>

@@ -214,4 +214,14 @@ test.describe("with a touch screen", () => {
     expect((await drawn(page)).height).toBe(44);
     await expect(notes(page)).toHaveCSS("font-size", "16px");
   });
+
+  test("a growing text area keeps 44 px in a window so low that its limit is less", async ({
+    page,
+  }) => {
+    await open(page, 1440);
+    await page.setViewportSize({ height: 100, width: 1440 });
+    expect(await drawn(page)).toEqual({ height: 44, scrolls: false });
+    await notes(page).fill("word\n".repeat(40));
+    expect(await drawn(page)).toEqual({ height: 44, scrolls: true });
+  });
 });
