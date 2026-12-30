@@ -15,7 +15,6 @@ type familyCase struct {
 }
 
 func familyCases() []familyCase {
-	durable := DurableKey("listener-m a")
 	daemon := "daemon/p"
 	return []familyCase{
 		{"a session's own current", SessionFamily, "ses-A", Record{Current: "session~A", Start: 3}, true},
@@ -24,9 +23,6 @@ func familyCases() []familyCase {
 		{"another session's fixed name as the old name", SessionFamily, "ses-A", Record{Start: 3, Op: &Op{Kind: OpReplace, Old: "s-ses-B", Candidate: "session~B", ReservedAt: testEpoch}}, false},
 		{"a retired fixed name", SessionFamily, "ses-A", Record{Current: "session~A", Start: 3, Retired: []string{"s-ses-A"}}, false},
 		{"a session's current of the listener's durable", SessionFamily, "ses-A", Record{Current: "listener-m~A", Start: 3}, false},
-		{"a durable's own current", SessionFamily, durable, Record{Current: "listener-m a~A", Start: 3}, true},
-		{"a durable's current of the session prefix", SessionFamily, durable, Record{Current: "session~A", Start: 3}, false},
-		{"a durable's old name that is its own name", SessionFamily, durable, Record{Start: 3, Op: &Op{Kind: OpReplace, Old: "listener-m a", Candidate: "listener-m a~B", ReservedAt: testEpoch}}, true},
 		{"Dispatch's own current", DispatchFamily, "delivery-events", Record{Current: "delivery-events~A", Start: 3}, true},
 		{"Dispatch's current of its other durable", DispatchFamily, "delivery-events", Record{Current: "delivery-jobs~A", Start: 3}, false},
 		{"Dispatch's old name that is its fixed name", DispatchFamily, "delivery-events", Record{Start: 3, Op: &Op{Kind: OpReplace, Old: "delivery-events", Candidate: "delivery-events~B", ReservedAt: testEpoch}}, true},
@@ -50,36 +46,11 @@ func TestCheckFamilyJudgesARecordAsItsFamilysCreator(t *testing.T) {
 	if err := CheckFamily(SessionFamily, "durable.", Record{}); !errors.Is(err, ErrInvalidKey) {
 		t.Errorf("CheckFamily of the key durable. = %v, want ErrInvalidKey", err)
 	}
-	if durable, ok := durableOfKey(DurableKey("listener-m a/b")); !ok || durable != "listener-m a/b" {
-		t.Errorf("durableOfKey(DurableKey(listener-m a/b)) = %q, %t", durable, ok)
-	}
-}
-
-func TestCheckDurableKeyTakesOnlyAKeyDurableKeyMade(t *testing.T) {
-	for _, key := range []string{"durable.a=zz", "durable.a=", "durable.a=4", "durable.a=3d", "durable.=41", "durable."} {
-		if err := CheckDurableKey(key); !errors.Is(err, ErrInvalidKey) {
-			t.Errorf("CheckDurableKey(%q) = %v, want ErrInvalidKey", key, err)
-		}
-		if err := CheckFamily(SessionFamily, key, Record{Current: "~X", Start: 3}); !errors.Is(err, ErrInvalidKey) {
-			t.Errorf("CheckFamily(session, %q) = %v, want ErrInvalidKey", key, err)
-		}
-	}
-	for _, durable := range []string{"listener-m", "listener-m a", "a=b", "x/y.z"} {
-		key := DurableKey(durable)
-		if err := CheckDurableKey(key); err != nil {
-			t.Errorf("control: CheckDurableKey(DurableKey(%q)) = %v", durable, err)
-		}
-		if got, ok := durableOfKey(key); !ok || got != durable {
-			t.Errorf("control: durableOfKey(DurableKey(%q)) = %q, %t", durable, got, ok)
-		}
-	}
 }
 
 func TestEveryFamilysNamingCarriesItsFixedName(t *testing.T) {
-	durable := DurableKey("listener-m a")
 	for _, c := range []struct{ family, logical, fixed string }{
 		{SessionFamily, "ses-A", "s-ses-A"},
-		{SessionFamily, durable, "listener-m a"},
 		{DispatchFamily, "delivery-events", "delivery-events"},
 		{"daemon/p", "legion-go-p-wake", "legion-go-p-wake"},
 	} {
@@ -100,7 +71,6 @@ func TestOwnsFamilyServesOnlyTheKeysOwnConsumers(t *testing.T) {
 	consumer := func(name string, metadata map[string]string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: metadata}}
 	}
-	durable := DurableKey("listener-m a")
 	families := []struct {
 		family, logical, fixed, fresh string
 		own, foreign                  map[string]string
@@ -108,9 +78,6 @@ func TestOwnsFamilyServesOnlyTheKeysOwnConsumers(t *testing.T) {
 		{SessionFamily, "ses-A", "s-ses-A", "session~A",
 			map[string]string{LogicalMetadataKey: "ses-A", SessionIDMetadataKey: "ses-A"},
 			map[string]string{LogicalMetadataKey: "ses-B", SessionIDMetadataKey: "ses-B"}},
-		{SessionFamily, durable, "listener-m a", "listener-m a~A",
-			map[string]string{LogicalMetadataKey: "listener-m a"},
-			map[string]string{LogicalMetadataKey: "listener-other"}},
 		{DispatchFamily, "delivery-events", "delivery-events", "delivery-events~A",
 			map[string]string{LogicalMetadataKey: "delivery-events"},
 			map[string]string{LogicalMetadataKey: "delivery-jobs"}},

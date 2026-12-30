@@ -54,6 +54,10 @@ func CIIntakeDuties() []string {
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own
 // hold and position. After ctx ends the returned function joins all three and closes the client.
 func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
+	return startDedicatedCIIntake(ctx, connect, pool, leases, met, window, newCIIntakeTuning)
+}
+
+func startDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow, tuning func() *ciIntakeTuning) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
@@ -64,7 +68,7 @@ func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus
 	registry := cievents.Default()
 	var intakes []*CIIntake
 	for _, lane := range dedicatedCILanes {
-		intake := newCILane(newCIIntakeTuning(), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
+		intake := newCILane(tuning(), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
 		if lane.stream != cievidence.ReceiptsStream {
 			intake.window = window
 		}
