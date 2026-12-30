@@ -74,6 +74,7 @@
 ["TestASearchReadsARowOfNoProjectByItsOwnersRule"]	300
 ["TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing"]	300
 ["TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes"]	300
+["TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne"]	300
 ["TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers"]	300
 ["TestASearchRecordHoldsEveryFieldOfTheSearch"]	300
 ["TestASearchRecordHoldsTheRankedResultsAndTheOffsetWithNoText"]	300
@@ -107,6 +108,7 @@
 ["TestAnAnswerersSearchRecordsTheClientOfTheQuestion"]	300
 ["TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns"]	300
 ["TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen"]	300
+["TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole"]	300
 ["TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch"]	300
 ["TestAnEditedIssueMessageStartsAKeywordVersion"]	300
 ["TestAnEventAppendQueuesNoChange"]	300
@@ -115,6 +117,7 @@
 ["TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore"]	300
 ["TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry"]	300
 ["TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank"]	300
+["TestAnOpenedHitKeepsTheNumberOfItsHitForItsMaker"]	300
 ["TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion"]	300
 ["TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace"]	300
 ["TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered"]	300
@@ -153,6 +156,7 @@
 ["TestDecisionBlockViewerTimeoutIsSharedAndRecorded"]	300
 ["TestDeleteDropsThePostsWindowsBeforeAnyTick"]	300
 ["TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore"]	300
+["TestEachFullCallerOpensAHitOfItsOwnSearch"]	300
 ["TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes"]	300
 ["TestEmptyBM25ReadRestoresPlanSettings"]	300
 ["TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit"]	300
