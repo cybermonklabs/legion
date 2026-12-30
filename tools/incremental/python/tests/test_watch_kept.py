@@ -19,12 +19,12 @@ import textwrap
 import types
 import typing
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _c_code, _hooks, _kept, _library, _places, _reach, _stage
+from incremental_watch import _c_code, _hooks, _kept, _library, _places, _reach, _stage, _things
 
 type Work = Callable[[], object]
 type Finish = Callable[[Work], watch.Record]
@@ -1185,7 +1185,7 @@ def test_a_stage_that_failed_can_leave_something_too(
 def test_where_there_is_too_much_to_compare_it_counts(
     stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_reach, "_MOST", 10)
+    monkeypatch.setattr(_things, "_MOST", 10)
     stage(read_own)
     assert stage(ask_for_all)["files"] == ["own.txt"]
 
@@ -1246,13 +1246,13 @@ def test_only_the_modules_that_a_stage_names_are_gone_through(
     tables = load(WAYS["a dictionary"])
     load(WAYS["a class"], "other_tables")
     done = set[object]()
-    name = _reach.Things.name
+    look_at = _things.Things.look_at
 
-    def told(things: _reach.Things, space: _reach.Space, one: str) -> None:
+    def told(things: _things.Things, space: _things.Space, names: Iterable[str]) -> object:
         done.add(space.get("__name__"))
-        name(things, space, one)
+        return look_at(things, space, names)
 
-    monkeypatch.setattr(_reach.Things, "name", told)
+    monkeypatch.setattr(_things.Things, "look_at", told)
     assert stage(tables.use)["files"] == ["table.txt"]
     assert "tables" in done
     assert "other_tables" not in done
@@ -1280,7 +1280,7 @@ def test_what_only_an_earlier_stage_used_is_said(
 def test_a_large_array_counts_as_changed(
     stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_reach, "_MOST_BYTES", 1 << 19)
+    monkeypatch.setattr(_things, "_MOST_BYTES", 1 << 19)
     load("many = bytearray(1 << 20)", "large")
     stage(lambda: (read_own(), ask_for_all()))
     assert stage(ask_for_all)["files"] == ["own.txt"]

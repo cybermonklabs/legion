@@ -18,7 +18,8 @@ from typing import Any
 
 from incremental_watch._hooks import IMPORTS, behind
 from incremental_watch._places import whole
-from incremental_watch._reach import Reach, Space, address, names_in, names_of, state
+from incremental_watch._reach import Reach
+from incremental_watch._things import Space, address, names_in, names_of, state
 
 # Of each call on the way: the names of its module, the line, and the instruction.
 type _Place = tuple[tuple[int, int, int], ...]
