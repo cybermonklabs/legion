@@ -416,7 +416,7 @@ const kept: Readonly<Record<string, Kept>> = {
   search_upkeep_window_slots: {
     class: "restored",
     reason:
-      "the 65,536 slots migration 20261224030048 seeds, one row each, which a writer of an issue or a window owner updates to take its slot before it reads the rows the slot guards (search_upkeep_touch_slots): a writer updates a slot's row and never inserts one, so emptied, no write would take its slot and two writers of one item would no longer wait for each other; the count a row holds means nothing but that it was updated",
+      "one row for each slot that a writer of an issue or a window owner has taken, which it writes to hold the slot until it commits (search_upkeep_touch_slots): the rows name nothing a scenario wrote, and the reset's own deletes take slots again, so emptying them would only add a delete pass",
   },
   server_process_mergeable_barriers: {
     class: "server",
@@ -485,6 +485,11 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
+  },
+  workflow_task_attempt_keys_fill: {
+    class: "server",
+    reason:
+      "the singleton that migration inserts to track the attempt key fill. Readiness requires this row to say the fill is done",
   },
   search_builtin_ranking: {
     class: "server",
