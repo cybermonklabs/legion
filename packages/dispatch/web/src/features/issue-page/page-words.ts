@@ -390,7 +390,7 @@ export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", {
   failed: "Not delivered",
   pending: "Sending",
   queued: "Queued",
-  sent: "Delivered",
+  sent: "Sent",
 } as const satisfies Record<DeliveryAttemptState, string>);
 
 export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", {
