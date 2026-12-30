@@ -232,12 +232,13 @@ func TestASessionsNameHasAByteLimitAlone(t *testing.T) {
 		name    string
 		id      string
 		refused bool
+		roles   bool
 	}{
-		{name: "the most bytes", id: strings.Repeat("s", most)},
+		{name: "the most bytes", id: strings.Repeat("s", most), roles: true},
 		{name: "one byte more", id: strings.Repeat("s", most+1), refused: true},
 		{name: "the most bytes in half the characters", id: strings.Repeat("é", most/2)},
 		{name: "one byte more in half the characters", id: strings.Repeat("é", most/2) + "s", refused: true},
-		{name: "a person's pod", id: oauthwire.PersonPodSessionPrefix + "00000000-0000-7000-8000-000000000000"},
+		{name: "a person's pod", id: oauthwire.PersonPodSessionPrefix + "00000000-0000-7000-8000-000000000000", roles: true},
 		{name: "a name the broker stores no more", id: unprintable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -261,6 +262,9 @@ func TestASessionsNameHasAByteLimitAlone(t *testing.T) {
 			require.NoError(t, err)
 			grant, err := natsgrant.Session(row.id)
 			require.NoError(t, err)
+			if row.roles {
+				grant = sessionAnswer(t, s)
+			}
 			placed, err := Decide(t.Context(), deps, nil, inAnAccount(short.request(t, "nonce")))
 			require.NoError(t, err)
 			require.NotEmpty(t, placed.Account)
