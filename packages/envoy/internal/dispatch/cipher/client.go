@@ -16,9 +16,9 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
 const CallTimeout = 5 * time.Second
@@ -61,6 +61,15 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("agent-secrets: broker returned %d", e.Status)
 }
 
+// RefusalLogFields is the broker's status and, where it named one, its code, the fields a
+// refusal's log line holds of this error, and never the broker's body.
+func (e *Error) RefusalLogFields() []any {
+	if e.Code == "" {
+		return []any{"upstream_status", e.Status}
+	}
+	return []any{"upstream_status", e.Status, "upstream_code", e.Code}
+}
+
 type AccountTokenError = ciphertoken.AccountTokenError
 
 func (c *Client) do(ctx context.Context, method, path string, body json.RawMessage) (json.RawMessage, error) {
@@ -85,7 +94,7 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	if browser {
-		request.Header.Set(wire.HeaderApproverBrowser, "true")
+		request.Header.Set(cipherwire.HeaderApproverBrowser, "true")
 	}
 	response, err := c.HTTP.Do(request)
 	if err != nil {
@@ -285,6 +294,6 @@ func (c *Client) readMetadata(ctx context.Context) (Capabilities, error) {
 	}
 	return Capabilities{
 		DeviceGrant:    slices.Contains(document.GrantTypesSupported, deviceCodeGrant),
-		DispatchSignIn: slices.Contains(document.ScopesSupported, oauthwire.ScopeDispatch),
+		DispatchSignIn: slices.Contains(document.ScopesSupported, cipheroauth.ScopeDispatch),
 	}, nil
 }

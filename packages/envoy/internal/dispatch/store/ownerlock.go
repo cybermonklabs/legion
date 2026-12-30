@@ -2,12 +2,16 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
+// OwnerLockNamespace is apart from the Legion fence's gate (legion.FenceGateNamespace, "FENC")
+// and its activation lock (legion.FenceActivationNamespace, "FENA"), so an owner lock never waits
+// on either.
 const OwnerLockNamespace int32 = 0x4F574E52
 
 const OwnerLockProtocol = 1
@@ -26,7 +30,8 @@ func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
 }
 
 // LockDeliveryEvidence lets evidence writers run together and excludes checked admission until
-// their writes commit. Take it before repository, pull request or owner locks. A transaction
+// their writes commit. Take it before repository, pull request or owner locks, and before the
+// transaction's first write, so that the wait itself adds no transaction id. A transaction
 // that already takes the graph lock exclusively has the required hold.
 func LockDeliveryEvidence(ctx context.Context, tx pgx.Tx) error {
 	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
@@ -75,9 +80,9 @@ type OwnerLocker interface {
 
 const (
 	ownerLock        = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
-	ownersLock       = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
-	ownersLockShared = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
-	ownersTryLock    = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
+	ownersLock       = `select locked_key from public.owner_lock('exclusive'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
+	ownersLockShared = `select locked_key from public.owner_lock('shared'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
+	ownersTryLock    = `select locked_key from public.owner_lock('try'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
 )
 
 type ownerLockLevel struct {
@@ -181,6 +186,46 @@ func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, k
 		return nil, err
 	}
 	return held, nil
+}
+
+// OwnerLock says that a transaction holds an owner's lock, alone and until it ends. HoldOwner and
+// HoldOwnerAndRead give one out. The zero value covers no owner.
+type OwnerLock struct {
+	tx    pgx.Tx
+	owner Owner
+}
+
+// ErrOwnerNotLocked answers a write whose OwnerLock is not of the written row's owner in the
+// write's own transaction.
+var ErrOwnerNotLocked = errors.New("store: the write needs its owner's lock, taken in its own transaction")
+
+// Covers returns nil where l is the lock of owner in tx. A lock taken in a savepoint covers
+// that savepoint alone, since Postgres gives the lock up when the savepoint is rolled back. A
+// savepoint that is sent as SQL, and not opened with tx.Begin, is not noticed.
+func (l OwnerLock) Covers(tx pgx.Tx, owner Owner) error {
+	if l.tx == nil || l.tx != tx || l.owner != owner {
+		return ErrOwnerNotLocked
+	}
+	return nil
+}
+
+// HoldOwner takes the owner's lock in tx. A transaction that has the lock already waits for
+// nothing, and gets the proof of it.
+func HoldOwner(ctx context.Context, tx pgx.Tx, owner Owner) (OwnerLock, error) {
+	if err := LockOwner(ctx, tx, owner); err != nil {
+		return OwnerLock{}, err
+	}
+	return OwnerLock{tx: tx, owner: owner}, nil
+}
+
+// HoldOwnerAndRead is HoldOwner with a read in the same round trip, which sees what the lock
+// waited for. A read that finds no row returns its error beside the lock.
+func HoldOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) (OwnerLock, error) {
+	err := LockOwnerAndRead(ctx, tx, owner, read, args, dest...)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return OwnerLock{}, err
+	}
+	return OwnerLock{tx: tx, owner: owner}, err
 }
 
 func LockOwnerAndRead(ctx context.Context, tx pgx.Tx, owner Owner, read string, args []any, dest ...any) error {

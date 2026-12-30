@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
@@ -134,7 +135,7 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 		if err := store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)); err != nil {
 			return err
 		}
-		if err := refs.WriteDocumentWindows(t.Context(), tx, artifact, md, []model.ArtifactBlock{
+		if err := refs.WriteDocumentWindows(t.Context(), tx, artifact, md, []pmdoc.BlockOffset{
 			{ID: "b1", Type: "paragraph", From: 0, To: len(md)},
 		}); err != nil {
 			return err

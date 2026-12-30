@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -83,6 +84,12 @@ var (
 	// a Google login that needs a new sign-in or a GitHub App GitHub refuses. Its returned error
 	// carries the minter's own message, which never holds the stored value or a token.
 	ErrMintFailed = errors.New("the broker could not mint a token from this secret")
+	// ErrAccountTokenLive means the account already has a live token. The error includes its expiry.
+	ErrAccountTokenLive = errors.New("a token for this Google service account is live")
+	// ErrAccountTokenPending means another release reserved the account and has not committed a token.
+	ErrAccountTokenPending = errors.New("a token mint for this Google service account is reserved")
+	// ErrDuplicateGoogleAccount means a request names more than one secret of a protected account.
+	ErrDuplicateGoogleAccount = errors.New("multiple names use one protected Google service account")
 	// ErrRequestPending means this session already has a person deciding one of the requested
 	// names. Its returned error names that pending request.
 	ErrRequestPending      = errors.New("a request for one or more of these secrets is already pending")
@@ -167,6 +174,7 @@ var refusals = []error{
 	ErrNotYours, ErrNotOwner, ErrNotApprover, ErrTerminal, ErrScopeChanged, ErrExpired, ErrNotExpired, ErrGrantNotLive, ErrGrantChainInvalid,
 	ErrSecretNotInStore, ErrMixedApprovers, ErrGrantRequiresLifetime, ErrReplacedGrantUnknown, ErrReplacedGrantNeverEnds, ErrSuccessorNotLater, ErrMintFailed,
 	ErrRequestPending, ErrPendingRequestLimit, ErrTargetRefused, ErrTargetRepositoriesRefused, ErrSessionIDInvalid, ErrActionSessionIDInvalid, ErrAirlockNoNames, ErrAirlockValueShape, ErrMintedOnly,
+	ErrAccountTokenLive, ErrAccountTokenPending, ErrDuplicateGoogleAccount,
 }
 
 // IsRefusal reports whether err is one of this package's own refusals, as against a read that
@@ -404,6 +412,9 @@ type Machine struct {
 	// (clock.Real), and a test hands it a clocktest.Fake it moves past a bound, or one it sets so
 	// as to read that deadline exactly.
 	Clock clock.Clock
+	// Wakes keeps the wake of each session whose request the sweep expires or denies, recorded in
+	// the transaction that ends the request, and Sweeper sends them. nil wakes nobody.
+	Wakes *wake.Wakes
 	// Log is the logger every line this machine writes goes to, the grant-log line
 	// (store.LogGrantEvent) among them. nil is slog.Default(), read at each line (logger), which is
 	// what cmd/cipherd leaves it: a test hands it a logger of its own and reads the lines there.
@@ -441,6 +452,15 @@ type Machine struct {
 	// token of its own ServiceAccount and follows its tier, as a secret of any other type does.
 	// Empty holds no secret to it.
 	AzureLoginSecret string
+	// GoogleMintSources is BROKER_SERVICE_ACCOUNT_MINT_SOURCES
+	// (policy.Configuration.GoogleMintSources), the map the Google minter reads too
+	// (secrets.GoogleServiceAccount.MintSources): each name to the account the minter impersonates
+	// before it mints the name's target token. A release of a google-service-account name with an
+	// entry reads that account's live token record before it mints, as it reads its target's
+	// (reserveGoogleToken): a live token of the source account refuses the release
+	// ErrAccountTokenLive, and a mint of it in progress ErrAccountTokenPending, tagged or not, as an
+	// untagged alias of a held account is refused. Nil names no minting source.
+	GoogleMintSources map[string]string
 	// Subjects reads a launcher credential's subject and spells a pod's principal, each as its
 	// identity provider writes it (the identity registry): a machine's own session proves the
 	// service Exchange lists its account for (serviceOf), names the projects and the person its
@@ -953,7 +973,7 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // first's row and holds none the first waits on.
 // Two sweeps fall outside that order: each takes no enrollment lock and ends many pending
 // requests in one statement, in whatever order that statement reaches them. One is the sweep's
-// expiry (expirePending, requestsPastDeadline). The other is the sweep's denyUndecidable
+// expiry (ExpirePending, requestsPastDeadline). The other is the sweep's denyUndecidable
 // (requestsByIDs) on a broker of another address that runs with BROKER_SIGNIN=off: when that broker
 // holds the committed policy head, it ends the pending requests that verify for it, the very
 // requests this broker ends as signed for another broker. An end here takes the rows one at a time
@@ -1130,6 +1150,11 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		names, target, facts = []string{chosen}, narrowing.target(), candidateFacts
 		lifetime = defaultLifetime(set, names, obj.LifetimeSeconds)
 		answer.FromContext(ctx).NoteSecrets(chosen)
+	}
+	if _, err := checkGoogleAccountBundle(ctx, m.Store.Pool, set, names, func() (policy.Requester, error) {
+		return m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+	}); err != nil {
+		return Request{}, err
 	}
 	judgeBounded := false
 	var judgeLifetimeErr error
@@ -1445,7 +1470,7 @@ func (m *Machine) endSignedForAnotherBroker(ctx context.Context, tx pgx.Tx, scop
 // the enrollment and then ends all its pending requests in one statement, in whatever order that
 // statement reaches them, from holding one of these requests while this transaction holds
 // another: one of the two waits for the other's commit before it takes a row. It does not order
-// this transaction against the sweep's expiry (expirePending) or, on a broker of another address
+// this transaction against the sweep's expiry (ExpirePending) or, on a broker of another address
 // with BROKER_SIGNIN=off, the sweep's denyUndecidable, which take no enrollment lock and end
 // several requests in one statement too: one of those and this transaction can lock two of the
 // session's requests in opposite orders (the expiry only in the narrow window Create's doc
@@ -2219,22 +2244,17 @@ func (m *Machine) dismissApproves(ctx context.Context, login string, facts rowFa
 }
 
 // ExpirePending expires every pending request past its deadline, writing the state transition,
-// its audit row, and its record's expired event together.
+// its audit row, its record's expired event and the wake its session is owed together. It answers
+// how many it expired. An expiry is no decision of the policy's, so its transaction takes no fence.
+// The transaction asks for READ COMMITTED by name, since endPending reads each wake's session in a
+// statement after the expiry's, which must see an adoption the expiry waited on
+// (endedRequestWakesQuery).
 func (m *Machine) ExpirePending(ctx context.Context, now time.Time) (int, error) {
-	expired, err := m.expirePending(ctx, now)
-	return len(expired), err
-}
-
-// expirePending is ExpirePending's shared implementation: it returns the rows it moved to
-// 'expired' so Sweeper (this package's own Tick) can wake each one's owner once the transaction
-// has actually committed. An expiry is no decision of the policy's, so its transaction, of the
-// pool's default, takes no fence.
-func (m *Machine) expirePending(ctx context.Context, now time.Time) ([]endedRequest, error) {
-	tx, err := m.Store.Pool.Begin(ctx)
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	return m.endPending(ctx, tx, requestsPastDeadline, now, requestEnd{
+	return m.endPending(ctx, tx, requestsPastDeadline, now, now, requestEnd{
 		State: "expired", Actor: "broker", DecidedAt: &now, Detail: "no answer before the request expired",
 	})
 }
@@ -2258,7 +2278,7 @@ const SignInOffSweepBehindMessage = "broker sweeper: denied no pending request, 
 // for its approver (PendingForApprover: its signed request verifies for this broker's own
 // audience) is denied here on a pod at the committed policy head, policy.ReasonSignInOff, with its
 // record's denied event and its request.denied audit row in one statement, rather than left on the
-// approver's list behind a page that is gone until its deadline. The sweep runs expirePending
+// approver's list behind a page that is gone until its deadline. The sweep runs ExpirePending
 // first, so an overdue request is normally expired, not denied; if that expiry fails, a pod at the
 // committed policy head still denies it. No time bounds the
 // selection: the database's clock hides no request from it, and one written after this pod
@@ -2286,17 +2306,16 @@ const SignInOffSweepBehindMessage = "broker sweeper: denied no pending request, 
 // names that writes a request or that a live grant answers (BrokerMovedDetail). With sign-in off
 // no request waits, so such an ask is decided at once, denied where a name would have waited for
 // a person, and it ends that request too. A request that no valid ask reaches stays pending until
-// it expires. It returns the requests it denied, so the sweep wakes each one's session once the
-// transaction has committed, and nothing on a broker with sign-in on. A grant made before stays
-// as it was: off decides nothing new, it takes nothing back.
-func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) ([]endedRequest, error) {
+// it expires. Each denial records the wake its session is owed. A grant made before stays as it
+// was: off decides nothing new, it takes nothing back.
+func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) error {
 	if !m.SignInOff {
-		return nil, nil
+		return nil
 	}
 	set := m.Policy.Get()
 	rows, err := m.Store.Pool.Query(ctx, pendingRecordsQuery)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var undecidable []string
 	var id, canonical string
@@ -2307,24 +2326,25 @@ func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) ([]endedRe
 		}
 		return nil
 	}); err != nil {
-		return nil, err
+		return err
 	}
 	if len(undecidable) == 0 {
-		return nil, nil
+		return nil
 	}
 	tx, err := m.beginFenced(ctx, set, false)
 	if errors.Is(err, errPolicyBehind) || errors.Is(err, policy.ErrPolicyStale) {
 		m.logger().Info(SignInOffSweepBehindMessage, "requests", len(undecidable), "detail", err.Error())
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	actor := SignInOffActor
-	return m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, requestEnd{
+	_, err = m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, now, requestEnd{
 		State: "denied", Actor: actor, DecidedBy: &actor, DecidedAt: &now, Detail: policy.ReasonSignInOff,
 		PolicyRevision: set.Head.Revision,
 	})
+	return err
 }
 
 // pendingRecordsQuery is every pending agent_secret request with its record's canonical body and
@@ -2333,24 +2353,36 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 	join credential_requests cr on cr.id = r.record_id where r.state = 'pending'`
 
 // endPending ends, as end says, every request scope and arg select that is still pending, in tx, a
-// transaction its caller has just begun for this alone and hands over: it commits tx, or rolls it
-// back where the end failed, and logs one grant-log line per request once tx has committed, since
-// one audit row was written per request. It answers the requests it ended, so the sweep wakes each
-// one's owner after the commit too. Its callers are expirePending, whose transaction takes no
-// fence, and denyUndecidable, whose transaction beginFenced began.
-func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) ([]endedRequest, error) {
+// READ COMMITTED transaction its caller has just begun for this alone and hands over: it records
+// in tx the wake that each ended request's session is owed (endedRequestWakes), commits tx, or
+// rolls it back where one of these failed, and logs one grant-log line per request once tx has
+// committed, since one audit row was written per request. It answers how many requests it ended.
+// Its callers are ExpirePending, whose transaction takes no fence, and denyUndecidable, whose
+// transaction beginFenced began.
+func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, now time.Time, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
-		return nil, err
+		return 0, err
+	}
+	if m.Wakes != nil {
+		owed, err := endedRequestWakes(ctx, tx, ended)
+		if err != nil {
+			return 0, err
+		}
+		for _, w := range owed {
+			if err := m.Wakes.Record(ctx, tx, w.SessionID, w.RequestID, end.State, now); err != nil {
+				return 0, err
+			}
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return 0, err
 	}
 	for _, r := range ended {
 		store.LogGrantEvent(m.logger(), endedRequestLogEvent(end, r.EnrollmentID, r.ID))
 	}
-	return ended, nil
+	return len(ended), nil
 }
 
 // ApplyPageDecision decides a pending agent_secret record as the person signed in to the broker's
@@ -3154,6 +3186,14 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if err := currentPolicyAdmits(requested, set, requester, who, parsed.Approver, lifetime); err != nil && !errors.As(err, &denied) {
 			return Decision{}, false, err
 		}
+		if approve && mayGrant && denied == nil {
+			duplicate, err := checkGoogleAccountBundle(ctx, tx, set, identifiers, func() (policy.Requester, error) { return requester, nil })
+			if errors.Is(err, ErrDuplicateGoogleAccount) {
+				denied = &policyDenial{name: duplicate, reason: err.Error()}
+			} else if err != nil {
+				return Decision{}, false, err
+			}
+		}
 	}
 	switch {
 	case who.isJudge() && !held:
@@ -3422,7 +3462,7 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 				return fmt.Errorf("%w: %s is withheld from this session, and the judge settles no withheld name", record.ErrNotApprover, g.name)
 			}
 			if set.Secrets[g.name].PersonApprovesEveryRelease() {
-				return fmt.Errorf("%w: a person approves every release of %s, an administrator's or an Anthropic federation secret", record.ErrNotApprover, g.name)
+				return fmt.Errorf("%w: %s requires a person's approval", record.ErrNotApprover, g.name)
 			}
 		}
 	}
@@ -3806,7 +3846,7 @@ func (m *Machine) logGrantRow(kind, actor string, enr enrollmentRow, requestID, 
 // statement wrote it (requestEnd.auditRow), {} where the end gives none, never null, and its
 // PolicyRevision the revision a decision of the policy's ended the request under, the sweep's
 // denial on a broker with BROKER_SIGNIN=off, and none for every other end.
-// Cancel, expirePending, denyUndecidable and Create's end of a request signed for another broker
+// Cancel, ExpirePending, denyUndecidable and Create's end of a request signed for another broker
 // address (brokerMovedEnd, whose detail names its reason) all end requests through it.
 func endedRequestLogEvent(end requestEnd, enrollmentID, requestID string) store.GrantLogEvent {
 	ev := grantLogEvent("request."+end.State, end.Actor, enrollmentRow{ID: enrollmentID})

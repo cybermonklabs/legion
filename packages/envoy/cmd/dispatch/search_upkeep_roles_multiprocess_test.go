@@ -55,10 +55,10 @@ func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	waitForBlockIndex(t, database, "the new worker to index the comment and embed it with the issue", `select `+vectors+` = 2`, key, "comment/"+comment)
 	upkeepWaitFor(t, database, "the new worker to apply every mark", `select `+marks+` = 0`, upkeep.OwnSources)
 	assertUpkeepRoutes(t, database, upkeepCoverageSource(t), api)
-	for _, line := range []string{embeddingQueueLaunchLine, queueHoldLine} {
-		if api.logged(line) || !worker.logged(line) {
-			t.Errorf("the api process logged %q %d times and the worker %d times, want the worker alone to embed",
-				line, len(api.logLines(line)), len(worker.logLines(line)))
+	for _, line := range []lineWant{embeddingQueueLaunchLine, queueHoldLine} {
+		if api.loggedLine(line) || !worker.loggedLine(line) {
+			t.Errorf("the api process logged %s %d times and the worker %d times, want the worker alone to embed",
+				line, len(api.linesMatching(line)), len(worker.linesMatching(line)))
 		}
 	}
 	if jobs := roleLogFields(t, api, roleJobsLog)["jobs"]; strings.Contains(jobs, "upkeep") || strings.Contains(jobs, "embedding") {

@@ -943,7 +943,7 @@ SEED_COUNTS_SQL="select json_build_object(
 export SEED_COUNTS_SQL
 
 # shellcheck disable=SC2034 # stack.sh's cmd_seed reads it
-SEED_CORPORA=(dispatch-seed issue-lists)
+SEED_CORPORA=(dispatch-seed issue-lists issue-list-scale)
 
 dispatch_seed_tree() {
   local tree
@@ -951,6 +951,8 @@ dispatch_seed_tree() {
   tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
   [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
   [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
+  compgen -G "$tree/internal/dispatch/store/migrations/20261224144057_*.up.sql" >/dev/null ||
+    die "the tree the Dispatch build was made from, $tree, holds no migration 20261224144057, whose task_run_starts the list seed writes; set up with a Dispatch commit that has it"
   printf '%s\n' "$tree"
 }
 
@@ -962,25 +964,118 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 asks_census=$3 tree
-  seed_step start-dispatch
-  if [ "$corpus" = dispatch-seed ]; then
+  local corpus=$1 polls=$2 asks_census=$3 tree issues boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" = issue-list-scale ]; then
+    issues=$(issue_list_scale_issues) || exit 1
+  fi
+  if [ -n "$dump_in" ]; then
+    boot=$(corpus_boot_seconds) || exit 1
+    seed_step restore-corpus "$dump_in"
+    corpus_boot "$boot"
+  else
+    seed_step start-dispatch
+  fi
+  if [ "$corpus" = dispatch-seed ] && [ -z "$dump_in" ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    boot=$(corpus_boot_seconds) || exit 1
     seed_step stop-dispatch
     note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, docs/site/src/content/docs/dispatch/server/large-test-database.md); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
-    seed_step start-dispatch
+    [ -z "$dump_out" ] || seed_step dump-corpus "$dump_out"
+    corpus_boot "$boot"
+    if [ -n "$dump_out" ]; then
+      seed_step stop-dispatch
+      seed_step dump-corpus "$dump_out" after-boot
+      seed_step start-dispatch
+    fi
+  fi
+  if [ "$corpus" = issue-list-scale ]; then
+    seed_step seed-issue-lists --issues "$issues"
+    seed_step seed-tokens
+    seed_step seed-finish
+    seed_step stop-dispatch
+    return
   fi
   [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
   seed_step seed-refs
   [ "$polls" != true ] || seed_step seed-polls
   [ -z "$asks_census" ] || seed_step seed-asks "$asks_census"
-  [ "$corpus" != dispatch-seed ] || seed_step seed-lists
+  if [ "$corpus" = dispatch-seed ]; then
+    seed_step seed-lists
+    list_seed_boot "$boot"
+  fi
   [ "$corpus" != issue-lists ] || seed_step seed-tokens
   seed_step seed-finish
   seed_step stop-dispatch
+}
+
+corpus_boot() {
+  local began=$SECONDS
+  seed_step start-dispatch "$1"
+  note "the first boot on the corpus reported /healthz ok after $((SECONDS - began)) s"
+}
+
+list_seed_boot() {
+  local began=$SECONDS
+  seed_step stop-dispatch
+  seed_step start-dispatch "$1"
+  note "the boot after the list seed reported /healthz ok after $((SECONDS - began)) s"
+}
+
+corpus_options_check() {
+  local corpus=$1 dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" != dispatch-seed ] && [ -n "$dump_in$dump_out" ]; then
+    die "LOADTEST_CORPUS_DUMP_IN and LOADTEST_CORPUS_DUMP_OUT are a corpus's; seed --corpus dispatch-seed takes them"
+  fi
+  [ -z "$dump_in" ] || [ -z "$dump_out" ] ||
+    die "LOADTEST_CORPUS_DUMP_IN restores a corpus and LOADTEST_CORPUS_DUMP_OUT keeps one cmd/dispatch-seed made; set one"
+  if [ -n "$dump_in" ]; then
+    [[ $dump_in != */ ]] || die "LOADTEST_CORPUS_DUMP_IN must not end with '/': $dump_in"
+    [ -d "$dump_in" ] || die "LOADTEST_CORPUS_DUMP_IN directory $dump_in does not exist"
+    [ -f "$dump_in/toc.dat" ] || die "LOADTEST_CORPUS_DUMP_IN requires $dump_in/toc.dat from pg_dump -Fd"
+    [ -f "$dump_in.json" ] && jq -es 'length == 1' "$dump_in.json" >/dev/null ||
+      die "LOADTEST_CORPUS_DUMP_IN requires valid JSON in $dump_in.json"
+  fi
+  if [ -n "$dump_out" ]; then
+    [[ $dump_out != */ ]] || die "LOADTEST_CORPUS_DUMP_OUT must not end with '/': $dump_out"
+    local parent target
+    parent=$(dirname -- "$dump_out")
+    [ -d "$parent" ] || die "LOADTEST_CORPUS_DUMP_OUT parent directory $parent does not exist"
+    [ -w "$parent" ] || die "LOADTEST_CORPUS_DUMP_OUT parent directory $parent is not writable"
+    for target in "$dump_out" "$dump_out.json" "$dump_out.booted" "$dump_out.booted.json"; do
+      [ ! -e "$target" ] && [ ! -L "$target" ] ||
+        die "corpus output path $target is occupied. Set LOADTEST_CORPUS_DUMP_OUT to an unused path."
+    done
+  fi
+  if [ "$corpus" = dispatch-seed ]; then
+    corpus_boot_seconds >/dev/null
+  fi
+}
+
+corpus_boot_seconds() {
+  local seconds=${LOADTEST_CORPUS_BOOT_SECONDS:-10800}
+  if ! [[ $seconds =~ ^[1-9][0-9]{0,4}$ ]] || ((seconds > 86400)); then
+    die "LOADTEST_CORPUS_BOOT_SECONDS must be a whole number of seconds from 1 to 86400, not '$seconds'"
+  fi
+  printf '%s\n' "$seconds"
+}
+
+issue_list_scale_options_check() {
+  local min_events=$1 polls=$2 asks_census=$3 option=""
+  [ -z "$min_events" ] || option=--min-events
+  [ "$polls" != true ] || option=--polls
+  [ -z "$asks_census" ] || option=--asks-census
+  [ -z "${LOADTEST_ISSUE_LIST_PROFILE:-}" ] || option=LOADTEST_ISSUE_LIST_PROFILE
+  [ -z "$option" ] ||
+    die "the corpus issue-list-scale is the issue list's alone, at LOADTEST_ISSUE_LIST_ISSUES issues: seed does not take $option with it"
+}
+
+issue_list_scale_issues() {
+  [[ ${LOADTEST_ISSUE_LIST_ISSUES:-} =~ ^[1-9][0-9]*$ ]] ||
+    die "--corpus issue-list-scale needs LOADTEST_ISSUE_LIST_ISSUES, the issues of its corpus, a positive whole number, not '${LOADTEST_ISSUE_LIST_ISSUES:-}'"
+  printf '%s\n' "$LOADTEST_ISSUE_LIST_ISSUES"
 }
 
 replay_download() {

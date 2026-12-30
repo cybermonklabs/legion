@@ -52,9 +52,9 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
-		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting", Code: listenerwire.CodeRoleClaimNotWritten})
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: listenerwire.ServiceStarting, Code: listenerwire.CodeRoleClaimNotWritten})
 	} else {
-		g.refusals.writeError(w, r, refusedNotReady, http.StatusServiceUnavailable, "service starting")
+		g.refusals.writeError(w, r, refusedNotReady, http.StatusServiceUnavailable, listenerwire.ServiceStarting)
 	}
 	if record := requestRecordOf(r); record != nil {
 		record.write(http.StatusServiceUnavailable, outcomeStarting)
@@ -80,15 +80,18 @@ func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
 }
 
 func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {
+	var servedOnce atomic.Bool
 	return func(w http.ResponseWriter, r *http.Request) {
 		d := served.Load()
 		if gate.mux.Load() == nil || d == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
 			return
 		}
-		if d.ciStore != nil && !d.ciStore.CacheServable() {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": "ci cache refilling"})
-			return
+		if !servedOnce.Load() {
+			if refilling := startingRefill(d); refilling != "" {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": refilling})
+				return
+			}
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
 		defer cancel()
@@ -96,6 +99,23 @@ func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) htt
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "nats unavailable"})
 			return
 		}
+		if !servedOnce.Load() {
+			if refilling := startingRefill(d); refilling != "" {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": refilling})
+				return
+			}
+			servedOnce.Store(true)
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "serving"})
 	}
+}
+
+func startingRefill(d *listenerDeps) string {
+	switch {
+	case d.ciStore != nil && !d.ciStore.CacheServable():
+		return "ci cache refilling"
+	case (d.registry != nil && d.registry.Servable() != nil) || (d.sessions != nil && d.sessions.Servable() != nil):
+		return "session list refilling"
+	}
+	return ""
 }

@@ -150,6 +150,7 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
+	loadLimit := time.Now().Add(coldReadTimeout)
 
 	first := make(chan error, 1)
 	go func() {
@@ -186,8 +187,8 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 		testwait.Until(t, "the "+waiter.name+" load to wait for the held fold slot inside its read transaction", func() (string, bool) {
 			open := idleInTransaction(t, database)
 			trace, slot := waitingForAFoldSlot(waiter.id)
-			if bound := bounds.earlyEnd(since, time.Time{}); bound != "" {
-				t.Fatalf("a later load %s while the only slot was held: that can end its wait for the slot early; want nothing to end it but the slot or its own context's cancel", bound)
+			if bound := bounds.earlyEnd(since, loadLimit); bound != "" {
+				t.Fatalf("a later load %s while the only slot was held: that can end its wait for the slot early; want nothing to end it but the slot, the load's own limit or its own context's cancel", bound)
 			}
 			select {
 			case read := <-second:
@@ -251,7 +252,6 @@ func waitingForAFoldSlot(id uint64) (string, bool) {
 }
 
 type waitBounds struct {
-	wait       *lockWaitBounds
 	mu         sync.Mutex
 	statements []boundedStatement
 }
@@ -305,9 +305,6 @@ func (w *waitBounds) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data p
 		statements = append(statements, queued.SQL)
 	}
 	w.record(ctx, conn, statements...)
-	if w.wait != nil {
-		return w.wait.TraceBatchStart(ctx, conn, data)
-	}
 	return ctx
 }
 

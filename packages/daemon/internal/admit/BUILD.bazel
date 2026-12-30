@@ -97,6 +97,7 @@ go_test(
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",

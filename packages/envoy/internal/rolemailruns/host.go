@@ -29,7 +29,17 @@ type hostCall struct {
 }
 
 func (c *hostCall) laterThan(x *hostCall) bool {
-	return c.place > x.place && (c.gap == 0 && x.gap == 0 || c.turn > x.turn)
+	return c.behind(x) && (c.gap == 0 && x.gap == 0 || c.turn > x.turn)
+}
+
+func placeOf(seq uint64) uint64 { return 2 * seq }
+
+func behind(seq uint64) uint64 { return placeOf(seq) + 1 }
+
+func (c *hostCall) behind(x *hostCall) bool { return byPlace(c, x) > 0 }
+
+func byPlace(x, y *hostCall) int {
+	return cmp.Or(cmp.Compare(x.place, y.place), cmp.Compare(x.turn, y.turn))
 }
 
 type answered struct {
@@ -59,7 +69,7 @@ func (o *Outside) Handle(r Role, c native.RoleMailCopy, number int, answer func(
 	m := w.of[l].mail[i]
 	w.say("host gets %s with %d", m.name, number)
 	w.judgeHandle(l, m, c)
-	return w.host(o, l, &hostCall{what: m.name, message: m.number, place: 2 * m.copy.Seq, number: number, answer: answer, mood: moods[m.kind], decide: func() Answer {
+	return w.host(o, l, &hostCall{what: m.name, message: m.number, place: placeOf(m.copy.Seq), number: number, answer: answer, mood: moods[m.kind], decide: func() Answer {
 		switch {
 		case w.record[m.name] == Handled:
 			return HandledBefore
@@ -87,14 +97,23 @@ func (o *Outside) Gap(r Role, at uint64, number int, answer func(Answer) int) bo
 		return true
 	}
 	w.say("host gets a gap of %s with %d", l, number)
-	key := fmt.Sprintf("gap %s %d", l, at)
+	key := gapName(l, at)
 	w.judgeGap(l, key, at)
-	place := uint64(1)
-	for _, x := range w.of[l].open {
+	gap, known := w.of[l].gapsKnown[at]
+	place := behind(gap.bound)
+	for _, x := range slices.Concat(w.of[l].open, w.of[l].underWay) {
 		place = max(place, x.place|1)
+		if !gap.came && x.gap == 0 && w.firstPages[x.what] < w.firstPages[key] {
+			gap.bound = max(gap.bound, x.place/2)
+		}
+	}
+	gap.came = true
+	if known {
+		w.of[l].gapsKnown[at] = gap
 	}
 	return w.host(o, l, &hostCall{what: key, gap: at, place: place, number: number, answer: answer, mood: mood{takes: 1, off: 1}, decide: func() Answer {
-		w.of[l].saved, w.of[l].savedIn = max(w.of[l].saved, at), o.env.Process
+		w.of[l].savedHere = append(w.of[l].savedHere, at)
+		w.of[l].gapsSaved = append(w.of[l].gapsSaved, at)
 		return Handled
 	}})
 }
@@ -121,6 +140,9 @@ func (w *world) host(o *Outside, l string, c *hostCall) bool {
 	switch {
 	case w.meets(c.at, "host_not_given"):
 		w.say("the host does not get %s", c.what)
+		if _, waits := w.of[l].unhanded[c.what]; waits {
+			w.of[l].unhanded[c.what] = time.Now()
+		}
 		c.begun, w.untaken[c.what] = w.of[l].begun, true
 		w.judgeTaken(l, c, NotNow)
 		return false
@@ -128,6 +150,7 @@ func (w *world) host(o *Outside, l string, c *hostCall) bool {
 		w.mayFail(o, l, c)
 	}
 	w.of[l].open = append(w.of[l].open, c)
+	delete(w.of[l].unhanded, c.what)
 	w.later(w.data.World.ArrivesAfter[l].d(), func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -165,12 +188,15 @@ func (w *world) isPutOffNow(l string, c *hostCall) bool {
 		if x.mood.fails {
 			at = x.endsAt
 		}
-		return x.arrived && x.place < c.place && w.asked[x.what] < x.mood.off && w.record[x.what] == "" && at.Sub(time.Now()).Abs() < time.Millisecond
+		return x.arrived && c.behind(x) && w.asked[x.what] < x.mood.off && w.record[x.what] == "" && at.Sub(time.Now()).Abs() < time.Millisecond
 	})
 }
 
 func (w *world) arrives(o *Outside, l string, c *hostCall) {
 	c.arrived = true
+	if w.run.Stuck == "host "+l {
+		return
+	}
 	switch {
 	case c.number < w.of[l].back:
 		w.later(0, func() {
@@ -198,7 +224,7 @@ func (w *world) arrives(o *Outside, l string, c *hostCall) {
 func (w *world) behind(l string, c *hostCall) []*hostCall {
 	var out []*hostCall
 	for _, x := range w.of[l].open {
-		if x.arrived && x.place > c.place {
+		if x.arrived && x.behind(c) {
 			out = append(out, x)
 		}
 	}
@@ -206,10 +232,10 @@ func (w *world) behind(l string, c *hostCall) []*hostCall {
 }
 
 func (w *world) row(l string) []*hostCall {
-	row := slices.SortedFunc(slices.Values(w.of[l].open), func(x, y *hostCall) int { return cmp.Compare(x.place, y.place) })
+	row := slices.SortedFunc(slices.Values(w.of[l].open), byPlace)
 	row = slices.DeleteFunc(row, func(c *hostCall) bool { return !c.arrived })
 	row = slices.DeleteFunc(row, func(c *hostCall) bool {
-		return slices.ContainsFunc(w.of[l].underWay, func(x *hostCall) bool { return x.place < c.place })
+		return slices.ContainsFunc(w.of[l].underWay, func(x *hostCall) bool { return c.behind(x) })
 	})
 	if i := slices.IndexFunc(row, w.fails); i >= 0 {
 		row = row[:i]
@@ -229,9 +255,6 @@ func (w *world) work(o *Outside, l string) {
 	w.of[l].working = true
 	first := open[0]
 	w.of[l].worksUntil = time.Now().Add(first.mood.takes.d())
-	if w.run.Stuck == "host "+l {
-		return
-	}
 	w.later(first.mood.takes.d(), func() {
 		w.mu.Lock()
 		if o != w.out {
@@ -265,7 +288,7 @@ func (w *world) putOff(o *Outside, l string, calls []*hostCall) {
 }
 
 func (w *world) recorded(l string, c *hostCall) bool {
-	return w.record[c.what] != "" || c.gap != 0 && w.of[l].saved >= c.gap
+	return w.record[c.what] != "" || c.gap != 0 && slices.Contains(w.of[l].gapsSaved, c.gap)
 }
 
 func (w *world) answers(o *Outside, l string, calls []*hostCall) {
@@ -278,11 +301,12 @@ func (w *world) answers(o *Outside, l string, calls []*hostCall) {
 		a := NotNow
 		if !c.off {
 			a = c.decide()
-		} else if w.record[c.what] == "" && c.gap == 0 {
-			w.waits[c.what] = true
+		} else if w.record[c.what] == "" {
+			w.waits[c.what] = c.gap == 0
 			w.untaken[c.what] = true
 		}
 		w.say("host answers %s: %s", c.what, a)
+		w.decidedAt[c.what] = time.Now()
 		w.of[l].answers = append(w.of[l].answers, answered{c.message, a})
 		if w.recorded(l, c) && w.meets(c.at, "crash_after_record") {
 			w.mu.Unlock()
@@ -333,7 +357,7 @@ func (o *Outside) Tell(r Role, t Told) {
 	if t == ToldNewer || t == ToldSilent {
 		return
 	}
-	if t != ToldHeld {
+	if t != ToldHeld && w.run.Stuck != "host "+l {
 		row := slices.DeleteFunc(slices.Clone(w.of[l].open), func(c *hostCall) bool { return !c.arrived })
 		w.later(0, func() {
 			w.mu.Lock()
@@ -352,6 +376,8 @@ func (w *world) hostAnswers() map[string]string {
 	}
 	return out
 }
+
+func gapName(l string, at uint64) string { return fmt.Sprintf("gap %s %d", l, at) }
 
 func inWords(l string, all []answered) string {
 	var parts []string

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -29,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -413,14 +413,19 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 
 func readingLines(t *testing.T, written *logtest.Buffer) []map[string]any {
 	t.Helper()
+	return messageLines(t, written, githubrate.Msg)
+}
+
+func messageLines(t *testing.T, written *logtest.Buffer, message string) []map[string]any {
+	t.Helper()
 	lines := logtest.JSONLines(t, written.String())
-	readings := lines[:0]
+	matched := lines[:0]
 	for _, line := range lines {
-		if line["msg"] == githubrate.Msg {
-			readings = append(readings, line)
+		if line["msg"] == message {
+			matched = append(matched, line)
 		}
 	}
-	return readings
+	return matched
 }
 
 func installationsOf(lines []map[string]any) []string {
@@ -494,8 +499,8 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	coreReset := time.Unix(github.coreReset, 0).UTC().Format(time.RFC3339)
 	graphQLReset := time.Unix(github.graphQLReset, 0).UTC().Format(time.RFC3339)
 	wantOwn := []map[int64][2]map[string]int{
-		{101: {{"api": 1, rateReadingCaller: 2}, {githubrate.Other: 1}}, 102: {{rateReadingCaller: 2}, {}}},
-		{101: {{"api": 1, rateReadingCaller: 3}, {githubrate.Other: 1}}, 102: {{rateReadingCaller: 3}, {}}},
+		{101: {{"api": 1, rateReadingCaller: 2}, {"UNKNOWN": 1}}, 102: {{rateReadingCaller: 2}, {}}},
+		{101: {{"api": 1, rateReadingCaller: 3}, {"UNKNOWN": 1}}, 102: {{rateReadingCaller: 3}, {}}},
 	}
 	for index, line := range lines {
 		pass, installation := index/3, github.installations[index%3]
@@ -1438,9 +1443,9 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 
-	first := serverReading(t, process, "the reading at start", func(map[string]any) bool { return true })
-	if intake := ownCounts(first)[intakeKind]; intake != 0 {
-		t.Errorf("the reading at start counts %v calls of the intakes, which have read nothing yet: %v", intake, first)
+	first := serverReading(t, process, "the reading at start", func(dispatchlog.Line) bool { return true })
+	if intake := ownCounts(t, first)[intakeKind]; intake != 0 {
+		t.Errorf("the reading at start counts %v calls of the intakes, which have read nothing yet: %s", intake, first.Raw)
 	}
 	publisher := connectEventPublisher(t, natsURL)
 	durables := []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable}
@@ -1479,8 +1484,8 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		}
 		return "", info.AckFloor.Consumer > 0
 	})
-	process.WaitForOutput(t, `msg="dispatch delivery: read the jobs of a running deploy run; its end reads them again" repo=acme/deploy run_id=9001`)
-	attempts := store.NewGitHubReadAttempts(database.Pool)
+	process.awaitLoggedLine(t, logLine("dispatch delivery: read the jobs of a running deploy run; its end reads them again", "repo", "acme/deploy", "run_id", "9001"))
+	attempts := githubreads.NewAttempts(database.Pool)
 	testwait.Until(t, "the architecture import and the delivery reconcile to finish their GitHub reads", func() ([]githubreads.Recorded, bool) {
 		rows, err := attempts.All(t.Context())
 		if err != nil {
@@ -1495,20 +1500,20 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	})
 	close(releaseCoreRead)
 
-	reading := serverReading(t, process, "the reading before the reset", func(line map[string]any) bool { return line["before_reset"] == true })
-	t.Logf("the reading before the reset: %v", reading)
-	if !process.logged(`msg="dispatch: reading the GitHub rate counters of each installation of the App"`) {
-		t.Errorf("the process logged no text line saying it reads the rate counters:\n%s", process.Output.String())
+	reading := serverReading(t, process, "the reading before the reset", func(line dispatchlog.Line) bool { return line.Attrs["before_reset"] == true })
+	t.Logf("the reading before the reset: %s", reading.Raw)
+	if !process.loggedLine(logLine("dispatch: reading the GitHub rate counters of each installation of the App")) {
+		t.Errorf("the process logged no line saying it reads the rate counters:\n%s", process.Output.String())
 	}
-	for field, want := range map[string]any{
+	for field, want := range map[string]string{
 		"program": "dispatch", "project": "", "app_id": "4242", "app_slug": "example-app",
-		"owner": "acme", "installation_id": "1", "installations": float64(1),
+		"owner": "acme", "installation_id": "1", "installations": "1",
 	} {
-		if reading[field] != want {
-			t.Errorf("%s is %#v, want %#v", field, reading[field], want)
+		if got, ok := reading.Field(field); !ok || got != want {
+			t.Errorf("%s is %q (present: %t), want %q", field, got, ok, want)
 		}
 	}
-	own := ownCounts(reading)
+	own := ownCounts(t, reading)
 	for _, kind := range []string{"architecture_import", "delivery_reconcile", rateReadingCaller} {
 		if own[kind] == 0 {
 			t.Errorf("the reading counts no call of %s: %v", kind, own)
@@ -1520,8 +1525,11 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if own["api"] != 3 || own["proxy"] != 1 {
 		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's repository and two workflow reads and the proxy's one: %v", own["api"], own["proxy"], own)
 	}
-	if _, untagged := own[githubrate.Other]; untagged {
-		t.Errorf("the reading counts calls no caller tagged: %v", own)
+	for kind := range own {
+		if kind == githubrate.Other || kind == "UNKNOWN" || strings.HasPrefix(kind, "source:") {
+			t.Errorf("the reading counts calls no caller tagged: %v", own)
+			break
+		}
 	}
 	if _, counted := own["webhook_redelivery"]; counted {
 		t.Errorf("the reading counts calls of the webhook redelivery sweep, which reads with the App's JWT alone: %v", own)
@@ -1535,36 +1543,39 @@ const (
 	intakeJobs        = "/repos/acme/deploy/actions/runs/9001/jobs"
 )
 
-func serverReading(t *testing.T, process *dispatchProcess, what string, holds func(map[string]any) bool) map[string]any {
+func serverReading(t *testing.T, process *dispatchProcess, what string, holds func(dispatchlog.Line) bool) dispatchlog.Line {
 	t.Helper()
-	return testwait.Until(t, what, func() (map[string]any, bool) {
+	return testwait.Until(t, what, func() (dispatchlog.Line, bool) {
 		exited := false
 		select {
 		case <-process.Exited:
 			exited = true
 		default:
 		}
-		output := process.Output.String()
-		for line := range strings.Lines(output) {
-			if strings.HasPrefix(line, "{") && strings.Contains(line, `"msg":"`+githubrate.Msg+`"`) {
-				if decoded := logtest.JSONLines(t, line)[0]; holds(decoded) {
-					return decoded, true
-				}
+		for _, line := range process.linesMatching(logLine(githubrate.Msg)) {
+			if holds(line) {
+				return line, true
 			}
 		}
 		if exited {
-			t.Fatalf("Dispatch exited (%v) before it logged %s:\n%s", process.Cmd.ProcessState, what, output)
+			t.Fatalf("Dispatch exited (%v) before it logged %s:\n%s", process.Cmd.ProcessState, what, process.Output.String())
 		}
-		return nil, false
+		return dispatchlog.Line{}, false
 	})
 }
 
-func ownCounts(reading map[string]any) map[string]float64 {
+func ownCounts(t *testing.T, reading dispatchlog.Line) map[string]float64 {
+	t.Helper()
 	own := map[string]float64{}
 	for _, counter := range []string{"core_own", "graphql_own"} {
-		counts, _ := reading[counter].(map[string]any)
+		counts, _ := reading.Attrs[counter].(map[string]any)
 		for kind, count := range counts {
-			own[kind] += count.(float64)
+			number, ok := count.(json.Number)
+			value, err := number.Float64()
+			if !ok || err != nil {
+				t.Fatalf("%s's count of %s is %#v, not a number: %s", counter, kind, count, reading.Raw)
+			}
+			own[kind] += value
 		}
 	}
 	return own

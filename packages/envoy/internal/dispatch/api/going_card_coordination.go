@@ -39,7 +39,7 @@ from going_requests r where r.id = $1::uuid`
 
 func (s *server) shortCardStop(ctx context.Context, id string) (string, error) {
 	var reason string
-	err := s.deps.Store.Pool.QueryRow(ctx, shortCardStopQuery, id, going.AnswerStopped, going.AnswerSuperseded).Scan(&reason)
+	err := s.Deps.Store.Pool.QueryRow(ctx, shortCardStopQuery, id, going.AnswerStopped, going.AnswerSuperseded).Scan(&reason)
 	return reason, err
 }
 
@@ -48,6 +48,18 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 	if err != nil {
 		cancel(err)
 		return nil
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	acquiring, stopAcquiring := context.WithCancelCause(context.Background())
+	defer stopAcquiring(nil)
+	stopCancellation := context.AfterFunc(ctx, func() { stopAcquiring(context.Cause(ctx)) })
+	defer stopCancellation()
+	if deadline, bounded := ctx.Deadline(); bounded {
+		var stopDeadline context.CancelFunc
+		acquiring, stopDeadline = context.WithDeadline(acquiring, deadline)
+		defer stopDeadline()
 	}
 	tick := time.NewTicker(shortCardCheck)
 	defer tick.Stop()
@@ -58,13 +70,22 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 			cancel(going.Stop{Code: reason})
 			return nil
 		case err == nil:
-			hold, err := duty.TryHold(ctx, s.deps.Store.Pool, "short-card:"+shortCardPerson(request.Author), holder,
+			if ctx.Err() != nil {
+				return nil
+			}
+			hold, err := duty.TryHold(acquiring, s.Deps.Store.Pool, "short-card:"+shortCardPerson(request.Author), holder,
 				duty.HoldOptions{TTL: 15 * time.Second, Renew: 2 * time.Second, Margin: 3 * time.Second})
 			if err != nil {
-				cancel(err)
+				if acquiring.Err() == nil {
+					cancel(err)
+				}
 				return nil
 			}
 			if hold != nil {
+				if ctx.Err() != nil || acquiring.Err() != nil {
+					releaseShortCard(hold)
+					return nil
+				}
 				return hold
 			}
 		case !errors.Is(err, pgx.ErrNoRows):

@@ -81,19 +81,24 @@ func cutOf(answer Introspection) (time.Time, error) {
 
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
-		Session:      answer.Session,
-		Person:       answer.Person,
-		PersonPod:    answer.PersonPod,
-		Service:      answer.Service,
-		Projects:     slices.Clone(answer.Projects),
-		ProjectScope: oauthwire.BaseProjectScope(answer.ProjectScope),
-		ReadOnly:     shape == shapeReadOnly,
-		ResultsOnly:  shape == shapeResults,
-		ApproveOnly:  shape == shapeApproveOnly,
-		DeploysOnly:  shape == shapeDeploys,
-		CI:           run,
-		Cut:          cut,
-		Held:         answer.Held,
+		Session:         answer.Session,
+		Person:          answer.Person,
+		PersonPod:       answer.PersonPod,
+		Service:         answer.Service,
+		Projects:        slices.Clone(answer.Projects),
+		ProjectScope:    oauthwire.BaseProjectScope(answer.ProjectScope),
+		ReadOnly:        shape == shapeReadOnly,
+		ResultsOnly:     shape == shapeResults,
+		ApproveOnly:     shape == shapeApproveOnly,
+		DeploysOnly:     shape == shapeDeploys,
+		CI:              run,
+		Cut:             cut,
+		Held:            answer.Held,
+		StoredPath:      answer.StoredPath,
+		StoredPathPlace: answer.StoredPathPlace,
+		PathProblem:     answer.PathProblem,
+		PathInstall:     answer.PathInstall,
+		ListDiffers:     answer.ListDiffers,
 	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
@@ -196,8 +201,11 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
 	}
 	defer cancel()
-	form := url.Values{"token": []string{token}}.Encode()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form))
+	form := url.Values{"token": []string{token}}
+	if v.asksStoredPath {
+		form.Set(oauthwire.FormPath, oauthwire.FormPathStored)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form.Encode()))
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: build the introspection request: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
 	}

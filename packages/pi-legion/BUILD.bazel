@@ -110,7 +110,7 @@ _PLUGIN_TESTS = glob(
 _PLUGIN_DATA = _PACK_DATA + _PACKS + _PLUGIN_FIXTURES + [
     "//:.gitignore",
     "//packages/contracts:reads_pi_legion",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:test_support",
     "//packages/pi-envoy:tree",
     "//packages/pi-shared:test_support",
@@ -161,7 +161,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/daemon/internal/prompts:roles/controller.md",
     "//packages/daemon/internal/workflow:all_files",
     "//packages/dispatch:all_files",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -322,6 +322,7 @@ bun_test(
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
+        "scripts/forward-count/forward-count.ts",
         "scripts/skill-scenarios/production-dispatch.ts",
         "//packages/daemon/internal/prompts:markdown",
     ],
@@ -440,6 +441,7 @@ bun_test(
     data = _SCENARIO_DATA + _PLUGIN_FIXTURES + [
         "tsconfig.json",
         "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
         "//packages/test-fixtures:srcs",
     ],
     deadline = 60,
@@ -638,15 +640,6 @@ filegroup(
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
-)
-
-filegroup(
-    name = "owner_client",
-    srcs = [
-        "package.json",
-        "src/tools.ts",
-    ],
-    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(

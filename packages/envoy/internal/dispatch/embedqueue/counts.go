@@ -92,8 +92,13 @@ var countsGroups = func() []countsGroup {
 			statement: recountStatement("select '" + kind.kind + "'::text, ''::text, false, false, " + kind.items),
 		})
 	}
-	return groups
+	return append(groups, countsGroup{
+		kinds:     []string{recountedKind},
+		statement: recountStatement("select '" + recountedKind + "'::text, ''::text, false, false, 0::bigint"),
+	})
 }()
+
+const recountedKind = "recounted"
 
 const staleIssueKeys = `
 	select i.key

@@ -30,6 +30,11 @@ const firstReservationSource = "SOURCE-7"
 
 func newOutsideBeforeReservation(t *testing.T) (*store.Store, store.SavedTaskTake) {
 	t.Helper()
+	return newOutsideTakeOf(t, "default/build")
+}
+
+func newOutsideTakeOf(t *testing.T, task string) (*store.Store, store.SavedTaskTake) {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
@@ -42,7 +47,7 @@ func newOutsideBeforeReservation(t *testing.T) (*store.Store, store.SavedTaskTak
 	if err != nil || team == "" {
 		t.Fatalf("create the admitted task team: %q, %v", team, err)
 	}
-	take, err := st.ReserveOutsideTaskTake(ctx, custodyTestIssue, team, firstReservationSource, "default/build", 7,
+	take, err := st.ReserveOutsideTaskTake(ctx, custodyTestIssue, team, firstReservationSource, task, 7,
 		`{"team_issue":"LEGION-209","capability":{"repository":"example/project","role":"implementer"}}`)
 	if err != nil {
 		t.Fatal(err)

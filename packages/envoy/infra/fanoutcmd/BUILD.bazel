@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/marks",
         "//packages/envoy/marks/markstore",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -24,14 +25,18 @@ go_library(
 go_test(
     name = "fanoutcmd_test",
     size = "small",  # keep
-    srcs = ["marks_test.go"],
+    srcs = [
+        "marks_connect_test.go",
+        "marks_test.go",
+    ],
+    embed = [":fanoutcmd"],
     deps = [
-        ":fanoutcmd",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/marks",
         "//packages/envoy/marks/markstore",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",

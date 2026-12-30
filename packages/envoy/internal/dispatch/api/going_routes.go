@@ -23,12 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -58,10 +60,6 @@ func shortCardEnding(ctx context.Context, otherwise string) string {
 	return otherwise
 }
 
-type Answerer interface {
-	Run(ctx context.Context, request going.Request, emit func(going.Event) error) error
-}
-
 type createGoingRequestInput struct {
 	Words   string             `json:"words" required:"true"`
 	Project string             `json:"project"`
@@ -85,37 +83,37 @@ type textModelSetting struct {
 func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
 	words := strings.TrimSpace(lineending.ToLF(input.Words))
 	if words == "" {
-		writeError(w, r, apicode.GoingInput, "words is required: the question to answer")
+		core.WriteError(w, r, apicode.GoingInput, "words is required: the question to answer")
 		return
 	}
 	if length := text.Units16(words); length > contracts.GoingWordsMax {
-		capExceeded(w, r, "words", length, contracts.GoingWordsMax)
+		core.CapExceeded(w, r, "words", length, contracts.GoingWordsMax)
 		return
 	}
 	project := strings.TrimSpace(input.Project)
-	if project != "" && !projectKeyPattern.MatchString(project) {
-		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
+	if project != "" && !core.ProjectKeyPattern.MatchString(project) {
+		core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("project", project))
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, scoped, err := s.callerProject(r)
+	covers, scoped, err := s.CallerProject(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if scoped && project != "" {
-		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
+		private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
-		viewer, err := s.viewerAt(r.Context(), caller)
+		viewer, err := s.ViewerAt(r.Context(), caller)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) {
-			s.writeHandlerError(w, r, errProjectNotFound())
+			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
 		}
 	}
@@ -123,47 +121,47 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	if input.Context != nil {
 		page = strings.TrimSpace(input.Context.Issue)
 	}
-	answering, err := poolguard.ForConcurrentRead(detachedFrom(r.Context()))
+	answering, err := poolguard.ForConcurrentRead(core.DetachedFrom(r.Context()))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	origin := searchorigin.ForAnswerRun(r)
 	request, err := s.recordGoingRequest(r.Context(), caller.Recorded(), project, words)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	windowed, endWindow := s.clock().WithDeadline(answering, request.EndsAt)
+	windowed, endWindow := s.Clock().WithDeadline(answering, request.EndsAt)
 	card, cancel := context.WithCancelCause(windowed)
-	s.shortCardSlotsOnce.Do(func() { s.shortCardSlots = make(chan struct{}, shortCardSlots) })
-	stopShutdown := context.AfterFunc(s.lifetime, func() {
+	s.ShortCardSlotsOnce.Do(func() { s.ShortCardSlots = make(chan struct{}, shortCardSlots) })
+	stopShutdown := context.AfterFunc(s.Lifetime, func() {
 		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
 	})
-	s.detached.Go(func() {
+	s.Detached.Go(func() {
 		defer endWindow()
 		defer stopShutdown()
 		defer cancel(nil)
 		s.startGoingRun(answering, card, cancel, origin, request, caller, page)
 	})
 	answer := request
-	shapeBuilt(wantsDisplayTrees(r), answer.shape)
-	s.storeDisplayTrees(r.Context(), request.ID, walkedTexts(answer.texts)...)
-	WriteJSON(w, http.StatusCreated, answer)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
+	s.StoreDisplayTrees(r.Context(), request.ID, core.WalkedTexts(answer.texts)...)
+	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func (s *server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
-	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
+	storing, endStoring := s.Clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
-	if s.deps.Answerer == nil {
-		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
+	if s.Deps.Answerer == nil {
+		if _, err := endGoingRun(storing, s.Deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
 			slog.Warn("dispatch going: store the no-model-configured frame", "request", request.ID, "error", err)
 		}
 		return
 	}
 	finish := func(otherwise string) {
 		code := shortCardEnding(answering, otherwise)
-		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := endGoingRun(storing, s.Deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			slog.Warn("dispatch going: store the card's ending", "request", request.ID, "error", err)
 		}
 	}
@@ -175,11 +173,11 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	defer releaseShortCard(hold)
 	stopWatching := s.watchShortCard(answering, cancel, hold, request.ID)
 	defer stopWatching()
-	if !takeShortCardSlot(answering, s.shortCardSlots) {
+	if !takeShortCardSlot(answering, s.ShortCardSlots) {
 		finish(contracts.GoingErrorServerBusy)
 		return
 	}
-	defer func() { <-s.shortCardSlots }()
+	defer func() { <-s.ShortCardSlots }()
 	if reason, err := s.shortCardStop(answering, request.ID); err != nil || reason != "" {
 		if reason != "" {
 			cancel(going.Stop{Code: reason})
@@ -187,34 +185,31 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		finish(contracts.GoingErrorServerBusy)
 		return
 	}
-	record := modelrun.Record{Aid: "bar-card", Run: request.ID, Outcome: "failed", Build: s.deps.BuildCommit, Started: s.clock().Now()}
+	record := modelrun.Record{Aid: "bar-card", Run: request.ID, Outcome: "failed", Build: s.Deps.BuildCommit, Started: s.Clock().Now()}
 	terminal := false
 	emit := func(event going.Event) error {
 		if event.Terminal() {
 			if code := shortCardEnding(answering, ""); code != "" {
 				event = going.Fault(code)
 			}
-			_, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, event)
+			_, err := endGoingRun(storing, s.Deps.Store.Pool, request.ID, event)
 			terminal = err == nil
 			if err == nil && event.Name == contracts.GoingEventEnd {
-				record.Outcome, record.Whole = "answered", s.clock().Now().Sub(record.Started)
+				record.Outcome, record.Whole = "answered", s.Clock().Now().Sub(record.Started)
 			}
 			return err
 		}
 		if err := answering.Err(); err != nil {
 			return err
 		}
-		_, err := appendGoingEvent(storing, s.deps.Store.Pool, request.ID, event)
+		_, err := appendGoingEvent(storing, s.Deps.Store.Pool, request.ID, event)
 		if err == nil && event.Name == contracts.GoingEventText && record.FirstText == 0 {
-			record.FirstText = s.clock().Now().Sub(record.Started)
+			record.FirstText = s.Clock().Now().Sub(record.Started)
 		}
 		return err
 	}
-	search := s.goingSearch(origin, request.Project, request.Author, caller)
-	if s.deps.GoingFrozenSearch != nil {
-		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
-	}
-	err := s.deps.Answerer.Run(answering, going.Request{
+	search := s.goingSeed(request.ID, request.Project, request.Words, s.goingSearch(origin, request.Project, request.Author, caller))
+	err := s.Deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
 		Page:   page,
 		Search: search,
@@ -228,13 +223,13 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 			return nil
 		},
 		OnUsage: func(used agentloop.Usage) {
-			record = withUsage(record, used)
+			record = core.WithUsage(record, used)
 		},
 	}, emit)
 	if !terminal && answering.Err() != nil {
 		finish(contracts.GoingErrorAnswerDidNotArrive)
 	}
-	modelrun.Log(s.log(), record)
+	modelrun.Log(s.Log(), record)
 	switch {
 	case err == nil:
 	case errors.Is(err, pgx.ErrNoRows):
@@ -245,13 +240,13 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 
 func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) (going.Found, error) {
 	return func(ctx context.Context, q string) (going.Found, error) {
-		ctx = withRequestViewer(ctx, caller)
-		viewer, err := s.requestViewer(ctx)
+		ctx = core.WithRequestViewer(ctx, caller)
+		viewer, err := s.RequestViewer(ctx)
 		if err != nil {
 			return going.Found{}, err
 		}
-		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, viewer: viewer, waitForMeaning: true}
-		found, err := s.runSearch(ctx, origin, parameters)
+		parameters := core.SearchParameters{Text: q, Project: project, Limit: core.SearchDefaultLimit, Who: author, Viewer: viewer, WaitForMeaning: true}
+		found, err := s.RunSearch(ctx, origin, parameters)
 		if err != nil {
 			return going.Found{}, err
 		}
@@ -261,11 +256,11 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 
 func (s *server) goingNamed(project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
 	return func(ctx context.Context, keys []string) ([]going.Hit, error) {
-		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		viewer, err := access.Resolve(ctx, s.Deps.Store.Pool, caller)
 		if err != nil {
 			return nil, err
 		}
-		return goingNamedIssues(ctx, s.deps.Store.Pool, keys, project, viewer)
+		return goingNamedIssues(ctx, s.Deps.Store.Pool, keys, project, viewer)
 	}
 }
 
@@ -286,11 +281,11 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 
 func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
-		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		viewer, err := access.Resolve(ctx, s.Deps.Store.Pool, caller)
 		if err != nil {
 			return nil, err
 		}
-		texts, counted, err := goingItemText(ctx, s.deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
+		texts, counted, err := goingItemText(ctx, s.Deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
 		if err != nil {
 			return nil, err
 		}
@@ -302,7 +297,7 @@ func (s *server) goingBodies(requestID string, caller model.Actor) func(context.
 }
 
 func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request) (goingRequest, model.Actor, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return goingRequest{}, model.Actor{}, false
 	}
@@ -317,7 +312,7 @@ func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		return goingRequest{}, model.Actor{}, false
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return goingRequest{}, model.Actor{}, false
 	}
 	if !goingRunIsTheCallers(request.Author, actor) {
@@ -334,17 +329,17 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	id := request.ID
 	login := shortCardPerson(request.Author)
-	release, refusal := s.goingReaders.admit(id, login)
+	release, refusal := s.GoingReaders.Admit(id, login)
 	if refusal != "" {
-		writeError(w, r, apicode.GoingRunReadersFull, refusal)
+		core.WriteError(w, r, apicode.GoingRunReadersFull, refusal)
 		return
 	}
 	defer release()
 	after := goingResumeFrom(r)
-	var answer *goingAnswerTree
+	var answer *core.GoingAnswerTree
 	read := after
-	if wantsDisplayTrees(r) {
-		answer, read = &goingAnswerTree{}, 0
+	if texttrees.Wanted(r) {
+		answer, read = &core.GoingAnswerTree{}, 0
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -356,16 +351,16 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	until := request.EndsAt.Add(goingStreamGrace)
-	if soonest := s.clock().Now().Add(goingStreamGrace); until.Before(soonest) {
+	if soonest := s.Clock().Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
 	}
 	reading, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stopShutdown := context.AfterFunc(s.lifetime, cancel)
+	stopShutdown := context.AfterFunc(s.Lifetime, cancel)
 	defer stopShutdown()
-	ctx, done := s.clock().WithDeadline(reading, until)
+	ctx, done := s.Clock().WithDeadline(reading, until)
 	defer done()
-	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
+	polls := cmp.Or[clock.Clock](s.Deps.GoingStreamPollClock, clock.Real())
 	for {
 		frames, state, err := s.readGoingStream(ctx, id, read)
 		if err != nil || ctx.Err() != nil {
@@ -374,11 +369,11 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		if len(frames) != 0 {
 			read = frames[len(frames)-1].Sequence
 		}
-		if err := answer.streamed(frames); err != nil {
+		if err := answer.Streamed(frames); err != nil {
 			slog.Warn("dispatch going: read an answer for its tree", "request", id, "error", err)
 			return
 		}
-		frames = slices.DeleteFunc(frames, func(frame goingEvent) bool { return frame.Sequence <= after })
+		frames = slices.DeleteFunc(frames, func(frame core.GoingEvent) bool { return frame.Sequence <= after })
 		if !state.Withdrawn && len(frames) != 0 {
 			visible, err := s.canReplayShortCard(ctx, id, actor)
 			if err != nil {
@@ -415,7 +410,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case state.PastDeadline:
-			if _, err := endGoingRun(ctx, s.deps.Store.Pool, id, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+			if _, err := endGoingRun(ctx, s.Deps.Store.Pool, id, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
 				slog.Warn("dispatch going: end the run at its deadline", "request", id, "error", err)
 				return
 			}
@@ -429,13 +424,13 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 
 func goingResumeFrom(r *http.Request) int {
 	resume, err := strconv.Atoi(strings.TrimSpace(r.Header.Get("Last-Event-ID")))
-	if err != nil || resume < 0 || !fitsIntegerColumn(resume) {
+	if err != nil || resume < 0 || !core.FitsIntegerColumn(resume) {
 		return 0
 	}
 	return resume
 }
 
-func writeGoingFrame(w http.ResponseWriter, frame goingEvent) error {
+func writeGoingFrame(w http.ResponseWriter, frame core.GoingEvent) error {
 	data, err := json.Marshal(frame.Event.Data)
 	if err != nil {
 		return err
@@ -445,7 +440,7 @@ func writeGoingFrame(w http.ResponseWriter, frame goingEvent) error {
 }
 
 func writeGoingRequestNotFound(w http.ResponseWriter, r *http.Request) {
-	writeError(w, r, apicode.GoingRequestNotFound, "no answer run of that id is yours to read")
+	core.WriteError(w, r, apicode.GoingRequestNotFound, "no answer run of that id is yours to read")
 }
 
 // test of a run's owner the stream and a write made for a run (withinGoingRun) both apply. It is
@@ -454,13 +449,13 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 }
 
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
-	configured := s.deps.Answerer != nil
-	WriteJSON(w, http.StatusOK, goingCapability{
+	configured := s.Deps.Answerer != nil
+	core.WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
-		Answer:          goingAnswerCapability{Configured: configured, Model: s.deps.AnswerModel},
+		Answer:          goingAnswerCapability{Configured: configured, Model: s.Deps.AnswerModel},
 	})
 }
 
 func (s *server) getTextModelSetting(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.deps.Answerer != nil})
+	core.WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.Deps.Answerer != nil})
 }
