@@ -34,7 +34,7 @@ where pid = pg_backend_pid() and locktype = 'advisory';
 \if :fixture_base
 
 -- internal/dispatch/store/ownerlock.go:26,78-79,137,177-179,184-185
--- public.owner_lock takes the gate as well; capture the gate separately below.
+-- public.owner_lock also takes the owner-lock gate, 0x4F574E47, at that commit; each read leaves it out.
 prepare fixture_owner_exclusive as
 select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock;
 prepare fixture_owner_shared as
@@ -94,12 +94,6 @@ begin;
 execute fixture_owner_tried(0x4F574E52, array['project:' || :'project'], 600, 3600) \g /dev/null
 select 'owner-lock/project', 'tried', 'transaction', 'project=' || :'project', *
 from fixture_advisory_locks where classid <> 0x4F574E47;
-rollback;
-
--- internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql:163
-begin;
-select public.owner_lock_fleet(600, 3600) \g /dev/null
-select 'owner-lock-gate', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
 -- internal/dispatch/store/access_rule.go:50,73,97-100
@@ -700,4 +694,8 @@ select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids')) \g /dev/null
 \echo '# captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)'
 select 'event-ids-raise', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
+\echo '# captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)'
+select 'build-announce', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock(0x44414E4E4F554E43) \g /dev/null
 \endif

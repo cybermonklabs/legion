@@ -81,7 +81,7 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
 	askProject := " and " + searchAsOfAsksOfEveryProject
 	messageProject := project(searchAsOfIssueProject("m.issue_key"))
 	if scope == meaningOneProject {
-		askProject, messageProject = " and "+searchAsOfAsksOfProject, " and "+searchAsOfMessagesOfProject
+		askProject, messageProject = " and "+searchAsOfMappedAsksOfProject, " and "+searchAsOfMappedMessagesOfProject
 	}
 	const postSelection = `e.id as window_id, e.covers, t.item, t.kept`
 	postColumns := []meaningColumn{{"window_id", "text"}, {"covers", "text[]"}, {"item", "uuid"}, {"kept", "jsonb"}}
@@ -94,7 +94,7 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
       on v.body = k.question || ' ' || ask_search_suffix(k.options, k.row_answer), q
    where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")),
 		arm: searchAsOfArm(meaningVectorAskArm, "meaning_ask_cut", postSelection,
-			searchAsOfPostTest("meaning_ask_items", "meaning_ask_hidden", searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), cut)),
+			searchAsOfPostTest("meaning_ask_items", "meaning_ask_hidden", searchAsOfAskWindowProject(cut, scope)+searchAsOfKeptPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), cut)),
 			searchAsOfKeptIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`)+`,
@@ -107,10 +107,24 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
    where m.deleted_at is null and m.created_at <= `+cut+`
      and `+searchAsOfVisibleItem("message", "m.id::text", seen)+messageProject+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")),
 		arm: searchAsOfArm(meaningVectorMessageArm, "meaning_message_cut", postSelection,
-			searchAsOfPostTest("meaning_message_items", "meaning_message_hidden", searchAsOfEntryIssueAtCut(cut)+searchAsOfPostFilters("messages", cut)),
+			searchAsOfPostTest("meaning_message_items", "meaning_message_hidden", searchAsOfEntryIssueAtCut(cut)+searchAsOfKeptPostFilters("messages", cut)),
 			searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`)+`,
 `+searchMeaningMessageProjection)}
 	return [...]searchAsOfCutArm{issue, ask, message}
+}
+
+const searchAsOfMappedProjectIssues = `(select present_issue.key from public.issues present_issue where present_issue.project_key = $2)`
+
+var searchAsOfMappedAsksOfProject = `($2 = '' or k.issue_key in ` + searchAsOfMappedProjectIssues + `
+                   or case when k.issue_key is null then ` + searchAsOfAskDocumentProject + ` = $2 end)`
+
+const searchAsOfMappedMessagesOfProject = `($2 = '' or m.issue_key in ` + searchAsOfMappedProjectIssues + `)`
+
+func searchAsOfKeptPostFilters(posts, cut string) string {
+	const created = `(entry.kept->>'created_at')::timestamptz`
+	return searchStatusFilter(searchAsOfIssueStatusOf(searchAsOfEntryIssue, cut)) + `
+     and (case when q.updated_since is null or ` + created + ` >= q.updated_since then true
+               else coalesce(` + searchAsOfEditedAt(posts, windowItemUUID) + `, ` + created + `) >= q.updated_since end)`
 }
 
 func searchAsOfArm(present *meaningVectorArmKind, name, selection, cutReads, projection string) *meaningVectorArmKind {

@@ -169,7 +169,7 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 
 // FilteredPassIndexesCurrentSQL holds only while each of the filtered count pass's four indexes is
 // valid, ready and live: the three on search_items the builder builds, and issues_project_status,
-// which a migration builds. Which of the eleven present indexes are built does not change it.
+// which a migration builds. Which of the twelve present indexes are built does not change it.
 func TestFilteredPassIndexesCurrentSQLHoldsOnlyWhileEachPassIndexIsBuilt(t *testing.T) {
 	t.Parallel()
 	store := withoutSearchIndexes(t)
