@@ -657,8 +657,8 @@ function readSessions(
       )
       .all(callBindings))
       costs.set(sessionKey(row.host, row.sessionId), { ...row, calls: 0 });
-    // One model call is one usage row: each hour keeps every row as a point, so a whole hour
-    // counts its points and an edge hour the points inside the exact window.
+    // Each saved point is one model call at its first row (the store's spend rule), so a whole
+    // hour counts its points and an edge hour the points inside the exact window.
     const first = "$from + ($fromTrimNs > 0)";
     const lastWhole = "($to - ($toTrimNs > 0))";
     for (const row of db

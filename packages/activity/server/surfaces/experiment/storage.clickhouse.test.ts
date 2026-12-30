@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHandler } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
+import type { SurfaceDependencies } from "../../surface-modules";
 import type { Experiment } from "./contract";
+import { routes } from "./index";
 import { readExperiment } from "./read";
 import {
   at,
@@ -84,8 +87,9 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
         AND (empty({days:Array(Date)}) OR day IN {days:Array(Date)})
         AND (NOT {starts_only:Bool} OR started = 1)`);
     await statement(`CREATE TABLE ${database}.usage (
-      host String, session_id String, ts DateTime64(3, 'UTC'), cost_usd Nullable(Float64),
-      batch UInt64
+      host String, session_id String, ts Nullable(DateTime64(3, 'UTC')),
+      cost_usd Nullable(Float64), batch UInt64, raw_file String, raw_line Int64,
+      response_id Nullable(String)
     ) ENGINE = Memory`);
     await statement(`CREATE TABLE ${database}.load_starts (
       host String, batch UInt64, started_at DateTime64(3, 'UTC')
@@ -109,16 +113,17 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     await statement(`INSERT INTO ${database}.loads VALUES
       ('box-1', 1, '2026-12-27 01:30:00.000'),
       ('box-1', 2, '2026-12-27 02:00:00.000')`);
-    await statement(`INSERT INTO ${database}.usage VALUES
-      ('box-1', 'measured', '2026-12-26 19:05:00.000', 37, 1),
-      ('box-1', 'measured', '2026-12-26 19:09:00.123', 2, 1),
-      ('box-1', 'measured', '2026-12-26 19:15:00.000', 3, 1),
-      ('box-1', 'measured', '2026-12-26 20:01:00.000', 5, 1),
-      ('box-1', 'measured', '2026-12-27 01:05:00.000', 7, 1),
-      ('box-1', 'measured', '2026-12-27 01:09:00.456', NULL, 1),
-      ('box-1', 'outside', '2026-12-26 19:05:00.000', 41, 1),
-      ('box-1', 'outside', '2026-12-26 19:15:00.000', 11, 1),
-      ('box-1', 'measured', '2026-12-26 20:02:00.000', 101, 2)`);
+    await statement(`INSERT INTO ${database}.usage
+      (host, session_id, ts, cost_usd, batch, raw_file, raw_line) VALUES
+      ('box-1', 'measured', '2026-12-26 19:05:00.000', 37, 1, 'fixture.jsonl', 1),
+      ('box-1', 'measured', '2026-12-26 19:09:00.123', 2, 1, 'fixture.jsonl', 2),
+      ('box-1', 'measured', '2026-12-26 19:15:00.000', 3, 1, 'fixture.jsonl', 3),
+      ('box-1', 'measured', '2026-12-26 20:01:00.000', 5, 1, 'fixture.jsonl', 4),
+      ('box-1', 'measured', '2026-12-27 01:05:00.000', 7, 1, 'fixture.jsonl', 5),
+      ('box-1', 'measured', '2026-12-27 01:09:00.456', NULL, 1, 'fixture.jsonl', 6),
+      ('box-1', 'outside', '2026-12-26 19:05:00.000', 41, 1, 'fixture.jsonl', 1),
+      ('box-1', 'outside', '2026-12-26 19:15:00.000', 11, 1, 'fixture.jsonl', 2),
+      ('box-1', 'measured', '2026-12-26 20:02:00.000', 101, 2, 'fixture.jsonl', 7)`);
     await statement(`INSERT INTO ${database}.facts VALUES
       ('box-1', 'measured', 'straddles', 1, '2026-12-26 19:09:00.122', '2026-12-26 19:09:00.126'),
       ('box-1', 'measured', 'ends at start', 1, '2026-12-26 19:09:00.121', '2026-12-26 19:09:00.123'),
@@ -266,5 +271,54 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     const includesUnpriced = await item(model, { ...window, to: "2026-12-27T01:09:00.457Z" });
     expect(includesUnpriced.cost).toMatchObject({ usd: null, unpriced: 1, uncosted: 0 });
     expect(includesUnpriced.perProof.usdReason).toBe(includesUnpriced.cost?.usdReason ?? null);
+  });
+
+  test("a model call is one raw file and response ID, dated at its first row, summing its rows, and priced when any row is", async () => {
+    using model = experimentModel(span);
+    model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'no-coverage'");
+    // Call r1 starts unpriced at 20:59:59.900 and is priced in its second row. Call r2 has two
+    // rows. Lines 5 and 6 name no response, so each line is a call. b.jsonl's r2 is its own call.
+    await statement(`INSERT INTO ${database}.usage
+      (host, session_id, ts, cost_usd, batch, raw_file, raw_line, response_id) VALUES
+      ('box-1', 'no-coverage', '2026-12-26 20:59:59.900', NULL, 1, 'a.jsonl', 1, 'r1'),
+      ('box-1', 'no-coverage', '2026-12-26 21:00:00.100', 3, 1, 'a.jsonl', 2, 'r1'),
+      ('box-1', 'no-coverage', '2026-12-26 21:10:00.000', 1, 1, 'a.jsonl', 3, 'r2'),
+      ('box-1', 'no-coverage', '2026-12-26 21:10:00.500', 2, 1, 'a.jsonl', 4, 'r2'),
+      ('box-1', 'no-coverage', '2026-12-26 21:20:00.000', 1, 1, 'a.jsonl', 5, NULL),
+      ('box-1', 'no-coverage', '2026-12-26 21:20:00.000', 1, 1, 'a.jsonl', 6, NULL),
+      ('box-1', 'no-coverage', '2026-12-26 21:30:00.000', 5, 1, 'b.jsonl', 1, 'r2')`);
+    await publish(model);
+    const handler = createHandler(routes({ model } as unknown as SurfaceDependencies));
+    const calls = async (from: string, to: string) => {
+      const url = new URL("http://activity.test/api/v2/activity/experiments/forest-exp-a");
+      for (const [key, value] of Object.entries({ from, to, include: "sessions" }))
+        url.searchParams.set(key, value);
+      const response = await handler(
+        new Request(url, { headers: { "Tailscale-User-Login": "operator@example.com" } })
+      );
+      const body = await response.json();
+      const [session] = body.sessions;
+      return {
+        status: response.status,
+        cost: [body.cost.model_calls, body.cost.unpriced, body.cost.usd],
+        session: [session.model_calls, session.unpriced, session.usd],
+      };
+    };
+    expect(await calls("2026-12-26T20:00:00Z", "2026-12-26T21:00:00Z")).toEqual({
+      status: 200,
+      cost: [1, 0, 3],
+      session: [1, 0, 3],
+    });
+    expect(await calls("2026-12-26T21:00:00Z", "2026-12-26T22:00:00Z")).toEqual({
+      status: 200,
+      cost: [4, 0, 10],
+      session: [4, 0, 10],
+    });
+    // An edge hour keeps the call at its first row: r1 is inside a window that ends 1 ms later.
+    expect(await calls("2026-12-26T20:59:59.900Z", "2026-12-26T20:59:59.901Z")).toEqual({
+      status: 200,
+      cost: [1, 0, 3],
+      session: [1, 0, 3],
+    });
   });
 });

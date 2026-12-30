@@ -174,17 +174,36 @@ const toolHours = (keyed: boolean) => `/* experiment:tools */
 
 export const toolHoursSql = toolHours(false);
 
-/** Hourly model cost and the offset and nullable price of each call in a committed batch. */
+/**
+ * Hourly model cost and the offset and nullable price of each call in a committed batch, by the
+ * store's spend rule (API design, "Conditions TELEM set"): a call is one raw file and response ID,
+ * or line where none, dated at its first row, its price the sum of its rows, and priced when any
+ * row is. A call's rows can fall on both sides of the window, so the rows read are all those of
+ * each session that has a row in it. A negative row keeps its call negative, so the read model
+ * can refuse it instead of hiding it in a positive sum.
+ */
 const costHoursSql = (keyed: boolean) => `/* experiment:cost */
-  WITH toUnixTimestamp64Milli(ts) AS at, intDiv(at, ${hourMs}) * ${hourMs} AS bucket
-  SELECT host, session_id AS sessionId, bucket AS hour,
-    sum(ifNull(cost_usd, 0)) AS usd, toUInt32(countIf(cost_usd IS NULL)) AS unpriced,
-    groupArray(tuple(toUInt32(at - bucket), cost_usd)) AS points
-  FROM usage
-  WHERE host IN {hosts:Array(String)}${keyed ? `\n    AND (host, session_id) IN (${sessionKeys})` : ""}
-    AND ts >= fromUnixTimestamp64Milli({from:Int64}) AND ts < fromUnixTimestamp64Milli({to:Int64})
-    AND (host, batch) IN (SELECT host, batch FROM transcripts.loads FINAL
-      WHERE host IN {hosts:Array(String)} AND loaded_at < fromUnixTimestamp64Milli({observed:Int64}))
+  WITH committed AS (
+    SELECT host, batch FROM transcripts.loads FINAL
+    WHERE host IN {hosts:Array(String)} AND loaded_at < fromUnixTimestamp64Milli({observed:Int64})
+  ), calls AS (
+    SELECT host, session_id, toUnixTimestamp64Milli(min(assumeNotNull(ts))) AS at,
+      if(countIf(cost_usd < 0) > 0, minIf(cost_usd, cost_usd < 0), sum(cost_usd)) AS price
+    FROM usage
+    WHERE host IN {hosts:Array(String)} AND ts IS NOT NULL
+      AND (host, batch) IN (SELECT host, batch FROM committed)
+      AND (host, session_id) IN (
+        SELECT host, session_id FROM usage
+        WHERE host IN {hosts:Array(String)}${keyed ? ` AND (host, session_id) IN (${sessionKeys})` : ""}
+          AND ts >= fromUnixTimestamp64Milli({from:Int64}) AND ts < fromUnixTimestamp64Milli({to:Int64})
+          AND (host, batch) IN (SELECT host, batch FROM committed))
+    GROUP BY host, session_id, raw_file, ifNull(response_id, toString(raw_line))
+    HAVING at >= {from:Int64} AND at < {to:Int64}
+  )
+  SELECT host, session_id AS sessionId, intDiv(at, ${hourMs}) * ${hourMs} AS hour,
+    sum(ifNull(price, 0)) AS usd, toUInt32(countIf(price IS NULL)) AS unpriced,
+    groupArray(tuple(toUInt32(at - hour), price)) AS points
+  FROM calls
   GROUP BY host, session_id, hour`;
 
 /**
