@@ -11,16 +11,19 @@ import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
 import { setLiveSessions } from "./agents";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createHandoff,
   createIssue,
   createMessage,
   createProject,
+  declineAsk,
   deleteComment,
   getComment,
   getIssueEvents,
   getMyState,
+  patchIssue,
   putIssueState,
   resolveAsk,
   resolveComment,
@@ -1958,13 +1961,13 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
       await page.setViewportSize({ height, width });
       for (const item of items) {
         const at = `${item.name} at ${width} px`;
-        const inMenu = width === 390 && item.name === "ask";
+        await page.goto(`${threadsAt(item.key, item.record)}&section=all`);
+        const inMenu = item.name === "ask" && (width === 390 || (await tightHead(pane(page))));
         const pin = (name: "Pin" | "Unpin") =>
           pane(page).getByRole(inMenu ? "menuitem" : "button", { exact: true, name });
         const openMenu = async () => {
           if (inMenu) await pane(page).locator("[data-ask-more]").click();
         };
-        await page.goto(`${threadsAt(item.key, item.record)}&section=all`);
         await expect(inMenu ? pane(page).locator("[data-ask-more]") : pin("Pin")).toBeVisible();
         const drawn = await settledParts(page, at);
         await picture(page, testInfo, `threads-acts-${item.name}-${width}.png`);
@@ -2196,6 +2199,85 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
   }
 });
 
+async function tightHead(scope: Locator): Promise<boolean> {
+  const controls = scope
+    .locator("[data-ask-card-head] [data-ask-head-controls]")
+    .filter({ visible: true });
+  await expect(controls, "the ask's head").toHaveCount(1);
+  return controls.evaluate((node) => {
+    let box: Element | null = node;
+    while (box !== null && !getComputedStyle(box).containerName.includes("askhead")) {
+      box = box.parentElement;
+    }
+    if (box === null) throw new Error("the head stands in no askhead container");
+    const style = getComputedStyle(box);
+    const room =
+      box.getBoundingClientRect().width -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight);
+    return room < 37 * 16;
+  });
+}
+
+// SLOW(>=2s): six High asks seeded, one open and one in each settled state, each opened in its issue's Threads tab at 1440 and 390 px.
+test("an ask's head names its urgency only while the ask is open: an answered, declined, retracted, withdrawn or resolved ask's head draws none at 1440 and 390 px, and its card keeps the urgency in its name", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const closing = await createIssue({ project: "CORE", title: "Retire the old ledger" });
+  const ask = (key: string, question: string) =>
+    createAsk(key, { question, urgency: "high" }, asSession());
+  const open = await ask(issue.key, "Ship the atomic checkpoint writer today?");
+  const answered = await ask(issue.key, "Keep the old writer for a week?");
+  await answerAsk(answered.id, { expected_edited_at: null, selected: [], text: "One week." });
+  const declined = await ask(issue.key, "Who signs the release?");
+  await declineAsk(declined.id, { note: "Ask the release owner." });
+  const retracted = await ask(issue.key, "Is the mirror the ledger?");
+  await resolveAsk(retracted.id, { kind: "retracted", reason: "Superseded." }, asSession());
+  const resolved = await ask(issue.key, "Should the catch-up window close?");
+  await resolveAsk(resolved.id, { kind: "resolved", reason: "Decided elsewhere." });
+  const withdrawn = await ask(closing.key, "Replay the old ledger once more?");
+  await patchIssue(closing.key, { status: "done" }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ height, width });
+      for (const [state, key, id] of [
+        ["open", issue.key, open.id],
+        ["answered", issue.key, answered.id],
+        ["declined", issue.key, declined.id],
+        ["retracted", issue.key, retracted.id],
+        ["withdrawn", closing.key, withdrawn.id],
+        ["resolved", issue.key, resolved.id],
+      ] as const) {
+        const at = `the ${state} ask at ${width} px`;
+        await page.goto(`${threadsAt(key, id)}&section=all`);
+        const card = pane(page).locator(`article[data-ask-card="${id}"]`).filter({ visible: true });
+        const head = pane(page).locator("[data-ask-card-head]").filter({ visible: true }).first();
+        if (state === "open") {
+          await expect(head.locator("[data-ask-head-urgency]"), `${at}: its urgency`).toHaveText(
+            "High"
+          );
+        } else {
+          await expect(head.locator("[data-ask-state]"), `${at}: its state`).toBeVisible();
+          await expect(head.locator("[data-ask-head-urgency]"), `${at}: no urgency`).toHaveCount(0);
+        }
+        await expect(card.first(), `${at}: the card's name`).toHaveAttribute(
+          "aria-label",
+          "Urgency: High"
+        );
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it opens the Threads tab four times and the Conversation tab twice.
 test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Conversation tab shows, and Unpin there takes it out", async ({
   browser,
@@ -2208,8 +2290,19 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const panel = page.locator("#issue-threads-panel");
-    const pinIn = async (path: string) => {
+    const pinIn = async (path: string, ofAsk = false) => {
       await page.goto(path);
+      if (ofAsk && (await tightHead(pane(page)))) {
+        const more = pane(page).locator("[data-ask-more]");
+        await more.click();
+        await pane(page).getByRole("menuitem", { exact: true, name: "Pin" }).click();
+        await more.click();
+        await expect(
+          pane(page).getByRole("menuitem", { exact: true, name: "Unpin" })
+        ).toBeVisible();
+        await page.keyboard.press("Escape");
+        return;
+      }
       await panel.getByRole("button", { exact: true, name: "Pin" }).click();
       await expect(panel.getByRole("button", { exact: true, name: "Unpin" })).toHaveAttribute(
         "aria-pressed",
@@ -2217,7 +2310,7 @@ test("Pin on a thread, an ask and a handoff in the Threads tab is the pin the Co
       );
     };
     await pinIn(threadsAt(seeded.key, seeded.note));
-    await pinIn(threadsAt(seeded.key, ask.id));
+    await pinIn(threadsAt(seeded.key, ask.id), true);
     await pinIn(`${threadsAt(seeded.key, seeded.second)}&section=agents`);
 
     const pinned = async () => {

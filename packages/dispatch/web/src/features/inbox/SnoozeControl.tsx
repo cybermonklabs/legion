@@ -32,7 +32,7 @@ export const ROW_SNOOZE_SELECTOR = `[${ROW_SNOOZE_ATTRIBUTE}]`;
 
 function SnoozedUntil({ until }: { until: string }): ReactNode {
   return (
-    <span className="@max-card-head-snooze-date/cardhead:sr-only">
+    <span className="@max-card-head-snooze-date/askhead:sr-only">
       {isIndefinite(until) ? (
         "Snoozed until you clear it"
       ) : (
@@ -90,7 +90,9 @@ export function SnoozePick({
         optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
         options={PRESET_IDS}
         searchLabel="Search snooze times"
-        triggerClassName={look === "design" ? dsGhostTrigger : badgeSelectTrigger}
+        triggerClassName={
+          look === "design" ? `${dsGhostTrigger} ask-tight:px-1.5` : badgeSelectTrigger
+        }
         triggerTextClassName={look === "design" ? dsGhostTriggerFace : undefined}
       >
         {look === "design" ? (
@@ -98,11 +100,11 @@ export function SnoozePick({
             <ClockIcon />
             <span
               aria-hidden="true"
-              className="max-md:sr-only @max-card-head-snooze-word/cardhead:sr-only"
+              className="max-md:sr-only @max-card-head-snooze-word/askhead:sr-only"
             >
               {badge}
             </span>
-            <ChevronDownIcon className="max-md:hidden" />
+            <ChevronDownIcon className="max-md:hidden ask-tight:hidden" />
           </span>
         ) : (
           <span
@@ -203,9 +205,10 @@ export function SnoozeControl({
           aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
           className={
             look === "design"
-              ? dsGhostControl
+              ? `${dsGhostControl} ask-tight:px-1.5`
               : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
           }
+          data-inbox-unsnooze=""
           {...heldPress(held, () => write.submit(null))}
           title={look === "design" && tooltips ? `Un-snooze ${label}${snoozedWords}` : undefined}
           type="button"
@@ -216,7 +219,7 @@ export function SnoozeControl({
           <span
             className={
               look === "design"
-                ? "max-md:sr-only @max-card-head-snooze-word/cardhead:sr-only"
+                ? "max-md:sr-only @max-card-head-snooze-word/askhead:sr-only"
                 : undefined
             }
           >

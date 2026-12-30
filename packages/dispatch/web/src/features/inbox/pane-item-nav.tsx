@@ -59,7 +59,7 @@ export function PaneItemHead({
     <div
       className={
         oneLine
-          ? `${STUCK_LINE} @container/cardhead grid grid-cols-[minmax(0,1fr)_auto] gap-x-2`
+          ? `${STUCK_LINE} @container/askhead grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 ${dsCardHead}`
           : "contents"
       }
       data-ask-card-actions=""
@@ -72,7 +72,7 @@ export function PaneItemHead({
         ref={line}
       >
         <div
-          className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${oneLine ? "col-span-full grid-cols-subgrid" : "@container/cardhead grid-cols-[minmax(0,1fr)_auto]"} ${dsCardHead}`}
+          className={`relative grid items-center gap-x-2 px-4 py-2 max-md:px-3 ${oneLine ? "col-span-full grid-cols-subgrid" : `@container/askhead grid-cols-[minmax(0,1fr)_auto] rounded-t-lg ${dsCardHead}`}`}
           ref={frame}
         >
           {drawn.stacked ? <HeadIssuePlace drawn={drawn} /> : <span />}
@@ -84,11 +84,11 @@ export function PaneItemHead({
         className={
           oneLine
             ? "relative col-start-1 row-start-1 min-w-0 self-center py-2 pl-4"
-            : `@container/cardhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`
+            : `@container/askhead relative px-4 pb-2 max-md:px-3 ${dsCardHead}`
         }
         data-pane-head-second={oneLine ? undefined : ""}
       >
-        <HeadControlsPlace below={!oneLine} drawn={drawn} />
+        <HeadControlsPlace drawn={drawn} />
       </div>
     </div>
   );
