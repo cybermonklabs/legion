@@ -123,6 +123,13 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			return err
 		}
+		admittedAt := time.Now().UTC()
+		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: r.root, Index: 0, AdmittedAt: admittedAt}); err != nil {
+			return err
+		}
+		if err := r.records.ReleaseSlotForWait(ctx, tx, r.root, admittedAt); err != nil {
+			return err
+		}
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{
 			Issue: r.root, ArtifactID: "spec-" + r.root, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
 		}); err != nil {
@@ -182,7 +189,7 @@ func (r *admissionIssuesLive) seedTrees() {
 		}
 		writePrompt(t, r.cfg, architect)
 	}
-	r.note("seeded: %s at admitted with its gate approved and %s and %s filed beneath it in backlog; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot taken",
+	r.note("seeded: %s at admitted with its gate approved, its slot given back for the wait on %s and %s filed beneath it in backlog; %s accepting on pull request #%d at %s, requiring [%s]; cap %d, no slot held",
 		r.root, r.childOne, r.childTwo, r.accepting, r.acceptingPR, admissionIssuesHead, admissionIssuesCheck, admissionIssuesCap)
 }
 
@@ -306,7 +313,7 @@ func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
 		t.Fatalf("admission.trees = %v, want the two live trees %s and %s", trees, r.root, r.accepting)
 	}
 	if holders := holders(state); len(holders) != 0 {
-		t.Fatalf("admission.active = %v, want no issue holding a row: this fixture wrote none for %s or %s, and neither takes one where it stands", holders, r.root, r.accepting)
+		t.Fatalf("admission.active = %v, want no issue holding a row: this fixture left none for %s, which gave its row back for its children's wait, or for %s, and neither takes one where it stands", holders, r.root, r.accepting)
 	}
 	if want := []string{r.childOne, r.childTwo}; !slices.Equal(blockedBy(state, r.root), want) {
 		t.Fatalf("admission.blocked names %s waiting on %v, want its two filed children %v", r.root, blockedBy(state, r.root), want)
