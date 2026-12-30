@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -48,13 +49,23 @@ func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 
 func (k AskKit) Person(r *http.Request) (model.Actor, error) { return k.personOf(r) }
 
-func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (model.Actor, error) {
+func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error) {
 	caller, human, ok := AdmittedCallerOf(r)
 	if !ok {
-		return model.Actor{}, ErrNoAdmittedCaller
+		return model.Actor{}, "", ErrNoAdmittedCaller
 	}
-	return k.RecordedActor(r, caller, human, supplied)
+	return k.ResolveRecordedActor(r, caller, human, supplied)
 }
+
+func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) {
+	NoteActorSession(r, session, supplied)
+}
+
+func (k AskKit) ChargeActing(r *http.Request, session string) {
+	accesslog.NoteActingSession(r.Context(), session)
+}
+
+func (k AskKit) SessionParameter(r *http.Request) string { return RequestSession(r) }
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
 	return k.mayNameSession(ctx, person, session)
