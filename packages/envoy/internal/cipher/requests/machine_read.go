@@ -715,8 +715,12 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 		if err := checkRecipient(); err != nil {
 			return err
 		}
-		switch err := m.auditGrantUsed(ctx, grantID, checked, use, read, legacyUntil); {
+		switch err := m.auditGrantUsed(ctx, grantID, checked, use, read, legacyUntil, false); {
 		case errors.Is(err, errGrantRowBusy):
+		case errors.Is(err, errPoolBusy):
+			if err := m.awaitPoolConn(ctx); err != nil {
+				return err
+			}
 		case errors.Is(err, errPolicyHeadBusy):
 			if err := m.awaitPolicyHead(ctx); err != nil {
 				return err
@@ -727,6 +731,9 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 			}
 		case lockTimedOut(err):
 			if err := m.awaitAuditLocks(ctx, read); err != nil {
+				return err
+			}
+			if err := m.awaitAuditStatements(ctx, grantID, checked, use, read, legacyUntil); err != nil {
 				return err
 			}
 		default:
