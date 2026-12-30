@@ -46,6 +46,8 @@ go_library(
         "intake.go",
         "intake_delivery.go",
         "intake_merge_group_cancel.go",
+        "intake_nohooks.go",
+        "intake_testhooks.go",
         "intake_tuning.go",
         "intakes.go",
         "jobs.go",
@@ -88,6 +90,7 @@ go_library(
         "window_github_readiness_policy.go",
         "window_github_readiness_repair.go",
         "window_github_readiness_sweep.go",
+        "window_graphql_variables.go",
         "window_labels.go",
         "window_mergeable.go",
         "window_queue.go",
@@ -103,6 +106,7 @@ go_library(
     deps = [
         "//packages/envoy/attributiontext",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
@@ -113,7 +117,6 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -228,6 +231,7 @@ go_test(
         "deploy_attribution_unreadable_test.go",
         "deploy_fan_out_test.go",
         "deploy_lock_test.go",
+        "deploy_payload_test.go",
         "deployed_owner_lock_test.go",
         "deployed_route_test.go",
         "deployed_test.go",
@@ -258,6 +262,7 @@ go_test(
         "intake_handback_settle_test.go",
         "intake_handback_unconfirmed_test.go",
         "intake_head_write_test.go",
+        "intake_headers_test.go",
         "intake_hold_test.go",
         "intake_keyed_test.go",
         "intake_lapse_timer_test.go",
@@ -299,6 +304,7 @@ go_test(
         "pull_request_finalized_test.go",
         "pull_request_heads_attribution_complete_test.go",
         "pull_request_heads_edited_test.go",
+        "pull_request_heads_one_row_test.go",
         "pull_request_heads_test.go",
         "pull_request_state_test.go",
         "push_closed_heads_test.go",
@@ -314,6 +320,7 @@ go_test(
         "reconcile_stored_jobs_test.go",
         "reconcile_test.go",
         "reconcile_volume_test.go",
+        "repository_branches_request_test.go",
         "repository_branches_test.go",
         "retry_held_loss_test.go",
         "run_attempt_jobs_test.go",
@@ -359,6 +366,7 @@ go_test(
         "window_github_readiness_fence_test.go",
         "window_github_readiness_scale_test.go",
         "window_github_readiness_test.go",
+        "window_graphql_wire_test.go",
         "window_group_evidence_test.go",
         "window_head_repair_test.go",
         "window_link_issue_test.go",
@@ -426,6 +434,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bodybudget",  # keep
         "//packages/envoy/internal/bus",  # keep
+        "//packages/envoy/internal/bus/addressedtest",
         "//packages/envoy/internal/bus/bustest",  # keep
         "//packages/envoy/internal/cistore",  # keep
         "//packages/envoy/internal/contracts",
@@ -455,12 +464,14 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -485,6 +496,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -525,6 +537,6 @@ exports_files(
         "testdata/dev-only-run-jobs.json",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )

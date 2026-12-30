@@ -752,7 +752,8 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // release makes besides — the approval chain, the policy re-evaluation, the max-grant and the
 // profile fingerprint — are AirlockValues's, once per grant per pod.
 //
-// Its two ends, the restricted member's and the project rule's, are written only under the policy
+// A restricted member, a project rule refusal, or the loss of a role reader's placement or group
+// membership ends the grant only under the policy
 // set the connection captured at its start, in a fenced transaction of their own (endFenced),
 // which reads the head for share and compares it with that set before it writes: a process behind
 // the committed head takes its one catch-up load and checks the connection again under the set
@@ -825,7 +826,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, err
 	}
 	if conn.Names, err = m.proxyNamesOf(ctx, set, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
-		return AirlockConnection{}, asEndedGrant(conn.GrantID, err)
+		return AirlockConnection{}, err
 	}
 	if len(conn.Names) == 0 {
 		return AirlockConnection{}, ErrAirlockNoNames
@@ -860,8 +861,28 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 		}
 		names[name] = AirlockGrantName{Slots: slots, Type: set.Secrets[name].Type()}
 	}
-	if err := m.airlockProjectRule(ctx, grantID, enr, slices.Collect(maps.Keys(names)), set); err != nil {
-		return nil, err
+	visible := slices.Collect(maps.Keys(names))
+	if namesNeedPlacement(set, visible) {
+		requester.Operator = deref(m.operatorOf(enr))
+		role, err := m.placementRole(ctx, m.Store.Pool, enr, requester.Operator)
+		if err != nil {
+			return nil, err
+		}
+		requester.PlacementRole = role
+		for _, name := range visible {
+			if set.Secrets[name].RequesterRole == "" {
+				continue
+			}
+			switch set.RequesterRestriction(name, requester) {
+			case policy.ReasonRequesterNotListed:
+				return nil, asEndedGrant(grantID, m.endFenced(ctx, set, projectFacts{}, grantID, requesterNotListed(name)))
+			case policy.ReasonRequesterGroupUnread:
+				return nil, ErrGrantNotLive
+			}
+		}
+	}
+	if err := m.airlockProjectRule(ctx, grantID, enr, visible, set); err != nil {
+		return nil, asEndedGrant(grantID, err)
 	}
 	return names, nil
 }
@@ -1228,7 +1249,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		}
 		values[released.name] = value
 	}
-	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}); err != nil {
+	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}, read); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}

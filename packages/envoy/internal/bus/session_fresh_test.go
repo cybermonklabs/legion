@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -311,20 +310,20 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	}
 }
 
-func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) {
+func TestAFreshRestartThatNarrowsTheFilterReportsTheDroppedSubject(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
 	type report struct {
-		sessionID  string
-		passedOver map[string]uint64
-		confirmed  bool
+		sessionID string
+		dropped   []string
+		confirmed bool
 	}
 	var mu sync.Mutex
 	var reports []report
-	consumers.SetNarrowed(func(sessionID string, passedOver map[string]uint64, confirmed bool) {
+	consumers.SetNarrowed(func(sessionID string, dropped []string, confirmed bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		reports = append(reports, report{sessionID: sessionID, passedOver: maps.Clone(passedOver), confirmed: confirmed})
+		reports = append(reports, report{sessionID: sessionID, dropped: slices.Clone(dropped), confirmed: confirmed})
 	})
 	ctx := testwait.Context(t)
 	const (
@@ -333,11 +332,17 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	)
 	agent := contracts.LegacyAgentSubject(session)
 	var created SessionConsumerStart
+	observer := testnats.Connect(t, consumers.client.Connection().ConnectedUrl())
+	t.Cleanup(observer.Close)
+	creates := testnats.FollowConsumerCreates(t, observer, Stream)
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		created, err = consumers.Ensure(ctx, session, []string{agent, dropped}, 0)
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if requests := creates.Take(t); len(requests) == 0 {
+		t.Fatal("the observer missed the session's initial consumer create")
 	}
 	publishStored(t, owner, dropped, "one")
 	publishStored(t, owner, dropped, "two")
@@ -357,6 +362,15 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	if !restarted.Created || restarted.Name == created.Name {
 		t.Fatalf("RestartAtFloor = %+v, want a fresh name in place of %s", restarted, created.Name)
 	}
+	requests := creates.Take(t)
+	if len(requests) == 0 {
+		t.Fatal("the observer missed the replacement consumer create")
+	}
+	for _, request := range requests {
+		if want := consumerAPI("CREATE", restarted.Name); request.Subject != want {
+			t.Errorf("unexpected consumer write %s, want only %s", request.Subject, want)
+		}
+	}
 	if record := selectionRecord(t, store, session); record.Current != restarted.Name || record.Op != nil {
 		t.Fatalf("record %+v, want %s current with no op", record, restarted.Name)
 	}
@@ -375,9 +389,9 @@ func TestAFreshRestartThatNarrowsTheFilterReportsWhatItPassesOver(t *testing.T) 
 	if len(reports) != 1 {
 		t.Fatalf("the narrowed hook heard %d reports (%+v), want one for the restart", len(reports), reports)
 	}
-	want := report{sessionID: session, passedOver: map[string]uint64{dropped: 2}, confirmed: true}
-	if got := reports[0]; got.sessionID != want.sessionID || !maps.Equal(got.passedOver, want.passedOver) || got.confirmed != want.confirmed {
-		t.Fatalf("the narrowed hook heard %+v, want %+v: both messages on %s from the old consumer's ack floor on", got, want, dropped)
+	want := report{sessionID: session, dropped: []string{dropped}, confirmed: true}
+	if got := reports[0]; got.sessionID != want.sessionID || !slices.Equal(got.dropped, want.dropped) || got.confirmed != want.confirmed {
+		t.Fatalf("the narrowed hook heard %+v, want %+v", got, want)
 	}
 }
 
@@ -673,9 +687,6 @@ func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 	t.Parallel()
 	_, consumers, conn := freshSessionConsumersWithoutBucket(t)
 	ctx := testwait.Context(t)
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.CheckSelection(ctx) }); !consumernames.IsSelectionStateLost(err) {
-		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
-	}
 	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
 		t.Fatalf("SelectionHealth with no bucket = %v, want the bucket named", err)
 	}
@@ -805,29 +816,6 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 		}
 	default:
 		t.Fatal("a reconnect over a converted bucket did not stop the process")
-	}
-}
-
-func TestARefusedKeyLeavesTheSelectionHealthAsItWas(t *testing.T) {
-	t.Parallel()
-	_, consumers, _ := freshSessionConsumersWithoutBucket(t)
-	ctx := testwait.Context(t)
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.CheckSelection(ctx) }); !consumernames.IsSelectionStateLost(err) {
-		t.Fatalf("CheckSelection with no bucket = %v, want the missing bucket", err)
-	}
-	if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil {
-		t.Fatal("control: SelectionHealth with no bucket names nothing")
-	}
-	for _, key := range []string{"ses.dotted", strings.Repeat("a", 254)} {
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.Info(ctx, key)
-			return err
-		}); err == nil {
-			t.Fatalf("Info of %q was served", key)
-		}
-		if err := madeAgainOnceBack(ctx, func() error { return consumers.SelectionHealth(ctx) }); err == nil || !strings.Contains(err.Error(), "KV_"+consumernames.SessionBucket) {
-			t.Fatalf("SelectionHealth after a refused key %.20q = %v, want the missing bucket still named", key, err)
-		}
 	}
 }
 

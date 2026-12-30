@@ -10,6 +10,8 @@ Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/results_commit_pulls?sslmode=
          [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] [DEV_SIGNIN_LOGIN=alice] \
          [RESULTS_COMMIT_PULLS_EVIDENCE_DIR=$TMPDIR/results-commit-pulls] results-commit-pulls.sh
        (DATABASE_URL names an empty database on this machine, which the server migrates)
+       RESULTS_COMMIT_PULLS_IDLE_ONLY=1 runs the idle recovery row by itself.
+       RESULTS_COMMIT_PULLS_IDLE_SECONDS sets that row's observation time (default 620).
 USAGE
 }
 
@@ -31,13 +33,10 @@ readonly stamp
 readonly session="results-commit-pulls-$stamp"
 readonly repo=acme/widgets fork_repo=acme/forked
 readonly fixture="$e2e_dir/../../envoy/scripts/fixtures/github/recorded/pull_request-opened.json"
-# A no-pull-request answer made while pull request events arrive is held until 9999-12-31 00:00Z
-# (delivery.CommitPullHeldForGood): until a head is stored at the commit. So its span from now is
-# between 7,900 and 8,000 years.
-readonly held_least=$((7900 * 365 * 86400)) held_most=$((8000 * 365 * 86400))
+readonly held_least=$((35 * 3600 + 50 * 60)) held_most=$((72 * 3600))
 
 declare -A sha
-for name in X1 X2 X3 X4 X5 N1 G1 P1 Y Y6 F1 F2 F9 D1 D2; do
+for name in X1 X2 X3 X4 X5 N1 G1 P1 I1 Y Y6 F1 F2 F9 D1 D2; do
   sha[$name]="$(printf '%s %s' "$stamp" "$name" | sha1sum | cut -c1-40)"
 done
 readonly -A sha
@@ -275,11 +274,11 @@ widgets_pulls() {
 }
 jq -n --arg repo "$repo" --arg fork "$fork_repo" --argjson pulls "$(widgets_pulls "")" \
   --arg x1 "${sha[X1]}" --arg x2 "${sha[X2]}" --arg x3 "${sha[X3]}" --arg x4 "${sha[X4]}" --arg x5 "${sha[X5]}" \
-  --arg n1 "${sha[N1]}" --arg p1 "${sha[P1]}" --arg g1 "${sha[G1]}" \
+  --arg i1 "${sha[I1]}" --arg n1 "${sha[N1]}" --arg p1 "${sha[P1]}" --arg g1 "${sha[G1]}" \
   --arg d1 "${sha[D1]}" --arg d2 "${sha[D2]}" \
   --arg f1 "${sha[F1]}" --arg f2 "${sha[F2]}" --arg f9 "${sha[F9]}" '
   {($repo): {installation_id: 1, contents: "read", pull_requests: "read", pulls: $pulls,
-     commit_pulls: {($x1): [97], ($x2): [97], ($x3): [97], ($x4): [97], ($x5): [97], ($n1): [], ($p1): [96]},
+     commit_pulls: {($x1): [97], ($x2): [97], ($x3): [97], ($x4): [97], ($x5): [97], ($n1): [], ($p1): [96], ($i1): []},
      commits: [$g1, $d1, $d2]},
    ($fork): {installation_id: 1, contents: "read", pull_requests: "read", fork: true,
      pulls: {"95": {head_sha: $f9, state: "open", title: "the held commits driver, pull request 95", head_ref: "topic-95"}},
@@ -347,6 +346,54 @@ fake_github "make G1 a commit GitHub no longer holds" PATCH "repos/$repo" \
   "$(jq -cn --arg g1 "${sha[G1]}" '{gone_commits: [$g1]}')"
 fake_github "clear the fake GitHub's counts" PUT requests
 pass setup "G1 is gone from $repo, and the fake's counts are cleared"
+
+if [[ "${RESULTS_COMMIT_PULLS_IDLE_ONLY:-}" == 1 ]]; then
+  begin idle-api-repairs-only-on-a-results-read
+  checked RCP
+  readonly idle_key="$checked"
+  record "$idle_key" I1
+  fake_github 'clear the receiver counts after recording the result' PUT requests
+  results a "$idle_key"
+  read_requests
+  want_asks receiver-control 1 I1
+  [[ "$(standing I1)" == other_commit ]] || miss initial-answer 'the first result must stand at another commit'
+  results a "$idle_key"
+  read_requests
+  want_asks still-held 1 I1
+  stop a
+
+  idled="$(sql_value "update commit_pull_reads set not_before = now() - interval '1 second'
+    where lower(repo) = '$repo' and sha = '${sha[I1]}' and answered
+    returning 'seeded'")"
+  [[ "$idled" == seeded ]] || fail "$row" 'expire the stored answer' "wanted one expired answer, got $idled"
+  fake_github "open #100 without delivering its webhook" PATCH "repos/$repo" \
+    "$(jq -cn --arg repo "$repo" --arg sha "${sha[I1]}" --arg issue "$idle_key" --argjson pulls "$(widgets_pulls "$key")" \
+      --slurpfile seed "$work/seed.json" '
+      {pulls: ($pulls + {"100": {head_sha:$sha, state:"open", title:"Missed webhook", head_ref:"topic-100", body:("Dispatch: " + $issue)}}),
+       commit_pulls: ($seed[0][$repo].commit_pulls + {($sha):[100]})}')"
+  DISPATCH_E2E_SERVER_ROLES=api boot b
+  await_entry "$row" 'process B starts with the API role alone' "${pid_of[b]}" "$work/process-b.log" \
+    '.message == "dispatch: roles" and .roles == "api"'
+  sleep "${RESULTS_COMMIT_PULLS_IDLE_SECONDS:-620}"
+  kill -0 "${pid_of[b]}" 2>/dev/null || fail "$row" 'observe an idle API process' 'the API process stopped during the observation'
+  read_requests
+  want_asks no-idle-receive 1 I1
+  [[ "$(sql_value "$(head_of 100)")" == absent ]] || miss no-idle-write 'the idle process already stored the missed head'
+  if [[ -n "$evidence" ]]; then cp "$work/requests.json" "$evidence/requests-idle-before-results.json"; fi
+
+  results b "$idle_key"
+  read_requests
+  want_asks requested-repair 2 I1
+  [[ "$(standing I1)" == at_basis ]] || miss repaired-answer 'the result must stand at the head of the missed pull request'
+  [[ "$(sql_value "$(head_of 100)")" == "open|${sha[I1]}|$idle_key" ]] ||
+    miss repaired-head 'the Results read did not store the missed head'
+  results b "$idle_key"
+  read_requests
+  want_asks stored-head 2 I1
+  finish
+  [[ ${#failed_rows[@]} -eq 0 ]]
+  exit
+fi
 
 boot b
 

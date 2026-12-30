@@ -40,7 +40,7 @@ func (s *Store) TaskTeamRun(ctx context.Context, issue string) (string, error) {
 	})
 }
 
-// IssueStopSource reads the exact issue key that holds this issue's local work.
+// IssueStopSource reads the source of the stop that holds this issue's local work (record.Issue.StoppedBy).
 func (s *Store) IssueStopSource(ctx context.Context, issue string) (string, error) {
 	return ReadIssueStopSource(ctx, s.pool, issue)
 }
@@ -430,6 +430,30 @@ func (s *Store) ActiveTaskLaunches(ctx context.Context, issue string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.ended_at is null`, issue)
 }
 
+type NativeTaskScope struct {
+	Claim             claim.Token
+	ProcessGeneration uint64
+	ProcessLocator    *runtime.Locator
+	LaunchRecordedAt  *time.Time
+}
+
+// NativeIssueTaskScopes includes ended launches. A stopped process can still
+// have descendants in its issue's Sandbox.
+func (s *Store) NativeIssueTaskScopes(ctx context.Context, project, issue string) ([]NativeTaskScope, error) {
+	return ReadOnly(ctx, s.pool, "read native issue task scopes", func(ctx context.Context, tx pgx.Tx) ([]NativeTaskScope, error) {
+		rows, err := tx.Query(ctx, `select l.claim_token, l.process_generation, l.process_locator, e.processed_at
+			from task_agent_launches l join task_issue_custody t on t.team_run = l.team_run and t.issue = l.issue
+			join claims c on c.token = l.claim_token and c.issue = l.issue and c.generation = l.process_generation
+			left join processed_events e on e.source = 'supervise' and e.event_id = 'launch-started:' || l.claim_token || ':' || l.process_generation::text
+			where c.project = $1 and l.issue = $2 and l.process_locator->>'runtime' = 'sandbox'
+			order by l.claim_token, l.launch`, project, issue)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[NativeTaskScope])
+	})
+}
+
 const releasedTaskGrant = `exists (select 1 from task_outside_grants g where g.team_run = l.team_run and g.issue = l.issue
 	and g.task_key = l.task_key and g.attempt = l.attempt and g.release_id is not null)`
 
@@ -477,6 +501,19 @@ func (s *Store) TaskProcessHeld(ctx context.Context, c supervise.Claim) (bool, e
 	})
 }
 
+func (s *Store) TaskSessionOwed(ctx context.Context, d supervise.Delivery) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read whether the task's launch records its session", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var owed bool
+		err := tx.QueryRow(ctx, `select exists (
+			select 1 from task_agent_launches
+			where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4
+			  and team_run = $5::uuid and binding_id = $6::uuid and ended_at is null and session = ''
+		)`, d.TaskLaunch.Issue, d.TaskLaunch.Task, d.TaskLaunch.Attempt, d.TaskLaunch.Launch,
+			d.TaskLaunchProof.TeamRun, d.TaskLaunchProof.BindingID).Scan(&owed)
+		return owed, err
+	})
+}
+
 func TaskClaimHeld(ctx context.Context, pool *Pool, token claim.Token) (bool, error) {
 	return ReadOnly(ctx, pool, "read the claim’s task custody", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var held bool
@@ -509,10 +546,8 @@ func (s *Store) TaskClaimsHeld(ctx context.Context, tokens []claim.Token) (map[c
 }
 
 func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := upsertClaimAndWork(ctx, tx, c)
-		return err
-	})
+	_, err := s.PutClaim(ctx, c)
+	return err
 }
 
 func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, proof claim.TaskLaunchProof, token claim.Token, generation uint64, session string) (bool, error) {

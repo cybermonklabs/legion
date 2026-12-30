@@ -19,9 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// A result at a commit a later push replaced is answered by the stored former head of its pull
-// request: the results read asks GitHub nothing about it (INFRA-3663).
-func TestAFormerHeadIsAStoredHead(t *testing.T) {
+func TestOnlyACurrentHeadAnswersStoredHeadDiscovery(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const former = "2222222222222222222222222222222222222222"
@@ -44,7 +42,7 @@ func TestAFormerHeadIsAStoredHead(t *testing.T) {
 		stored    bool
 	}{
 		{"the current head", current, true},
-		{"a former head", former, true},
+		{"a former head", former, false},
 		{"a commit no head of a stored pull request was", never, false},
 	} {
 		stored, _, err := HeadStoredAt(ctx, pool, "Acme/Widgets", row.sha, "", none)
@@ -57,33 +55,24 @@ func TestAFormerHeadIsAStoredHead(t *testing.T) {
 	}
 }
 
-// An answer naming no pull request headed at its commit, made while pull request events arrive, is
-// stored to be kept until a head is written at the commit, and is kept so only while its commit has
-// a result recorded within CommitPullRereadHorizon, as only such an answer is read again by the
-// backstop (TakeCommitPullRereads). A commit with no such result, here none at all, has its answer
-// held as an answer naming no pull request was before: until CommitPullHeldUntil of the moment it
-// was answered, 36 to 72 hours after it, so a read after that asks GitHub again (INFRA-3663).
-func TestAnAnswerOfACommitWithNoRecentResultIsHeldAsBefore(t *testing.T) {
+func TestAStoredAnswerExpiresWithoutANewResult(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const sha = "5555555555555555555555555555555555555555"
-	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", sha, CommitPullHeldForGood, time.Now(), false); err != nil {
+	claimed := time.Now().UTC().Truncate(time.Second)
+	end := CommitPullHeldUntil(sha, claimed)
+	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", sha, end, claimed, false); err != nil {
 		t.Fatal(err)
 	}
-	var answeredAt time.Time
-	if err := pool.QueryRow(ctx, `select answered_at from commit_pull_reads where sha = $1`, sha).Scan(&answeredAt); err != nil {
-		t.Fatalf("read when the answer was stored: %v", err)
-	}
-	end := CommitPullHeldUntil(sha, answeredAt)
 	for _, row := range []struct {
 		what     string
 		at       time.Time
 		answered bool
 	}{
-		{"an hour after it was answered", answeredAt.Add(time.Hour), true},
+		{"an hour after it was answered", claimed.Add(time.Hour), true},
 		{"a second before its hold ends", end.Add(-time.Second), true},
 		{"when its hold ends", end, false},
-		{"30 days after it was answered", answeredAt.Add(30 * 24 * time.Hour), false},
+		{"30 days after it was answered", claimed.Add(30 * 24 * time.Hour), false},
 	} {
 		answered, err := AnsweredCommitPulls(ctx, pool, []string{sha}, row.at)
 		if err != nil {
@@ -447,10 +436,7 @@ func TestReadsSharingARefusedCommitReadAreBothPaced(t *testing.T) {
 	}
 }
 
-// A paced read's refusal is of its own permit, not GitHub's answer, so the memo keeps none of it:
-// the merge refresh of the same results read, which takes no permit, reads the pull request's
-// commits as it would with no paced read before it (INFRA-3663).
-func TestAPacedCommitReadLeavesNothingInTheMemo(t *testing.T) {
+func TestMergeRefreshStartsAtPageOneAfterAFirstPageRefusal(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	own := seedGadgetsIssue(t, ctx, pool, 1)
@@ -482,100 +468,6 @@ func TestAPacedCommitReadLeavesNothingInTheMemo(t *testing.T) {
 	}
 	if got := readHead(t, ctx, pool, gadgetsRepo, number); creditedTo(got.IssueKey) != own {
 		t.Errorf("#%d is credited to %q after the refresh, want %s, which its commit names", number, creditedTo(got.IssueKey), own)
-	}
-}
-
-// A former head answers for its commit only as its pull request's current row would: a row an
-// incomplete write left (attribution_complete false) may be the asking issue's pull request unless
-// it credits that issue, so its former heads answer nothing and the results read reads the commit
-// through (INFRA-3663).
-func TestAFormerHeadOfAnIncompletePullRequestIsNotAStoredHead(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 8)
-	const former = "2222222222222222222222222222222222222222"
-	const current = "3333333333333333333333333333333333333333"
-	at := time.Now()
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: "acme/widgets", Number: 8, HeadSHA: current, HeadRef: "topic-8", BaseRef: "main", State: "open",
-		AttributionSource: "none", Title: "the work", URL: "https://github.com/acme/widgets/pull/8", EventAt: &at,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 8, $1)`, former); err != nil {
-		t.Fatal(err)
-	}
-	var none HeadAnswers
-	for _, row := range []struct {
-		what, credits, asking string
-		complete              bool
-		stored                bool
-	}{
-		{"an incomplete row crediting no issue", "", issue, false, false},
-		{"an incomplete row crediting the asking issue", issue, issue, false, true},
-		{"an incomplete row crediting another issue", issue, "HEAD-9", false, false},
-		{"a complete row crediting no issue", "", issue, true, true},
-	} {
-		var credits *string
-		if row.credits != "" {
-			credits = &row.credits
-		}
-		if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1, attribution_complete = $2
-			where repo = 'acme/widgets' and number = 8`, credits, row.complete); err != nil {
-			t.Fatal(err)
-		}
-		stored, _, err := HeadStoredAt(ctx, pool, "Acme/Widgets", former, row.asking, none)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if stored != row.stored {
-			t.Errorf("HeadStoredAt at the former head of %s, asked for %s = %v, want %v", row.what, row.asking, stored, row.stored)
-		}
-	}
-}
-
-// A former head that a complete pull request and an incomplete, uncredited one shared answers
-// nothing: the incomplete one may be the asking issue's pull request, so the complete one does not
-// answer for it, and the results read reads the commit through as it would with no former heads
-// stored. Once the incomplete one credits the asking issue, the former head answers the commit
-// (INFRA-3663).
-func TestAFormerHeadSharedWithAnIncompletePullRequestIsNotAStoredHead(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 10)
-	const former = "2222222222222222222222222222222222222222"
-	at := time.Now()
-	for number, head := range map[int]string{10: "3333333333333333333333333333333333333333", 11: "4444444444444444444444444444444444444444"} {
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-			Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: fmt.Sprintf("topic-%d", number), BaseRef: "main", State: "open",
-			AttributionSource: "none", Title: "the work", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), EventAt: &at,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', $1, $2)`, number, former); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_complete = (number = 10), issue_key = null where repo = 'acme/widgets'`); err != nil {
-		t.Fatal(err)
-	}
-	var none HeadAnswers
-	stored, unattributed, err := HeadStoredAt(ctx, pool, "Acme/Widgets", former, issue, none)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored || unattributed {
-		t.Fatalf("HeadStoredAt at a former head of complete #10 and incomplete, uncredited #11 = (%v, %v), want (false, false): #11 may be %s's pull request",
-			stored, unattributed, issue)
-	}
-	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = 'acme/widgets' and number = 11`, issue); err != nil {
-		t.Fatal(err)
-	}
-	if stored, unattributed, err = HeadStoredAt(ctx, pool, "Acme/Widgets", former, issue, none); err != nil {
-		t.Fatal(err)
-	}
-	if !stored || unattributed {
-		t.Fatalf("HeadStoredAt at the former head once incomplete #11 credits %s = (%v, %v), want (true, false)", issue, stored, unattributed)
 	}
 }
 
@@ -1011,5 +903,56 @@ func TestASendAgainAfterTheCallersEndAsksNoPermit(t *testing.T) {
 	}
 	if asked := permits.Load(); asked != 1 {
 		t.Fatalf("the read asked for %d permits, want 1: none once the caller's context has ended", asked)
+	}
+}
+
+func TestMergeRefreshResumesAPacedCommitListAtTheRefusedPage(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	own := seedGadgetsIssue(t, ctx, pool, 1)
+	const number = 64
+	fake := newFakeGitHub(t)
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, headReadPullJSON(number, true))
+	})
+	fake.handle("GET /repos/acme/gadgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{headReadPullJSON(number, true)})
+	})
+	var first, second atomic.Int32
+	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d/commits", number), func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") || r.Header.Get("If-None-Match") != "" {
+			t.Errorf("commit listing page %s must be an unconditional installation read", r.URL.Query().Get("page"))
+		}
+		switch r.URL.Query().Get("page") {
+		case "1":
+			first.Add(1)
+			githubtest.LinkNextPage(w, r, 2)
+			mustEncode(t, w, []any{headReadCommit(headReadFirst, "feat: the work\n\nDispatch: "+own)})
+		case "2":
+			second.Add(1)
+			mustEncode(t, w, []any{headReadCommit(headReadX, "feat: finish the work")})
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	})
+	leaveCommitPullPermits(t, ctx, pool, 1, 2)
+	client := fake.newTestClient()
+	messages := &CommitMessageReads{}
+	attributor := NewAttributor()
+	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, messages, gadgetsRepo, headReadX, time.Now())
+	if !errors.Is(err, ErrCommitPullPaced) || len(pulls.Heads) != 0 {
+		t.Fatalf("the paced read returned %d heads and %v, want no heads and ErrCommitPullPaced", len(pulls.Heads), err)
+	}
+	if one, two := first.Load(), second.Load(); one != 1 || two != 0 {
+		t.Fatalf("the receiver got page one %d times and page two %d times before refresh, want 1 and 0", one, two)
+	}
+	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, messages, gadgetsRepo, number, time.Now()); err != nil {
+		t.Fatalf("refresh #%d after page two was paced: %v", number, err)
+	}
+	if one, two := first.Load(), second.Load(); one != 1 || two != 1 {
+		t.Errorf("the receiver got page one %d times and page two %d times after refresh, want 1 and 1", one, two)
+	}
+	if got := readHead(t, ctx, pool, gadgetsRepo, number); creditedTo(got.IssueKey) != own {
+		t.Errorf("the refreshed pull request credits %q, want %s from page one", creditedTo(got.IssueKey), own)
 	}
 }

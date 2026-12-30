@@ -196,12 +196,12 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
 	if err := execDiscoveryWrite(ctx, pool, `
-		insert into commit_pull_reads (repo, sha, not_before, answered, answered_at) values ($1, $2, $3, true, now())
+		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
 			set not_before = case
 				when $4 and commit_pull_reads.not_before > $5 then excluded.not_before
 				else greatest(commit_pull_reads.not_before, excluded.not_before)
-			end, answered = true, answered_at = now()
+			end, answered = true
 	`, repoFull, sha, notBefore, renamed, now.Add(CommitPullSettledFor)); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
 	}
@@ -238,46 +238,15 @@ func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) er
 	return nil
 }
 
-// AnsweredCommitPulls passes over an answer held for good where a result was recorded at its
-// commit a day or more after it, so the next read asks GitHub once: a pull request opened at the
-// commit while its event was lost is found then (INFRA-3663). Only a result whose commit is of the
-// answer's repository counts, or one that names no repository (check_results.commit_repo null, as
-// every result recorded before that column was), which may be of any repository at that commit.
-//
-// An answer held for good is held so only while its commit has such a result recorded within
-// CommitPullRereadHorizon by the database's clock, as only such an answer is read again by the
-// backstop (TakeCommitPullRereads). A reader still sees an older result, so an answer of a commit
-// with none is held as an answer naming no pull request was before it could be held for good: until
-// CommitPullHeldUntil of the moment it was answered, and a read after that asks GitHub again.
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
 	rows, err := q.Query(ctx, `
-		select held.repo, held.sha, held.not_before, held.answered_at, held.not_before = $3 and exists (
-			select from check_results result
-			where result.commit_sha = held.sha and result.created_at > now() - $4::bigint * interval '1 second'
-				and (result.commit_repo is null or lower(result.commit_repo) = lower(held.repo))
-		) from commit_pull_reads held
-		where held.answered and held.not_before > $1 and held.sha = any($2)
-			and not (held.not_before = $3 and held.answered_at is not null and exists (
-				select from check_results result
-				where result.commit_sha = held.sha and result.created_at >= held.answered_at + interval '24 hours'
-					and (result.commit_repo is null or lower(result.commit_repo) = lower(held.repo))
-			))
-	`, now, shas, CommitPullHeldForGood, int64(CommitPullRereadHorizon/time.Second))
+		select repo, sha, not_before from commit_pull_reads where answered and not_before > $1 and sha = any($2)
+	`, now, shas)
 	earliest := map[[2]string]time.Time{}
 	var repo, sha string
 	var until time.Time
-	var answeredAt *time.Time
-	var recent bool
 	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&repo, &sha, &until, &answeredAt, &recent}, func() error {
-			if until.Equal(CommitPullHeldForGood) && !recent {
-				if answeredAt == nil {
-					return nil
-				}
-				if until = CommitPullHeldUntil(sha, *answeredAt); !until.After(now) {
-					return nil
-				}
-			}
+		_, err = pgx.ForEachRow(rows, []any{&repo, &sha, &until}, func() error {
 			pair := [2]string{strings.ToLower(repo), sha}
 			if first, found := earliest[pair]; !found || until.Before(first) {
 				earliest[pair] = until
@@ -295,21 +264,6 @@ func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, no
 	return answered, nil
 }
 
-// CommitPullRereadHorizon is how recent a result at a commit must be for the commit's answer to be
-// held for good: the backstop reads again only answers of commits with such a result
-// (TakeCommitPullRereads), and an answer of a commit with none is held for 36 to 72 hours from when
-// it was answered (AnsweredCommitPulls).
-const CommitPullRereadHorizon = 30 * 24 * time.Hour
-
-// CommitPullHeldForGood ends the hold of an answer naming no pull request headed at its commit,
-// made while pull request events arrive: a moment no clock reaches, so the answer stands until a
-// head stored at the commit ends it (upsertPullRequestHeadInTx's endCommitPullReads), a result
-// recorded at the commit a day or more after the answer asks again (AnsweredCommitPulls), or the
-// backstop reads it again (TakeCommitPullRereads), and only while its commit has a result recorded
-// within CommitPullRereadHorizon (AnsweredCommitPulls). It is a finite moment, not Postgres'
-// infinity, which pgx cannot scan into a time.Time (INFRA-3663).
-var CommitPullHeldForGood = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
-
 // CommitPullReadsPerHour bounds the requests the commit-pulls reads (ReadCommitPulls) send with
 // one installation's token in any 60 minutes: each page, each retry, and each read of a fork's
 // parent or of a parent's pull request takes one permit. With the other calls of a results sweep
@@ -326,10 +280,6 @@ var CommitPullHeldForGood = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 // enforces that bound on a send. A send that failed before it wrote anything can still hold its
 // permit.
 const CommitPullReadsPerHour = 2000
-
-// CommitPullRereadsPerHour is how many stored answers of each account the backstop reads again an
-// hour (TakeCommitPullRereads). Its reads take their permits from the same budget.
-const CommitPullRereadsPerHour = 30
 
 // ErrCommitPullPaced is a commit-pulls read the installation's budget did not allow: a request the
 // read needed found the budget spent, or the budget could not be read. The read answers nothing.
@@ -421,96 +371,6 @@ func (p *commitPullPacing) permit(ctx context.Context, installation int64) error
 	if !allowed {
 		p.refused.Store(true)
 		return ErrCommitPullPaced
-	}
-	return nil
-}
-
-// CommitPullReread is one stored answer the backstop reads again (TakeCommitPullRereads): the
-// repository and commit of the answer, and the issue of the newest result recorded at it.
-type CommitPullReread struct {
-	Repo, SHA, Issue string
-}
-
-// TakeCommitPullRereads is the backstop for a pull request event that never came. Once an hour
-// across processes, by the database's clock, it picks up to perAccount answers of each account held
-// for good and answered a day or more ago, of commits with a result of their repository (or of no
-// named repository) recorded within CommitPullRereadHorizon, the answer read longest ago first. It
-// orders the picks by place, each account's oldest first, then each account's second, and so on,
-// and within a place takes first the accounts it has never taken, then the others by when it last
-// took an answer of each (commit_pull_account_rereads), oldest first, so an account comes before
-// every account at the same place taken more recently, also where a head stored since ended the
-// answers it took. A fixed set of accounts cannot keep an account taken before them out of every
-// turn; 30 or more never-taken accounts at every turn can. The caller reads each from GitHub and
-// marks each as it begins to (MarkCommitPullReread). Outside its hour it picks nothing.
-func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int) ([]CommitPullReread, error) {
-	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("begin the backstop of stored answers: %w", err)
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	var due bool
-	err = tx.QueryRow(ctx, `
-		insert into commit_pull_answer_rereads (name, released_at) values ('backstop', now())
-		on conflict (name) do update set released_at = excluded.released_at
-			where commit_pull_answer_rereads.released_at <= excluded.released_at - interval '1 hour'
-		returning true
-	`).Scan(&due)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("take the backstop's turn: %w", err)
-	}
-	rows, err := tx.Query(ctx, `
-		select repo, sha, issue from (
-			select held.repo, held.sha, latest.check_issue_key as issue, taken.reread_at as last_taken, row_number() over (
-				partition by lower(split_part(held.repo, '/', 1))
-				order by greatest(held.answered_at, held.reread_at), held.repo, held.sha
-			) as place
-			from commit_pull_reads held
-			cross join lateral (
-				select result.check_issue_key from check_results result
-				where result.commit_sha = held.sha and result.created_at > now() - $3::bigint * interval '1 second'
-					and (result.commit_repo is null or lower(result.commit_repo) = lower(held.repo))
-				order by result.created_at desc
-				limit 1
-			) latest
-			left join commit_pull_account_rereads taken on taken.account = lower(split_part(held.repo, '/', 1))
-			where held.answered and held.not_before = $1 and held.answered_at < now() - interval '24 hours'
-		) oldest where place <= $2
-		order by place, last_taken nulls first, lower(split_part(repo, '/', 1)), repo, sha
-	`, CommitPullHeldForGood, perAccount, int64(CommitPullRereadHorizon/time.Second))
-	var picks []CommitPullReread
-	var pick CommitPullReread
-	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&pick.Repo, &pick.SHA, &pick.Issue}, func() error {
-			picks = append(picks, pick)
-			return nil
-		})
-	}
-	if err != nil {
-		return nil, fmt.Errorf("pick the oldest stored answers: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit the backstop's picks: %w", err)
-	}
-	return picks, nil
-}
-
-// MarkCommitPullReread marks the stored answer of repoFull at sha taken by the backstop now
-// (commit_pull_reads.reread_at), as the backstop begins to read it again, so an answer whose read
-// fails or is paced goes behind the others at the next turn, and one a turn never reached keeps
-// its place. In the same transaction it marks the answer's account taken now
-// (commit_pull_account_rereads), which a head stored at the commit, ending the answer, leaves.
-func MarkCommitPullReread(ctx context.Context, pool *store.Pool, repoFull, sha string) error {
-	if err := execDiscoveryWrite(ctx, pool, `
-		with answer as (
-			update commit_pull_reads set reread_at = now() where repo = $1 and sha = $2
-		)
-		insert into commit_pull_account_rereads (account, reread_at) values (lower(split_part($1, '/', 1)), now())
-		on conflict (account) do update set reread_at = excluded.reread_at
-	`, repoFull, sha); err != nil {
-		return fmt.Errorf("mark the stored answer of %s at %s read again: %w", repoFull, sha, err)
 	}
 	return nil
 }

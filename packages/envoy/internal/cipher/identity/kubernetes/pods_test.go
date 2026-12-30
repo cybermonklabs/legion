@@ -103,7 +103,9 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 		{name: "an account whose fixed session carries whitespace",
 			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Session = "legion daemon" })}, names: workerAccount},
 		{name: "an account whose fixed session is too long",
-			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Session = strings.Repeat("s", exchange.MaxSessionBytes+1) })}, names: workerAccount},
+			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) {
+				e.Session = exchange.FixedSessions(strings.Repeat("s", exchange.MaxSessionBytes+1))
+			})}, names: workerAccount},
 		{name: "an account whose fixed session is a wildcard",
 			accounts: []kubernetes.AccountEntry{with(account, func(e *kubernetes.AccountEntry) { e.Session = "*" })}, names: workerAccount},
 		{name: "the same account twice",

@@ -1122,6 +1122,70 @@ test("a row says whether the tab stores it, which is whether a reload brings it 
   });
 });
 
+test("an upload whose file is stored after the session ended does not say that the tab stores it, as a new page cannot send it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const files = heldFiles();
+    const writes = new Writes(signedIn(), tab.page(), files);
+    const marks = () => writes.rows().map(({ label, stored }) => ({ label, stored }));
+    try {
+      const file = new File(["body"], "late.md");
+      void uploadWrite(writes, file, () => Promise.withResolvers<never>().promise).catch(() => {});
+      await settle();
+      writes.signedIn(undefined);
+      const [key = ""] = files.pending();
+      await files.release(key);
+      await settle();
+      expect(marks()).toEqual([{ label: "Upload of late.md", stored: false }]);
+
+      const after = new Writes(signedIn(), tab.page(), files);
+      after.resume("alice");
+      await settle();
+      expect(after.rows()).toEqual([]);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+test("a change that a later one replaced no longer says that the tab stores it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const writes = new Writes(signedIn(), tab.page(), heldFiles());
+    const numbered = defineWriteKind<number>({
+      kept: (value): value is number => typeof value === "number",
+      name: "numbered",
+      outdates: ({ detail: later }, { detail: earlier }) => earlier < later,
+    });
+    const change = (detail: number, write: () => Promise<unknown>) =>
+      void writes
+        .run({
+          detail,
+          kind: numbered,
+          label: `Change ${detail}`,
+          request: { ...patch },
+          presentation: "indicator",
+          write,
+        })
+        .catch(() => {});
+    const marks = () => writes.rows().map(({ label, stored }) => ({ label, stored }));
+    try {
+      change(1, () => Promise.reject(new SendStoppedError()));
+      await settle();
+      expect(marks()).toEqual([{ label: "Change 1", stored: true }]);
+      const [key = ""] = writes.rows().map((write) => write.key);
+      expect(tab.kept(key)).toBeDefined();
+
+      change(2, () => Promise.resolve({}));
+      await settle();
+      expect(tab.kept(key)).toBeUndefined();
+      expect(marks()).toEqual([{ label: "Change 1", stored: false }]);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
 test("a write of another login is dropped, kept or in flight", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();

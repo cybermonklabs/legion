@@ -1,13 +1,10 @@
 kind: Changed
 body: |-
-  The results read asks GitHub for a result commit's pull requests far less often. Where GitHub
-  names no pull request headed at the commit while pull request events arrive, Dispatch keeps that
-  answer until a pull request head is stored at the commit, rather than for 36 to 72 hours past a
-  daily results sweep. A result of that repository recorded at the commit a day or more after the
-  answer makes the next read ask once, and once an hour Dispatch reads again, by itself, up to 30 of
-  each account's oldest such answers of commits with a result in the last 30 days. Where the commit
-  has no such result in the last 30 days, the answer is held 36 to 72 hours from when it was
-  stored, as before.
+  The results read can use stored current pull request heads. Where no pull request heads
+  a result commit, Dispatch keeps a complete answer for 36 to 72 hours while pull request events
+  arrive and the repository keeps its name, is not a fork, and the answer names no pull request
+  of another repository. A head recorded at the commit ends the hold.
+  The next eligible results read can recover a missed pull request event after the hold ends.
   Each request the commit-pulls reads send takes one permit of its installation's budget of 2,000
   in any 60 minutes, shared by every process and counted on the database's clock. A request the
   budget refuses, or whose permit cannot be taken, is not sent: the result stands from the stored

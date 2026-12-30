@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "cwd": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "machine": {
+      "type": "string"
+    },
+    "pane": {
+      "type": "string"
+    },
+    "session_title": {
+      "type": "string"
+    },
+    "tmux": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

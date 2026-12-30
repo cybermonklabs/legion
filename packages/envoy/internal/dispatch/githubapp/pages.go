@@ -55,6 +55,11 @@ type pageWalk struct {
 	consecutive       bool
 	complete          bool
 	items             *int
+	position          *pagePosition
+}
+
+type pagePosition struct {
+	page, count int
 }
 
 func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, error) {
@@ -72,11 +77,17 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 	if err != nil {
 		return err
 	}
-	page := 1
-	q.Set("page", "1")
+	page, count := 1, 1
+	if walk.position != nil && walk.position.page != 0 {
+		page, count = walk.position.page, walk.position.count
+	}
 	var lastPage int
 	var linked bool
-	for count := 1; ; count++ {
+	for ; ; count++ {
+		if walk.position != nil {
+			*walk.position = pagePosition{page: page, count: count}
+		}
+		q.Set("page", strconv.Itoa(page))
 		target.RawQuery = q.Encode()
 		response, stop, err := read(target.String(), count)
 		if err != nil {
@@ -135,7 +146,6 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		default:
 			return nil
 		}
-		q.Set("page", strconv.Itoa(page))
 		if walk.maxPages > 0 && count == walk.maxPages {
 			return walk.capped
 		}
@@ -582,13 +592,31 @@ func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head str
 		})
 }
 
+// CommitListProgress holds the decoded pages and position of one interrupted commit listing.
+// Its caller serializes attempts and uses it only to resume the same listing after a local refusal.
+type CommitListProgress struct {
+	position pagePosition
+	list     CommitList
+}
+
+type commitListProgressKey struct{}
+
+// WithCommitListProgress lets PullRequestCommits and CompareCommits resume a commit listing.
+func WithCommitListProgress(ctx context.Context, progress *CommitListProgress) context.Context {
+	return context.WithValue(ctx, commitListProgressKey{}, progress)
+}
+
 func (c *Client) readCommits(ctx context.Context, path, what string, maxPages int, limit int64, token func() (string, error), retry PageRetry, decode func([]byte) ([]listedCommit, error)) (CommitList, error) {
 	if c == nil {
 		return CommitList{}, ErrNoAppKey
 	}
-	var list CommitList
+	progress, _ := ctx.Value(commitListProgressKey{}).(*CommitListProgress)
+	if progress == nil {
+		progress = &CommitListProgress{}
+	}
+	list := progress.list
 	var items int
-	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages, items: &items}, func(target string, page int) (*github.Response, bool, error) {
+	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages, items: &items, position: &progress.position}, func(target string, page int) (*github.Response, bool, error) {
 		current, err := token()
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the commits of %s page %d: %w", what, page, err)
@@ -610,6 +638,7 @@ func (c *Client) readCommits(ctx context.Context, path, what string, maxPages in
 			list.FirstPageOnly = page == 1
 		}
 		list.add(commits)
+		progress.list = list
 		return response, false, nil
 	})
 	return list, err

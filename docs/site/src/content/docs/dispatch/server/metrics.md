@@ -9,10 +9,15 @@ A counter or a histogram can show its labels and bucket bounds only from its fir
 So a series with no sample can be idle, not missing: a process that has taken no GitHub webhook shows no sample of `envoy_dispatch_webhook_projection_seconds`.
 No label holds an issue key, a session id or a person.
 The [access log page](/legion/dispatch/server/access-log/#access-writer) says which lost access lines `envoy_dispatch_access_lines_total` cannot show.
+`envoy_dispatch_diagnostic_lines_total` counts the writes that go through the diagnostic queue and the stop-report queue, those of background jobs among them, separately from access lines, under the same `written`, `dropped`, `failed` and `abandoned` outcomes.
+Its fixed outcome series start at zero and restart with the process.
+It includes GitHub receipt records, so a lost diagnostic can also make a native-cost interval incomplete.
+A search coverage report enters its queue in one write, so all its lines count as one.
+The GitHub rate reading and the event log write to standard error by themselves, so neither count holds their lines.
 
 ### Combining replicas
 
-Dispatch's request, committed-event and room-sync counters count each process's own work and restart with that process.
+Dispatch's request, committed-event, room-sync and room-bus counters count each process's own work and restart with that process.
 For a deployment-wide counter rate, take each process's rate before summing, so a restart is handled before the values are combined.
 Room and socket gauges describe each process alone.
 `envoy_dispatch_horizon_lag_seconds` comes from a process with the `api` or `worker` role, the roles that read the event log up to its horizon.
@@ -90,7 +95,11 @@ Use each process's `read_at` and warnings to distinguish an old retained size fr
 
 [`envoy_dispatch_outbox_send_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/outbox/send_time.go) measures from an event's `created_at` to the moment the outbox reads that a send of the event reached its destination.
 `created_at` is the start of the transaction that wrote the event, so the time that transaction took to commit is in the measure.
-A send to a topic or a session whose answer the outbox never reads, because the batch was canceled first, adds no observation; its retry adds its own.
+Its label `destination` names the kind: `owner_topic`, `session`, `task_dependency` (the wake of an issue that depends on the event's issue), `role_forward`, `role_kept` or `other` (a destination the outbox has not classified).
+Only a recognised agent-session subject counts as `session`; supported Dispatch session-copy forms are normalised before owner-topic classification.
+Other subjects under `notifications.dispatch.` count as `owner_topic`, or as `task_dependency` if they end in `.workflow.task.dependency_changed`.
+A plain subject outside those families that names no recognised agent session counts as `other`, without changing how the outbox sends or settles it.
+A send to a topic, a session or a dependent issue whose answer the outbox never reads, because the batch was canceled first, adds no observation; its retry adds its own.
 A role send that is still out when the batch ends is timed when its answer comes.
 A failed send adds no observation, with two exceptions, which are timed and then sent again: a forward to a role's holder that the stream stored too late, and a kept copy whose handover to a new holder failed.
 `_count` therefore counts the sends that were stored, not unique events or all attempts, and one event can count twice for a destination.

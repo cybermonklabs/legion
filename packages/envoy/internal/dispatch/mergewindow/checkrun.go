@@ -66,7 +66,14 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 			continue
 		}
 		if len(v.Unread) > 0 {
-			title, _ := text.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
+			fact := v.Unread[0]
+			for _, other := range verdicts {
+				if n, asked := other.Asked[fact]; asked {
+					fact = fmt.Sprintf("whether #%d holds it; %s", n, fact)
+					break
+				}
+			}
+			title, _ := text.HeadBytes(prefix+fact, maxTitleBytes)
 			return title
 		}
 	}
@@ -360,9 +367,9 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		return name + ": " + w.heldSentences(p, v.Holders) + notes
 	case NotJudged:
 		if len(v.confirmed) > 0 {
-			return fmt.Sprintf("%s: %s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), unreadText(v), notes)
+			return fmt.Sprintf("%s: %s%s Not read yet: %s.%s", name, w.heldSentences(p, v.confirmed), alsoAskedText(v), unreadText(v), notes)
 		}
-		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), notes)
+		return fmt.Sprintf("%s is not judged%s. Not read: %s.%s", name, askedText(v), unreadText(v), notes)
 	case GivesWay:
 		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
 	case WaitsForCap:
@@ -371,6 +378,35 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.LowerLayer), notes)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + notes
+}
+
+func askedNumbers(v PullRequestVerdict) []int {
+	var numbers []int
+	for _, fact := range v.Unread {
+		if n, asked := v.Asked[fact]; asked && !slices.Contains(numbers, n) {
+			numbers = append(numbers, n)
+		}
+	}
+	slices.Sort(numbers)
+	return numbers
+}
+
+func askedText(v PullRequestVerdict) string {
+	numbers := askedNumbers(v)
+	if len(numbers) == 0 {
+		return ""
+	}
+	return ": the window cannot tell whether " + strings.Join(pullNames(numbers, nil), " or ") + " holds it"
+}
+
+func alsoAskedText(v PullRequestVerdict) string {
+	numbers := slices.DeleteFunc(askedNumbers(v), func(n int) bool {
+		return slices.ContainsFunc(v.confirmed, func(h Holder) bool { return h.Number == n })
+	})
+	if len(numbers) == 0 {
+		return ""
+	}
+	return " The window cannot tell whether " + strings.Join(pullNames(numbers, nil), " or ") + " holds it too."
 }
 
 func (w *window) heldSentences(p PullRequest, holders []Holder) string {

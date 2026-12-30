@@ -8,7 +8,7 @@ This package has no `AGENTS.md`.
 
 ## Parts
 
-- `@legion/design/theme.css` defines the light and dark colour roles as Tailwind v4 theme variables, the stacking layers of popups, modals and notices, and shared line height and spacing.
+- `@legion/design/theme.css` defines the light and dark colour roles as Tailwind v4 theme variables, the Inter font and its fallbacks, the stacking layers of popups, modals and notices, and shared line height and spacing.
   A consumer imports it into its Tailwind stylesheet, and its `@source` directives tell that build to emit the utilities of the controls, the DOM forms, the forms and the compositions, with their unit tests left out.
 
 - `@legion/design/ui` provides React controls such as buttons, fields, menus, dialogs, popovers and tooltips.
@@ -41,7 +41,7 @@ This package has no `AGENTS.md`.
 
 - A colour names a theme role so that each scheme can set its own values for those roles.
   The Biome plugins and the raw-colour check flag palette colours and literal values where roles belong.
-  Dispatch tests the `.ts` and `.tsx` files of its web sources, excluding test files and its `theme/` directory, where it keeps its own roles.
+  Dispatch tests the `.ts` and `.tsx` files of its web sources, excluding test files and its `theme/` directory, which holds its class lists and its palette.
   This package applies the same check to the consumer page's sources and leaves its library `src/` outside the check.
 
 - A popup that closes gives the focus back to its trigger through `usePopupFinalFocus` in `src/ui/layers.ts`, unless the focus has already moved to the page or to a popup that was open before this one, such as a text box that a press beside the popup focused.
@@ -56,7 +56,7 @@ This package has no `AGENTS.md`.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, check boxes, radio buttons, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
+  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, switches, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
 
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.
@@ -82,7 +82,7 @@ The `:consumer_browser_shard_*` targets run Playwright tests of the built consum
 
 - `src/ui/index.ts` exports the controls consumers may import.
 
-- `src/theme.css` defines the colour roles and the layers.
+- `src/theme.css` defines the colour roles, the Inter font and its fallbacks, the focus rules, and the layers.
 
 - `checks/index.ts` exports the checks that consumers run in their tests.
 

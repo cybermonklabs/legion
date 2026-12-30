@@ -2,18 +2,22 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/priorities/{id}",
-	Caller:      callerRule{Kind: callerSignedIn},
-	Sight:       sightUntilPrivate,
+	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:       core.SightUntilPrivateForAPI,
 	Description: "Delete a priority: its state is written gone and no row is removed, so the listing answers without it while its history still names who ended it and when. An id no priority carries is 404 PRIORITY_NOT_FOUND; 204 otherwise.",
-	Handler:     (*server).deletePriority,
-	GoingExempt: goingWriteNoToolYet,
-	Successor:   successorIs(http.MethodDelete, "/priorities/{id}"),
-	WriteClass:  scopeDeployment,
-	ID:          &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-	Shape:       routeShape{Status: http.StatusNoContent, Request: actorInput{}, OptionalRequest: true},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).deletePriority(arg0, arg1)
+	},
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodDelete, "/priorities/{id}"),
+	WriteClass:  core.ScopeDeploymentForAPI,
+	ID:          &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+	Shape:       core.RouteShape{Status: http.StatusNoContent, Request: core.ActorInput{}, OptionalRequest: true},
 })

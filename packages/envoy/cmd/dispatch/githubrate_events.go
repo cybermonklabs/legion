@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -27,9 +28,10 @@ import (
 )
 
 var dispatchGitHubCallers = []string{
-	api.GitHubCaller,
+	core.GitHubCaller,
 	githubapi.GitHubProxyCaller,
-	api.ResultsCaller,
+	core.ResultsCaller,
+	api.CheckStatesGitHubCaller,
 	string(githubreads.ArchitectureImport),
 	string(githubreads.DeliveryReconcile),
 	string(githubreads.CIReconcile),

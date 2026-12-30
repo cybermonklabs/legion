@@ -336,7 +336,7 @@ fi
 
 nats_urls="${DISPATCH_E2E_NATS_URLS:-}"
 if [ -n "$nats_urls" ]; then
-  nats_env=(NATS_URLS="$nats_urls")
+  nats_env=(NATS_URLS="$nats_urls" ENVOY_MACHINE_ID=dispatch-local)
 else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
@@ -344,6 +344,10 @@ fi
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 hooks_reset="${DISPATCH_E2E_NO_TEST_HOOKS-}"
+roles_env=()
+if [ -n "${DISPATCH_E2E_SERVER_ROLES:-}" ]; then
+  roles_env=(DISPATCH_ROLES="$DISPATCH_E2E_SERVER_ROLES")
+fi
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
@@ -456,6 +460,7 @@ exec "${listen[@]}" env \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \
+  "${roles_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   DISPATCH_TEST_HOOKS=1 \
