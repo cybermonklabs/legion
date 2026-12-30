@@ -3,6 +3,8 @@
 package core
 
 import (
+	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -35,9 +37,17 @@ func DeliveryHubCatchUpNowFuncForTest(v *DeliveryHub) func() { return v.catchUpN
 
 func DeliveryHubNoteThroughForTest(v *deliveryHubNote) int64 { return v.through }
 
+var DeliveryHubReadForTest = (*DeliveryHub).read
+
 func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.running }
 
 func DeliveryLiveClassesWithChangesOfForTest(v deliveryLiveClasses) []string { return v.withChanges }
+
+type DeliveryIssueFieldsForTest struct {
+	Components   []string
+	PriorityFrom *string
+	Title        string
+}
 
 type DeliveryLiveConnForTest = deliveryLiveConn
 
@@ -64,7 +74,13 @@ func DeliveryPopulationApplyRunsForTest(v *deliveryPopulation) []delivery.Delive
 }
 
 type DeliveryPopulationFieldsForTest struct {
+	Groups      []delivery.SessionGroup
+	Issues      map[string]DeliveryIssueFieldsForTest
+	JobsByRun   map[int64][]delivery.DeliveryRunJob
 	Prs         []delivery.DeliveryPullRequest
+	Titles      map[string]string
+	Waiting     []delivery.DeliveryPullRequest
+	WindowJobs  map[int64][]delivery.DeliveryRunJob
 	WindowRuns  []delivery.DeliveryRun
 	WithWaiting bool
 }
@@ -74,6 +90,23 @@ func DeliveryPopulationJobsByRunForTest(v *deliveryPopulation) *map[int64][]deli
 }
 
 var DeliveryPopulationNarrowedToForTest = deliveryPopulation.narrowedTo
+
+func DeliveryPopulationShownForTest(v *deliveryPopulation) DeliveryPopulationFieldsForTest {
+	issues := make(map[string]DeliveryIssueFieldsForTest, len(v.issues))
+	for key, issue := range v.issues {
+		issues[key] = DeliveryIssueFieldsForTest{Components: issue.components, PriorityFrom: issue.priorityFrom, Title: issue.title}
+	}
+	return DeliveryPopulationFieldsForTest{
+		Groups: v.groups, Issues: issues, JobsByRun: v.jobsByRun, Prs: v.prs, Titles: v.titles, Waiting: v.waiting,
+		WindowJobs: v.windowJobs, WindowRuns: v.windowRuns, WithWaiting: v.withWaiting,
+	}
+}
+
+func DeliveryPopulationUnfetchableForTest(v *deliveryPopulation) int { return v.unfetchable }
+
+func DeliveryPopulationUnownedP0ForTest(v *deliveryPopulation) []delivery.UnownedIssue {
+	return v.unownedP0
+}
 
 func DeliveryPopulationWaitingForTest(v *deliveryPopulation) []delivery.DeliveryPullRequest {
 	return v.waiting
@@ -115,6 +148,8 @@ type DeliveryViewFieldsForTest struct {
 func DeliveryViewHeardSessionsForTest(v *deliveryView) map[string]string { return v.heardSessions }
 
 func DeliveryViewIssuesForTest(v *deliveryView) map[string]struct{} { return v.issues }
+
+func DeliveryViewReadBodyForTest(v *deliveryViewRead) json.RawMessage { return v.body.body }
 
 func DeliveryViewReadingForTest(v *deliveryView) bool { return v.reading }
 
@@ -161,13 +196,24 @@ type LegionBoardWaitingForTest = legionBoardWaiting
 var LiveHeartbeatForTest = liveHeartbeat
 
 func NewDeliveryPopulationForTest(f DeliveryPopulationFieldsForTest) *deliveryPopulation {
-	return &deliveryPopulation{prs: f.Prs, windowRuns: f.WindowRuns, withWaiting: f.WithWaiting}
+	issues := make(map[string]deliveryIssue, len(f.Issues))
+	for key, issue := range f.Issues {
+		issues[key] = deliveryIssue{components: issue.Components, priorityFrom: issue.PriorityFrom, title: issue.Title}
+	}
+	return &deliveryPopulation{
+		groups: f.Groups, issues: issues, jobsByRun: f.JobsByRun, prs: f.Prs, titles: f.Titles, waiting: f.Waiting,
+		windowJobs: f.WindowJobs, windowRuns: f.WindowRuns, withWaiting: f.WithWaiting,
+	}
 }
 
 var NewDeliveryRowForTest = newDeliveryRow
 
 func NewDeliveryViewForTest(f DeliveryViewFieldsForTest) *deliveryView {
 	return &deliveryView{issues: f.Issues, spec: f.Spec}
+}
+
+func NewHubGenerationForTest(lifetime context.Context) *hubGeneration {
+	return &hubGeneration{ctx: lifetime}
 }
 
 func NewLegionBoardPopulationForTest(f LegionBoardPopulationFieldsForTest) *legionBoardPopulation {
@@ -192,6 +238,8 @@ var OptionalDeployJobTimingForTest = optionalDeployJobTiming
 
 var PipelineNextExpiryForTest = pipelineNextExpiry
 
+func PipelinePopulationChecksForTest(v *pipelinePopulation) *delivery.RunsWithJobs { return &v.checks }
+
 type PipelinePopulationFieldsForTest struct {
 	Checks  delivery.RunsWithJobs
 	Deploys delivery.RunsWithJobs
@@ -206,6 +254,10 @@ var ProvesServiceAloneForTest = provesServiceAlone
 func RuleCallerActorForTest(v *RuleCaller) model.Actor { return v.Actor }
 
 func RuleCallerBrokerForTest(v *RuleCaller) bool { return v.Broker }
+
+const ScopedDeliveryFreshnessErrorForTest = scopedDeliveryFreshnessError
+
+var ServerProjectDeliveryCheckRunsForTest = (*Server).projectDeliveryCheckRuns
 
 type UndeliveredDocumentFieldsForTest struct {
 	Id       *string

@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"testing"
@@ -10,9 +11,22 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
 )
+
+// DeliveryReaderContext reads as alice reads through a live subscription. A read under no viewer admits no session
+// group, and no subscription reads under none.
+func DeliveryReaderContext(t *testing.T, served *api.ServerForTest) context.Context {
+	t.Helper()
+	reader := model.BrowserActor("alice")
+	viewer, err := served.ViewerOf(t.Context(), reader)
+	if err != nil {
+		t.Fatalf("read what the subscriber of a delivery view sees: %v", err)
+	}
+	reader.Viewer = &viewer
+	return served.RequestContext(core.SocketReaderContextForTest(t.Context(), reader))
+}
 
 func ReadDeliveryBody(t *testing.T, database *store.Store, kind, query string) json.RawMessage {
 	t.Helper()
@@ -36,9 +50,10 @@ func ReadDeliveryBody(t *testing.T, database *store.Store, kind, query string) j
 		values.Del("from")
 		values.Del("to")
 	}
-	hub := api.NewDeliveryHubForTest(DirectServer(core.Deps{Store: database}), t.Context(), now)
+	served := DirectServer(core.Deps{Store: database})
+	hub := api.NewDeliveryHubForTest(served, t.Context(), now)
 	var read core.DeliveryViewReadForTest
-	body, err := core.DeliveryLiveClassesReadOfForTest(core.DeliveryLiveSpecClassesForTest(spec))(hub, poolguard.WithTransactionTracking(t.Context()), spec, now.Now(), &read)
+	body, err := core.DeliveryLiveClassesReadOfForTest(core.DeliveryLiveSpecClassesForTest(spec))(hub, DeliveryReaderContext(t, served), spec, now.Now(), &read)
 	if err != nil {
 		t.Fatalf("read the %s view of %q: %v", kind, query, err)
 	}

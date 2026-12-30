@@ -60,6 +60,11 @@ func listingTextsV1Of(limited bool) listingTexts {
 	return listingTextsOf(issueListProjectFilter, core.IssueListOrder, func(filters string) string { return filters }, limited)
 }
 
+func viewerHidesIssues(ctx context.Context) bool {
+	viewer := core.ViewerFrom(ctx)
+	return !access.SeesEveryRow(viewer) && !viewer.EveryProject
+}
+
 func textsForViewer[T any](ctx context.Context, everyRow, limited T) T {
 	if access.SeesEveryRow(core.ViewerFrom(ctx)) {
 		return everyRow
@@ -1058,12 +1063,15 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
+	readsEveryPullRequest := false
 	if parts.pullRequest && !atCut {
-		first.Queue(issuePullRequestStatement, key).QueryRow(func(row pgx.Row) error {
+		// The batch runs with this same viewer. Where it cannot be read, readVisibleIssuePullRequest refuses.
+		viewer, err := s.RequestViewer(ctx)
+		readsEveryPullRequest = err == nil && (viewer.All || viewer.EveryProject)
+	}
+	if readsEveryPullRequest {
+		first.Queue(issuePullRequestStatement, key, nil, nil, true).QueryRow(func(row pgx.Row) error {
 			pullRequest, err := scanIssuePullRequest(row)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
 			read.pullRequest = pullRequest
 			return err
 		})
@@ -1099,6 +1107,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	if missing {
 		return issueRead{}, pgx.ErrNoRows
+	}
+	if parts.pullRequest && !atCut && !readsEveryPullRequest {
+		pullRequest, err := s.readVisibleIssuePullRequest(ctx, key)
+		if err != nil {
+			return issueRead{}, err
+		}
+		read.pullRequest = pullRequest
 	}
 	var projection core.IssueKeyProjection
 	projection.Issue(&read.issue)
@@ -1205,21 +1220,58 @@ func issueBlocksSelect(from string) string {
 const issueCommentCountStatement = `select count(*) from comments where issue_key = $1`
 
 const issuePullRequestStatement = `
-		select repo, number, state, url from pull_request_heads
-		where issue_key = $1
+		select h.repo, h.number, h.state, h.url from pull_request_heads h
+		where h.issue_key = $1 and ($4::boolean or exists (
+			select from unnest($2::text[], $3::int[]) admitted(repo, number)
+			where lower(admitted.repo) = lower(h.repo) and admitted.number = h.number))
 		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, ` + delivery.NewestMergeFirst + `
 		limit 1
 	`
 
 func scanIssuePullRequest(row pgx.Row) (*core.IssuePullRequest, error) {
 	var pullRequest core.IssuePullRequest
-	if err := row.Scan(&pullRequest.Repo, &pullRequest.Number, &pullRequest.State, &pullRequest.URL); err != nil {
+	err := row.Scan(&pullRequest.Repo, &pullRequest.Number, &pullRequest.State, &pullRequest.URL)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	if pullRequest.URL == "" {
 		pullRequest.URL = "https://github.com/" + pullRequest.Repo + "/pull/" + strconv.Itoa(pullRequest.Number)
 	}
 	return &pullRequest, nil
+}
+
+func (s *server) readVisibleIssuePullRequest(ctx context.Context, key string) (*core.IssuePullRequest, error) {
+	ctx, tx, viewer, err := s.BeginItemRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var repositories []string
+	var numbers []int
+	everyPull := viewer.All || viewer.EveryProject
+	if !everyPull {
+		rows, err := tx.Query(ctx, `select repo, number from pull_request_heads where issue_key = $1`, key)
+		if err != nil {
+			return nil, err
+		}
+		pulls, err := pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.PullRequestKey])
+		if err != nil {
+			return nil, err
+		}
+		uses, err := s.ReadPullRequestItemUses(ctx, tx, viewer, pulls)
+		if err != nil {
+			return nil, err
+		}
+		for i, pull := range pulls {
+			if !uses[i].Hidden && !uses[i].UnobservedKind {
+				repositories, numbers = append(repositories, pull.Repo), append(numbers, pull.Number)
+			}
+		}
+	}
+	return scanIssuePullRequest(tx.QueryRow(ctx, issuePullRequestStatement, key, repositories, numbers, everyPull))
 }
 
 var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `subtree s

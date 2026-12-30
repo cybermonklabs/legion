@@ -661,7 +661,7 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read main's delivery facts: %v", err)
 	}
-	facts, err := api.ServerDeliveryIssueFactsForTest(fixture.server, testserver.AsRequest(fixture.server), fixture.keys)
+	facts, err := api.ServerDeliveryIssueFactsForTest(fixture.server, testserver.AsRequest(fixture.server), fixture.server.Deps.Store.Pool, fixture.keys)
 	if err != nil {
 		t.Fatalf("read the delivery facts: %v", err)
 	}

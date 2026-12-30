@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch's generated API descriptions say what the delivery settings and the CI reconcile
+  passes leave out for a caller who does not see every project.
+time: 2026-12-26T04:20:00Z
+custom:
+  Issue: INFRA-10020

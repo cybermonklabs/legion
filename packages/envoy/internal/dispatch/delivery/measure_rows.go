@@ -75,21 +75,21 @@ func ReadApplyRows(ctx context.Context, q store.Queryer, settings DeliverySettin
 	return ApplyRows{from: from, Runs: runs, Jobs: jobs}, nil
 }
 
-func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (MergedRows, Deploys, error) {
+func ReadWindowRows(ctx context.Context, q store.Queryer, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (MergedRows, Deploys, error) {
 	var rows MergedRows
 	var window Deploys
-	err := poolguard.ReadSideBySide(ctx,
+	err := readAll(ctx, q,
 		func(ctx context.Context) (err error) {
-			rows.PullRequests, err = ListPullRequestsInWindow(ctx, pool, from, to)
+			rows.PullRequests, err = ListPullRequestsInWindow(ctx, q, from, to)
 			return err
 		},
 		func(ctx context.Context) error {
-			applies, started, err := readWindowRuns(ctx, pool, settings, from, to, failedJobs, deploys)
+			applies, started, err := readWindowRuns(ctx, q, settings, from, to, failedJobs, deploys)
 			rows.ApplyRuns, rows.ApplyJobs = applies.Runs, applies.Jobs
 			if err != nil || !deploys {
 				return err
 			}
-			window, err = deploysOf(ctx, pool, settings, from, started)
+			window, err = deploysOf(ctx, q, settings, from, started)
 			return err
 		})
 	if err != nil {
@@ -98,26 +98,26 @@ func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySett
 	return rows, window, nil
 }
 
-func readWindowRuns(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (applies, started RunsWithJobs, err error) {
+func readWindowRuns(ctx context.Context, q store.Queryer, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (applies, started RunsWithJobs, err error) {
 	production := settings.Production()
-	listed, err := listWindowRuns(ctx, pool, settings.DeployRepo, production, from, to, deploys)
+	listed, err := listWindowRuns(ctx, q, settings.DeployRepo, production, from, to, deploys)
 	if err != nil {
 		return RunsWithJobs{}, RunsWithJobs{}, err
 	}
 	names := production.JudgedJobNames()
 	var named, failed map[int64][]DeliveryRunJob
 	reads := []func(ctx context.Context) error{func(ctx context.Context) (err error) {
-		named, err = ListRunJobsForRuns(ctx, pool, settings.DeployRepo, listed.ids, names)
+		named, err = ListRunJobsForRuns(ctx, q, settings.DeployRepo, listed.ids, names)
 		return err
 	}}
 	if failedJobs {
 		applyIDs := runIDsOf(listed.apply)
 		reads = append(reads, func(ctx context.Context) (err error) {
-			failed, err = listRunJobsFailedForRuns(ctx, pool, settings.DeployRepo, applyIDs, names)
+			failed, err = listRunJobsFailedForRuns(ctx, q, settings.DeployRepo, applyIDs, names)
 			return err
 		})
 	}
-	if err := poolguard.ReadSideBySide(ctx, reads...); err != nil {
+	if err := readAll(ctx, q, reads...); err != nil {
 		return RunsWithJobs{}, RunsWithJobs{}, err
 	}
 	return RunsWithJobs{Runs: listed.apply, Jobs: namedAndFailedJobs(listed.apply, named, failed)},
@@ -223,7 +223,7 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 
 func earlierPullRequests(repo, runIDs, before string) string {
 	return `from (
-			select a.number as shipped, deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at
+			select a.number as shipped, deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at, deploy.repo as ship_repo
 			from unnest(` + runIDs + `::bigint[]) as window_run(run_id)
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
 			join pull_request_deploys a on a.deploy_id = deploy.id and a.repo = lower(` + repo + `)

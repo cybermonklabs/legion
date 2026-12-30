@@ -10,8 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -80,8 +82,12 @@ var issueBlockerReopens = `
 	order by seq`
 
 func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastSeq int, createdAt time.Time) (*issueBlockerEvidence, error) {
-	pool := s.Deps.Store.Pool
-	rows, err := pool.Query(ctx, issueBlockerReopens, key, lastSeq)
+	ctx, tx, viewer, err := s.BeginItemRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, issueBlockerReopens, key, lastSeq)
 	if err != nil {
 		return nil, err
 	}
@@ -90,24 +96,24 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return nil, err
 	}
 
-	edges, err := workflowstore.QualifiedNeedsInto(ctx, pool, []string{key})
+	edges, err := workflowstore.QualifiedNeedsInto(ctx, tx, []string{key})
 	if err != nil {
 		return nil, err
 	}
 	neededBy := planNeededByOf(edges)
-	if err := withoutUnseenPlanNeeds(ctx, pool, &neededBy); err != nil {
+	if err := withoutUnseenPlanNeeds(ctx, tx, &neededBy); err != nil {
 		return nil, err
 	}
 	planned := []string{key}
 	for _, need := range neededBy {
 		planned = append(planned, need.Issue)
 	}
-	plansByIssue, err := workflowstore.IssuesPlans(ctx, pool, planned)
+	plansByIssue, err := workflowstore.IssuesPlans(ctx, tx, planned)
 	if err != nil {
 		return nil, err
 	}
 	versions := plansByIssue[key].Versions
-	if err := redactVisiblePlans(ctx, pool, versions); err != nil {
+	if err := redactVisiblePlans(ctx, tx, versions); err != nil {
 		return nil, err
 	}
 	plans := make([]issueBlockerPlan, len(versions))
@@ -119,11 +125,11 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		plans[i] = issueBlockerPlan{Generation: version.Plan.Generation, MadeAt: version.Made, Tasks: tasks}
 	}
 
-	steps, err := workflowstore.IssueSteps(ctx, pool, key)
+	steps, err := workflowstore.IssueSteps(ctx, tx, key)
 	if err != nil {
 		return nil, err
 	}
-	rows, err = pool.Query(ctx, `
+	rows, err = tx.Query(ctx, `
 		select observed.value::bigint, min(observed.observed_at),
 			coalesce(newest.value = observed.value, false),
 			case when newest.value = 'null'::jsonb then newest.observed_at end
@@ -178,16 +184,33 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return cmp.Compare(a.Generation, b.Generation)
 	})
 
-	requests, err := s.Deps.Attributor.BlockerEvidencePulls(ctx, pool, key)
+	requests, err := s.Deps.Attributor.BlockerEvidencePulls(ctx, tx, key)
 	if err != nil {
 		return nil, err
 	}
-	pulls := make([]issueBlockerPull, len(requests))
-	for i, pull := range requests {
-		pulls[i] = issueBlockerPull(pull)
+	candidates := slices.Clone(requests)
+	for _, merge := range merges {
+		candidates = append(candidates, delivery.PullRequestKey{Repo: merge.Repo, Number: merge.Number})
 	}
+	uses, err := s.ReadPullRequestItemUses(ctx, tx, viewer, candidates)
+	if err != nil {
+		return nil, err
+	}
+	denied := make(map[delivery.PullRequestKey]bool, len(candidates))
+	for i, candidate := range candidates {
+		denied[delivery.PullRequestKey{Repo: refs.RepoKey(candidate.Repo), Number: candidate.Number}] = uses[i].Hidden || uses[i].UnobservedKind
+	}
+	pulls := make([]issueBlockerPull, 0, len(requests))
+	for _, pull := range requests {
+		if !denied[delivery.PullRequestKey{Repo: refs.RepoKey(pull.Repo), Number: pull.Number}] {
+			pulls = append(pulls, issueBlockerPull(pull))
+		}
+	}
+	merges = slices.DeleteFunc(merges, func(merge issueBlockerMerge) bool {
+		return denied[delivery.PullRequestKey{Repo: refs.RepoKey(merge.Repo), Number: merge.Number}]
+	})
 
-	rows, err = pool.Query(ctx, `
+	rows, err = tx.Query(ctx, `
 		select issue_key, created_at from issue_links
 		where kind = 'blocked_by' and target_key = $1 order by issue_key`, key)
 	if err != nil {

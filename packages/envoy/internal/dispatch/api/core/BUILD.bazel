@@ -107,6 +107,8 @@ go_library(
         "delivery_live_hub_worker.go",
         "delivery_measures.go",
         "delivery_pipeline.go",
+        "delivery_projection.go",
+        "delivery_relationships.go",
         "deps_agents.go",
         "deps_architecture.go",
         "deps_checks.go",

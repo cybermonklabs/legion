@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Once a project is private, a caller who cannot see it no longer finds its pull requests through delivery records: an issue's pull requests and blocker evidence, the delivery timeline, measures and pipeline, and their counts leave out each pull request that a hidden issue links or that its own words tie to one.
+  A caller who does not see every project gets no `last_event_at` from `GET /api/v2/settings/delivery`, and a fixed text in place of `last_error`.
+  Such a caller also gets `null` as the `counts` of each pass from `GET /api/v2/ci-reconcile-passes`.
+time: 2026-12-25T20:10:00Z
+custom:
+  Issue: INFRA-10020

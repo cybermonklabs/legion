@@ -17,23 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func assertSnapshotSettings(t *testing.T, ctx context.Context, tx pgx.Tx, sees, person, session, project string, open bool) {
-	t.Helper()
-	var role, gotSees, gotPerson, gotSession, gotProject string
-	var gotOpen bool
-	if err := tx.QueryRow(ctx, `select current_user,
-		current_setting('dispatch.viewer_sees'), current_setting('dispatch.viewer_person'),
-		current_setting('dispatch.viewer_session'), current_setting('dispatch.viewer_project'),
-		current_setting('dispatch.viewer_open')::boolean`).Scan(&role, &gotSees, &gotPerson, &gotSession, &gotProject, &gotOpen); err != nil {
-		t.Fatalf("read snapshot role and settings: %v", err)
-	}
-	if role != store.RequestRole || gotSees != sees || gotPerson != person || gotSession != session || gotProject != project || gotOpen != open {
-		t.Fatalf("snapshot role/settings = %q %q %q %q %q %t, want %q %q %q %q %q %t", role, gotSees, gotPerson, gotSession, gotProject, gotOpen, store.RequestRole, sees, person, session, project, open)
-	}
-}
 
 func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	t.Parallel()
@@ -79,7 +63,7 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	if slices.Contains(carried.Sees, apitest.PrivateTestProject) {
 		t.Fatalf("snapshot carried listed write hold: %+v", carried)
 	}
-	assertSnapshotSettings(t, readCtx, tx, apitest.BrokerTestProject, apitest.SnapshotReader, "snapshot-listed-session", apitest.PrivateTestProject, true)
+	apitest.AssertSnapshotSettings(t, readCtx, tx, apitest.BrokerTestProject, apitest.SnapshotReader, "snapshot-listed-session", apitest.PrivateTestProject, true)
 	if reads := hook.Reads.Load() - before; reads != 1 {
 		t.Fatalf("one snapshot and repeated explicit safeguards resolved %d times, want once", reads)
 	}
@@ -128,7 +112,7 @@ func TestSnapshotRefreshInstallsFreshRLSViewer(t *testing.T) {
 	if got := apitest.SnapshotIssueKeys(t, listedCtx, readTx, visible, revoked); !slices.Equal(got, []string{visible}) {
 		t.Fatalf("repeatable-read carried an admitted write hold: %v", got)
 	}
-	assertSnapshotSettings(t, listedCtx, readTx, apitest.BrokerTestProject, apitest.SnapshotReader, "snapshot-listed-session", apitest.PrivateTestProject, true)
+	apitest.AssertSnapshotSettings(t, listedCtx, readTx, apitest.BrokerTestProject, apitest.SnapshotReader, "snapshot-listed-session", apitest.PrivateTestProject, true)
 }
 
 func TestEveryRequestRepeatableReadSnapshotRefreshesItsViewer(t *testing.T) {
@@ -166,7 +150,7 @@ func TestEveryRequestRepeatableReadSnapshotRefreshesItsViewer(t *testing.T) {
 			_ = tx.Rollback(context.WithoutCancel(ctx))
 			t.Fatalf("unlisted caller without explicit refresh read %v, want only %s", got, visible)
 		}
-		assertSnapshotSettings(t, ctx, tx, apitest.BrokerTestProject, apitest.SnapshotReader, "", "", true)
+		apitest.AssertSnapshotSettings(t, ctx, tx, apitest.BrokerTestProject, apitest.SnapshotReader, "", "", true)
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}

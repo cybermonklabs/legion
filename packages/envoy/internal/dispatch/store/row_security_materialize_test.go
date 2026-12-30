@@ -82,7 +82,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	matchContentMigration(t, "migrations/20261229080306_doc_room_state_keys.up.sql", rooms)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
-	matchOtherPolicies(t)
+	matchOtherPolicies(t, "migrations/20261229080524_other_policies.up.sql", otherPoliciesTables)
+	matchOtherPolicies(t, "migrations/20261230120000_delivery_other_policies.up.sql", deliveryPoliciesTables)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {
@@ -187,17 +188,24 @@ var otherPoliciesTables = []string{
 	"workflow_run_reports",
 }
 
-func matchOtherPolicies(t *testing.T) {
+var deliveryPoliciesTables = []string{
+	"delivery_reconcile_progress",
+	"delivery_session_group_members",
+	"delivery_session_groups",
+	"delivery_settings",
+}
+
+func matchOtherPolicies(t *testing.T, path string, tables []string) {
 	t.Helper()
 	var policies strings.Builder
-	for _, table := range otherPoliciesTables {
+	for _, table := range tables {
 		policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
 		if err != nil {
 			t.Fatal(err)
 		}
 		policies.WriteString(policy)
 	}
-	matchContentMigration(t, "migrations/20261229080524_other_policies.up.sql", RowSecurityClasses.readsStopped(contentPolicies.Wait, otherPoliciesTables, policies.String()))
+	matchContentMigration(t, path, RowSecurityClasses.readsStopped(contentPolicies.Wait, tables, policies.String()))
 }
 
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there

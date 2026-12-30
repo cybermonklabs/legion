@@ -81,3 +81,13 @@ func ciPassesWithin(ctx context.Context, pool *store.Pool, liveWindow time.Durat
 	}
 	return passes, nil
 }
+
+func ciPassesFor(ctx context.Context, passes []core.PassRecord) []core.PassRecord {
+	// The counts take in the repositories of every project, so a caller from whom one is hidden reads none.
+	if viewerHidesIssues(ctx) {
+		for index := range passes {
+			passes[index].Counts = nil
+		}
+	}
+	return passes
+}

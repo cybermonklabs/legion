@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -187,5 +188,50 @@ func TestCIReconcilePassesAnswersAnEmptyListWhenNoPassHasRun(t *testing.T) {
 	}
 	if body := strings.TrimSpace(response.Body.String()); body != "[]" {
 		t.Fatalf("the route answered %q, want []", body)
+	}
+}
+
+func TestCIReconcilePassesGiveTheirCountsToAReaderOfEveryProjectAlone(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	instance := apitest.SeedServerProcess(t, f.Database, 0)
+	apitest.EndedCIPass(t, f.Database, instance, time.Hour, "rate_limit")
+	f.Project(t, "PASSHIDE")
+
+	read := func(t *testing.T, target, login string) apitest.CiPassView {
+		t.Helper()
+		response := f.Send(t, http.MethodGet, target, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s as %s: %d %s", target, login, response.Code, response.Body.String())
+		}
+		var passes []apitest.CiPassView
+		if strings.HasPrefix(target, "/api/v2/") {
+			passes = apitest.DecodeBody[struct {
+				Items []apitest.CiPassView `json:"items"`
+			}](t, response).Items
+		} else {
+			passes = apitest.DecodeBody[[]apitest.CiPassView](t, response)
+		}
+		if len(passes) != 1 || passes[0].Instance != instance || passes[0].State != "rate_limit" || passes[0].EndedAt == nil {
+			t.Fatalf("%s as %s reads %+v, want the one ended pass", target, login, passes)
+		}
+		return passes[0]
+	}
+	targets := []string{"/api/v1/ci-reconcile/passes", "/api/v2/ci-reconcile-passes"}
+	for _, target := range targets {
+		if read(t, target, apitest.AccessFull).Counts == nil {
+			t.Errorf("%s withholds the counts while every project is public", target)
+		}
+	}
+	f.MakePrivate(t, "PASSHIDE")
+	for _, target := range targets {
+		if counts := read(t, target, apitest.AccessFull).Counts; counts != nil {
+			t.Errorf("%s gives a reader from whom a project is hidden the counts %+v", target, *counts)
+		}
+		if read(t, target, apitest.AccessOwner).Counts == nil {
+			t.Errorf("%s withholds the counts from a reader of every project", target)
+		}
+		apitest.WantAccess(t, target+" as a restricted member", f.Send(t, http.MethodGet, target, nil, apitest.AccessRestricted),
+			http.StatusForbidden, apicode.RestrictedMember)
 	}
 }

@@ -13,8 +13,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const defaultDeliveryWindow = 7 * 24 * time.Hour
@@ -211,46 +212,57 @@ type deliveryWaitingRow struct {
 }
 
 func (s *Server) ReadDeliveryPopulation(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
-	return s.readDeliveryRows(ctx, settings, from, to, query, withWaiting, true)
+	ctx, tx, viewer, err := s.BeginItemRead(ctx)
+	if err != nil {
+		return deliveryPopulation{}, err
+	}
+	defer tx.Rollback(ctx)
+	return s.readDeliveryRows(ctx, tx, viewer, settings, from, to, query, withWaiting, true)
 }
 
-func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
-	pool := s.Deps.Store.Pool
+func (s *Server) readDeliveryRows(ctx context.Context, q store.Queryer, viewer model.Viewer, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
 	pop := deliveryPopulation{query: query, withWaiting: withWaiting, jobsByRun: map[int64][]delivery.DeliveryRunJob{}, windowJobs: map[int64][]delivery.DeliveryRunJob{}}
 
 	var deploys delivery.Deploys
-	independent := []func(ctx context.Context) error{
+	var unfetchable []delivery.PullRequestKey
+	reads := []func(ctx context.Context) error{
 		func(ctx context.Context) error {
-			merged, window, err := delivery.ReadWindowRows(ctx, pool, settings, from, to, withWaiting, withMeasures)
+			merged, window, err := delivery.ReadWindowRows(ctx, q, settings, from, to, withWaiting, withMeasures)
 			pop.prs, pop.applyRuns, pop.jobsByRun, deploys = merged.PullRequests, merged.ApplyRuns, merged.ApplyJobs, window
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pop.unfetchable, err = delivery.CountUnfetchablePullRequests(ctx, pool)
+			unfetchable, err = delivery.ListUnfetchablePullRequests(ctx, q)
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pop.deployedRepos, err = delivery.ReadDeployedRepositories(ctx, pool)
+			pop.deployedRepos, err = delivery.ReadDeployedRepositories(ctx, q)
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pop.groups, err = delivery.ListSessionGroups(ctx, pool)
+			ctx = store.WithOwnerRules(ctx, "GET "+LiveSocketPattern, []store.OwnerRule{delivery.OwnerManagesSessionGroups})
+			pop.groups, err = delivery.ListSessionGroups(ctx, q)
 			return err
 		},
 	}
 	if withMeasures {
-		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "")
+		reads = append(reads, func(ctx context.Context) (err error) {
+			pop.unownedP0, err = delivery.ListUnownedP0(ctx, q, "", ViewerHidesRows(ctx))
 			return err
 		})
 	}
 	if withWaiting {
-		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.waiting, err = delivery.ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, from)
+		reads = append(reads, func(ctx context.Context) (err error) {
+			pop.waiting, err = delivery.ListPullRequestsWaitingAt(ctx, q, settings.DeployRepo, from)
 			return err
 		})
 	}
-	if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
+	for _, read := range reads {
+		if err := read(ctx); err != nil {
+			return deliveryPopulation{}, err
+		}
+	}
+	if err := s.projectDeliveryRows(ctx, q, viewer, &pop, &deploys.Earlier, unfetchable); err != nil {
 		return deliveryPopulation{}, err
 	}
 	if withMeasures {
@@ -280,13 +292,13 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 		}
 	}
 	var err error
-	if pop.titles, err = delivery.ResolveSessionTitles(ctx, pool, sessionIDs); err != nil {
+	if pop.titles, err = delivery.ResolveSessionTitles(ctx, q, sessionIDs); err != nil {
 		return deliveryPopulation{}, err
 	}
-	if pop.issues, err = s.DeliveryIssueFacts(ctx, issueKeys); err != nil {
+	if pop.issues, err = s.DeliveryIssueFacts(ctx, q, issueKeys); err != nil {
 		return deliveryPopulation{}, err
 	}
-	if pop.components, err = s.deliveryComponents(ctx, deliveryIssueProjects(pop.issues)); err != nil {
+	if pop.components, err = s.deliveryComponents(ctx, q, deliveryIssueProjects(pop.issues)); err != nil {
 		return deliveryPopulation{}, err
 	}
 	return pop, nil
@@ -522,12 +534,12 @@ var deliveryIssueFactsQuery = `
 		where i.key = any($1)
 	`
 
-func (s *Server) DeliveryIssueFacts(ctx context.Context, keys []string) (map[string]deliveryIssue, error) {
+func (s *Server) DeliveryIssueFacts(ctx context.Context, q store.Queryer, keys []string) (map[string]deliveryIssue, error) {
 	issues := make(map[string]deliveryIssue, len(keys))
 	if len(keys) == 0 {
 		return issues, nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, PriorityStatement(ctx, deliveryIssueFactsQuery), keys)
+	rows, err := q.Query(ctx, PriorityStatement(ctx, deliveryIssueFactsQuery), keys)
 	if err != nil {
 		return nil, err
 	}
@@ -552,12 +564,12 @@ func deliveryComponentKey(project, id string) string {
 	return project + "/" + id
 }
 
-func (s *Server) deliveryComponents(ctx context.Context, projects []string) (map[string]delivery.DeliveryComponentView, error) {
+func (s *Server) deliveryComponents(ctx context.Context, q store.Queryer, projects []string) (map[string]delivery.DeliveryComponentView, error) {
 	components := map[string]delivery.DeliveryComponentView{}
 	if len(projects) == 0 {
 		return components, nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select project_key, id, title, parent from components where project_key = any($1)`, projects)
+	rows, err := q.Query(ctx, `select project_key, id, title, parent from components where project_key = any($1)`, projects)
 	if err != nil {
 		return nil, err
 	}

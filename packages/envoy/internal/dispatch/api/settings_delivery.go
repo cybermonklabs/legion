@@ -26,6 +26,11 @@ func (s *server) getDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	settings, err = s.ProjectDeliverySettings(r.Context(), settings)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	core.WriteJSON(w, http.StatusOK, settings)
 }
 
@@ -136,6 +141,11 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		StagingApplyJobName:     optionalJobName(input.StagingApplyJobName),
 		PRChecksRollupJobName:   optionalJobName(input.PRChecksRollupJobName),
 	}, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	settings, err = s.ProjectDeliverySettings(ctx, settings)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

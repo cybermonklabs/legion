@@ -12,5 +12,5 @@ func (s *server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, passes)
+	core.WriteJSON(w, http.StatusOK, ciPassesFor(r.Context(), passes))
 }

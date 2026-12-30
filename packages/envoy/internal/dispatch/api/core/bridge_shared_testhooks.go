@@ -382,6 +382,8 @@ type DeliveryLiveSpecFieldsForTest struct {
 	Visible []string
 }
 
+var DeliveryLiveSpecForReaderForTest = (*deliveryLiveSpec).forReader
+
 func DeliveryLiveSpecFromForTest(v *deliveryLiveSpec) *time.Time { return &v.from }
 
 func DeliveryLiveSpecKeyForTest(v *deliveryLiveSpec) string { return v.key }

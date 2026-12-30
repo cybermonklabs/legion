@@ -261,19 +261,8 @@ func (s *Server) ReadProjectedCloseChecks(
 	ctx = store.WithoutBeforeCommit(WithAdmittedReads(ctx))
 	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, readOnly, nil, nil, ResultsView{}, projection)
 	if reader != nil && len(reader.wholeReads) > 0 {
-		flushErr := func() error {
-			tx, beginErr := pool.Begin(ctx)
-			if beginErr != nil {
-				return beginErr
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			if execErr := delivery.RequestCIWholeReads(ctx, tx, reader.wholeReads); execErr != nil {
-				return execErr
-			}
-			return tx.Commit(ctx)
-		}()
-		if flushErr != nil {
-			read.Refusal = flushErr
+		if err := delivery.RequestCIWholeReads(ctx, pool, reader.wholeReads); err != nil {
+			read.Refusal = err
 			return read, nil
 		}
 	}

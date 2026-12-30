@@ -2,11 +2,13 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const wholeReadRepo = "acme/widgets"
@@ -133,6 +135,32 @@ func TestAWholeReadIsAskedAndClearedWhateverTheCaseOfItsRepository(t *testing.T)
 	}
 	if asked, _ := wholeReadRow(t, ctx, pool, stored, 5); asked != "" {
 		t.Fatalf("after a clear as %s, %s#5 names %.7s, want no request", wholeReadRepo, stored, asked)
+	}
+}
+
+func TestAWholeReadIsAskedOnlyByARouteThatDeclaresItsOwnerRule(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool, requests, ctx := database.Pool, storetest.Request(t, database).Pool, t.Context()
+	asker := store.WithViewer(ctx, store.Viewer{Person: "limited@example.com", Sees: []string{"GDGT"}})
+	head := sha("f")
+	for index, row := range []struct {
+		name    string
+		rules   []store.OwnerRule
+		refusal error
+		asked   string
+	}{
+		{"a route that declares the rule", []store.OwnerRule{store.OwnerStoresPullRequestHeads}, nil, head},
+		{"a route that does not declare the rule", nil, store.ErrOwnerRuleNotDeclared, ""},
+	} {
+		number := 9 + index
+		storeWholeReadHead(t, ctx, pool, wholeReadRepo, number, "open", head)
+		if err := RequestCIWholeReads(store.WithOwnerRules(asker, row.name, row.rules), requests, []CIWholeRead{{wholeReadRepo, number, head}}); !errors.Is(err, row.refusal) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.refusal)
+		}
+		if asked, _ := wholeReadRow(t, ctx, pool, wholeReadRepo, number); asked != row.asked {
+			t.Errorf("%s: #%d asks a whole read of %q, want %q", row.name, number, asked, row.asked)
+		}
 	}
 }
 

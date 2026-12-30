@@ -443,6 +443,17 @@ The three share one module, which pins their dependency versions, and one image;
   The tail planner reads the recorded queue whole in its admitted snapshot and answers as though the queue was never read when any entry is inaccessible.
   The owner operation for complete report inputs is limited to the tail route, through its read-only snapshot queryer.
 
+- The delivery timeline, measures and pipeline read their rows and what their reader may see in one transaction, and leave out a pull request that a project hidden from the reader claims before anything is counted.
+  The list and the primary pull request of an issue, and its blocker evidence, leave out such a pull request too.
+  The counts of a CI reconcile pass take in every project's repositories, so only a caller who sees every project gets them.
+
+- The delivery settings, both session-group tables and the reconcile's progress are server-only, and declared owner operations read them.
+  The read of the session groups inspects the complete membership and lists a group only where every member session is visible.
+  Unset viewer settings admit no session group.
+  Session-group membership holds no protection keys and takes no part in session-key propagation.
+  The delivery settings answer their configured names as they were typed, since a save sends back the whole form that was read.
+  The time of the last GitHub event and the reconcile error are about no project that the server can name, so a caller who does not see every project gets neither.
+
 - The reader of every answer of the API is the request's resolved viewer, or `model.ServerViewer`, which work that the server does for itself puts in its context where it starts.
   `RequestViewer` (`internal/dispatch/api/core/graph_reader.go`) resolves the viewer and fails where the context carries none.
   `core.ViewerFrom` cannot fail, and in a write it includes the hold on the project that the write's credential lists.

@@ -126,6 +126,8 @@ type IssuePageFieldsForTest struct {
 
 type IssuePageForTest = issuePage
 
+type IssueBlockerPullForTest = issueBlockerPull
+
 var IssuePageHoldingForTest = issuePage.holding
 
 func IssuePageLimitForTest(v *issuePage) int { return v.limit }
@@ -244,6 +246,8 @@ func NewStatusChangeRunForTest(f StatusChangeRunFieldsForTest) *statusChangeRun 
 }
 
 var ParentStatusRepairCallForTest = parentStatusRepair.call
+
+type PageOfIssuePullRequestV2ForTest = pageOfIssuePullRequestV2
 
 type ParentStatusRepairForTest = parentStatusRepair
 

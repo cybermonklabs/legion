@@ -119,7 +119,7 @@ func TestAContinuedListsTransactionWritesAsTheRequestRole(t *testing.T) {
 	}
 	apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
 	if err := api.ServerInContinuationSnapshotForTest(rig.Served, ctx, func(tx pgx.Tx) error {
-		assertSnapshotSettings(t, ctx, tx, apitest.BrokerTestProject, apitest.SnapshotReader, "", "", true)
+		apitest.AssertSnapshotSettings(t, ctx, tx, apitest.BrokerTestProject, apitest.SnapshotReader, "", "", true)
 		if got := apitest.SnapshotIssueKeys(t, ctx, tx, visible, revoked); !slices.Equal(got, []string{visible}) {
 			t.Errorf("an unfiltered read of the list's transaction answers %v, want %s alone", got, visible)
 		}

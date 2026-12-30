@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type deliveryPipelineResponse struct {
@@ -35,20 +34,23 @@ type pipelinePopulation struct {
 }
 
 func (s *Server) ReadPipelinePopulation(ctx context.Context, settings delivery.DeliverySettings, at time.Time) (pipelinePopulation, error) {
+	ctx, tx, viewer, err := s.BeginItemRead(ctx)
+	if err != nil {
+		return pipelinePopulation{}, err
+	}
+	defer tx.Rollback(ctx)
 	from := measures.WindowStart(at)
 	to := from.AddDate(0, 0, measures.ShownDayCount)
 	var pop pipelinePopulation
-	if err := poolguard.ReadSideBySide(ctx,
-		func(ctx context.Context) error {
-			ci, err := delivery.ReadCIRows(ctx, s.Deps.Store.Pool, settings.DeployRepo, from, to, measures.DeployCardJobNames(measures.DeployCards(settings)))
-			pop.checks, pop.deploys = ci.Checks, ci.Deploys
-			return err
-		},
-		func(ctx context.Context) (err error) {
-			pop.leadTimes, err = s.readDeliveryRows(ctx, settings, from, to, url.Values{}, false, false)
-			return err
-		},
-	); err != nil {
+	ci, err := delivery.ReadCIRows(ctx, tx, settings.DeployRepo, from, to, measures.DeployCardJobNames(measures.DeployCards(settings)))
+	if err != nil {
+		return pipelinePopulation{}, err
+	}
+	pop.deploys = ci.Deploys
+	if pop.leadTimes, err = s.readDeliveryRows(ctx, tx, viewer, settings, from, to, url.Values{}, false, false); err != nil {
+		return pipelinePopulation{}, err
+	}
+	if pop.checks, err = s.projectDeliveryCheckRuns(ctx, tx, viewer, settings.DeployRepo, ci.Checks); err != nil {
 		return pipelinePopulation{}, err
 	}
 	return pop, nil

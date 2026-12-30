@@ -961,9 +961,7 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 		}
 	}
 	if len(asks) > 0 {
-		if err := duty.WriteFenced(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-			return delivery.RequestCIWholeReads(ctx, tx, asks)
-		}); err != nil {
+		if err := delivery.RequestCIWholeReads(ctx, c.pool, asks); err != nil {
 			return err
 		}
 	}

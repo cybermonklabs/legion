@@ -428,5 +428,5 @@ func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(passes, query.PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(ciPassesFor(r.Context(), passes), query.PageQuery))
 }

@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,10 +11,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestGetDeliverySettingsWithoutAnyIsNull(t *testing.T) {
@@ -330,5 +336,165 @@ func TestAgentPutsDeliverySettingsWithItsActor(t *testing.T) {
 	}
 	if actorID != "agent-delivery-put" {
 		t.Fatalf("delivery settings actor = %q, want agent-delivery-put", actorID)
+	}
+}
+
+func TestDeliverySettingsOwnerAccessRestoresRequestRole(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	requests := storetest.Request(t, database)
+	settings := delivery.DeliverySettings{
+		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
+		ProductionJobNames: []string{"release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
+		PopulationAuthors: []string{"octocat"},
+	}
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := delivery.PutSettings(t.Context(), database.Pool, settings, actor); err != nil {
+		t.Fatal(err)
+	}
+	ctx := store.WithViewer(t.Context(), store.Viewer{
+		Person: "alice", Session: "settings-reader", Sees: []string{"ALLOWED"}, HeldTo: "ALLOWED", Open: true,
+	})
+	undeclared := store.WithOwnerRules(ctx, "GET /undeclared", nil)
+	if _, err := delivery.GetSettings(undeclared, requests.Pool); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Fatalf("undeclared settings read = %v, want ErrOwnerRuleNotDeclared", err)
+	}
+	if _, err := delivery.PutSettings(undeclared, requests.Pool, settings, actor); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Fatalf("undeclared settings write = %v, want ErrOwnerRuleNotDeclared", err)
+	}
+	ctx = store.WithOwnerRules(ctx, "settings behavior", []store.OwnerRule{
+		delivery.OwnerReadsDeliverySettings, delivery.OwnerWritesDeliverySettings,
+	})
+	assertRawRefused := func(t *testing.T, ctx context.Context, q store.Queryer) {
+		t.Helper()
+		if tx, ok := q.(pgx.Tx); ok {
+			probe, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer probe.Rollback(context.WithoutCancel(ctx))
+			q = probe
+		}
+		var count int
+		err := q.QueryRow(ctx, `select count(*) from delivery_settings`).Scan(&count)
+		if refused, ok := errors.AsType[*pgconn.PgError](err); !ok || refused.Code != "42501" || refused.Message != "permission denied for table delivery_settings" {
+			t.Fatalf("raw settings read = %d (%v), want permission denied for table delivery_settings (SQLSTATE 42501)", count, err)
+		}
+	}
+	assertRawRefused(t, ctx, requests.Pool)
+	if _, err := requests.Pool.Exec(ctx, `
+		insert into delivery_settings (singleton, deploy_repo, deploy_workflow_path, production_job_names,
+			pr_checks_workflow_path, population_authors, updated_by)
+		values (true, 'acme/forbidden', 'deploy.yml', '{release}', 'checks.yml', '{octocat}', '{"kind":"user","id":"alice"}')
+		on conflict (singleton) do update set deploy_repo = excluded.deploy_repo
+	`); err == nil {
+		t.Fatal("raw settings write succeeded")
+	} else if refused, ok := errors.AsType[*pgconn.PgError](err); !ok || refused.Code != "42501" {
+		t.Fatalf("raw settings write = %v, want row-security refusal", err)
+	}
+	tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	first, err := delivery.GetSettings(ctx, tx)
+	if err != nil || first.DeployRepo != "acme/widgets" {
+		t.Fatalf("snapshot settings = %+v (%v), want acme/widgets", first, err)
+	}
+	apitest.AssertSnapshotSettings(t, ctx, tx, "ALLOWED", "alice", "settings-reader", "ALLOWED", true)
+	assertRawRefused(t, ctx, tx)
+	settings.DeployRepo = "acme/gadgets"
+	if _, err := delivery.PutSettings(t.Context(), database.Pool, settings, actor); err != nil {
+		t.Fatal(err)
+	}
+	second, err := delivery.GetSettings(ctx, tx)
+	if err != nil || second.DeployRepo != "acme/widgets" {
+		t.Fatalf("settings left their snapshot = %+v (%v), want acme/widgets", second, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	apitest.SeedExec(t, database, "delivery settings reconcile state", `
+		update delivery_settings
+		set last_event_at = now(), last_reconcile_at = now(), last_error = 'prior pass error'
+		where singleton;
+		insert into delivery_reconcile_progress (step, scope, through)
+		values ('settings-owner-test', 'acme/gadgets', now())`)
+	checked := false
+	writeCtx := store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		checked = true
+		apitest.AssertSnapshotSettings(t, ctx, tx, "ALLOWED", "alice", "settings-reader", "ALLOWED", true)
+		assertRawRefused(t, ctx, tx)
+		return nil
+	})
+	settings.ProductionJobNames = []string{"updated-release"}
+	written, err := delivery.PutSettings(writeCtx, requests.Pool, settings, actor)
+	if err != nil || !checked || written.DeployRepo != "acme/gadgets" ||
+		!slices.Equal(written.ProductionJobNames, []string{"updated-release"}) {
+		t.Fatalf("request settings write = %+v (%v), role checked=%t", written, err, checked)
+	}
+	if written.LastEventAt != nil || written.LastReconcileAt != nil || written.LastError != nil || written.UpdatedBy.ID != "alice" {
+		t.Fatalf("settings write did not reset freshness and retain its author: %+v", written)
+	}
+	var progress int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from delivery_reconcile_progress`).Scan(&progress); err != nil || progress != 0 {
+		t.Fatalf("settings write left reconcile progress = %d (%v), want none", progress, err)
+	}
+	read, err := delivery.GetSettings(ctx, requests.Pool)
+	if err != nil || read.DeployRepo != "acme/gadgets" ||
+		!slices.Equal(read.ProductionJobNames, []string{"updated-release"}) {
+		t.Fatalf("request settings read = %+v (%v), want the committed update", read, err)
+	}
+	assertRawRefused(t, ctx, requests.Pool)
+	var role string
+	if err := requests.Pool.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
+		t.Fatalf("role after settings access = %q (%v), want %s", role, err, store.RequestRole)
+	}
+}
+
+func TestDeliverySettingsRoutesKeepVisibilityAndWriteAuthorization(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.ArchitectureAppOptions(t, apitest.DeliverySettingsGitHub()))
+	hidden := f.Project(t, "HIDDEN")
+	f.MakePrivate(t, "HIDDEN")
+	body := map[string]any{
+		"deploy_repo": "acme/widgets", "deploy_workflow_path": "deploy.yml",
+		"production_job_names": []string{"release"}, "pr_checks_workflow_path": ".github/workflows/PR-CHECKS.yml",
+		"population_authors": []string{"octocat"},
+	}
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		t.Run(prefix, func(t *testing.T) {
+			path := prefix + "/settings/delivery"
+			written := f.Send(t, http.MethodPut, path, body, apitest.AccessFull)
+			apitest.WantStatus(t, "full member writes operational settings", written, http.StatusOK)
+			for _, login := range []string{apitest.AccessFull, apitest.AccessRestricted} {
+				read := f.Send(t, http.MethodGet, path, nil, login)
+				if login == apitest.AccessRestricted {
+					if read.Code != http.StatusForbidden || apitest.GateRefusalOf(read).Code != "RESTRICTED_MEMBER" {
+						t.Fatalf("settings as a limited member = %d %s, want 403 RESTRICTED_MEMBER", read.Code, read.Body)
+					}
+				} else {
+					apitest.WantStatus(t, "authenticated settings reader "+login, read, http.StatusOK)
+					got := apitest.DecodeBody[delivery.DeliverySettings](t, read)
+					if got.DeployRepo != "acme/widgets" || got.DeployWorkflowPath != ".github/workflows/deploy.yml" ||
+						got.PRChecksWorkflowPath != ".github/workflows/pr-checks.yml" {
+						t.Fatalf("settings as %s = %+v, want the saved operational configuration", login, got)
+					}
+				}
+				private := f.Send(t, http.MethodGet, prefix+"/issues/"+hidden, nil, login)
+				apitest.WantStatus(t, "settings grant does not reveal a private issue", private, http.StatusNotFound)
+			}
+			body["production_job_names"] = []string{"forbidden-release"}
+			refused := f.Send(t, http.MethodPut, path, body, apitest.AccessRestricted)
+			apitest.WantStatus(t, "limited member cannot write deployment settings", refused, http.StatusForbidden)
+			body["production_job_names"] = []string{"release"}
+			after := f.Send(t, http.MethodGet, path, nil, apitest.AccessFull)
+			apitest.WantStatus(t, "settings after limited write refusal", after, http.StatusOK)
+			if got := apitest.DecodeBody[delivery.DeliverySettings](t, after); !slices.Equal(got.ProductionJobNames, []string{"release"}) {
+				t.Fatalf("refused write changed settings: %+v", got)
+			}
+			anonymous := apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, "")
+			apitest.WantStatus(t, "anonymous settings reader", anonymous, http.StatusUnauthorized)
+		})
 	}
 }

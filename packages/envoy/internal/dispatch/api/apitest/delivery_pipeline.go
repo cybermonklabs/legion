@@ -17,14 +17,14 @@ func PipelineFixtureTime(day, hour int, minute float64) time.Time {
 		Add(time.Duration(day-1)*24*time.Hour + time.Duration(hour)*time.Hour + time.Duration(minute*float64(time.Minute)))
 }
 
-type pipelineFixtureJob struct {
-	name       string
-	conclusion string
-	start      time.Time
-	end        time.Time
+type PipelineFixtureJob struct {
+	Name       string
+	Conclusion string
+	Start      time.Time
+	End        time.Time
 }
 
-func seedPipelineRun(t *testing.T, pool *store.Pool, run delivery.DeliveryRun, jobs []pipelineFixtureJob) {
+func SeedPipelineRun(t *testing.T, pool *store.Pool, run delivery.DeliveryRun, jobs []PipelineFixtureJob) {
 	t.Helper()
 	run.Repo = "acme/widgets"
 	run.HeadSHA = "s" + strconv.FormatInt(run.RunID, 10)
@@ -39,13 +39,13 @@ func seedPipelineRun(t *testing.T, pool *store.Pool, run delivery.DeliveryRun, j
 	rows := make([]delivery.DeliveryRunJob, len(jobs))
 	for i, job := range jobs {
 		rows[i] = delivery.DeliveryRunJob{
-			Repo: "acme/widgets", RunID: run.RunID, Name: job.name, StartedAt: new(job.start), CompletedAt: new(job.end),
+			Repo: "acme/widgets", RunID: run.RunID, Name: job.Name, StartedAt: new(job.Start), CompletedAt: new(job.End),
 		}
-		if job.conclusion != "" {
-			rows[i].Conclusion = new(delivery.DeliveryJobConclusion(job.conclusion))
+		if job.Conclusion != "" {
+			rows[i].Conclusion = new(delivery.DeliveryJobConclusion(job.Conclusion))
 		}
 	}
-	if err := delivery.UpsertRunJobs(t.Context(), pool, "acme/widgets", run.RunID, nil, rows, delivery.ListedAfterEnd(nil)); err != nil {
+	if err := delivery.UpsertRunJobs(t.Context(), pool, "acme/widgets", run.RunID, run.RunAttempt, rows, delivery.ListedAfterEnd(run.RunAttempt)); err != nil {
 		t.Fatalf("seed jobs of run %d: %v", run.RunID, err)
 	}
 }
@@ -56,16 +56,16 @@ func SeedPipelineFixture(t *testing.T, database *store.Store, settings delivery.
 	if _, err := delivery.PutSettings(t.Context(), pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
-	prRun := func(id int64, day, hour int, minutes float64, conclusion, event string, jobs ...pipelineFixtureJob) {
+	prRun := func(id int64, day, hour int, minutes float64, conclusion, event string, jobs ...PipelineFixtureJob) {
 		started := PipelineFixtureTime(day, hour, 0)
-		seedPipelineRun(t, pool, delivery.DeliveryRun{
+		SeedPipelineRun(t, pool, delivery.DeliveryRun{
 			RunID: id, Kind: delivery.DeliveryRunKindPRChecks, PRNumber: new(7), StartedAt: started,
 			CompletedAt: new(PipelineFixtureTime(day, hour, minutes)), Conclusion: new(delivery.DeliveryRunConclusion(conclusion)),
 			Event: new(event),
 		}, jobs)
 	}
-	prJob := func(day, hour int, name string, minutes float64, conclusion string) pipelineFixtureJob {
-		return pipelineFixtureJob{name: name, conclusion: conclusion, start: PipelineFixtureTime(day, hour, 0), end: PipelineFixtureTime(day, hour, minutes)}
+	prJob := func(day, hour int, name string, minutes float64, conclusion string) PipelineFixtureJob {
+		return PipelineFixtureJob{Name: name, Conclusion: conclusion, Start: PipelineFixtureTime(day, hour, 0), End: PipelineFixtureTime(day, hour, minutes)}
 	}
 	prRun(1, 32, 8, 30, "failure", "pull_request",
 		prJob(32, 8, "build / unit", 29, "failure"), prJob(32, 8, "checks-complete", 0.5, "failure"), prJob(32, 8, "lint", 5, "success"))
@@ -81,13 +81,13 @@ func SeedPipelineFixture(t *testing.T, database *store.Store, settings delivery.
 	prRun(900, 32, 9, 20, "success", "merge_group", prJob(32, 9, "build / unit", 19, "success"))
 
 	deploy := func(id int64, branch, event string, jobs map[string][2]any) {
-		var rows []pipelineFixtureJob
+		var rows []PipelineFixtureJob
 		jobStart := PipelineFixtureTime(32, 9, 0)
-		rows = append(rows, pipelineFixtureJob{name: "staging-e2e / inventory", conclusion: "skipped", start: jobStart, end: jobStart})
+		rows = append(rows, PipelineFixtureJob{Name: "staging-e2e / inventory", Conclusion: "skipped", Start: jobStart, End: jobStart})
 		for name, result := range jobs {
-			rows = append(rows, pipelineFixtureJob{name: name, conclusion: result[0].(string), start: jobStart, end: PipelineFixtureTime(32, 9, result[1].(float64))})
+			rows = append(rows, PipelineFixtureJob{Name: name, Conclusion: result[0].(string), Start: jobStart, End: PipelineFixtureTime(32, 9, result[1].(float64))})
 		}
-		seedPipelineRun(t, pool, delivery.DeliveryRun{
+		SeedPipelineRun(t, pool, delivery.DeliveryRun{
 			RunID: id, Kind: delivery.DeliveryRunKindDeploy, StartedAt: PipelineFixtureTime(32, 8, 0),
 			CompletedAt: new(PipelineFixtureTime(32, 12, 0)), Conclusion: new(delivery.DeliveryRunConclusionSuccess),
 			HeadBranch: new(branch), Event: new(event),

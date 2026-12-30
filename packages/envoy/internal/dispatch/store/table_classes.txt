@@ -122,7 +122,7 @@ delivery_reconcile_progress server repositories
 delivery_run_jobs link repositories
 delivery_run_warnings link repositories
 delivery_runs link repositories
-delivery_session_group_members owned repositories
+delivery_session_group_members server repositories
 delivery_session_groups server repositories
 delivery_settings server repositories
 deploys link repositories

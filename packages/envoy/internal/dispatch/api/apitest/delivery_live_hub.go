@@ -75,7 +75,7 @@ func GetBody(t *testing.T, handler http.Handler, target string) json.RawMessage 
 	return json.RawMessage(response.Body.Bytes())
 }
 
-func withoutComputedAt(t *testing.T, body json.RawMessage) map[string]any {
+func WithoutComputedAt(t *testing.T, body json.RawMessage) map[string]any {
 	t.Helper()
 	var decoded map[string]any
 	if err := json.Unmarshal(body, &decoded); err != nil {
@@ -93,7 +93,7 @@ func withoutComputedAt(t *testing.T, body json.RawMessage) map[string]any {
 
 func RequireSameBody(t *testing.T, what string, got, want json.RawMessage) {
 	t.Helper()
-	if g, w := withoutComputedAt(t, got), withoutComputedAt(t, want); !reflect.DeepEqual(g, w) {
+	if g, w := WithoutComputedAt(t, got), WithoutComputedAt(t, want); !reflect.DeepEqual(g, w) {
 		t.Fatalf("%s: the live body differs from a fresh read's:\nlive:  %s\nfresh: %s", what, got, want)
 	}
 }
