@@ -33,7 +33,7 @@ The daemon serves no close wait, so a proof reads why an issue stays open from t
 `gh_bounded ARG…` runs the driver's `gh` with `ARG…` under a bound of `gh_seconds` (120 s), with its stderr in `$work/gh-bounded.err`, and `gh_said STATUS` prints what that call did: "gh gave no answer within 120s" for `timeout`'s 124, or `gh`'s exit status and stderr.
 A `gh` that mints a token on each call can take more than a minute on a busy machine, so each `gh` call of the libraries may take `gh_seconds`.
 A caller keeps `gh_bounded` alone in its command substitution, with any request body in a file and any parse after it returns, so the status `gh_said` reads is `gh`'s own.
-The prerequisites' read of the run's repository uses the pair.
+The prerequisites' read of the run's repository uses the pair, and so does `close_run_pull_requests`, which closes the run's open pull requests at teardown and prints each list, close or state read that fails with what `gh` said.
 
 `require_proof_human` is the proof human's precondition, which every stage proof that writes to GitHub as the proof human runs in `prerequisites` before its first `gh` call.
 It asks the driver's `gh` which account it acts as, through GraphQL's `viewer` with `GH_REPO` naming `repo` (the owner the dotfiles shim routes by):

@@ -10,7 +10,7 @@ export type Operation = keyof typeof receiptKinds;
 export type Snapshot = "before" | "transition" | "end";
 type Run = {
   project?: string;
-  repo: string;
+  repo?: string;
   operation: Operation;
   enclosing: string;
   adopted: string;
@@ -160,8 +160,8 @@ function readRun(read: CaptureReader["read"]): Run {
   const { project, repo, operation, adopted, enclosing, filed, claimed } =
     read<Partial<Run>>("run.json");
   requireEvidence(
-    isText(repo) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo),
-    `run.json needs the run's repository as owner/name: ${JSON.stringify(repo)}`
+    repo === undefined || (isText(repo) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)),
+    `run.json names the run's repository other than as owner/name: ${JSON.stringify(repo)}`
   );
   requireEvidence(
     operation === "take-in" || operation === "takeover" || operation === "subset",

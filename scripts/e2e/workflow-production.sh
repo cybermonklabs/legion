@@ -354,10 +354,9 @@ operations() {
   } | jq -s -c .
 }
 run_pulls() {
-  local numbers number commits answer row
+  local numbers number commits answer row rows=
   numbers=$(gh_bounded api --paginate "repos/$repo/pulls?state=all&per_page=100" --jq ".[] | select(.head.ref | startswith(\"legion/$project-\")) | .number") ||
     { echo "could not list $repo's pull requests: $(gh_said $?)" >&2; return 1; }
-  : >"$work/run-pulls.jsonl"
   for number in $numbers; do
     [[ $number =~ ^[1-9][0-9]*$ ]] || { echo "GitHub listed $number as a pull request number of $repo" >&2; return 1; }
     commits=$(gh_bounded api --paginate "repos/$repo/pulls/$number/commits?per_page=100" --jq '.[].sha') ||
@@ -367,14 +366,19 @@ run_pulls() {
       { echo "GitHub listed no commits of $repo#$number: $commits" >&2; return 1; }
     answer=$(gh_bounded api "repos/$repo/pulls/$number" --jq '{repository: .base.repo.full_name, number, state, merged, merged_at, base: .base.ref, head: .head.ref, head_sha: .head.sha, merge_commit_sha}') ||
       { echo "could not read $repo#$number: $(gh_said $?)" >&2; return 1; }
-    row=$(jq -sce --argjson number "$number" --argjson commits "$commits" '
-      if length == 1 and (.[0] | type == "object" and .number == $number and (.repository | type) == "string"
-        and (.merged | type) == "boolean" and (.head | type) == "string" and (.head_sha | type) == "string")
-      then .[0] + {commits: $commits} else error("no pull request \($number)") end' <<<"$answer" 2>&1) ||
+    row=$(jq -sce --arg repo "$repo" --argjson number "$number" --argjson commits "$commits" '
+      def sha: type == "string" and test("^[0-9a-f]{40}$");
+      def text: type == "string" and length > 0;
+      if length == 1 and (.[0] | type == "object" and (.repository | text)
+        and (.repository | ascii_downcase) == ($repo | ascii_downcase) and .number == $number
+        and (.state | IN("open", "closed")) and (.merged | type) == "boolean"
+        and (.base | text) and (.head | text) and (.head_sha | sha)
+        and ((.merged | not) or ((.merged_at | text) and (.merge_commit_sha | sha))))
+      then .[0] + {commits: $commits} else error("no pull request \($number) of \($repo)") end' <<<"$answer" 2>&1) ||
       { echo "GitHub's answer for $repo#$number is no pull request ($row): ${answer:0:300}" >&2; return 1; }
-    printf '%s\n' "$row" >>"$work/run-pulls.jsonl"
+    rows+=$row$'\n'
   done
-  jq -sc . "$work/run-pulls.jsonl"
+  jq -sc . <<<"$rows"
 }
 project_issues() {
   dispatch_get "issues?project=$project&limit=200" |
@@ -566,19 +570,39 @@ close_stop_checks() {
   fi
 }
 close_stop_closed=
+close_stop_reread=30
+close_stop_confirms() {
+  jq -se --arg repo "$repo" --arg branch "legion/$issue_adopted" --argjson entry "$1" '
+    length == 1 and (.[0] | type == "object" and (.repository | type) == "string"
+      and (.repository | ascii_downcase) == ($repo | ascii_downcase) and .number == $entry.number
+      and .merged == true and (.merged_at | type) == "string" and .base == "main" and .base == $entry.base
+      and (.head == $branch or ((.head | type) == "string" and (.head | startswith($branch + "."))))
+      and .head_sha == $entry.head and .merge_commit_sha == $entry.merge)' >/dev/null
+}
 close_stop_merged() {
-  local file=$work/close-stop-merges/$1.json answer
-  if [ -s "$file" ]; then
-    printf '%s\n' "$(<"$file")"
+  local entry=$1 number dir=$work/close-stop-merges answer why
+  number=$(jq -r .number <<<"$entry")
+  if [ -s "$dir/$number.json" ] && close_stop_confirms "$entry" <"$dir/$number.json"; then
+    printf '%s\n' "$(<"$dir/$number.json")"
     return
   fi
-  answer=$(gh_bounded api "repos/$repo/pulls/$1" --jq '{repository: .base.repo.full_name, number, base: .base.ref, head_sha: .head.sha, merge_commit_sha, merged_at}') || return 1
-  jq -e '(.merged_at | type) == "string" and (.merge_commit_sha | type) == "string"' <<<"$answer" >/dev/null || return 1
-  mkdir -p "$work/close-stop-merges"
-  printf '%s\n' "$answer" | tee "$file"
+  mkdir -p "$dir"
+  [ ! -e "$dir/$number.read" ] || (($(date +%s) - $(stat -c %Y "$dir/$number.read") >= close_stop_reread)) || return 1
+  touch "$dir/$number.read"
+  if answer=$(gh_bounded api "repos/$repo/pulls/$number" --jq '{repository: .base.repo.full_name, number, merged, merged_at, base: .base.ref, head: .head.ref, head_sha: .head.sha, merge_commit_sha}'); then
+    if close_stop_confirms "$entry" <<<"$answer"; then
+      printf '%s\n' "$answer" >"$dir/$number.part" && mv "$dir/$number.part" "$dir/$number.json" && printf '%s\n' "$answer"
+      return
+    fi
+    why="GitHub's $repo#$number, ${answer:0:400}, is not Dispatch's merge $entry"
+  else
+    why="could not read $repo#$number: $(gh_said $?)"
+  fi
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$why" >>"$evidence/capture/close-stop-github.log"
+  return 1
 }
 close_read_unavailable() {
-  local close checks workflow recorded number merged github='[]'
+  local close checks workflow recorded entry merged github='[]'
   close=$(issue_close_read "$issue_adopted") || { rest; return; }
   if jq -e '.state == "closed"' <<<"$close" >/dev/null; then
     close_stop_closed=$close
@@ -594,20 +618,18 @@ close_read_unavailable() {
           and any($checks.items[]; .block_id == $id and .issue_key == $issue
             and .compared_nothing == "no_github_reader" and .pass_stands.answer == "unknown"))' <<<"$close" >/dev/null || { rest; return; }
   workflow=$(dispatch_get_v2 "issues/$issue_adopted/workflow") || { rest; return; }
-  recorded=$(jq -c --arg repo "$repo" '[.pull_requests[]?
-    | select(.state == "merged" and (.merge // "") != "" and ((.repository // "") | ascii_downcase) == ($repo | ascii_downcase))]' <<<"$workflow") || { rest; return; }
-  for number in $(jq -r '.[].number' <<<"$recorded"); do
-    [[ $number =~ ^[1-9][0-9]*$ ]] || { rest; return; }
-    merged=$(close_stop_merged "$number") || { rest; return; }
+  recorded=$(jq -c --arg repo "$repo" '[.pull_requests[]? | select(.state == "merged" and (.merge // "") != "")]
+    | select(length > 0 and all(.[]; (.repository | type) == "string" and (.repository | ascii_downcase) == ($repo | ascii_downcase)
+      and (.number | type) == "number" and .number >= 1 and (.number | floor) == .number))' <<<"$workflow") &&
+    [ -n "$recorded" ] || { rest; return; }
+  while IFS= read -r entry; do
+    merged=$(close_stop_merged "$entry") || { rest; return; }
     github=$(jq -c --argjson merged "$merged" '. + [$merged]' <<<"$github")
-  done
-  jq -e --arg issue "$issue_adopted" --argjson ids "$(close_stop_checks)" --argjson recorded "$recorded" --argjson github "$github" '
+  done < <(jq -c '.[]' <<<"$recorded")
+  jq -e --arg issue "$issue_adopted" --argjson ids "$(close_stop_checks)" --argjson github "$github" '
     . as $checks
-    | [$recorded[] | . as $entry | $github[]
-      | select((.repository | ascii_downcase) == ($entry.repository | ascii_downcase) and .number == $entry.number
-        and .base == $entry.base and .head_sha == $entry.head and .merge_commit_sha == $entry.merge)] as $merges
-    | ([$merges[].merged_at] | max) as $at
-    | ([$merges[] | select(.merged_at == $at) | .head_sha] | unique) as $newest
+    | ([$github[].merged_at] | max) as $at
+    | ([$github[] | select(.merged_at == $at) | .head_sha] | unique) as $newest
     | ($newest | length) == 1
       and all($ids[]; . as $id
         | any($checks.items[]; .block_id == $id and .issue_key == $issue

@@ -707,6 +707,10 @@ function closeWaitsOnChild(
 
 function noGitHubReader(capture: Capture): string {
   const { adopted, enclosing, repo } = capture.run;
+  requireEvidence(
+    isText(repo),
+    "run.json names no repository for the run, so its merges cannot be read"
+  );
   openBeforeVerification(capture);
   requireEvidence(
     daemonIssues(capture, "end")[adopted]?.phase === "verifying",

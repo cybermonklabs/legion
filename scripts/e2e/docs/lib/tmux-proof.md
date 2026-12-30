@@ -51,4 +51,5 @@ Each item below names a function, then what it does.
 
 - `cleanup`
 
-  the `EXIT` trap: it stops every process of the run, sweeps the run's marked processes, copies the transcripts, and, once the proof has written `issues.txt`, closes the run's open pull requests and deletes every branch of the run's project on the repository
+  the `EXIT` trap: it stops every process of the run, sweeps the run's marked processes, copies the transcripts, and, once the proof has written `issues.txt`, closes the run's open pull requests and deletes every branch of the run's project on the repository.
+  Each of those GitHub calls may take `gh_seconds`, and the trap prints each one that fails with what `gh` said, a branch list it could not read included.

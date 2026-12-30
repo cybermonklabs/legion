@@ -75,21 +75,25 @@ collect_transcripts() {
 
 
 run_branches() {
-  timeout "$gh_seconds" gh api --paginate "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref | ltrimstr("refs/heads/")'
+  gh_bounded api --paginate "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref | ltrimstr("refs/heads/")'
 }
 
 
 
 
 remove_run_branches() {
-  local branch
+  local branch branches
   [ -n "$proof_human" ] && [ -s "$evidence/issues.txt" ] || return 0
   close_run_pull_requests >&2 || printf "some of this run's pull requests may still be open on %s (above)\n" "$repo" >&2
-  for branch in $(run_branches 2>/dev/null); do
-    if timeout "$gh_seconds" gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
+  branches=$(run_branches) || {
+    printf "could not list this run's branches on %s, so they may remain: %s\n" "$repo" "$(gh_said $?)" >&2
+    return 0
+  }
+  for branch in $branches; do
+    if gh_bounded api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null; then
       printf 'deleted %s branch %s\n' "$repo" "$branch" >&2
     else
-      printf 'could not delete %s branch %s\n' "$repo" "$branch" >&2
+      printf 'could not delete %s branch %s: %s\n' "$repo" "$branch" "$(gh_said $?)" >&2
     fi
   done
 }

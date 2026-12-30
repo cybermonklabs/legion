@@ -203,22 +203,26 @@ smoke_commit_files() {
 
 
 run_pull_requests() {
-  gh pr list -R "$repo" --state open --limit 1000 --json number,headRefName,isCrossRepository \
+  gh_bounded pr list -R "$repo" --state open --limit 1000 --json number,headRefName,isCrossRepository \
     --jq "[.[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number] | .[]"
 }
 close_run_pull_requests() {
-  local prs pr out refused=0
+  local prs pr said state refused=0
   prs=$(run_pull_requests) || {
-    printf "could not list the open pull requests on %s (gh's reason is on stderr)\n" "$repo"
+    printf 'could not list the open pull requests on %s: %s\n' "$repo" "$(gh_said $?)"
     return 1
   }
   for pr in $prs; do
-    if out=$(gh pr close "$pr" -R "$repo" --delete-branch 2>&1); then
+    if gh_bounded pr close "$pr" -R "$repo" --delete-branch >/dev/null; then
       printf 'closed %s#%s and deleted its branch\n' "$repo" "$pr"
-    elif [ "$(gh pr view "$pr" -R "$repo" --json state --jq .state 2>/dev/null)" = CLOSED ]; then
-      printf 'closed %s#%s; its branch was not deleted: %s\n' "$repo" "$pr" "$out"
+      continue
     else
-      printf 'could not close %s#%s: %s\n' "$repo" "$pr" "$out"
+      said=$(gh_said $?)
+    fi
+    if state=$(gh_bounded pr view "$pr" -R "$repo" --json state --jq .state) && [ "$state" = CLOSED ]; then
+      printf 'closed %s#%s; its branch was not deleted: %s\n' "$repo" "$pr" "$said"
+    else
+      printf 'could not close %s#%s: %s\n' "$repo" "$pr" "$said"
       refused=1
     fi
   done
