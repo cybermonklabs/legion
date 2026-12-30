@@ -111,18 +111,19 @@ type classedTx struct {
 }
 
 type transactionState struct {
-	root         classedTx
-	active       *classedTx
-	attempt      *Attempt
-	ordinal      int
-	beforeCommit BeforeCommit
-	release      func()
-	releaseConn  func()
-	readOnly     bool
-	sending      bool
-	snapshot     bool
-	savepoints   int
-	statements   []RecordedStatement
+	root            classedTx
+	active          *classedTx
+	attempt         *Attempt
+	ordinal         int
+	beforeCommit    BeforeCommit
+	release         func()
+	releaseConn     func()
+	readOnly        bool
+	sending         bool
+	snapshot        bool
+	snapshotStarted bool
+	savepoints      int
+	statements      []RecordedStatement
 }
 
 var _ pgx.Tx = (*classedTx)(nil)
@@ -233,6 +234,7 @@ func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	t.state.savepoints++
+	t.state.snapshotStarted = true
 	name := "sp_" + strconv.Itoa(t.state.savepoints)
 	if err := t.control(ctx, "savepoint "+name); err != nil {
 		return nil, err
@@ -371,26 +373,60 @@ func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (recorded *pgx.B
 			return nil, nil, err
 		}
 	}
-	classes := make([]Class, len(batch.QueuedQueries))
-	for i, item := range batch.QueuedQueries {
-		class, err := t.state.admittedClass(item.SQL, item.Arguments)
-		if err != nil {
-			return nil, nil, err
-		}
-		classes[i] = class
+	classes, err := t.state.judgeBatch(batch)
+	if err != nil {
+		return nil, nil, err
 	}
-	for i, item := range batch.QueuedQueries {
-		t.state.record(item.SQL, classes[i])
-	}
+	t.state.recordBatch(batch, classes)
 	if sqlstate := t.state.firstWrite(); sqlstate != "" {
 		batch = conflictingBatch(batch, slices.IndexFunc(classes, writesRows), sqlstate)
 	}
 	return t.state.attempt.batch(t.state.attempt.faultedBatch(batch)), t.state.send(), nil
 }
 
+func (s *transactionState) judgeBatch(batch *pgx.Batch) ([]Class, error) {
+	if err := refuseBatchBegin(batch); err != nil {
+		return nil, err
+	}
+	classes := make([]Class, len(batch.QueuedQueries))
+	for i, item := range batch.QueuedQueries {
+		class, err := s.admittedClass(item.SQL, item.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		classes[i] = class
+	}
+	return classes, nil
+}
+
+func (s *transactionState) recordBatch(batch *pgx.Batch, classes []Class) {
+	for i, item := range batch.QueuedQueries {
+		s.record(item.SQL, classes[i])
+	}
+}
+
+func (t *classedTx) commitReadBatch(ctx context.Context, batch *pgx.Batch) error {
+	if batch.Len() == 0 {
+		return t.Commit(ctx)
+	}
+	closing, sent, err := t.recordBatch(batch, false)
+	if err != nil {
+		return err
+	}
+	defer sent()
+	closing.Queue("commit")
+	err = t.inner.SendBatch(ctx, closing).Close()
+	t.state.committed(err, false)
+	if err == nil || t.inner.Conn().PgConn().TxStatus() == 'I' {
+		t.state.end()
+	}
+	return err
+}
+
 func writesRows(class Class) bool { return class == Write || class == Copy }
 
 func (s *transactionState) record(sql string, class Class) {
+	s.snapshotStarted = s.snapshotStarted || sql != ""
 	if writesRows(class) {
 		s.active.wrote = true
 	}
@@ -514,15 +550,28 @@ func pgxConnOf(tx pgx.Tx) *pgx.Conn {
 	if classed, ok := tx.(*classedTx); ok {
 		tx = classed.inner
 	}
+	if tx == nil {
+		return nil
+	}
 	return tx.Conn()
 }
 
-// BackendPID is the process id of the backend that tx runs on.
-func BackendPID(tx pgx.Tx) uint32 { return pgxConnOf(tx).PgConn().PID() }
+// BackendPID is the backend process id, or zero when tx has no connection.
+func BackendPID(tx pgx.Tx) uint32 {
+	if conn := pgxConnOf(tx); conn != nil {
+		return conn.PgConn().PID()
+	}
+	return 0
+}
 
 // TxStatus is what tx's connection says of its transaction: 'T' while it stands, 'E' once a
 // statement of it failed, 'I' when there is none.
-func TxStatus(tx pgx.Tx) byte { return pgxConnOf(tx).PgConn().TxStatus() }
+func TxStatus(tx pgx.Tx) byte {
+	if conn := pgxConnOf(tx); conn != nil {
+		return conn.PgConn().TxStatus()
+	}
+	return 'I'
+}
 
 // ConnClosed is whether tx's connection is gone. A stand-in that has no connection answers false.
 func ConnClosed(tx pgx.Tx) bool {

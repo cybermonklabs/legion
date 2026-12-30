@@ -26,6 +26,12 @@ var versionFormMigrations = []string{
 	taskRunStartsMigration,
 }
 
+var versionPassMigrations = []string{
+	"20261222142144_artifact_version_text_runs.up.sql",
+	"20261228150206_artifact_version_pass.up.sql",
+	"20261228150207_artifact_version_pass_marks.up.sql",
+}
+
 var heldTables = []string{"artifact_versions", "server_processes"}
 
 var heldTableModes = []string{"ShareLock", "ShareRowExclusiveLock", "AccessExclusiveLock"}
@@ -37,17 +43,153 @@ var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 	{"server_processes", "row exclusive", "RowExclusiveLock"},
 }
 
+type migrationLockSet struct {
+	migrations []string
+	after      []string
+	findings   func([]relationLock) []lockFinding
+	controls   []lockControl
+}
+
+type lockControl struct {
+	name, table, statement, mode, left string
+	blockedBy                          []string
+}
+
+func addColumnControl(table string) lockControl {
+	return lockControl{
+		name:      table + "_add_column",
+		table:     table,
+		statement: "alter table " + table + " add column lock_control integer",
+		mode:      "AccessExclusiveLock",
+		left: `select exists(select from information_schema.columns
+			where table_name = '` + table + `' and column_name = 'lock_control')`,
+		blockedBy: []string{"AccessShareLock", "RowExclusiveLock"},
+	}
+}
+
+var createTriggerControl = lockControl{
+	name:      "artifact_versions_create_trigger",
+	table:     "artifact_versions",
+	statement: "create trigger lock_control after insert on artifact_versions for each row execute function document_block_versions_owe()",
+	mode:      "ShareRowExclusiveLock",
+	left:      `select exists(select from pg_trigger where tgname = 'lock_control')`,
+	blockedBy: []string{"RowExclusiveLock"},
+}
+
 func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites(t *testing.T) {
 	t.Parallel()
+	set := migrationLockSet{
+		migrations: versionFormMigrations,
+		after:      slices.Concat(versionPassMigrations, migrationsFrom(t, readerGrantVersion)),
+		findings:   heldTableLockFindings,
+		controls:   []lockControl{addColumnControl("artifact_versions"), addColumnControl("server_processes")},
+	}
+	requireTheSetTakesNoHeldLock(t, set)
+	store := previousReleaseStore(t, set.leftOut())
+	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
+		requireMigrateAppliesTheSetBesideTheHeldLocks(t, set, store)
+	})
+	t.Run("Migrate applies the later migrations once the locks are released", func(t *testing.T) {
+		_, later := set.beside(t)
+		before := recordedVersions(t, store)
+		if err := store.Migrate(t.Context()); err != nil {
+			t.Fatalf("Migrate with no lock held: %v", err)
+		}
+		if applied := appliedSince(t, store, before); !slices.Equal(applied, later) {
+			t.Errorf("Migrate applied %v, want %v", applied, later)
+		}
+	})
+	for _, c := range set.controls {
+		t.Run("control: "+c.statement, func(t *testing.T) {
+			requireTheRunnerGivesUpOnTheControl(t, set, store, c)
+		})
+	}
+}
+
+var versionPassLockSet = migrationLockSet{
+	migrations: versionPassMigrations,
+	findings:   heldTableAnyLockFindings,
+}
+
+func TestTheVersionPassMigrationsTakeNoLockOnATableOfThePreviousRelease(t *testing.T) {
+	t.Parallel()
+	requireTheSetTakesNoHeldLock(t, versionPassLockSet)
+}
+
+func TestTheVersionPassMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrites(t *testing.T) {
+	t.Parallel()
+	requireMigrateAppliesTheSetBesideTheHeldLocks(t, versionPassLockSet, previousReleaseStore(t, versionPassLockSet.leftOut()))
+}
+
+func TestTheLockReadAndTheRunnerRefuseAColumnAddedToArtifactVersions(t *testing.T) {
+	t.Parallel()
+	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), addColumnControl("artifact_versions"))
+}
+
+func TestTheLockReadAndTheRunnerRefuseAColumnAddedToServerProcesses(t *testing.T) {
+	t.Parallel()
+	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), addColumnControl("server_processes"))
+}
+
+func TestTheLockReadAndTheRunnerRefuseATriggerCreatedOnArtifactVersions(t *testing.T) {
+	t.Parallel()
+	requireTheRunnerGivesUpOnTheControl(t, versionPassLockSet, seededHeadStore(t), createTriggerControl)
+}
+
+func (set migrationLockSet) leftOut() []string {
+	leftOut := slices.Concat(set.migrations, set.after)
+	slices.Sort(leftOut)
+	return slices.Compact(leftOut)
+}
+
+func (set migrationLockSet) beside(t *testing.T) (beside, later []string) {
+	t.Helper()
+	migrations := embeddedSet(t, set.migrations)
+	last := migrations[len(migrations)-1].Version
+	for _, migration := range embeddedSet(t, set.leftOut()) {
+		if migration.Version <= last {
+			beside = append(beside, migration.Name)
+		} else {
+			later = append(later, migration.Name)
+		}
+	}
+	return beside, later
+}
+
+func appliedSince(t *testing.T, store *Store, before []int) []string {
+	t.Helper()
+	after := recordedVersions(t, store)
+	var applied []string
+	for _, migration := range shippedMigrations(t) {
+		if migration.Baseline == nil && slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
+			applied = append(applied, migration.Name)
+		}
+	}
+	return applied
+}
+
+func migrationsFrom(t *testing.T, version int) []string {
+	t.Helper()
+	var names []string
+	for _, migration := range shippedMigrations(t) {
+		if migration.Baseline == nil && migration.Version >= version {
+			names = append(names, migration.Name)
+		}
+	}
+	return names
+}
+
+func requireTheSetTakesNoHeldLock(t *testing.T, set migrationLockSet) {
+	t.Helper()
 	ctx := context.Background()
-	migrations := versionFormSet(t)
-	read := previousReleaseStore(t, migrations[0].Version)
+	migrations := embeddedSet(t, set.migrations)
+	read := previousReleaseStore(t, set.leftOut())
 	for _, migration := range migrations {
 		locks := migrationLocks(t, read, migration)
 		for _, lock := range locks {
 			t.Logf("%s takes %s", migration.Name, lock)
 		}
-		for _, finding := range heldTableLockFindings(locks) {
+		for _, finding := range set.findings(locks) {
 			if migration.Name == taskRunStartsMigration && finding.lock.name == "artifact_version_forms" && finding.lock.mode == "AccessExclusiveLock" {
 				continue
 			}
@@ -92,129 +234,124 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 			})
 		}
 	}
+}
 
-	store := previousReleaseStore(t, migrations[0].Version)
-
-	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
-		holders := holdThePreviousReleasesLocks(t, store)
-		before := recordedVersions(t, store)
-		start := time.Now()
-		err := store.Migrate(ctx)
-		took := time.Since(start)
-		if err != nil {
-			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
-		}
-		after := recordedVersions(t, store)
-		var applied []string
-		for _, migration := range shippedMigrations(t) {
-			if migration.Baseline == nil && slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
-				applied = append(applied, migration.Name)
-			}
-		}
-		var want []string
-		for _, migration := range shippedMigrations(t) {
-			if migration.Baseline == nil && (slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
-				want = append(want, migration.Name)
-			}
-		}
-		if !slices.Equal(applied, want) {
-			t.Errorf("Migrate applied %v, want the pending version form and cutover-era migrations, %v", applied, want)
-		}
-		for _, problem := range heldLockProblems(t, store, holders) {
-			t.Errorf("after Migrate: %s", problem)
-		}
-		t.Logf("Migrate applied %d migrations in %s: %s", len(applied), took.Round(time.Millisecond), strings.Join(applied, ", "))
-		for _, holder := range holders {
-			t.Logf("pid %d held %s on %s through the run, idle in its open transaction", holder.pid, holder.lockMode, holder.table)
-		}
-	})
-
-	controlVersions := freeVersionsBelow(t, migrations[0].Version, len(heldTables))
-	const controlLockTimeout = time.Second
-	for i, table := range heldTables {
-		t.Run("control: alter table "+table+" add column", func(t *testing.T) {
-			name := fmt.Sprintf("%d_control_%s_add_column.up.sql", controlVersions[i], table)
-			statement := "alter table " + table + " add column lock_control integer"
-			control := controlMigration(t, name, statement)
-			store.locking.RetryBudget = threeAttempts
-			fake := underLocking(store, controlLockTimeout)
-
-			locks := migrationLocks(t, store, control)
-			for _, lock := range locks {
-				t.Logf("%s takes %s", name, lock)
-			}
-			findings := heldTableLockFindings(locks)
-			for _, finding := range findings {
-				t.Logf("the lock read fails %s: it takes %s", name, finding)
-			}
-			if !slices.ContainsFunc(findings, func(finding lockFinding) bool {
-				return finding.lock.name == table && finding.lock.mode == "AccessExclusiveLock"
-			}) {
-				t.Errorf("the lock read of %s found %v, want AccessExclusiveLock on %s among them", name, findings, table)
-			}
-
-			set := migrationsThrough(t, latestVersion)
-			set["migrations/"+name] = &fstest.MapFile{Data: []byte(statement)}
-			holders := holdThePreviousReleasesLocks(t, store)
-			runCtx, cancel := context.WithCancel(ctx)
-			migrated := make(chan error, 1)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				migrated <- store.migrate(runCtx, set)
-			}()
-			t.Cleanup(func() {
-				testwait.Returns(t, "the control's runner to return once its context is cancelled", func() {
-					cancel()
-					<-done
-				})
-			})
-			pause := fake.Now().Add(retryPause(1))
-			began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
-			everyAttemptTimesOut(t, store, fake, table, "AccessExclusiveLock")
-			err := testwait.Receive(t, "the runner to give up on "+name+" after its last attempt", migrated)
-			waited := waitedSince(t, store, began)
-
-			var lockTimeout *pgmigrate.LockTimeoutError
-			if !errors.As(err, &lockTimeout) || lockTimeout.Migration != name {
-				t.Fatalf("the runner beside the held locks answered %v, want a lock timeout of %s", err, name)
-			}
-			wants := []string{
-				fmt.Sprintf("after %d attempts:", threeAttemptCount),
-				"gave up waiting for AccessExclusiveLock on " + table,
-				"it was queued behind",
-			}
-			for _, holder := range holders {
-				if holder.table == table {
-					wants = append(wants, fmt.Sprintf("pid %d (", holder.pid))
-				}
-			}
-			for _, want := range wants {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("the runner's error lacks %q: %v", want, err)
-				}
-			}
-			if gaveUp := threeAttemptCount * controlLockTimeout; waited < gaveUp {
-				t.Errorf("the runner gave up %s after its first wait for the lock began, on the database's clock, short of %d attempts of the %s lock timeout",
-					waited.Round(time.Millisecond), threeAttemptCount, controlLockTimeout)
-			}
-			if slices.Contains(recordedVersions(t, store), control.Version) {
-				t.Errorf("the runner recorded %s, which gave up", name)
-			}
-			var added bool
-			if err := store.Pool.QueryRow(ctx, `select exists(select from information_schema.columns
-				where table_name = $1 and column_name = 'lock_control')`, table).Scan(&added); err != nil {
-				t.Fatalf("look for the control's column: %v", err)
-			}
-			if added {
-				t.Errorf("%s left its column on %s, having given up", name, table)
-			}
-			for _, problem := range heldLockProblems(t, store, holders) {
-				t.Errorf("after the runner gave up: %s", problem)
-			}
-			t.Logf("the runner gave up on %s %s after its first wait for the lock began, on the database's clock: %v", name, waited.Round(time.Millisecond), err)
-		})
+func requireMigrateAppliesTheSetBesideTheHeldLocks(t *testing.T, set migrationLockSet, store *Store) {
+	t.Helper()
+	ctx := context.Background()
+	beside, _ := set.beside(t)
+	last := embeddedSet(t, beside[len(beside)-1:])[0].Version
+	holders := holdThePreviousReleasesLocks(t, store)
+	before := recordedVersions(t, store)
+	start := time.Now()
+	err := store.MigrateThrough(ctx, last)
+	took := time.Since(start)
+	if err != nil {
+		t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
 	}
+	applied := appliedSince(t, store, before)
+	if !slices.Equal(applied, beside) {
+		t.Errorf("Migrate applied %v, want %v", applied, beside)
+	}
+	for _, problem := range heldLockProblems(t, store, holders) {
+		t.Errorf("after Migrate: %s", problem)
+	}
+	t.Logf("Migrate applied %d migrations in %s: %s", len(applied), took.Round(time.Millisecond), strings.Join(applied, ", "))
+	for _, holder := range holders {
+		t.Logf("pid %d held %s on %s through the run, idle in its open transaction", holder.pid, holder.lockMode, holder.table)
+	}
+}
+
+func seededHeadStore(t *testing.T) *Store {
+	t.Helper()
+	store := openMigratedTestStore(t, latestVersion)
+	seedThePreviousRelease(t, store)
+	return store
+}
+
+func requireTheRunnerGivesUpOnTheControl(t *testing.T, set migrationLockSet, store *Store, c lockControl) {
+	t.Helper()
+	ctx := context.Background()
+	migrations := embeddedSet(t, set.migrations)
+	const controlLockTimeout = time.Second
+	name := fmt.Sprintf("%d_control_%s.up.sql", freeVersionsBelow(t, migrations[0].Version, 1)[0], c.name)
+	control := controlMigration(t, name, c.statement)
+	store.locking.RetryBudget = threeAttempts
+	fake := underLocking(store, controlLockTimeout)
+
+	locks := migrationLocks(t, store, control)
+	for _, lock := range locks {
+		t.Logf("%s takes %s", name, lock)
+	}
+	findings := set.findings(locks)
+	for _, finding := range findings {
+		t.Logf("the lock read fails %s: it takes %s", name, finding)
+	}
+	if !slices.ContainsFunc(findings, func(finding lockFinding) bool {
+		return finding.lock.name == c.table && finding.lock.mode == c.mode
+	}) {
+		t.Errorf("the lock read of %s found %v, want %s on %s among them", name, findings, c.mode, c.table)
+	}
+
+	withControl := migrationsThrough(t, latestVersion)
+	withControl["migrations/"+name] = &fstest.MapFile{Data: []byte(c.statement)}
+	holders := holdThePreviousReleasesLocks(t, store)
+	runCtx, cancel := context.WithCancel(ctx)
+	migrated := make(chan error, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		migrated <- store.migrate(runCtx, withControl)
+	}()
+	t.Cleanup(func() {
+		testwait.Returns(t, "the control's runner to return once its context is cancelled", func() {
+			cancel()
+			<-done
+		})
+	})
+	pause := fake.Now().Add(retryPause(1))
+	began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
+	everyAttemptTimesOut(t, store, fake, c.table, c.mode)
+	err := testwait.Receive(t, "the runner to give up on "+name+" after its last attempt", migrated)
+	waited := waitedSince(t, store, began)
+
+	var lockTimeout *pgmigrate.LockTimeoutError
+	if !errors.As(err, &lockTimeout) || lockTimeout.Migration != name {
+		t.Fatalf("the runner beside the held locks answered %v, want a lock timeout of %s", err, name)
+	}
+	wants := []string{
+		fmt.Sprintf("after %d attempts:", threeAttemptCount),
+		"gave up waiting for " + c.mode + " on " + c.table,
+		"it was queued behind",
+	}
+	for _, holder := range holders {
+		if holder.table == c.table && slices.Contains(c.blockedBy, holder.lockMode) {
+			wants = append(wants, fmt.Sprintf("pid %d (", holder.pid))
+		}
+	}
+	for _, want := range wants {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the runner's error lacks %q: %v", want, err)
+		}
+	}
+	if gaveUp := threeAttemptCount * controlLockTimeout; waited < gaveUp {
+		t.Errorf("the runner gave up %s after its first wait for the lock began, on the database's clock, short of %d attempts of the %s lock timeout",
+			waited.Round(time.Millisecond), threeAttemptCount, controlLockTimeout)
+	}
+	if slices.Contains(recordedVersions(t, store), control.Version) {
+		t.Errorf("the runner recorded %s, which gave up", name)
+	}
+	var left bool
+	if err := store.Pool.QueryRow(ctx, c.left).Scan(&left); err != nil {
+		t.Fatalf("look for the control's change: %v", err)
+	}
+	if left {
+		t.Errorf("%s left its change on %s, having given up", name, c.table)
+	}
+	for _, problem := range heldLockProblems(t, store, holders) {
+		t.Errorf("after the runner gave up: %s", problem)
+	}
+	t.Logf("the runner gave up on %s %s after its first wait for the lock began, on the database's clock: %v", name, waited.Round(time.Millisecond), err)
 }
 
 func seedVersionFormForLockTest(t *testing.T, store *Store) string {
@@ -307,16 +444,16 @@ func requireTaskRunStartsMigrationDoesNotQueue(t *testing.T, store *Store, formI
 	}
 }
 
-func versionFormSet(t *testing.T) []pgmigrate.Migration {
+func embeddedSet(t *testing.T, names []string) []pgmigrate.Migration {
 	t.Helper()
 	var set []pgmigrate.Migration
 	for _, migration := range shippedMigrations(t) {
-		if slices.Contains(versionFormMigrations, migration.Name) {
+		if slices.Contains(names, migration.Name) {
 			set = append(set, migration)
 		}
 	}
-	if len(set) != len(versionFormMigrations) {
-		t.Fatalf("the embedded set holds %d of the version form migrations %v", len(set), versionFormMigrations)
+	if len(set) != len(names) {
+		t.Fatalf("the embedded set holds %d of the migrations %v", len(set), names)
 	}
 	return set
 }
@@ -339,10 +476,10 @@ func freeVersionsBelow(t *testing.T, version, count int) []int {
 	return free
 }
 
-func previousReleaseStore(t *testing.T, first int) *Store {
+func previousReleaseStore(t *testing.T, leftOut []string) *Store {
 	t.Helper()
-	ctx := context.Background()
 	shipped := shippedMigrations(t)
+	first := embeddedSet(t, leftOut)[0].Version
 	below := 0
 	for _, migration := range shipped {
 		if migration.Version < first {
@@ -350,10 +487,26 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		}
 	}
 	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(versionFormMigrations, migration.Name) || coversTheVersionForm(migration) || migration.Version >= readerGrantVersion
+		return slices.Contains(leftOut, migration.Name) || coversAny(migration, leftOut)
 	})
 	store := openMigratedTestStore(t, below)
 	applyAbove(t, store, base, below, latestVersion)
+	seedThePreviousRelease(t, store)
+	return store
+}
+
+func coversAny(migration pgmigrate.Migration, names []string) bool {
+	if migration.Baseline == nil {
+		return false
+	}
+	return slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool {
+		return slices.Contains(names, covered.Identity.Name)
+	})
+}
+
+func seedThePreviousRelease(t *testing.T, store *Store) {
+	t.Helper()
+	ctx := context.Background()
 	if _, err := store.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee) values ('LOCK', 'Locks', 'alice@example.com')
@@ -371,16 +524,6 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		values (gen_random_uuid(), 'the-release-before', 'build-before', '{K0}', $1)`, OwnerLockProtocol); err != nil {
 		t.Fatalf("register a server process: %v", err)
 	}
-	return store
-}
-
-func coversTheVersionForm(migration pgmigrate.Migration) bool {
-	if migration.Baseline == nil {
-		return false
-	}
-	return slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool {
-		return slices.Contains(versionFormMigrations, covered.Identity.Name)
-	})
 }
 
 type relationLock struct {
@@ -463,6 +606,16 @@ func heldTableLockFindings(locks []relationLock) []lockFinding {
 			findings = append(findings, lockFinding{lock, "which waits behind the previous release's open writes of it"})
 		case lock.existed && lock.mode == "AccessExclusiveLock":
 			findings = append(findings, lockFinding{lock, "a relation that existed before the migration, which waits behind every open read of it"})
+		}
+	}
+	return findings
+}
+
+func heldTableAnyLockFindings(locks []relationLock) []lockFinding {
+	findings := heldTableLockFindings(locks)
+	for _, lock := range locks {
+		if slices.Contains(heldTables, lock.name) && !slices.ContainsFunc(findings, func(finding lockFinding) bool { return finding.lock == lock }) {
+			findings = append(findings, lockFinding{lock, "a lock on a table the previous release reads and writes"})
 		}
 	}
 	return findings

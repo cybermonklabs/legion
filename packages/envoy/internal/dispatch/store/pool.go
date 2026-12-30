@@ -176,7 +176,11 @@ func (c baseConn) hold(ctx context.Context) (*pgxpool.Conn, error) {
 }
 
 func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	conn, err := c.hold(ctx)
+	return queryOn(ctx, c.p.pgxFor(ctx), sql, args...)
+}
+
+func queryOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgx.Rows, error) {
+	conn, err := checkedConn(ctx, pool)
 	if err != nil {
 		return failedRows(err), err
 	}
@@ -189,13 +193,17 @@ func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 	if err != nil {
 		conn.Release()
 		attempt.refused(err, AtStatement)
-		return rows, err
+		return failedRows(err), err
 	}
 	return &trackedRows{Rows: attempt.rows(rows), release: conn.Release}, nil
 }
 
 func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	conn, err := c.hold(ctx)
+	return queryRowOn(ctx, c.p.pgxFor(ctx), sql, args...)
+}
+
+func queryRowOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) pgx.Row {
+	conn, err := checkedConn(ctx, pool)
 	if err != nil {
 		return errRow{err: err}
 	}
@@ -259,12 +267,9 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 		return nil, err
 	}
 	state := &transactionState{beforeCommit: beforeCommitOf(ctx), readOnly: begin.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot}
-	class, err := state.admittedClass(options.Settings, nil)
+	begin, class, err := beginWithSettings(begin, state, options.Settings)
 	if err != nil {
 		return nil, err
-	}
-	if options.Settings != "" {
-		begin.BeginQuery = beginText(begin) + "; " + options.Settings
 	}
 	conn, err := c.acquireToBegin(ctx, options.AcquireBound)
 	if err != nil {
@@ -277,6 +282,14 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 	state.release = poolguard.Hold(ctx)
 	state.record(options.Settings, class)
 	return tx, nil
+}
+
+func beginWithSettings(options pgx.TxOptions, state *transactionState, settings string) (pgx.TxOptions, Class, error) {
+	class, err := state.admittedClass(settings, nil)
+	if err == nil && settings != "" {
+		options.BeginQuery = beginText(options) + "; " + settings
+	}
+	return options, class, err
 }
 
 func (c baseConn) acquireToBegin(ctx, bound context.Context) (*pgxpool.Conn, error) {
@@ -441,8 +454,9 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // second connection from the shared pool is exactly what deadlocks it (poolguard.ErrNestedAcquire), so
 // the loads have their own, opened on demand and closed with this pool: one per store, not one
 // per caller who wants to read a document.
-func (p *Pool) Rooms() (*pgxpool.Pool, error) {
-	return p.separate(&p.rooms, roomsPool, nil)
+func (p *Pool) Rooms() (SeparatePool, error) {
+	pool, err := p.separate(&p.rooms, roomsPool, nil)
+	return SeparatePool{pool: pool}, err
 }
 
 // RoomAppends is where a document room stores its browser updates: a batch of one room's queued
@@ -744,7 +758,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-three names are leased. The fifteen timer loops also record each pass in duty_passes
+// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -767,8 +781,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - server-processes: the server process registry's prune (processes.RunPrune).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
+//   - search-coverage-report: the search coverage report (embedqueue.RunReport).
 //
-// The three leased woken loops bring those loops' names to eighteen:
+// The three leased woken loops bring those loops' names to nineteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -804,7 +819,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
-// connection here, and a process whose try finds it held ends its pass. Nor is the suggestion
+// connection here, and a process whose try finds it held ends its pass. Nor is the search index
+// compaction (api.RunSearchIndexCompaction), each of whose steps holds the lease
+// search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
@@ -846,12 +863,12 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill one more, the search word counts' walk one more, the meaning vector fill
 // one more, the check states settler one more, the HNSW freeze one more, the delivery resume one more,
-// the four sequential boot repairs one more, the three CI intake holds and renewals six more, and
-// the push sender's hold and renewal two more.
+// the four sequential boot repairs one more, the three CI intake holds and renewals six more,
+// the push sender's hold and renewal two more, and the search coverage report one more.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 139 connections
+// A process running all roles at the default sizes opens at most 140 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -867,7 +884,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 47
+const LeasePoolSize = 48
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -1488,8 +1505,9 @@ const compactionPoolSize = 2
 // on the rooms pool its read would queue a room's load behind a log it is folding; on a pool of
 // its own it takes neither. Like the rooms pool it is outside the nested-acquire guard, because a
 // separate pool cannot close the cycle the guard prevents.
-func (p *Pool) Compaction() (*pgxpool.Pool, error) {
-	return p.separate(&p.compaction, compactionPool, nil)
+func (p *Pool) Compaction() (SeparatePool, error) {
+	pool, err := p.separate(&p.compaction, compactionPool, nil)
+	return SeparatePool{pool: pool}, err
 }
 
 // compactionApplicationName is how a connection of the compaction pool (Pool.Compaction) names

@@ -49,6 +49,8 @@ func TestASnapshotRefusesEveryNonReadBeforeSendingIt(t *testing.T) {
 				{"setting", `set transaction read write`},
 				{"import setting", `set transaction snapshot 'invalid'`},
 				{"RESET", `reset transaction_read_only`},
+				{"isolation", `set local transaction_isolation = 'read committed'`},
+				{"quoted isolation", `set "TRANSACTION_ISOLATION" = 'read committed'`},
 			} {
 				for _, way := range []string{"Exec", "Query", "QueryRow", "batch"} {
 					t.Run(row.name+"/"+way, func(t *testing.T) {
@@ -82,8 +84,9 @@ func TestASnapshotRefusesEveryNonReadBeforeSendingIt(t *testing.T) {
 				}
 			}
 			trips.take()
-			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"projects"}, []string{"key"}, pgx.CopyFromRows(nil)); err == nil {
-				t.Error("CopyFrom was admitted")
+			var refused *SnapshotError
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"projects"}, []string{"key"}, pgx.CopyFromRows(nil)); !errors.As(err, &refused) || refused.Class != Copy {
+				t.Errorf("CopyFrom answered %v, want SnapshotError of Copy", err)
 			}
 			if sent := trips.take(); len(sent) != 0 {
 				t.Errorf("CopyFrom sent %q", sent)
@@ -119,7 +122,7 @@ func TestReadSnapshotJudgesItsFirstMiddleAndLastBatch(t *testing.T) {
 					defer read.Rollback(ctx)
 					trips.take()
 					if stage == "middle" {
-						err = read.SendBatch(ctx, &batch).Close()
+						err = read.Transaction().SendBatch(ctx, &batch).Close()
 					} else {
 						err = read.Commit(ctx, &batch)
 					}

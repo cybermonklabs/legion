@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -206,23 +207,31 @@ func explainingConnection(t *testing.T, database *store.Store, plans *explainedS
 	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = plans.notice
-	})
-	connection, err := explaining.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the connection the plans are read on: %v", err)
-	}
-	defer connection.Release()
-	for _, statement := range append([]string{
-		"load 'auto_explain'",
-		"set auto_explain.log_min_duration = 0",
-		"set auto_explain.log_analyze = on",
-		"set auto_explain.log_buffers = on",
-		"set auto_explain.log_format = json",
-		"set auto_explain.log_level = notice",
-	}, settings...) {
-		if _, err := connection.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
+		afterConnect := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, connection *pgx.Conn) error {
+			if afterConnect != nil {
+				if err := afterConnect(ctx, connection); err != nil {
+					return err
+				}
+			}
+			for _, statement := range append([]string{
+				"load 'auto_explain'",
+				"set auto_explain.log_min_duration = 0",
+				"set auto_explain.log_analyze = on",
+				"set auto_explain.log_buffers = on",
+				"set auto_explain.log_format = json",
+				"set auto_explain.log_level = notice",
+			}, settings...) {
+				if _, err := connection.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s on the connection the plans are read on: %w", statement, err)
+				}
+			}
+			return nil
 		}
+	})
+	var backend uint32
+	if err := explaining.Pool.QueryRow(ctx, "select pg_backend_pid()").Scan(&backend); err != nil {
+		t.Fatalf("read the connection the plans are read on: %v", err)
 	}
-	return explaining, connection.Conn().PgConn().PID()
+	return explaining, backend
 }

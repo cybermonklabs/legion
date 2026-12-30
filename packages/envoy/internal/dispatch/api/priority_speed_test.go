@@ -493,7 +493,8 @@ func countSpeedRequest(t *testing.T, corpus speedCorpusShape, name, target strin
 
 type speedTrace struct {
 	roundTrips
-	sent []speedStatement
+	settings bool
+	sent     []speedStatement
 }
 
 type speedStatement struct {
@@ -514,7 +515,7 @@ func (s *speedTrace) take() ([]speedStatement, int) {
 var transactionEdge = regexp.MustCompile(`(?i)^\s*(begin|commit|rollback)\b`)
 
 func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
-	if ctx.Value(countedRead{}) == nil || settingSelect.MatchString(sql) || transactionEdge.MatchString(sql) {
+	if ctx.Value(countedRead{}) == nil || !s.settings && (settingSelect.MatchString(sql) || transactionEdge.MatchString(sql)) {
 		return
 	}
 	s.mu.Lock()

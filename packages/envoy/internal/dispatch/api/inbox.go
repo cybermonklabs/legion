@@ -175,7 +175,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		args = args[:4]
 	}
 	args = append(args, refs.VisibilityArg(caller))
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

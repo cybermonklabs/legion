@@ -4,10 +4,8 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var snapshotOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
@@ -16,15 +14,14 @@ func newSnapshotState() *transactionState {
 	return &transactionState{readOnly: true, snapshot: true, release: func() {}, releaseConn: func() {}}
 }
 
-// Snapshots opens Snapshots: a Pool does, and so does a connection of its own (ConnSnapshots).
+// Snapshots opens read-only repeatable-read transactions.
 type Snapshots interface {
 	Snapshot(ctx context.Context) (pgx.Tx, error)
 }
 
-// Snapshot opens a transaction whose reads all see the database as it stood at the first of them. It
-// is REPEATABLE READ and READ ONLY, and it refuses, before it sends anything, a statement of any class
-// but Read and a setting that asof.Bind does not admit (SnapshotError), alone or in a batch. A
-// savepoint of a Snapshot is a Snapshot.
+// Snapshot opens a read-only repeatable-read transaction. It refuses non-Read statements,
+// settings that asof.Bind refuses, and changes of transaction_isolation before sending them.
+// Its savepoints keep those refusals.
 func (p *Pool) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -32,55 +29,53 @@ func (p *Pool) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: snapshotOptions, Snapshot: true})
 }
 
-// InSnapshot runs read in a Snapshot, which it commits where read succeeds and rolls back where it fails.
-func (p *Pool) InSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
+// InSnapshot commits read's Snapshot when read succeeds, and rolls it back otherwise.
+func (p *Pool) InSnapshot(ctx context.Context, read func(pgx.Tx) error) error {
 	tx, err := p.Snapshot(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer tx.Rollback(ctx)
 	if err := read(tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-// SnapshotOn opens a Snapshot on pool, a pool that a Pool keeps apart from its shared one (Rooms,
-// Compaction). Its session may sit idle for idle and IdleTransactionTimeout more, as AllowIdle allows
-// it. That bound goes with the begin in one message, so it holds before the first statement and costs
-// no round trip.
-func SnapshotOn(ctx context.Context, pool *pgxpool.Pool, idle time.Duration) (pgx.Tx, error) {
-	conn, err := checkedConn(ctx, pool)
+// SnapshotConn owns a dedicated connection that exposes only Snapshot transactions.
+type SnapshotConn struct{ conn *pgx.Conn }
+
+// ConnectSnapshots opens a dedicated connection for Snapshot reads.
+func ConnectSnapshots(ctx context.Context, databaseURL, applicationName string) (*SnapshotConn, error) {
+	conn, err := Connect(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
 	}
-	options := snapshotOptions
-	options.BeginQuery = beginText(snapshotOptions) + "; " + AllowIdleSetting(idle)
-	return beginOn(ctx, conn, options, newSnapshotState())
+	return &SnapshotConn{conn: conn}, nil
 }
 
-// ConnSnapshots opens Snapshots on Conn, a connection that Connect gave and that no pool holds.
-type ConnSnapshots struct{ Conn *pgx.Conn }
-
-// Snapshot opens a Snapshot on the connection.
-func (c ConnSnapshots) Snapshot(ctx context.Context) (pgx.Tx, error) {
-	if err := refuseTextSettings(c.Conn); err != nil {
+// Snapshot opens a Snapshot on the dedicated connection.
+func (c *SnapshotConn) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	if err := refuseTextSettings(c.conn); err != nil {
 		return nil, err
 	}
-	tx, err := c.Conn.BeginTx(ctx, snapshotOptions)
+	tx, err := c.conn.BeginTx(ctx, snapshotOptions)
 	if err != nil {
 		return nil, err
 	}
 	return newClassedTx(ctx, tx, newSnapshotState()), nil
 }
 
-// SnapshotError is a statement that a Snapshot refused before it was sent: one of Class or, where Class
-// is Read, a setting that asof.Bind does not admit.
+// Close closes the dedicated connection.
+func (c *SnapshotConn) Close(ctx context.Context) error { return c.conn.Close(ctx) }
+
+// SnapshotError is a statement that a Snapshot refused before sending it.
+// Class Read identifies a forbidden setting or change of isolation.
 type SnapshotError struct{ Class Class }
 
 func (e *SnapshotError) Error() string {
 	if e.Class == Read {
-		return "store: a Snapshot refuses a setting that asof.Bind does not admit"
+		return "store: a Snapshot refuses a setting that changes its read-only repeatable-read view"
 	}
 	return fmt.Sprintf("store: a Snapshot refuses a statement of the class %s", e.Class)
 }
@@ -94,16 +89,16 @@ func refuseInSnapshot(statement statementClass) error {
 
 var exportedSnapshot = regexp.MustCompile(`^[0-9A-F]+-[0-9A-F]+-[0-9]+$`)
 
-// ImportSnapshotError is an import that was refused before anything was sent.
+// ImportSnapshotError is an import refused before anything was sent.
 type ImportSnapshotError struct{ Reason string }
 
 func (e *ImportSnapshotError) Error() string { return "store: ImportSnapshot " + e.Reason }
 
-// ImportSnapshot lets tx, a Snapshot that has read nothing yet, read what the transaction that exported
-// id (pg_export_snapshot) reads. The exporter must still be open.
+// ImportSnapshot imports id's exported view into a root Snapshot before its first statement.
+// The exporting transaction must remain open until the import succeeds.
 func ImportSnapshot(ctx context.Context, tx pgx.Tx, id string) error {
 	importer, ok := tx.(*classedTx)
-	if !ok || !importer.state.snapshot {
+	if !ok || importer == nil || importer.state == nil || !importer.state.snapshot {
 		return &ImportSnapshotError{Reason: "takes a Snapshot"}
 	}
 	if !exportedSnapshot.MatchString(id) {
@@ -112,6 +107,14 @@ func ImportSnapshot(ctx context.Context, tx pgx.Tx, id string) error {
 	if _, err := importer.sendsOn(); err != nil {
 		return err
 	}
+	if importer.parent != nil {
+		return &ImportSnapshotError{Reason: "refuses a savepoint"}
+	}
+	if importer.state.snapshotStarted {
+		return &ImportSnapshotError{Reason: "must be the Snapshot's first statement"}
+	}
+	importer.state.snapshotStarted = true
+	defer importer.state.send()()
 	_, err := importer.inner.Exec(ctx, "set transaction snapshot '"+id+"'")
 	return err
 }

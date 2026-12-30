@@ -97,11 +97,11 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}{
 		{roles.Of(roles.API), 81, 3},
 		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 134, 44},
+		{roles.Of(roles.Worker), 135, 45},
 		{roles.Of(roles.API, roles.Rooms), 81, 3},
-		{roles.Of(roles.API, roles.Worker), 139, 47},
-		{roles.Of(roles.Rooms, roles.Worker), 134, 44},
-		{roles.All, 139, 47},
+		{roles.Of(roles.API, roles.Worker), 140, 48},
+		{roles.Of(roles.Rooms, roles.Worker), 135, 45},
+		{roles.All, 140, 48},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -319,7 +319,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = apiPool.Outbox()
 	checkOutsideRoles(t, err, "outbox", api)
 	checkListenerOutsideRoles(t, apiPool, OutboxListenerApplicationName, "listener: outbox LISTEN", api)
-	openTestPool(t, apiPool.Rooms)
+	openTestPool(t, func() (*pgxpool.Pool, error) { return separateTestPgx(apiPool.Rooms) })
 	openTestPool(t, apiPool.Horizon)
 	leaseConn, err := leases.Acquire(ctx)
 	if err != nil {
@@ -482,6 +482,11 @@ func openTestPool(t *testing.T, open func() (*pgxpool.Pool, error)) *pgxpool.Poo
 	return pool
 }
 
+func separateTestPgx(open func() (SeparatePool, error)) (*pgxpool.Pool, error) {
+	separate, err := open()
+	return separate.pool, err
+}
+
 type testPoolOpener struct {
 	kind            poolKind
 	applicationName string
@@ -500,9 +505,9 @@ func roleTestPools(p *Pool) []testPoolOpener {
 	}
 	return []testPoolOpener{
 		{sharedPool, "", func() (*pgxpool.Pool, error) { return p.pool, nil }},
-		{roomsPool, "dispatch-rooms", p.Rooms},
+		{roomsPool, "dispatch-rooms", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Rooms) }},
 		{roomAppendsPool, "dispatch-room-appends", p.RoomAppends},
-		{compactionPool, "dispatch-compaction", p.Compaction},
+		{compactionPool, "dispatch-compaction", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Compaction) }},
 		{horizonPool, "dispatch-horizon", p.Horizon},
 		{outboxPool, "dispatch-outbox", unwrap(p.Outbox)},
 		{textTreesPool, "dispatch-text-trees", unwrap(p.TextTrees)},

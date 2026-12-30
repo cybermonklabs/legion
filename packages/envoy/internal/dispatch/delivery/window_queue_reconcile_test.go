@@ -338,10 +338,10 @@ func TestAHeadRowWriteOfAHolderThatLostItsLeaseWritesNothing(t *testing.T) {
 			})
 		},
 		"the checked stamp": func(ctx context.Context, r *WindowReconcile) error {
-			return MarkPullRequestHeadChecked(ctx, r.pool, repo, number, later)
+			return MarkPullRequestHeadChecked(ctx, r.pool, repo, number, 0, later)
 		},
 		"the refused read's stamp": func(ctx context.Context, r *WindowReconcile) error {
-			return stampRefusedWindowHead(ctx, r.pool, repo, number, later)
+			return stampRefusedWindowHead(ctx, r.pool, repo, number, 0, later)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -959,8 +959,8 @@ func (r *tornRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 	return r.Pool.QueryRow(ctx, sql, args...)
 }
 
-func (r *tornRead) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := r.Pool.BeginTx(ctx, options)
+func (r *tornRead) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	tx, err := r.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -31,7 +31,7 @@ type projectionCensus interface {
 	Write(io.Writer)
 }
 
-func requireCensusEqual[P projectionCensus](table string, census func(context.Context, Snapshots) (P, error)) func(*testing.T, *store.Store, string) P {
+func requireCensusEqual[P projectionCensus](table string, census func(context.Context, store.Snapshots) (P, error)) func(*testing.T, *store.Store, string) P {
 	return func(t *testing.T, database *store.Store, stage string) P {
 		t.Helper()
 		report, err := census(context.Background(), database.Pool)

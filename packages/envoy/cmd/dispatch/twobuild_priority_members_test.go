@@ -206,7 +206,7 @@ type censusReport interface {
 	Write(io.Writer)
 }
 
-func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, graphcensus.Snapshots) (P, error)) func(*testing.T, *twoBuilds, string) {
+func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, store.Snapshots) (P, error)) func(*testing.T, *twoBuilds, string) {
 	return func(t *testing.T, builds *twoBuilds, after string) {
 		t.Helper()
 		report, err := census(context.Background(), builds.database.Pool)

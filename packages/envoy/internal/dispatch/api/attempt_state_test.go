@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -142,6 +144,40 @@ func TestACloseRunsAgainOnlyWhenItsGitHubLookupEnded(t *testing.T) {
 					len(ran), rig.closeRecords(t), response.Code, response.Body, lookup.ran, lookup.records, lookup.status, ran)
 			}
 		})
+	}
+}
+
+type lingeringEmbedder struct {
+	fakeEmbedder
+	lingers atomic.Bool
+	release chan struct{}
+}
+
+func (e *lingeringEmbedder) Embed(ctx context.Context, texts []string, kind embed.InputType) ([][]float32, error) {
+	if kind == embed.InputQuery && e.lingers.CompareAndSwap(true, false) {
+		<-ctx.Done()
+		<-e.release
+		return nil, ctx.Err()
+	}
+	return e.fakeEmbedder.Embed(ctx, texts, kind)
+}
+
+func TestACreateRunsAgainWhileTheEmbeddingItEndedStillReturns(t *testing.T) {
+	t.Parallel()
+	embedder := &lingeringEmbedder{release: make(chan struct{})}
+	defer close(embedder.release)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, embedder: embedder})
+	createTestIssue(t, handler, "EMBA", "Survey the northern dock")
+	attempts := refuseCommits(served, http.MethodPost+" /api/v1/issues", 1)
+	embedder.lingers.Store(true)
+	const title = "Spring timetable of the ferry"
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "EMBA", "title": title, "spec": "The ferry sails at eight.", "force": true}, "alice")
+	if ran := attempts(); len(ran) != 2 || response.Code != http.StatusCreated {
+		t.Errorf("the create ran %d times and answered %d %s, want 2 and 201: %+v", len(ran), response.Code, response.Body, ran)
+	}
+	if stored := countRows(t, database, `select count(*) from issues where title = $1`, title); stored != 1 {
+		t.Errorf("%d issues are stored, want 1", stored)
 	}
 }
 

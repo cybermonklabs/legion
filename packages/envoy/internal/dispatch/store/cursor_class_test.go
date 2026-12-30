@@ -50,6 +50,7 @@ func TestCursorStatementsCarryTheirQueriesClass(t *testing.T) {
 		"declare c binary no cursor for select 1",
 		"declare c cursor for delete from things", "fetch sideways 3 from c", "fetch 1.5 from c",
 		"fetch absolute from c", "fetch forward 1 from c select 1", "close c select 1",
+		"fetch forward - from c", "fetch backward + from c", "fetch - from c",
 	} {
 		if got := ClassOf(sql); got != Write {
 			t.Errorf("ClassOf(%q) = %s, want Write for an unknown form", sql, got)

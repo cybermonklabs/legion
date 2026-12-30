@@ -77,7 +77,9 @@ func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTa
 // ends a transaction or a savepoint, and both are 0 where the text holds none. SetsModes is whether
 // a SET of the text names the modes of a transaction (pgmigrate.LeavesReadOnly), which can make a
 // read-only one writable, or the reader could not read the text whole; SET TRANSACTION SNAPSHOT names
-// none. PreparesForPgx is whether a PREPARE of the text takes a name that pgx gives its own statements
+// none. SetsUnbound is whether a RESET or a SET of the text names what a Snapshot keeps: those modes, the
+// snapshot that it reads or transaction_isolation, or a setting whose name the reader does not decode.
+// PreparesForPgx is whether a PREPARE of the text takes a name that pgx gives its own statements
 // (stmtcache_ and stmt_), so that pgx would run it for another text. RunsBlock is whether the text runs a DO
 // block, whose own statements Inspect does not read.
 type Result struct {
@@ -213,6 +215,11 @@ func (r *reader) statement(depth int) {
 		r.result.SetsUnbound = true
 	case r.word(head, "set") && !r.word(r.t, "constraints"):
 		snapshot := r.word(r.t, "transaction") && r.word(r.next, "snapshot")
+		if !r.take("local") {
+			r.take("session")
+		}
+		name, readable := r.t.Name(r.sql)
+		r.result.SetsUnbound = r.result.SetsUnbound || !readable || strings.EqualFold(name, "transaction_isolation")
 		r.rest(depth)
 		unbound := pgmigrate.LeavesReadOnly(r.sql[head.Start:r.t.Start]) != ""
 		r.result.SetsUnbound = r.result.SetsUnbound || unbound
