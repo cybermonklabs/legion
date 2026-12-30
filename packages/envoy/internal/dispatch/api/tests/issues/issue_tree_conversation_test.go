@@ -757,7 +757,7 @@ func TestAConversationWriteRefusesACredentialThatDoesNotReachTheProject(t *testi
 		request := rig.Caller.Presenting(t, http.MethodGet, "/api/v2/issues/"+row.issue+"/tree?view=conversation", apitest.ScopedToken, nil)
 		request.SetPathValue("key", row.issue)
 		request = core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{
-			Kind: "session", ID: apitest.BrokerTestSession, Owner: &row.owner, Project: &row.project, Credential: &model.Credential{},
+			Kind: "session", ID: apitest.BrokerTestSession, Owner: &row.owner, Project: &row.project, Credential: &model.Credential{Projects: []string{row.project}},
 		}}))
 		admitted, err := api.ServerConversationWriteAdmittedForTest(rig.Served, request, rig.Database.Pool)
 		if err != nil || admitted != row.want {

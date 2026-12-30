@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -240,12 +241,18 @@ func TestSubscriptionCallerRuleKeepsIssueVisibilityBeforeSessionRefusal(t *testi
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": "session-other"}}
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
-			target := "/api/" + version + "/issues/" + issue.Key + "/subscribers/session-other"
-			request := caller.Presenting(t, http.MethodDelete, target, "hidden-subscription-reader", body)
-			request.Header.Set(contracts.IdempotencyKeyHeader, version+"-hidden-subscription")
-			response := rig.Serve(request)
-			if response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "ISSUE_NOT_FOUND" {
-				t.Fatalf("status=%d body=%s, want 404 ISSUE_NOT_FOUND before session refusal", response.Code, response.Body.String())
+			remove := func(key string) *httptest.ResponseRecorder {
+				request := caller.Presenting(t, http.MethodDelete, "/api/"+version+"/issues/"+key+"/subscribers/session-other", "hidden-subscription-reader", body)
+				request.Header.Set(contracts.IdempotencyKeyHeader, version+"-hidden-subscription")
+				return rig.Serve(request)
+			}
+			missingKey := apitest.BrokerTestProject + "-999999"
+			response, missing := remove(issue.Key), remove(missingKey)
+			if response.Code != http.StatusForbidden || apitest.ResponseCode(t, response) != apicode.ProjectScope.V1Name() {
+				t.Fatalf("status=%d body=%s, want 403 PROJECT_SCOPE before session refusal", response.Code, response.Body.String())
+			}
+			if differences := apitest.AnswerDifferences(response, missing, strings.NewReplacer(missingKey, issue.Key)); len(differences) != 0 {
+				t.Errorf("the hidden issue %s", strings.Join(differences, "; "))
 			}
 			if echo := response.Header().Get(contracts.IdempotencyKeyHeader); echo != "" {
 				t.Errorf("the visibility refusal echoed key %q", echo)

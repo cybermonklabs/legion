@@ -28,7 +28,7 @@ func TestThePlanHolderOfAPrivateProjectSelectsItsPlan(t *testing.T) {
 		testserver.ActivateTaskTeam(t, rig)
 		attempt := rig.PlanCustody(t).Attempt
 		apitest.WantStatus(t, "select the plan while its project is public", rig.SelectPlan(t, rig.Daemon, attempt, work), http.StatusOK)
-		rig.MakePrivateNamingItsWriter(t, core.LegionProjectOfForTest(rig.Issue.Key))
+		rig.MakePrivateToItsWriter(t, core.LegionProjectOfForTest(rig.Issue.Key))
 		apitest.WantStatus(t, "select the next plan of the private project", rig.SelectPlan(t, rig.Daemon, attempt, work, next), http.StatusOK)
 		apitest.WantStatus(t, "refuse an attempt that does not hold the plan", rig.SelectPlan(t, rig.Daemon, uuid.NewString(), work), http.StatusConflict)
 	})
@@ -42,7 +42,7 @@ func TestThePlanHolderOfAPrivateProjectSelectsItsPlan(t *testing.T) {
 		grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the source's plan task", source.Call(t, http.MethodPost, "/tasks/@plan/take", holder.Daemon,
 			apitest.OutsideTaskTakeBody(holder.Issue.Key, team, source.PlanCustody(t).ReadinessRevision, "acme/source", "planner")), http.StatusOK))
 		apitest.WantStatus(t, "select the source's plan while the team's project is public", source.SelectPlan(t, holder.Daemon, grant.Attempt, work), http.StatusOK)
-		source.MakePrivateNamingItsWriter(t, core.LegionProjectOfForTest(holder.Issue.Key))
+		source.MakePrivateToItsWriter(t, core.LegionProjectOfForTest(holder.Issue.Key))
 		apitest.WantStatus(t, "select the source's next plan from the team's private project", source.SelectPlan(t, holder.Daemon, grant.Attempt, work, next), http.StatusOK)
 		apitest.WantStatus(t, "refuse a daemon that does not hold the plan", source.SelectPlan(t, other.Daemon, grant.Attempt, work), http.StatusForbidden)
 	})
@@ -95,7 +95,7 @@ func TestThePlanHolderOfAPrivateProjectSelectsItsPlan(t *testing.T) {
 				"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-retained-implementer").Token, "binding_id": uuid.NewString(),
 					"placement": map[string]any{"workspace": "issue", "place_key": "default/build"}}}}},
 		}), importID, planID, 1)
-		rig.MakePrivateNamingItsWriter(t, core.LegionProjectOfForTest(rig.Issue.Key))
+		rig.MakePrivateToItsWriter(t, core.LegionProjectOfForTest(rig.Issue.Key))
 		selectText := func(attempt string) *httptest.ResponseRecorder {
 			return rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
 				"source": "owner", "plan_group": "owner", "generation": 1, "tasks": []any{}, "artifact_id": document.ID, "previous_version": 1, "version": 2,
@@ -163,7 +163,7 @@ func TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork(t *testing.T) {
 		testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
 		other := second(t, rig, project)
 		rig.SetPlan(t, check)
-		rig.MakePrivateNamingItsWriter(t, project)
+		rig.MakePrivateToItsWriter(t, project)
 		refuse(t, other, "is already bound to task check in "+rig.Issue.Key, "")
 	})
 	for _, test := range []struct {
@@ -186,7 +186,7 @@ func TestAPlanOfAPrivateProjectBindsNoPullRequestOfOtherWork(t *testing.T) {
 			other := second(t, rig, project).Issue.Key
 			calls := testserver.ServeOriginalPullWithBody(t, rig, http.StatusOK, repo, "Dispatch: "+other)
 			if project == core.LegionProjectOfForTest(rig.Issue.Key) {
-				rig.MakePrivateNamingItsWriter(t, project)
+				rig.MakePrivateToItsWriter(t, project)
 			} else {
 				apitest.MakeProjectPrivateTo(t, rig.Database, api.ServerDepsForTest(rig.Served).Events, project, "bob")
 			}

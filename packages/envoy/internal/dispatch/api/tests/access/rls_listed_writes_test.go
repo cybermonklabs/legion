@@ -300,7 +300,7 @@ func sendListedWrite(t *testing.T, worlds []*compatibilityWorld, drive compatibi
 		}
 		world.awaitQuiet(t)
 		for _, project := range targets {
-			world.tour.MakePrivateNamingItsWriter(t, project)
+			world.tour.MakePrivateToItsWriter(t, project)
 		}
 		key := uuid.NewString()
 		for attempt := range answers[index] {

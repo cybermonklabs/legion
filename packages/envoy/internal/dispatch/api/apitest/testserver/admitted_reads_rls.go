@@ -12,17 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (tour *RouteTour) MakePrivateNamingItsWriter(t *testing.T, project string) {
+func (tour *RouteTour) MakePrivateToItsWriter(t *testing.T, project string) {
 	t.Helper()
-	deps := api.ServerDepsForTest(tour.Served)
-	apitest.MakeProjectPrivateTo(t, tour.Database, deps.Events, project, apitest.UnlistedPerson)
-	SeedMember(t, tour.Database, *deps, apitest.BrokerTestPerson, "full", project)
+	apitest.MakeProjectPrivateTo(t, tour.Database, api.ServerDepsForTest(tour.Served).Events, project, apitest.BrokerTestPerson)
 }
 
 func (rig CloseRig) MakePrivate(t *testing.T, caller TourCaller) {
 	t.Helper()
-	rig.MakePrivateNamingItsWriter(t, rig.Project)
-	apitest.WantStatus(t, "read the private project's issue by a credential that lists the project and whose person is on its list", rig.Send(t, http.MethodGet, "", caller, nil), http.StatusOK)
+	rig.MakePrivateToItsWriter(t, rig.Project)
+	apitest.WantStatus(t, "read the private project's issue by a credential that lists the project and whose person owns it", rig.Send(t, http.MethodGet, "", caller, nil), http.StatusOK)
 }
 
 func (rig CloseRig) Send(t *testing.T, method, path string, caller TourCaller, body any) *httptest.ResponseRecorder {

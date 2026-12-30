@@ -205,7 +205,7 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 	byDaemon := testserver.TourCaller{Token: "the-listed-daemon", Broker: caller}
 	apitest.RequireTaken(t, "publish the session as the project's controller", testserver.PeopleRequest(t, request, http.MethodPut, apitest.ControllerAPIPath("PRIV"), byDaemon,
 		map[string]any{"session": apitest.BrokerTestSession, "revision": 1}), http.StatusOK)
-	request.MakePrivateNamingItsWriter(t, "PRIV")
+	request.MakePrivateToItsWriter(t, "PRIV")
 	apitest.MakeProjectPrivateTo(t, database, api.ServerDepsForTest(request.Served).Events, "ELSE", "bob")
 	steps := func(actor map[string]any, steps ...string) map[string]any {
 		return map[string]any{"gated_steps": steps, "actor": actor}
