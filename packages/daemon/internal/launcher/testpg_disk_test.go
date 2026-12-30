@@ -599,38 +599,41 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 	t.Parallel()
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
-	r.cfg.testPG.env = append(r.cfg.testPG.env, pgDiskListTimeoutVariable+"=1s")
-	args := append([]string{"-X", "-w"}, r.superuserSocket()...)
-	args = append(args, "-c", "begin", "-c", "lock table pg_proc in access exclusive mode", "-c", "select pg_sleep(600)")
-	holderCtx, cancel := context.WithCancel(t.Context())
-	holderOut := &lockedBuffer{}
-	done := make(chan struct{})
-	var holderStderr strings.Builder
-	var holderErr error
-	go func() {
-		defer close(done)
-		holderErr = runPGDiskPSQL(holderCtx, "psql", holderOut, io.MultiWriter(r.log, &holderStderr), args...)
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-	if !testwait.Holds(30*time.Second, 10*time.Millisecond, func() bool {
-		select {
-		case <-done:
-			return true
-		default:
-			return strings.Contains(holderOut.String(), "\nLOCK TABLE\n")
+	psql, err := exec.LookPath("psql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	delayed := filepath.Join(dir, "list-delayed")
+	const script = `#!/bin/bash
+set -eu
+args=("$@")
+last=$((${#args[@]} - 1))
+if (( last > 0 )) && [[ ${args[last-1]} == -c && ${args[last]} == *'pg_database_size('* ]]; then
+	: > "$TESTPG_DELAYED_LIST"
+	args[last]="select pg_sleep(2); ${args[last]}"
+fi
+exec "$TESTPG_REAL_PSQL" "${args[@]}"
+`
+	if err := testexec.WriteFile(filepath.Join(dir, "psql"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	for _, entry := range r.cfg.testPG.env {
+		if value, ok := strings.CutPrefix(entry, "PATH="); ok {
+			path = value
 		}
-	}) {
-		t.Fatalf("the superuser's psql had not locked pg_proc after 30 s: %s\n%s", holderOut, r.log)
 	}
-	select {
-	case <-done:
-		t.Fatalf("the superuser's psql ended before it could hold pg_proc: %v: %s\n%s", holderErr, holderStderr.String(), holderOut)
-	default:
-	}
+	r.cfg.testPG.env = mergeEnv(r.cfg.testPG.env, []string{
+		pgDiskListTimeoutVariable + "=1s",
+		"PATH=" + dir + string(os.PathListSeparator) + path,
+		"TESTPG_REAL_PSQL=" + psql,
+		"TESTPG_DELAYED_LIST=" + delayed,
+	})
 	r.check(pgDiskUnder)
+	if _, err := os.Stat(delayed); err != nil {
+		t.Fatalf("the reset did not run the delayed database list: %v\n%s", err, r.log)
+	}
 	line := r.assertReset(t)
 	if want := "; the server answered but the list of its databases failed, so it read none"; !strings.HasSuffix(line, want) {
 		t.Errorf("the reset line %q, of a list its time limit cut, does not end %q", line, want)

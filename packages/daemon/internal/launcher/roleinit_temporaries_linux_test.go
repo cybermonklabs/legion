@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 
@@ -20,7 +22,6 @@ func init() {
 	coverRoleInitTemporaries = ownTemporaries
 	runWithSandboxScratch = runWithLinuxScratch
 	mainHelpers[launcherScratchMount] = mountLauncherScratch
-	mainHelpers[launcherIPCProbeEnv] = reportLauncherIPC
 }
 
 const launcherScratchMount = "LAUNCHER_TEST_SCRATCH_MOUNT"
@@ -76,34 +77,46 @@ func runWithLinuxScratch() error {
 const (
 	launcherIPCLine     = "ipc "
 	launcherSegmentLine = "segment "
-	launcherSegmentSeen = "visible"
+	launcherSegmentGone = "gone (EINVAL)"
 )
 
-func reportLauncherIPC() {
-	own, err := os.Readlink("/proc/self/ns/ipc")
-	if err != nil {
-		own = "unreadable: " + err.Error()
-	}
+func reportLauncherIPC(t *testing.T, own, segment string) {
+	t.Helper()
 	fmt.Println(launcherIPCLine + own)
-	id, err := strconv.Atoi(os.Getenv(launcherIPCProbeEnv))
+	id, err := strconv.Atoi(segment)
 	if err != nil {
-		fmt.Println(launcherSegmentLine + "no identifier: " + err.Error())
-		return
+		t.Fatal(err)
 	}
 	var desc unix.SysvShmDesc
-	if _, err := unix.SysvShmCtl(id, unix.IPC_STAT, &desc); err != nil {
-		fmt.Printf("%sgone: %v\n", launcherSegmentLine, err)
-		return
+	_, err = unix.SysvShmCtl(id, unix.IPC_STAT, &desc)
+	switch {
+	case errors.Is(err, unix.EINVAL):
+		fmt.Println(launcherSegmentLine + launcherSegmentGone)
+	case err != nil:
+		fmt.Printf("%sIPC_STAT failed: %v\n", launcherSegmentLine, err)
+	default:
+		fmt.Printf("%svisible, %d bytes\n", launcherSegmentLine, desc.Segsz)
 	}
-	fmt.Printf("%s%s, %d bytes\n", launcherSegmentLine, launcherSegmentSeen, desc.Segsz)
 }
 
-// A test database's server refuses to start on a shared memory segment another process still holds,
-// and under gVisor two test processes' data directories can carry the same device and inode numbers,
-// which is the whole key PostgreSQL uses. The flag that keeps one process's segments out of another's
-// reach is in launcherScratchAttr, so this case starts a child with those attributes and asks it.
+// TestATestDatabaseRunsInAnIPCNamespaceThatNoOtherTestProcessShares checks the scratch re-exec
+// that gives each test database its own System V shared memory.
 func TestATestDatabaseRunsInAnIPCNamespaceThatNoOtherTestProcessShares(t *testing.T) {
 	t.Parallel()
+	if os.Getenv(launcherScratchRoot) == "" {
+		t.Fatalf("UNKNOWN: launcher scratch re-exec did not set %s", launcherScratchRoot)
+	}
+	own, err := os.Readlink("/proc/self/ns/ipc")
+	if err != nil {
+		t.Fatalf("read this test's IPC namespace: %v", err)
+	}
+	if segment := os.Getenv(launcherIPCProbeEnv); segment != "" {
+		reportLauncherIPC(t, own, segment)
+		return
+	}
+	if err := helperCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
 	id, err := unix.SysvShmGet(unix.IPC_PRIVATE, os.Getpagesize(), unix.IPC_CREAT|0o600)
 	if err != nil {
 		t.Fatalf("make a shared memory segment: %v", err)
@@ -121,9 +134,10 @@ func TestATestDatabaseRunsInAnIPCNamespaceThatNoOtherTestProcessShares(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), launcherIPCProbeEnv+"="+strconv.Itoa(id))
-	cmd.SysProcAttr = launcherScratchAttr(os.Getuid(), os.Getgid())
+	cmd := exec.CommandContext(testwait.Context(t), exe, append(reentry(t, t.Name()), "-test.v")...)
+	cmd.Env = mergeEnv(os.Environ(), []string{
+		launcherIPCProbeEnv + "=" + strconv.Itoa(id), launcherScratchOptIn + "=1", launcherScratchRoot + "=",
+	})
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the child that reports its IPC namespace ended so: %v\n%s", err, out)
@@ -132,24 +146,28 @@ func TestATestDatabaseRunsInAnIPCNamespaceThatNoOtherTestProcessShares(t *testin
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		for _, key := range []string{launcherIPCLine, launcherSegmentLine} {
 			if rest, found := strings.CutPrefix(line, key); found {
+				if _, found := said[key]; found {
+					t.Fatalf("the scratch child reported %q twice:\n%s", key, out)
+				}
 				said[key] = rest
 			}
 		}
 	}
-	if strings.HasPrefix(said[launcherSegmentLine], launcherSegmentSeen) {
-		t.Errorf("a child of the test process read the segment %d this process made (%s); want a child that cannot, since a test database's server stops on another process's leftover segment\n%s",
-			id, said[launcherSegmentLine], out)
+	childIPC := said[launcherIPCLine]
+	number, prefixed := strings.CutPrefix(childIPC, "ipc:[")
+	number, suffixed := strings.CutSuffix(number, "]")
+	if _, err := strconv.ParseUint(number, 10, 64); !prefixed || !suffixed || err != nil {
+		t.Fatalf("missing or invalid child IPC namespace report:\n%s", out)
 	}
-	own, err := os.Readlink("/proc/self/ns/ipc")
-	switch {
-	case err != nil:
-		t.Logf("this process cannot read its own IPC namespace (%v), so the segment alone says what the child shares", err)
-	case said[launcherIPCLine] == own:
-		t.Errorf("the child is in the test process's own IPC namespace %s, want one of its own", own)
-	default:
-		t.Logf("the test process is in the IPC namespace %s and its child in %s, which cannot read the segment %d (%s)",
-			own, said[launcherIPCLine], id, said[launcherSegmentLine])
+	if childIPC == own {
+		t.Errorf("the scratch child shares this test's IPC namespace %s:\n%s", own, out)
 	}
+	if segment, ok := said[launcherSegmentLine]; !ok {
+		t.Fatalf("missing child segment report:\n%s", out)
+	} else if segment != launcherSegmentGone {
+		t.Fatalf("the scratch child reported segment %d as %q, want EINVAL:\n%s", id, segment, out)
+	}
+	t.Logf("scratch re-exec moved from IPC namespace %s to %s and IPC_STAT returned EINVAL for parent segment %d", own, childIPC, id)
 }
 
 func mountLauncherScratch() {
@@ -173,7 +191,7 @@ func execWithLauncherScratch() error {
 	if err := os.Unsetenv(launcherScratchMount); err != nil {
 		return err
 	}
-	if err := os.Unsetenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH"); err != nil {
+	if err := os.Unsetenv(launcherScratchOptIn); err != nil {
 		return err
 	}
 	for _, name := range []string{launcherScratchRoot, "TMPDIR", "GOTMPDIR"} {

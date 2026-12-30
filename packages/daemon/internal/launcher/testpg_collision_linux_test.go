@@ -162,7 +162,17 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 	root := testtmp.Dir(t, filepath.Join("roles", TestPGDirName, pgDiskSocketDirName(), ".s.PGSQL.65535.lock"))
 	rolesDir := filepath.Join(root, "roles")
 	dir, log := testPGDir(rolesDir), testPGLog(rolesDir)
-	dsn := fmt.Sprintf("postgres://legion_test@/legion_test?host=%s&port=5432", url.QueryEscape(filepath.Join(dir, pgDiskSocketDirName())))
+	socketDSN, err := url.Parse(TestPGDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socketDSN.Host = ""
+	socketDSN.RawQuery = url.Values{
+		"host": {filepath.Join(dir, pgDiskSocketDirName())},
+		"port": {"5432"},
+	}.Encode()
+	dsn := socketDSN.String()
+	grantee, database := scriptPGDSNNames(t, dsn)
 	env = append(env, TestPGVariable+"="+dsn, testPGDirVariable+"="+dir, testPGLogVariable+"="+log)
 	superuser, err := exec.Command("id", "-un").Output()
 	if err != nil {
@@ -182,7 +192,6 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 	if err != nil {
 		t.Fatal(err)
 	}
-	grantee, _ := scriptPGDSNNames(t)
 	encoded, err := json.Marshal(pgCollisionPlan{
 		Self: self, Script: link, Starter: starter, Gates: t.TempDir(), RolesDir: rolesDir,
 		PSQL: filepath.Join(pgDiskServerBin(t), "psql"), Env: env,
@@ -331,9 +340,10 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 			}
 			var answer, said strings.Builder
 			err := runPGDiskPSQL(ctx, filepath.Join(pgDiskServerBin(t), "psql"), &answer, &said,
-				"-X", "-w", "-tAq", "-c", "select current_database(), has_schema_privilege('legion_test', 'pg_toast', 'usage')", dsn)
-			if err != nil || strings.TrimSpace(answer.String()) != "legion_test|t" {
-				t.Fatalf("the database made from template1 answered %q, %v: %s, want legion_test|t", answer.String(), err, said.String())
+				"-X", "-w", "-tAq", "-c", "select current_user, current_database(), has_schema_privilege('pg_toast', 'usage')", dsn)
+			want := grantee + "|" + database + "|t"
+			if err != nil || strings.TrimSpace(answer.String()) != want {
+				t.Fatalf("the database made from template1 answered %q, %v: %s, want %q", answer.String(), err, said.String(), want)
 			}
 			t.Logf("reset exited 0 after %s and one fresh connection; the database made from template1 answered %s%s",
 				refused, strings.TrimSpace(answer.String()), said.String())

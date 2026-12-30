@@ -5,6 +5,7 @@ name=legion-testpg
 data_name=data
 socket_dir_name=sockets
 timing_file=services-start.jsonl
+timing_service=postgres
 start_part=process-start
 ready_part=process-ready
 psql_tries=3
@@ -16,8 +17,8 @@ probe_retry_format='%s: new setsid() refusal in %s, trying pg_isready again, %s 
 start_retry_format='%s: pg_ctl could not start a server whose setsid() failed, trying pg_ctl start again, %s of %s\n'
 start_failed_format='pg_ctl start failed; %s holds its output'
 timing_failed_format='cannot append pg_ctl startup command %s timing to %s'
-serving_format='%s: serving %s from %s\n'
-already_serving_format='%s: a server already serves %s\n'
+serving_format='%s: serving %b from %b\n'
+already_serving_format='%s: a server already serves %b\n'
 serving_sql="select has_parameter_privilege('deadlock_timeout', 'SET')"
 grant_sql_format='grant usage on schema pg_toast to %s'
 role_exists_sql_format="select 1 from pg_roles where rolname = '%s'"
@@ -229,25 +230,35 @@ ours() {
 	[ "$(readlink "/proc/$1/ns/mnt" 2> /dev/null)" = "$ownmnt" ]
 }
 
+holds() {
+	[ "$1" != "$$" ] || return 1
+	cwd=$(readlink "/proc/$1/cwd" 2> /dev/null) || return 1
+	[ "$cwd" = "$target" ] || return 1
+	ours "$1" || return 1
+	holder=$1
+}
+
 holders() {
 	target=$(cd "$1" 2> /dev/null && pwd -P) || return 1
-	links=$(find /proc -mindepth 2 -maxdepth 2 -name cwd -printf '%h %l\n' 2> /dev/null)
+	case $target in
+	*'
+'*) links= ;;
+	*) links=$(find /proc -ignore_readdir_race -mindepth 2 -maxdepth 2 -name cwd -printf '%h %l\n' 2> /dev/null) || links= ;;
+	esac
 	if [ -z "$links" ]; then
-		links=$(for entry in /proc/[0-9]*; do
-			cwd=$(readlink "$entry/cwd" 2> /dev/null) || continue
-			printf '%s %s\n' "$entry" "$cwd"
-		done)
+		for entry in /proc/[0-9]*; do
+			holds "${entry#/proc/}" && return 0
+		done
+		return 1
 	fi
-	while IFS=' ' read -r entry cwd; do
-		pid=${entry#/proc/}
-		case $pid in '' | *[!0-9]*) continue ;; esac
-		[ "$pid" != "$$" ] || continue
-		[ "$cwd" = "$target" ] || continue
-		ours "$pid" || continue
-		holder=$pid
-		return 0
+	candidates=$(printf '%s\n' "$links" | while IFS= read -r entry; do
+		[ "${entry#* }" != "$target" ] || printf '%s\n' "${entry%% *}"
+	done | LC_ALL=C sort)
+	while IFS= read -r entry; do
+		case ${entry#/proc/} in '' | *[!0-9]*) continue ;; esac
+		holds "${entry#/proc/}" && return 0
 	done <<EOF
-$links
+$candidates
 EOF
 	return 1
 }
@@ -281,9 +292,9 @@ start_command() {
 	fi
 	start_ns=$((process_started - process_began))
 	ready_ns=$((process_ready - process_started))
-	if ! printf '{"service":"postgres","part":"%s","seconds":%d.%09d,"pid":%d}\n' \
-		"$start_part" "$((start_ns / 1000000000))" "$((start_ns % 1000000000))" "$start_pid" \
-		"$ready_part" "$((ready_ns / 1000000000))" "$((ready_ns % 1000000000))" "$start_pid" \
+	if ! printf '{"service":"%s","part":"%s","seconds":%d.%09d,"pid":%d}\n' \
+		"$timing_service" "$start_part" "$((start_ns / 1000000000))" "$((start_ns % 1000000000))" "$start_pid" \
+		"$timing_service" "$ready_part" "$((ready_ns / 1000000000))" "$((ready_ns % 1000000000))" "$start_pid" \
 		>> "$TEST_UNDECLARED_OUTPUTS_DIR/$timing_file"; then
 		message=$(say "$timing_failed_format" "$start_pid" "$TEST_UNDECLARED_OUTPUTS_DIR/$timing_file")
 		printf '%s\n' "$message" >> "$dir/.process-timing-error" ||

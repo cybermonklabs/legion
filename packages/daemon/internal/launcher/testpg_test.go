@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,10 +19,34 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testservicetiming"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+const (
+	scriptPGTimingSampleEnv = "LAUNCHER_TEST_PG_TIMING_SAMPLE"
+	scriptPGSampleStart     = 250 * time.Millisecond
+	scriptPGSampleReady     = 1750 * time.Millisecond
+)
+
+func init() {
+	mainHelpers[scriptPGTimingSampleEnv] = writeScriptPGTimingSample
+}
+
+func writeScriptPGTimingSample() {
+	pid, err := strconv.Atoi(os.Args[1])
+	if err == nil {
+		began := time.Now()
+		started := began.Add(scriptPGSampleStart)
+		err = testservicetiming.Process(os.Getenv(scriptPGTimingSampleEnv), pid, began, started, started.Add(scriptPGSampleReady))
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
 
 func stubTestPG(t *testing.T) (program, calls string) {
 	t.Helper()
@@ -352,21 +377,28 @@ func scriptPGLimit(t *testing.T, name string) int {
 
 func scriptPGSays(t *testing.T, name string, args ...any) string {
 	t.Helper()
+	format := scriptPGDeclared(t, name)
+	interpretsBackslashes := strings.Contains(format, "%b")
 	for i, arg := range args {
-		if count, ok := arg.(int); ok {
-			args[i] = strconv.Itoa(count)
+		switch value := arg.(type) {
+		case int:
+			args[i] = strconv.Itoa(value)
+		case string:
+			if interpretsBackslashes && strings.Contains(value, `\`) {
+				t.Fatalf("shell format %s needs dash to render argument %q", name, value)
+			}
 		}
 	}
-	return fmt.Sprintf(scriptPGDeclared(t, name), args...)
+	return fmt.Sprintf(strings.ReplaceAll(format, "%b", "%s"), args...)
 }
 
 type scriptPGFixture struct {
 	dir, bin, log, data, script string
 }
 
-func scriptPGDSNNames(t *testing.T) (user, database string) {
+func scriptPGDSNNames(t *testing.T, dsn string) (user, database string) {
 	t.Helper()
-	parsed, err := url.Parse(TestPGDSN)
+	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,21 +490,22 @@ func (r scriptPGFixture) run(t *testing.T, directGrant bool, command string, env
 	t.Helper()
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, r.script, command)
+	user, database := scriptPGDSNNames(t, TestPGDSN)
+	grant := scriptPGSays(t, "grant_sql_format", user)
 	if directGrant {
-		cmd = exec.CommandContext(ctx, "sh", "-c", `script=$1; set -- stop; . "$script"; need_dsn; super -d template1 -c "grant usage on schema pg_toast to legion_test"`, "sh", r.script)
+		cmd = exec.CommandContext(ctx, "sh", "-c", `script=$1; grant=$2; set -- stop; . "$script"; need_dsn; super -d template1 -c "$grant"`, "sh", r.script, grant)
 	}
 	cmd.WaitDelay = procgroup.WaitDelayNow()
 	realStat, err := exec.LookPath("stat")
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, database := scriptPGDSNNames(t)
 	cmd.Env = mergeEnv(os.Environ(), append([]string{
 		"PATH=" + r.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"PGBIN=" + r.bin, TestPGVariable + "=" + TestPGDSN, testPGDirVariable + "=" + r.dir, testPGLogVariable + "=" + r.log,
 		"FIXTURE_DIR=" + r.dir, "FIXTURE_LOG=" + r.log,
 		"SERVING_SQL=" + scriptPGDeclared(t, "serving_sql"),
-		"GRANT_SQL=" + scriptPGSays(t, "grant_sql_format", user),
+		"GRANT_SQL=" + grant,
 		"ROLE_EXISTS_SQL=" + scriptPGSays(t, "role_exists_sql_format", user),
 		"DATABASE_EXISTS_SQL=" + scriptPGSays(t, "database_exists_sql_format", database),
 		"TEST_UNDECLARED_OUTPUTS_DIR=", "TARGET=", "FAILURES=0", "PROBE_FAILURES=0", "PROBE_DIAGNOSTIC=", "PROBE_DIAGNOSTIC_AT=", "PROBE_END=\\n", "START_FAILURES=0", "START_STATUS=1", "START_STREAM=stderr",
@@ -774,16 +807,6 @@ func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 				t.Errorf("start-locked exit %d:\n%s", code, out)
 			}
 			r.attempts(t, "start", 1)
-			if tc.blocked {
-				if log := r.serverLog(t); !strings.Contains(log, scriptPGMarker(t, "timing_failed_format")) || !strings.Contains(log, timing) {
-					t.Errorf("no timing failure in server log:\n%s", log)
-				}
-				return
-			}
-			b, err := os.ReadFile(timing)
-			if err != nil {
-				t.Fatal(err)
-			}
 			pids, err := os.ReadFile(filepath.Join(r.dir, "start.pids"))
 			if err != nil {
 				t.Fatal(err)
@@ -792,23 +815,73 @@ func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the PID pg_ctl recorded, %q: %v", pids, err)
 			}
-			seen := map[string]int{}
-			for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-				var record map[string]any
-				if err := json.Unmarshal([]byte(line), &record); err != nil {
-					t.Fatalf("a timing record of %s: %v: %s", timing, err, line)
+			if tc.blocked {
+				want := scriptPGSays(t, "timing_failed_format", pid, timing)
+				if log := r.serverLog(t); !strings.Contains(log, want) {
+					t.Errorf("no timing failure %q in server log:\n%s", want, log)
 				}
-				part, _ := record["part"].(string)
-				seen[part]++
-				if named, _ := record["pid"].(float64); int(named) != pid {
-					t.Errorf("the %s record names PID %v, want pg_ctl's %d:\n%s", part, record["pid"], pid, b)
-				}
+				return
 			}
-			for _, part := range []string{scriptPGDeclared(t, "start_part"), scriptPGDeclared(t, "ready_part")} {
-				if seen[part] != 1 {
-					t.Errorf("%d records name the phase %s, want one:\n%s", seen[part], part, b)
+			reference := t.TempDir()
+			if err := helperCopyRefusal(); err != nil {
+				t.Fatal(err)
+			}
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer := exec.CommandContext(testwait.Context(t), self, strconv.Itoa(pid))
+			writer.Env = mergeEnv(os.Environ(), []string{
+				"TEST_UNDECLARED_OUTPUTS_DIR=" + reference,
+				scriptPGTimingSampleEnv + "=" + scriptPGDeclared(t, "timing_service"),
+			})
+			if out, err := writer.CombinedOutput(); err != nil {
+				t.Fatalf("write the reference timings: %v\n%s", err, out)
+			}
+			got := readScriptPGTiming(t, timing)
+			want := readScriptPGTiming(t, filepath.Join(reference, filepath.Base(timing)))
+			for i, duration := range []time.Duration{scriptPGSampleStart, scriptPGSampleReady} {
+				sample := strconv.FormatFloat(duration.Seconds(), 'f', -1, 64)
+				key := ""
+				for field, value := range want[i] {
+					if string(value) == sample {
+						key = field
+					}
+				}
+				if key == "" {
+					t.Fatalf("the timing writer did not record sample duration %s in %s", sample, reference)
+				}
+				var actual *float64
+				if err := json.Unmarshal(got[i][key], &actual); err != nil || actual == nil || *actual < 0 {
+					t.Fatalf("timing record %d has an invalid duration %q: %v", i+1, got[i][key], err)
+				}
+				delete(got[i], key)
+				delete(want[i], key)
+				if !maps.EqualFunc(got[i], want[i], func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+					t.Errorf("timing record %d without duration = %s, want %s for pg_ctl PID %d", i+1, got[i], want[i], pid)
 				}
 			}
 		})
 	}
+}
+
+func readScriptPGTiming(t *testing.T, path string) []map[string]json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("%s has %d timing records, want one for start and one for readiness:\n%s", path, len(lines), data)
+	}
+	var records []map[string]json.RawMessage
+	for _, line := range lines {
+		var record map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("a timing record of %s: %v: %s", path, err, line)
+		}
+		records = append(records, record)
+	}
+	return records
 }

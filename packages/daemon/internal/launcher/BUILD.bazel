@@ -98,9 +98,10 @@ genrule(
         PGBIN="$$PWD/$$(dirname "$(execpath //bazel/postgres:bin_postgres)")"
         locale="$$PWD/$$(dirname "$(execpath testdata/testpg-locale/locale)")"
         work=$$(mktemp -d)
+        source <(sed -n '/^data_name=/p; /^socket_dir_name=/p' "$$script")
         export PGBIN LOCPATH="$$PGBIN/../share/locale" TZ=UTC PATH="$$locale:$$PGBIN:$$PATH"
-        export LEGION_TESTPG_DIR="$$work" LEGION_TEST_PG_DSN="postgres://legion_test@/legion_test?host=$$work/sockets"
-        trap '[ ! -f "$$work/data/postmaster.pid" ] || "$$script" stop || true; rm -rf "$$work"' EXIT
+        export LEGION_TESTPG_DIR="$$work" LEGION_TEST_PG_DSN="postgres://legion_test@/legion_test?host=$$work/$$socket_dir_name"
+        trap '[ ! -f "$$work/$$data_name/postmaster.pid" ] || "$$script" stop || true; rm -rf "$$work"' EXIT
         "$$script" ensure > /dev/null || { cat "$$work/server.log" >&2; exit 1; }
         "$$script" stop > /dev/null
         "$(execpath @tar)" --sparse --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$$work" -cf "$$out" $$(ls -A "$$work" | grep -vxF server.log)
@@ -254,6 +255,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/testexec",
+        "//packages/envoy/testservicetiming",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_jackc_pgx_v5//:pgx",

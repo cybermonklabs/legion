@@ -33,6 +33,8 @@ func mainHelperProbe() { fmt.Print(mainHelperProbeLine) }
 
 var guardKeep []string
 
+const launcherScratchOptIn = "LEGION_TEST_LAUNCHER_SHORT_SCRATCH"
+
 var runWithSandboxScratch func() error
 
 func TestMain(m *testing.M) {
@@ -54,7 +56,7 @@ func TestMain(m *testing.M) {
 			os.Exit(testwait.Run(m))
 		}
 	}
-	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" && !listsOnly() {
+	if runWithSandboxScratch != nil && os.Getenv(launcherScratchOptIn) == "1" && !listsOnly() {
 		if err := runWithSandboxScratch(); err != nil {
 			if status, ok := err.(*exec.ExitError); ok {
 				os.Exit(status.ExitCode())
