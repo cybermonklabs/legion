@@ -462,6 +462,9 @@ func Quiet(e model.Event) bool {
 		if quietCheckState(e) {
 			return true
 		}
+	case model.NodeChangedEventType:
+		changed, err := model.NodeChanged.Payload(e)
+		return err == nil && !changed.ByPerson
 	case "artifact.version":
 		added, err := model.ArtifactVersion.Payload(e)
 		return err == nil && !added.Version.Named

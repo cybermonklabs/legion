@@ -186,6 +186,11 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: false,
 		},
 		{
+			name:  "an agent's change of a node whose payload does not decode",
+			event: model.Event{Type: model.NodeChangedEventType, Actor: agent, Payload: model.UndecodedEventPayload(`{"nodes":7,"by_person":false}`)},
+			quiet: false,
+		},
+		{
 			name: "the committed project rank order",
 			event: model.Event{Type: "project.updated", Actor: person, Payload: model.ProjectUpdatedEventPayload{
 				Changed:   []string{model.ProjectRankOrderField},
