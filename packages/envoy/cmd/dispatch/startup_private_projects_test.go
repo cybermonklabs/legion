@@ -130,10 +130,6 @@ func (p *dispatchProcess) requireReadsAsMissing(t *testing.T, key string) {
 func (p *dispatchProcess) waited(t *testing.T, want lineWant) time.Duration {
 	t.Helper()
 	p.awaitLoggedLine(t, want)
-	p.awaitLoggedLine(t, p.listeningWant())
-	if ended, listening := p.logIndex(want), p.logIndex(p.listeningWant()); listening < ended {
-		t.Errorf("Dispatch logged that it listens at line %d, before the comparison's end at line %d:\n%s", listening, ended, p.Output.String())
-	}
 	lines := p.linesMatching(want)
 	if len(lines) != 1 {
 		t.Fatalf("the process logged %d lines of %s, want one:\n%s", len(lines), want, p.Output.String())
@@ -169,6 +165,10 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		first.require(t, process, http.StatusNotFound)
 		process.requireReadsAsMissing(t, "ONE")
 		process.waited(t, comparedLine)
+		process.awaitLoggedLine(t, process.listeningWant())
+		if compared, listening := process.logIndex(comparedLine), process.logIndex(process.listeningWant()); listening < compared {
+			t.Errorf("Dispatch logged that it listens at line %d, before the comparison's line %d:\n%s", listening, compared, process.Output.String())
+		}
 	})
 	t.Run("a process of the api role alone", func(t *testing.T) {
 		t.Parallel()
