@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -12,7 +13,7 @@ import (
 
 const goingRowRefusedWords = "Dispatch refused this change."
 
-var goingWordsKey = regexp.MustCompile(text.IssueKeyShape)
+var goingWordsKey = regexp.MustCompile(keyshape.IssueKeyShape)
 
 func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) error {
 	landings, err := goingplan.Landings(ctx, b.Q, plan.Run)

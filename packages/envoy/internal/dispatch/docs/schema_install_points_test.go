@@ -313,7 +313,7 @@ func TestAReadUnderACapturedSchemaLeavesItsRepeatsToTheOuterRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads, attempts := 0, 0
-	service.afterAskedRead = func(string) {
+	service.afterDocumentRead = func(string) {
 		if reads++; reads > 2 {
 			return
 		}
@@ -325,7 +325,7 @@ func TestAReadUnderACapturedSchemaLeavesItsRepeatsToTheOuterRead(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	t.Cleanup(func() { service.afterAskedRead = nil })
+	t.Cleanup(func() { service.afterDocumentRead = nil })
 	made, _, err := pmdoc.UnderOneSchema(t.Context(), func(schema pmdoc.Schema) (AskedText, error) {
 		attempts++
 		return service.TextWithAsks(WithCapturedSchema(t.Context(), schema), id, true)
