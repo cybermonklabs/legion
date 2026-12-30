@@ -89,7 +89,7 @@ const nextOwnerSeq = `coalesce(
 // writes the new visibility before its event, so the event says what the project became.
 func privateAtWrite(eventType string) string {
 	project := `coalesce($3, (select project_key from issues where key = $1), (select project_key from artifacts where id = $2))`
-	if slices.Contains(model.RecordEventTypes, eventType) {
+	if slices.Contains(model.RecordEventTypes, eventType) && eventType == "" {
 		project = `(select project_key from issues where key = $6::jsonb ->> 'issue')`
 	}
 	return `(select visibility = '` + model.ProjectPrivate + `' from projects where key = ` + project + `)`
