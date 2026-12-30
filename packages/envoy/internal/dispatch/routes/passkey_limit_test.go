@@ -3,6 +3,7 @@ package routes
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,6 +34,7 @@ func TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds(t *testing.T) {
 	})
 	held := time.Now()
 	ctx.now = func() time.Time { return held }
+	forwarded := ""
 	send := func(path, address string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		body := "{}"
 		if path == "/auth/passkey/register/begin" {
@@ -43,6 +45,9 @@ func TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds(t *testing.T) {
 		request.Header.Set("Origin", passkeyLimitOrigin)
 		request.Header.Set("Sec-Fetch-Site", "same-origin")
 		request.Header.Set("Content-Type", "application/json")
+		if forwarded != "" {
+			request.Header.Set("X-Forwarded-For", forwarded)
+		}
 		for _, cookie := range cookies {
 			request.AddCookie(cookie)
 		}
@@ -83,6 +88,17 @@ func TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("a begin from another address answered %d %s, want 200", response.Code, response.Body.String())
 		}
+	})
+
+	t.Run("a_direct_peer_moves_no_bound_with_X-Forwarded-For", func(t *testing.T) {
+		const address = "198.51.100.20:40001"
+		defer func() { forwarded = "" }()
+		for n := range 10 {
+			forwarded = "203.0.113." + strconv.Itoa(n+1)
+			within(t, "begin "+strconv.Itoa(n+1)+" from one peer naming "+forwarded, send(loginBegin, address))
+		}
+		forwarded = "203.0.113.99"
+		past(t, "an eleventh begin from one peer naming a new X-Forwarded-For address", send(loginBegin, address))
 	})
 
 	t.Run("one_IPv6_slash64_shares_a_bound", func(t *testing.T) {
@@ -185,4 +201,48 @@ func TestPasskeyBeginsAndFinishesHaveSeparatePerAddressBounds(t *testing.T) {
 			t.Fatal("the admitted finish did not consume the same challenge")
 		}
 	})
+}
+
+// TestPasskeyBoundsCountTheClientATrustedProxyAppends checks that, behind a trusted proxy, each
+// client the proxy appends to X-Forwarded-For has its own bound, and the proxy's peer address none.
+func TestPasskeyBoundsCountTheClientATrustedProxyAppends(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	passkeys, err := identity.NewPasskeys([]string{passkeyLimitOrigin}, database.Pool, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := &memorySessionStore{generations: map[string]int64{}}
+	handler, ctx := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.Sessions = sessions
+		options.Passkeys = passkeys
+		options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
+		options.ServerURL = passkeyLimitOrigin
+		options.InsecureCookie = true
+		options.TrustedProxyRanges = []netip.Prefix{netip.MustParsePrefix("10.129.0.0/23")}
+	})
+	held := time.Now()
+	ctx.now = func() time.Time { return held }
+	begin := func(client string) int {
+		request := httptest.NewRequest(http.MethodPost, passkeyLimitOrigin+"/auth/passkey/login/begin", strings.NewReader("{}"))
+		request.RemoteAddr = "10.129.0.5:40001"
+		request.Header.Set("X-Forwarded-For", client+", 10.129.1.1")
+		request.Header.Set("Origin", passkeyLimitOrigin)
+		request.Header.Set("Sec-Fetch-Site", "same-origin")
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response.Code
+	}
+	for n := range 10 {
+		if code := begin("203.0.113.1"); code == http.StatusTooManyRequests {
+			t.Fatalf("begin %d of one client behind the proxy answered 429, want it within the bound", n+1)
+		}
+	}
+	if code := begin("203.0.113.1"); code != http.StatusTooManyRequests {
+		t.Fatalf("the eleventh begin of one client behind the proxy answered %d, want 429", code)
+	}
+	if code := begin("203.0.113.2"); code == http.StatusTooManyRequests {
+		t.Fatal("another client behind the same proxy answered 429, want its own bound")
+	}
 }

@@ -76,7 +76,9 @@ func (l *passkeyLimiter) forgetIdle(now time.Time) {
 
 func (r *router) limitPasskeyRequests(limiter *passkeyLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
-		if !limiter.allow(auth.ForwardedAddress(req), r.now()) {
+		// The passkey routes answer anonymous callers, so the bound counts the address the
+		// connection vouches for: a direct caller cannot move it with X-Forwarded-For.
+		if !limiter.allow(auth.ConnectionAddress(req, r.ctx.trustedProxies), r.now()) {
 			w.Header().Set("Retry-After", "1")
 			writeCodeError(w, http.StatusTooManyRequests, "too many passkey requests: try again in a moment", "PASSKEY_RATE_LIMITED")
 			return
