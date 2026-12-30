@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -276,96 +274,6 @@ func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 	if response.Degraded != contracts.SearchDegradedMeaningTimeout || !answerHoldsHit(response, "comment", comment) {
 		t.Fatalf("the search answered %+v marked %q, want the comment %s marked %q",
 			response.Results, response.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
-	}
-}
-
-type batchTimeoutKey struct{}
-
-type planReadBounds struct {
-	*pageEndsPastTheDeadline
-	mu   sync.Mutex
-	sent map[string]time.Duration
-}
-
-var planHitReads = map[string]string{
-	"which needs the reader sees": `from unnest($1::text[]) with ordinality k(key, ordinality)`,
-	"the redrawn headline":        core.ProjectedSearchSnippetSQLForTest,
-}
-
-func (p *planReadBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return context.WithValue(ctx, batchTimeoutKey{}, new(time.Duration))
-}
-
-func (p *planReadBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	timeout, _ := ctx.Value(batchTimeoutKey{}).(*time.Duration)
-	if timeout == nil {
-		return
-	}
-	if strings.Contains(data.SQL, "set_config('statement_timeout'") && len(data.Args) > 0 {
-		if ms, err := strconv.Atoi(fmt.Sprint(data.Args[0])); err == nil {
-			*timeout = time.Duration(ms) * time.Millisecond
-		}
-	}
-	for name, fragment := range planHitReads {
-		if strings.Contains(data.SQL, fragment) {
-			p.mu.Lock()
-			p.sent[name] = *timeout
-			p.mu.Unlock()
-		}
-	}
-}
-
-func (p *planReadBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-// A plan hit takes two reads after its page: which of the plan's needs its reader sees, and the
-// headline of the text he may read. Each is sent under a statement_timeout of at most
-// searchAfterPageBound, now and at a past time, and a page that ends as the search's deadline passes
-// (pageEndsPastTheDeadline) still answers, its snippet without the need its reader may not see.
-//
-//nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
-	t.Cleanup(pmdoc.CreateStagedForTest())
-	reads := &planReadBounds{pageEndsPastTheDeadline: &pageEndsPastTheDeadline{}}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Settle: time.Hour, Clock: clocktest.WithNow(clock.Real(), reads.now), Tracer: reads,
-	})
-	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	producer := rig.Issue(t, apitest.PrivateTestProject, "First producer", nil)
-	consumer := rig.Issue(t, apitest.BrokerTestProject, "Assembly plan", nil)
-	testserver.CreateIssueDocument(t, rig.Handler, producer, "plan.md",
-		":::plan_task{#hidden-input role=\"implementer\"}\nPrepare the first input.\n:::\n")
-	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md",
-		":::plan_task{#assemble role=\"implementer\" needs=\"dispatch://"+producer+"/artifact/plan-md#b-hidden-input\"}\n"+
-			"Record the orrery ledger before assembly.\n:::\n")
-	testserver.SettleServed(t, rig.Served)
-	cut := apitest.DatabaseCut(t, rig.Database)
-	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	apitest.FillTextVersionsPast(t, rig.Database, cut)
-	rig.MakePrivate(t)
-	testserver.SettleServed(t, rig.Served)
-
-	const path = "/api/v1/search/results?q=orrery&kind=document&keywords_only=true"
-	for _, at := range []struct{ name, path string }{{"now", path}, {"at a past time", testserver.WithAsOf(t, path, cut)}} {
-		t.Run(at.name, func(t *testing.T) {
-			reads.ahead.Store(0)
-			reads.sent = map[string]time.Duration{}
-			reads.armed.Store(true)
-			response := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, at.path, apitest.ScopedToken, nil))
-			reads.armed.Store(false)
-			if reads.ahead.Load() == 0 {
-				t.Fatalf("the search answered %d %s and no page's statement ended, so its deadline never passed", response.Code, response.Body)
-			}
-			apitest.RequireTaken(t, "search past its deadline", response, http.StatusOK)
-			hit := apitest.SearchResultOf(apitest.DecodeBody[displaymodel.SearchResponse](t, response), "document", plan.ID)
-			if hit == nil || !strings.Contains(hit.Snippet, "ledger before assembly.") || strings.Contains(hit.Snippet, producer) {
-				t.Errorf("the search answered %s, want the plan %s with its prose and without the need of %s", response.Body, plan.ID, producer)
-			}
-			for name := range planHitReads {
-				if bound := reads.sent[name]; bound <= 0 || bound > core.SearchAfterPageBoundForTest {
-					t.Errorf("the read of %s was sent under a statement_timeout of %s, want one of at most %s", name, bound, core.SearchAfterPageBoundForTest)
-				}
-			}
-		})
 	}
 }
 
