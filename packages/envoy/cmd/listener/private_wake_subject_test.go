@@ -208,6 +208,7 @@ func TestTheRuleOfPrivateProjectsNamesTheSubjectsOfAWake(t *testing.T) {
 		{name: "a public event, a public entry that the record names too", project: wakeProject{token: "acme", session: of("ACME", "ACME", vaultedKey)}, list: listed, subjects: withProject},
 		{name: "a public event, a session that nothing names", project: wakeProject{session: of("")}, list: listed, subjects: shared},
 		{name: "a public event, an unread entry", project: wakeProject{session: wakeSession{named: true, unread: true}}, list: listed, reason: unsentSessionUnread, waits: true},
+		{name: "a public event, an unread entry and a record that names a private and a public project", project: wakeProject{session: wakeSession{named: true, unread: true, scopes: []sessionScope{{projects: []string{vaultedKey, "ACME"}, known: true}}}}, list: listed, reason: unsentSessionUnread, waits: true},
 		{name: "a public event, an unread entry, no private project", project: wakeProject{session: wakeSession{named: true, unread: true}}, list: none, subjects: shared},
 		{name: "a host's listener, a private project's wake", project: wakeProject{event: inVaulted}, list: listed, host: true, reason: unsentHostListener},
 		{name: "a host's listener, a public wake", project: wakeProject{token: "acme", session: of("ACME")}, list: listed, host: true, subjects: shared},

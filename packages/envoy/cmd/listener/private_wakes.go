@@ -128,7 +128,7 @@ func (s wakeSession) owners(private []string) (owners []string, judged bool) {
 	if s.owner != "" && (len(named) == 0 || slices.Contains(named, s.owner)) {
 		return nil, true
 	}
-	return privateAmong(named, private), len(named) > 0 || !s.unread
+	return privateAmong(named, private), !s.unread
 }
 
 func privateAmong(projects, private []string) []string {
