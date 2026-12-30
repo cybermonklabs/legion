@@ -258,7 +258,10 @@ WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(
   admission(project: string, since: number, window: ExactWindow) {
     const fields = `toUnixTimestamp64Milli(at) AS at_ms, seq,
   JSONExtract(event, 'admission', 'waiting', 'Array(String)') AS waiting`;
-    const scope = `project = ${literal(project)} AND kind = 'admission'`;
+    // Legion writes an admission snapshot without an issue (its contract's state event names none),
+    // and the table's key starts (project, issue_key): naming the empty issue reads that key range
+    // alone, not every row of the project, which grows with the project's other events.
+    const scope = `project = ${literal(project)} AND issue_key = '' AND kind = 'admission'`;
     return `SELECT ${fields}, toUInt8(0) AS prior
 FROM events.legion_state_events_public
 WHERE ${scope} AND at >= ${time(since)} AND at < ${time(ceilMs(window.toNs))}

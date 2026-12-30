@@ -51,21 +51,23 @@ const fillReserveMs = 20_000;
  * The sessions of `{hosts}` that a batch loaded from `{previous}` to `{observedAt}` changes, and
  * whether a reset other than of usage alone names them (`reset` 1): a reset can change any of
  * their earlier rows, a batch only their newest.
+ *
+ * The loaded batches are a scalar so that the loads are read once, and the two reads after it
+ * name only those `(host, batch)` pairs, the prefix of both tables' keys.
  */
 export const changedTimeSplitSessionsSql = `/* experiment:time-split:changed */
-  WITH loaded AS (
-    SELECT host, batch FROM transcripts.loads FINAL
+  WITH (
+    SELECT groupArray((host, batch)) FROM transcripts.loads FINAL
     WHERE host IN {hosts:Array(String)}
       AND loaded_at >= fromUnixTimestamp64Milli({previous:Int64}, 'UTC')
       AND loaded_at < fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')
-  )
+  ) AS loaded
   SELECT toString(host) AS host, session_id AS sessionId, max(reset) AS reset FROM (
     SELECT host, session_id, toUInt8(0) AS reset FROM events.session_batches
-    WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
+    WHERE (host, batch) IN (SELECT arrayJoin(loaded))
     UNION ALL
     SELECT host, session_id, toUInt8(1) FROM transcripts.resets FINAL
-    WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
-      AND ifNull(scope, '') != 'usage'
+    WHERE (host, batch) IN (SELECT arrayJoin(loaded)) AND ifNull(scope, '') != 'usage'
   )
   GROUP BY host, sessionId
   ORDER BY host, sessionId`;

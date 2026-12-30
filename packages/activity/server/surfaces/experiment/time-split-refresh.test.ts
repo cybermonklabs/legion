@@ -7,7 +7,7 @@ import { cutHostsSql } from "../../sources/cut-guard";
 import type { StoreReader } from "../../sources/store";
 import * as assembly from "../../sources/time-split-assemble";
 import { day, experimentModel, hour } from "./read.fixture";
-import { experimentTimeSplitRefresh } from "./time-split-refresh";
+import { changedTimeSplitSessionsSql, experimentTimeSplitRefresh } from "./time-split-refresh";
 
 const legionReason = "no Legion launch event for this worker session";
 
@@ -102,4 +102,14 @@ test("a session the experiment's issue ties found by a Legion title is a worker,
   } finally {
     assembled.mockRestore();
   }
+});
+
+test("the change read reads the loads once and the other tables only at the loaded batches", () => {
+  const reads = [...changedTimeSplitSessionsSql.matchAll(/FROM ([\w.]+)/g)].map(
+    ([, relation]) => relation
+  );
+  expect(reads).toEqual(["transcripts.loads", "events.session_batches", "transcripts.resets"]);
+  expect(
+    changedTimeSplitSessionsSql.match(/WHERE \(host, batch\) IN \(SELECT arrayJoin\(loaded\)\)/g)
+  ).toHaveLength(2);
 });

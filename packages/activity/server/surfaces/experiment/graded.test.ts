@@ -2358,6 +2358,6 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
     ["transcripts.messages"],
     ["events.dispatch_events_public"],
     ["transcripts.loads", "transcripts.load_starts"],
-    ["transcripts.resets", "transcripts.loads", "transcripts.tool_calls", "transcripts.sessions"],
+    ["transcripts.resets", "transcripts.tool_calls", "transcripts.sessions", "transcripts.loads"],
   ]);
 });

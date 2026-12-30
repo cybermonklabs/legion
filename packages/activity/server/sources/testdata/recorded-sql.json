@@ -670,7 +670,7 @@
     "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"intervals\":1}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"intervals\":1}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"intervals\":2}\n"
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "d948245cefe53bacc5b2eaba6102d4ae25750d0dfbd8b07eb91542d7f1666457",
     "params": [
       [
         "hosts",
@@ -688,7 +688,7 @@
     "ndjson": ""
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "d948245cefe53bacc5b2eaba6102d4ae25750d0dfbd8b07eb91542d7f1666457",
     "params": [
       [
         "hosts",
@@ -706,7 +706,7 @@
     "ndjson": ""
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "d948245cefe53bacc5b2eaba6102d4ae25750d0dfbd8b07eb91542d7f1666457",
     "params": [
       [
         "hosts",
@@ -724,7 +724,7 @@
     "ndjson": ""
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "d948245cefe53bacc5b2eaba6102d4ae25750d0dfbd8b07eb91542d7f1666457",
     "params": [
       [
         "hosts",
@@ -742,7 +742,7 @@
     "ndjson": ""
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "d948245cefe53bacc5b2eaba6102d4ae25750d0dfbd8b07eb91542d7f1666457",
     "params": [
       [
         "hosts",
@@ -760,7 +760,7 @@
     "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"call\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"first-row\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"no-start\",\"reason\":\"unproven_call\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset\",\"reason\":\"reset\"}\n{\"host\":\"fixture-guard\",\"sessionId\":\"reset-empty\",\"reason\":\"reset\"}\n"
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "d948245cefe53bacc5b2eaba6102d4ae25750d0dfbd8b07eb91542d7f1666457",
     "params": [
       [
         "hosts",
@@ -778,7 +778,7 @@
     "ndjson": "{\"host\":\"fixture-guard\",\"sessionId\":\"call\",\"reason\":\"unproven_call\"}\n"
   },
   {
-    "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
+    "fingerprint": "d948245cefe53bacc5b2eaba6102d4ae25750d0dfbd8b07eb91542d7f1666457",
     "params": [
       [
         "hosts",
@@ -1364,7 +1364,7 @@
     "ndjson": "{\"host\":\"fixture-revision\",\"sessionId\":\"invalidated-since\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"loaded-in-overlap\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"loaded-since\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"loading\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-4-floor\",\"revision\":\"4\"}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-5-shown-late\",\"revision\":\"5\"}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-6-kept-newest\",\"revision\":\"6\"}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-7\",\"revision\":\"7\"}\n"
   },
   {
-    "fingerprint": "51aa54bf2dc539c831882301c1911cd70090aecd54d7f8bb43a2e672afb47807",
+    "fingerprint": "72ed9f0152176a3da04145c1300db4e5cab1b21ab1a76150b455d79d5f5d0e78",
     "params": [
       [
         "hosts",
@@ -2798,7 +2798,7 @@
     "ndjson": "{\"experimentId\":\"fixture-edge\",\"host\":\"linux-experiments\",\"sessionId\":\"fixture-started-at-from\",\"title\":null,\"role\":\"runner\",\"startedAt\":1900000020005,\"endedAt\":null,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n{\"experimentId\":\"fixture-edge\",\"host\":\"linux-experiments\",\"sessionId\":\"fixture-ended-at-from\",\"title\":\"Unrelated title\",\"role\":\"runner\",\"startedAt\":1900000020000,\"endedAt\":1900000020005,\"evidence\":\"experiment_path\",\"state\":\"approximate\"}\n{\"experimentId\":\"fixture-experiment\",\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"title\":null,\"role\":\"runner\",\"startedAt\":1900000079000,\"endedAt\":1900000081000,\"evidence\":\"experiment_path\",\"state\":\"exact\"}\n"
   },
   {
-    "fingerprint": "9bf0591f33695dd095b36edb3bfc07c1bbcc97c4a6fe5e5c219da531db059150",
+    "fingerprint": "2883fe3635e60255579ee88784c70e4a5b64fab7bd28d74b5d093bb21cca5b3f",
     "params": [
       [
         "hosts",
@@ -3150,7 +3150,7 @@
     "ndjson": "{\"host\":\"fixture-recovery\",\"sessionId\":\"covered\",\"revision\":\"2\",\"completeThrough\":1900000025000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"usage\",\"revision\":\"1\",\"completeThrough\":1900000021000}\n{\"host\":\"fixture-recovery\",\"sessionId\":\"append\",\"revision\":\"1\",\"completeThrough\":1900000021000}\n"
   },
   {
-    "fingerprint": "ab54f76c337afc17d590f591cb04b4509aea04259ed5d9af62ed04f745c4469f",
+    "fingerprint": "08e083283236e097e9d05e1f99ea5c1266f70368b1791863fcc9259bcfbea20c",
     "params": [
       [
         "hosts",

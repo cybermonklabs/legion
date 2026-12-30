@@ -78,8 +78,6 @@ export const cutGuardPartKeys = 2_048;
 
 const observed = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
 const pairs = "(SELECT arrayJoin(arrayZip({hosts:Array(String)}, {sessions:Array(String)})))";
-const committed = `(SELECT host, batch FROM transcripts.loads FINAL
-      WHERE host IN {hosts:Array(String)} AND loaded_at < ${observed})`;
 
 /**
  * For each required host, its loads committed before the cut and its loads that started and have
@@ -109,23 +107,25 @@ export const cutHostsSql = `SELECT host, state, loads, top_batch AS batch, at, b
     GROUP BY host
   ) ORDER BY host, state`;
 
-const resetPart = `SELECT toString(host) AS host, session_id AS sessionId, 'reset' AS reason
-    FROM transcripts.resets FINAL
-    WHERE (host, session_id) IN ${pairs} AND ifNull(scope, '') != 'usage'
-      AND (host, batch) NOT IN ${committed}`;
+const resetPart = `SELECT DISTINCT toString(host) AS host, session_id AS sessionId, batch, 'reset' AS reason
+      FROM transcripts.resets FINAL
+      WHERE (host, session_id) IN ${pairs} AND ifNull(scope, '') != 'usage'`;
 
-const callPart = `SELECT toString(host), session_id, 'unproven_call'
-    FROM transcripts.tool_calls
-    WHERE (host, session_id) IN ${pairs} AND (host, batch) NOT IN ${committed}
-      AND (isNull(started_at) OR started_at < ${observed})`;
+const callPart = `SELECT DISTINCT toString(host), session_id, batch, 'unproven_call'
+      FROM transcripts.tool_calls
+      WHERE (host, session_id) IN ${pairs} AND (isNull(started_at) OR started_at < ${observed})`;
 
-const sessionPart = `SELECT toString(host), session_id, 'newer_session_row'
-    FROM transcripts.sessions
-    WHERE (host, session_id) IN ${pairs} AND (host, batch) NOT IN ${committed}`;
+const sessionPart = `SELECT DISTINCT toString(host), session_id, batch, 'newer_session_row'
+      FROM transcripts.sessions
+      WHERE (host, session_id) IN ${pairs}`;
 
 /**
  * The sessions of one part of the keys whose rows at the cut a batch the cut did not commit can have
  * changed, by reason.
+ *
+ * A host's loads grow with all its history, and the rows of these keys name few batches: the loads
+ * read names only those `(host, batch)` pairs, the loads key, so its cost does not grow with the
+ * host's other loads. `found` holds the rows so that each table is read once.
  */
 export function cutSessionsSql({ toolCalls = false, sessionsLatest = false }: CutDependencies) {
   const parts = [
@@ -133,9 +133,18 @@ export function cutSessionsSql({ toolCalls = false, sessionsLatest = false }: Cu
     ...(toolCalls ? [callPart] : []),
     ...(sessionsLatest ? [sessionPart] : []),
   ];
-  return `SELECT DISTINCT host, sessionId, reason FROM (
-    ${parts.join("\n    UNION ALL\n    ")}
-  ) ORDER BY host, sessionId, reason`;
+  return `WITH (
+    SELECT groupArray((host, sessionId, batch, reason)) FROM (
+      ${parts.join("\n      UNION ALL\n      ")}
+    )
+  ) AS found
+  SELECT DISTINCT tupleElement(row, 1) AS host, tupleElement(row, 2) AS sessionId, tupleElement(row, 4) AS reason
+  FROM (SELECT arrayJoin(found) AS row)
+  WHERE (tupleElement(row, 1), tupleElement(row, 3)) NOT IN (
+    SELECT toString(host), batch FROM transcripts.loads FINAL
+    WHERE (host, batch) IN (SELECT tupleElement(row, 1), tupleElement(row, 3) FROM (SELECT arrayJoin(found) AS row))
+      AND loaded_at < ${observed})
+  ORDER BY host, sessionId, reason`;
 }
 
 /** Every statement the guard can send, for recorders that accept only known statements. */

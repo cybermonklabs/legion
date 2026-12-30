@@ -408,11 +408,11 @@ storeTest(
   async () => {
     const since = 10 * hours;
     const snapshots = inline(
-      "project String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String",
+      "project String, issue_key String, kind String, at DateTime64(3, 'UTC'), seq UInt64, event String",
       [
-        `('EXA','admission',${ts(7 * hours)},1,'{"admission":{"waiting":[]}}')`,
-        `('EXA','admission',${ts(8 * hours)},2,'{"admission":{"waiting":["EXA-1"]}}')`,
-        `('EXA','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
+        `('EXA','','admission',${ts(7 * hours)},1,'{"admission":{"waiting":[]}}')`,
+        `('EXA','','admission',${ts(8 * hours)},2,'{"admission":{"waiting":["EXA-1"]}}')`,
+        `('EXA','','admission',${ts(13 * hours)},3,'{"admission":{"waiting":[]}}')`,
       ]
     );
     const bounds = window(since, 15 * hours);
