@@ -24,7 +24,9 @@ func TestResultPublicationKeepsCitationsAndMasksCredentials(t *testing.T) {
 	check.Attributes.When = "before_merge"
 	const citation = "dispatch://ACME-12/spec"
 	secret := "ds" + "p_" + strings.Repeat("abCdEf1", 6) + "z"
-	reading := "ACME-12 " + citation + " " + secret + " passed"
+	// An AWS access key id is letters and digits alone, so no rule about a word's characters drops it.
+	plain := credentialstest.SecretOf("an AWS access key id")
+	reading := "ACME-12 " + citation + " " + secret + " " + plain + " passed"
 	result := displaymodel.CheckResult{Observed: reading, CommitSHA: apitest.HeadCommit, Verdict: "pass"}
 	ciCheck := displaymodel.CheckBlock{BlockID: "c1", When: "before_merge", Text: reading}
 	for _, rows := range []struct{ name, line string }{
@@ -32,11 +34,13 @@ func TestResultPublicationKeepsCitationsAndMasksCredentials(t *testing.T) {
 		{"ci", core.CiVerdictLineForTest(ciCheck, "test ACME-12", "pass", apitest.HeadCommit)},
 	} {
 		t.Run(rows.name, func(t *testing.T) {
-			if strings.Contains(rows.line, secret) {
-				t.Error("the publication line kept the synthetic credential")
+			for _, planted := range []string{secret, plain} {
+				if strings.Contains(rows.line, planted) {
+					t.Errorf("the publication line kept the synthetic credential %q: %q", planted[:4], rows.line)
+				}
 			}
 			if !strings.Contains(rows.line, "ACME-12 "+citation+" … passed") {
-				t.Error("the publication line did not preserve the citation and its surrounding text")
+				t.Errorf("the publication line did not preserve the issue key, the citation and their surrounding text: %q", rows.line)
 			}
 		})
 	}
