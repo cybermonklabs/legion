@@ -252,12 +252,21 @@ export function threadsTabOn(search: string): boolean {
   return new URLSearchParams(search).get(THREADS_TAB.name) === THREADS_TAB.value;
 }
 
-export function threadsTabRoute(pathname: string, search: string): boolean {
-  return threadsTabOn(search) && parseIssuePath(pathname)?.kind === "threads";
+export function threadsTabRoute(
+  pathname: string,
+  search: string,
+  threads = threadsTabOn(search)
+): boolean {
+  return threads && parseIssuePath(pathname)?.kind === "threads";
 }
 
-export function unknownToShell(pathname: string, search: string, newPage = false): boolean {
-  return !newPage && !threadsTabOn(search) && parseIssuePath(pathname)?.kind === "threads";
+export function unknownToShell(
+  pathname: string,
+  search: string,
+  newPage = false,
+  threads = threadsTabOn(search)
+): boolean {
+  return !newPage && !threads && parseIssuePath(pathname)?.kind === "threads";
 }
 
 export function marginlessThreads(pathname: string, newPage = false): boolean {
@@ -377,8 +386,17 @@ export function buildProjectPath(route: ProjectRoute): string {
   return addressPath(document, query);
 }
 
+const CONVERSATION = "conversation";
+
+export const CONVERSATION_TODAY = { name: CONVERSATION, value: "today" } as const;
+
 export function conversationIsTree(search: string): boolean {
-  return new URLSearchParams(search).get("conversation") === "tree";
+  return new URLSearchParams(search).get(CONVERSATION) === "tree";
+}
+
+export function conversationAskedOf(search: string): "today" | "tree" | undefined {
+  const asked = new URLSearchParams(search).get(CONVERSATION);
+  return asked === "tree" || asked === CONVERSATION_TODAY.value ? asked : undefined;
 }
 
 const TREE_ROW = "row";
@@ -399,9 +417,13 @@ const TREE_MODE_KINDS: ReadonlySet<string> = new Set([
   "decisions",
 ]);
 
+export function isTreeModeKind(kind: string): boolean {
+  return TREE_MODE_KINDS.has(kind);
+}
+
 export function routeIsConversationTree(pathname: string, search = ""): boolean {
   const kind = parseIssuePath(pathname, search)?.kind;
-  return kind !== undefined && TREE_MODE_KINDS.has(kind) && conversationIsTree(search);
+  return kind !== undefined && isTreeModeKind(kind) && conversationIsTree(search);
 }
 
 export function routeHasMargin(

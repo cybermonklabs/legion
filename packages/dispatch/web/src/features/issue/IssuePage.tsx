@@ -49,7 +49,6 @@ import {
   parseIssuePath,
   treeRowOf,
   treeRowPath,
-  unknownToShell,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
@@ -62,8 +61,8 @@ import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import {
   keptConversationSwitch,
-  useConversationTreeShown,
-  useTreeViewsDrawn,
+  useConversationPage,
+  useThreadsRuledOut,
 } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
@@ -83,11 +82,12 @@ const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"))
 
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();
+  const threadsRuledOut = useThreadsRuledOut(search);
   const route = parseIssuePath(pathname, search);
   if (route === undefined) {
     return <NotFoundPage />;
   }
-  if (unknownToShell(pathname, search)) return <NotFoundPage />;
+  if (route.kind === "threads" && threadsRuledOut) return <NotFoundPage />;
   if (route.kind === "steps" && new URLSearchParams(search).has("task")) {
     return (
       <Navigate
@@ -305,10 +305,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
   const { search } = useLocation();
-  const threadsLanding = useThreadsLanding(route, landing, search);
+  const conversationPage = useConversationPage(route.key, issue.data, drawn.spec, search);
+  const threadsLanding = useThreadsLanding(route, landing, conversationPage.threads);
   const { pathname } = usePageAddress();
-  const conversationTree = useConversationTreeShown(route.key, issue.data?.parent, search);
-  const treeViews = useTreeViewsDrawn(route.key, drawn.spec, search);
+  const conversationTree = conversationPage.tree;
+  const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
@@ -505,6 +506,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </p>
     );
   }
+  if (route.kind === "threads" && !conversationPage.threads) return <NotFoundPage />;
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
     return <ContinuedRedirect to={landing.to} />;
   }
@@ -580,6 +582,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}
         keptSearch={keptConversationSwitch(search)}
+        threads={conversationPage.threads}
         onBeforeTabChange={(current) => {
           panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
         }}

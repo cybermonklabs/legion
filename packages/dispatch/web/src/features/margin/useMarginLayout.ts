@@ -1,6 +1,6 @@
 import { useLocation } from "react-router-dom";
 
-import { useConversationTreeHere } from "../conversation-tree/tree-here";
+import { useConversationHere } from "../conversation-tree/tree-here";
 import { type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
 import { routeHasMargin } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -28,7 +28,7 @@ export function useMarginLayout({
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
   const { pathname, search } = useLocation();
   const drawer = useMarginDrawer();
-  const treeHere = useConversationTreeHere(pathname, search) && drawer === undefined;
+  const treeHere = useConversationHere(pathname, search).tree && drawer === undefined;
   const hasMargin = routeHasMargin(pathname, search, treeHere);
   const desktopMargin = drawer === undefined && !isCompactViewport && hasMargin;
   return {

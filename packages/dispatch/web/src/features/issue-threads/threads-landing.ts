@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import type { ItemLanding, ItemRoute } from "../issue/useItemLanding";
-import { buildIssuePath, type IssueRoute, threadsTabOn } from "../refs/page-routes";
+import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 
 function itemRoute(route: IssueRoute): ItemRoute | undefined {
@@ -13,9 +13,9 @@ function itemRoute(route: IssueRoute): ItemRoute | undefined {
 export function useThreadsLanding(
   route: IssueRoute,
   landing: ItemLanding | undefined,
-  search: string
+  threads: boolean
 ): string | undefined {
-  const item = threadsTabOn(search) ? itemRoute(route) : undefined;
+  const item = threads ? itemRoute(route) : undefined;
   const comment = useQuery({
     ...commentQuery(item?.id),
     enabled: item?.kind === "comment",

@@ -4,7 +4,7 @@ import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { issueQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { MarginSlotProvider } from "../issue-page/margin-slot";
 import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { useMarginLayout } from "../margin/useMarginLayout";
@@ -13,6 +13,7 @@ import { conversationPage, IDS, KEY, sampleNodes, treeNode } from "./tree-fixtur
 
 function draws(viewport: number, path: string, client = new QueryClient()): boolean {
   const restoreViewport = stubViewport(viewport);
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
@@ -112,4 +113,25 @@ test("on the Spec, Verification and Decisions tabs the switch keeps today's marg
       draws(DESKTOP_WIDTH, path, known(0, [])),
     ]).toEqual([true, true, true, false, false]);
   }
+});
+
+test("with no stored choice, the rule draws the tree, and no margin, on an issue with no parent that is not done; a child or a done issue keeps today's margin, and so do the views where the tree holds no work", () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const known = (parent: string | null, closedAt: string | null) => {
+    const client = new QueryClient();
+    client.setQueryData(issueQuery(KEY).queryKey, {
+      closed_at: closedAt,
+      key: KEY,
+      parent,
+    } as never);
+    return client;
+  };
+  const conversation = `/issues/${KEY}/conversation`;
+  expect([
+    draws(DESKTOP_WIDTH, conversation, known(null, null)),
+    draws(DESKTOP_WIDTH, conversation, known("CORE-0", null)),
+    draws(DESKTOP_WIDTH, conversation, known(null, "2026-12-20T10:00:00Z")),
+    draws(DESKTOP_WIDTH, `${conversation}?conversation=today`, known(null, null)),
+    draws(DESKTOP_WIDTH, `/issues/${KEY}/spec`, known(null, null)),
+  ]).toEqual([false, true, true, true, true]);
 });

@@ -37,10 +37,12 @@ export function CreateIssueDialog({
   onClose,
   createIssue: create = createIssue,
   newPage = false,
+  threads,
 }: {
   onClose: () => void;
   createIssue?: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>;
   newPage?: boolean;
+  threads?: boolean;
 }): ReactNode {
   const location = useLocation();
   const navigate = useNavigate();
@@ -49,7 +51,7 @@ export function CreateIssueDialog({
   const specRef = useRef<MentionFieldHandle | null>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
   const projects = useQuery(projectsQuery());
-  const routeProject = unknownToShell(location.pathname, location.search, newPage)
+  const routeProject = unknownToShell(location.pathname, location.search, newPage, threads)
     ? undefined
     : routeProjectOf(location.pathname);
   const [project, setProject] = useState<string | undefined>(undefined);
