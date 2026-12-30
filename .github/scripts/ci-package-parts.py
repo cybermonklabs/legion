@@ -104,6 +104,9 @@ def assign(label, parts, *, separate_listener, share_tools):
         return 'vets'
     if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
         return 'events'
+    if 'client' in parts and 'events' in parts and (
+            inside(package, ENVOY + '/loadtest') or inside(package, ENVOY + '/internal/dispatch/store')):
+        return 'client'
     for name, root in [('web', WEB), ('scripts', SCRIPTS), ('writer', HOLD), ('infra', INFRA),
                        ('client', CLIENT), ('programs', PROGRAMS), ('api', API)]:
         if name in parts and inside(package, root):
