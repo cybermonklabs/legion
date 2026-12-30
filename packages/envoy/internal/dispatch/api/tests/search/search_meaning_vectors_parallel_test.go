@@ -402,7 +402,7 @@ func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	parameters := core.SearchParameters{Text: "cold queue", Limit: core.SearchDefaultLimit, Clock: fake, Viewer: apitest.EveryProjectViewer}
 	q := core.ServerNewMeaningQueueForTest(served.Server, parameters, []*core.MeaningVectorArmKindForTest{core.MeaningVectorIssueArmForTest, core.MeaningVectorAskArmForTest, core.MeaningVectorMessageArmForTest},
 		nil, fake.Now().Add(time.Minute), "", nil)
-	(*core.MeaningQueueStartedForTest(q)) = fake.Now()
+	(*core.MeaningQueueColdFromForTest(q)) = fake.Now()
 	fake.Advance(time.Second + time.Nanosecond)
 	refusing := refusingMeaningConn{errors.New("the item was sent, want it dropped")}
 	var dropped [][2]string

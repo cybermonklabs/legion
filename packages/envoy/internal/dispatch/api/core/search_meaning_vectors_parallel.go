@@ -265,7 +265,7 @@ type meaningQueue struct {
 	conn0Own                []*meaningItem
 	running, takers, held   int
 	firstHeld               bool
-	started                 time.Time
+	coldFrom                time.Time
 	mergedAt                time.Time
 	slowestWalk             time.Duration
 	slowestExact            time.Duration
@@ -577,7 +577,7 @@ func meaningUndo(ctx context.Context, conn meaningConn, savepoint string) error 
 func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.built, q.started = true, q.clock.Now()
+	q.built, q.coldFrom = true, q.clock.Now()
 	if failed {
 		q.causes = append(q.causes, SearchCauseReachFailed)
 	}
@@ -850,7 +850,7 @@ func (q *meaningQueue) coldTimeout() (time.Duration, bool) {
 	}
 	timeout := q.shareLocked(now)
 	if budget := cmp.Or(q.s.MeaningColdBudget, meaningColdBudget); budget > 0 {
-		timeout = min(timeout, q.started.Add(budget).Sub(now))
+		timeout = min(timeout, q.coldFrom.Add(budget).Sub(now))
 	}
 	return timeout, timeout > 0
 }
