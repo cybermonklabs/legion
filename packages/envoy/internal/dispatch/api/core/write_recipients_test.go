@@ -20,7 +20,7 @@ func TestAFailedReadOfWriteDestinationsNamesItsEventsInTheLog(t *testing.T) {
 		return nil, errors.New("the payload does not decode")
 	}}}
 	ids := []int64{41, 42}
-	if answer := server.WriteRecipients(t.Context(), ids); answer.Known || !slices.Equal(answer.EventIDs, ids) {
+	if answer := server.WriteRecipients(AsServer(t.Context()), ids); answer.Known || !slices.Equal(answer.EventIDs, ids) {
 		t.Errorf("write recipients = %+v, want an audience that is not known for events %v", answer, ids)
 	}
 	line, logged := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {

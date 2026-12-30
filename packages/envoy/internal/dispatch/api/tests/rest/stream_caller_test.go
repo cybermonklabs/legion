@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -328,7 +329,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		const words = "The ferry left."
 		comment := apitest.CreateThreadComment(t, s.handler, issue.Key, map[string]any{"body": words}, "alice")
 		given := going.Hit{Kind: "comment", ID: comment.ID}
-		if err := api.ServerRecordGoingSourcesForTest(s.served, t.Context(), id, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: words}}, nil); err != nil {
+		if err := api.ServerRecordGoingSourcesForTest(s.served, store.WithSystemWork(t.Context()), id, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: words}}, nil); err != nil {
 			t.Fatalf("record the comment as given to the run: %v", err)
 		}
 		apitest.DeleteThreadComment(t, s.handler, comment.ID, "alice")
