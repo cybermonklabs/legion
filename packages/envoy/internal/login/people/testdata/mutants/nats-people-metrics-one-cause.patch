@@ -1,0 +1,16 @@
+# nats-people-metrics-one-cause: every failure on the way to Dispatch counts as no answer.
+# package: ./internal/login/people/
+# must fail: TestDispatchFailureMetricsAndContactAlarm/counts
+--- a/packages/envoy/internal/login/people/metrics.go
++++ b/packages/envoy/internal/login/people/metrics.go
+@@ -35,8 +35,8 @@
+ func (c Cause) Error() string { return string(c) }
+ 
+ func causeOf(err error) Cause {
+-	if cause, known := errors.AsType[Cause](err); known {
+-		return cause
++	if _, known := errors.AsType[Cause](err); known {
++		return NoAnswer
+ 	}
+ 	switch {
+ 	case errors.Is(err, ErrCutsPending):

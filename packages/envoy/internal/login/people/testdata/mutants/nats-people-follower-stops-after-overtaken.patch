@@ -4,11 +4,13 @@
 # must fail: TestTheFollowerAsksAgainAfterAnAnswerThatAnotherCopyOvertook/list-missing
 --- a/packages/envoy/internal/login/people/follower.go
 +++ b/packages/envoy/internal/login/people/follower.go
-@@ -43,4 +43,7 @@
- 		if ctx.Err() != nil {
- 			return
+@@ -44,6 +44,9 @@
+ 			err = errors.Join(err, f.expire(ctx))
  		}
-+		if applied.Outcome == accesswire.Late || applied.Outcome == accesswire.ListMissing {
+ 		if ctx.Err() != nil {
 +			return
 +		}
- 		f.tell(applied.Outcome, err)
++		if applied.Outcome == accesswire.Late || applied.Outcome == accesswire.ListMissing {
+ 			return
+ 		}
+ 		f.Metrics.count(applied.Outcome, err)

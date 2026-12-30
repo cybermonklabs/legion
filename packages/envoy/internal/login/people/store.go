@@ -69,10 +69,11 @@ type Store struct {
 }
 
 // Pending is one question to Dispatch. SentAt is the database's time from before the question was made, so
-// it is no later than the send.
+// it is no later than the send. ContactAt is the stored State.ContactAt, and nil where there is none.
 type Pending struct {
-	Question accesswire.Question
-	SentAt   time.Time
+	Question  accesswire.Question
+	SentAt    time.Time
+	ContactAt *time.Time
 }
 
 // State is the applied list as one read found it. Source is empty where no list counts: none is applied,
@@ -113,6 +114,13 @@ func (s State) Check(subject rights.Subject) error {
 
 func (s Store) table() string { return pgx.Identifier{s.Schema, "dispatch_access_state"}.Sanitize() }
 
+func (s Store) contact() string {
+	if s.CutOn {
+		return "begun_contact_at"
+	}
+	return "contact_at"
+}
+
 // heldRecord is the stored record where the stored bytes are its list's, and else the zero Record, so that
 // Dispatch sends the whole list again.
 func heldRecord(signed, hash string) accesswire.Record {
@@ -131,19 +139,21 @@ func unread(err error) error {
 }
 
 // BeginRead makes the next question to Dispatch, with the record of the applied list and the database's
-// time. With the cut on it answers ErrCutsPending while cuts have not begun (ResumeCuts).
+// time. With the cut on it answers ErrCutsPending, with ContactAt alone, while cuts have not begun
+// (ResumeCuts).
 func (s Store) BeginRead(ctx context.Context) (Pending, error) {
 	var signed, hash string
 	var waiting bool
 	var sent time.Time
-	if err := s.Pool.QueryRow(ctx, `select coalesce(signed_record, ''), coalesce(hash, ''), cardinality(pending_cuts) > 0, clock_timestamp() from `+s.table()).
-		Scan(&signed, &hash, &waiting, &sent); err != nil {
+	var contact *time.Time
+	if err := s.Pool.QueryRow(ctx, `select coalesce(signed_record, ''), coalesce(hash, ''), cardinality(pending_cuts) > 0, clock_timestamp(), `+s.contact()+` from `+s.table()).
+		Scan(&signed, &hash, &waiting, &sent, &contact); err != nil {
 		return Pending{}, unread(err)
 	}
 	if s.CutOn && waiting {
-		return Pending{}, ErrCutsPending
+		return Pending{ContactAt: contact}, ErrCutsPending
 	}
-	return Pending{Question: accesswire.NewQuestion(heldRecord(signed, hash)), SentAt: sent}, nil
+	return Pending{Question: accesswire.NewQuestion(heldRecord(signed, hash)), SentAt: sent, ContactAt: contact}, nil
 }
 
 // Read answers the applied list as a sign-in reads it (Access). Its error is ErrNoState where the row is
@@ -171,8 +181,8 @@ func (s Store) RequireFresh(ctx context.Context) error {
 }
 
 // ResumeCuts has StartCuts begin with the stored cuts that nothing has begun with, and stores that they
-// have. A copy that ends between the two leaves them to the next one, which begins with them again. With
-// the cut off it does nothing.
+// have. A copy that ends between the two leaves them to the next one, which begins with them again. Where
+// StartCuts fails, the error is ErrCutsPending. With the cut off it does nothing.
 func (s Store) ResumeCuts(ctx context.Context) error {
 	if !s.CutOn {
 		return nil
@@ -188,7 +198,7 @@ func (s Store) ResumeCuts(ctx context.Context) error {
 		return ErrCutsPending
 	}
 	if err := s.StartCuts(ctx, waiting); err != nil {
-		return fmt.Errorf("people: begin with the cuts of Dispatch's access list: %w", err)
+		return fmt.Errorf("%w: %w", ErrCutsPending, err)
 	}
 	if _, err := s.Pool.Exec(ctx, `update `+s.table()+` set
 			begun_contact_at = case when pending_cuts <@ $1::bigint[] then contact_at else begun_contact_at end,
@@ -202,15 +212,11 @@ func (s Store) ResumeCuts(ctx context.Context) error {
 // minutes ago, with the row that cuts the connections that depend on it. It answers that row's number, and
 // nil at every other call, also where the loss is stored already.
 func (s Store) ExpireContact(ctx context.Context) ([]int64, error) {
-	contact := "contact_at"
-	if s.CutOn {
-		contact = "begun_contact_at"
-	}
 	var cuts []int64
 	err := logindb.InTx(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
 		var epoch int64
 		err := tx.QueryRow(ctx, `select epoch + 1 from `+s.table()+`
-			where not lost and signed_record is not null and `+contact+` <= clock_timestamp() - `+contactLasts+` for update`).Scan(&epoch)
+			where not lost and signed_record is not null and `+s.contact()+` <= clock_timestamp() - `+contactLasts+` for update`).Scan(&epoch)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}

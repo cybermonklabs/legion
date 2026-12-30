@@ -447,7 +447,27 @@ Private or preparing projects, and limited members, depend on contact with Dispa
 Their login ends no later than ten minutes after the database's last usable request-send time, less the two-second server margin, on the hub's request clock.
 A lost contact refuses them as `access_contact_lost`.
 Full-member public-only sessions and project-free platform services retain their existing rules.
-The source-state writer and closure runner must be configured before treating this admission check as a ten-second connected-session cut.
+
+With `BROKER_NATS_ACCESS_LIST_KEYS` set, each broker process asks Dispatch for the list itself, by `POST /api/v2/access/list`.
+It waits up to 2 seconds between two questions, as the signed answer says, and gives up a question after 3 seconds.
+The processes share the one applied list in the login's database, so an answer to any of them counts for all.
+Where the broker cuts connections (`BROKER_NATS_SERVER_NAMES`), a process that applies a new list has the cut begin at once for each right that the list takes away.
+Such a connection ends within ten seconds of the change in Dispatch, while Dispatch, the login's database and the hub's servers answer.
+Without that cut, the connection stays until its login ends, and the stored cuts begin once the cut is set up.
+The start logs `Dispatch's access list` with `state=on` and `cut=true` or `cut=false`, and with `state=off` where the setting is unset.
+
+**While Dispatch gives no usable answer,** the last applied list goes on counting:
+
+- Full members whose projects are all public, and platform services that name no project, stay connected.
+  They also sign in again, a person as long as the broker's kept answer about that person is usable.
+
+- Sessions with a private or preparing project, and sessions of limited members, stay until ten minutes after the last usable question.
+  From then on they are refused as `access_contact_lost`.
+
+- A hold, or a right that somebody loses in Dispatch in that time, is not known to the auth service.
+  It takes effect with Dispatch's next usable answer.
+
+[What to alert on](#what-to-alert-on) has the alarm for it, which holds after one minute, and what to do for each cause.
 
 **To end one pod of a service, or a Google service account's tokens**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
@@ -4827,6 +4847,9 @@ own listing, and a profile's name only from the profiles file.
 | `broker_nats_cut_looks_late_total` | counter | `part` | Each look that began more than 4 seconds after any pod was last done with one. `part` is `hub`: the ended rights are read and the hub's servers are asked. The first look after a time without any broker counts too. |
 | `broker_nats_cut_last_look_timestamp_seconds` | gauge | `part` | When any pod was last done with a look, by the database's clock, as this pod last read it. 0 until it has read one. |
 | `broker_nats_cut_unlabelled_total` | counter | | Each connection of a session or a service that a look found without a label. Nothing tells whose it is, so it was cut with the first right that ended. |
+| `broker_nats_access_list_answers_total` | counter | `outcome` | Each verified answer of Dispatch to this pod's question for its access list, on a broker with `BROKER_NATS_ACCESS_LIST_KEYS`. `outcome` is `current` (the applied list is the newest), `renumbered` (the same list under a new number), `new_list` (another list, which the pod applied), `late` or `list_missing` (another pod applied a newer answer meanwhile, and the pod asks again), `unknown` (Dispatch cannot say which list is the newest) or `contradicts` (Dispatch answered an older list than it did before, or another one under the same number, and the applied one stays). |
+| `broker_nats_access_list_failures_total` | counter | `cause` | Each round of that question that failed, once by its cause. `cause` is `locked` (Dispatch does not answer while a change of its access data is open), `unavailable` (Dispatch refused in another way, also a release of it without that route), `no_answer` (no whole answer in 3 seconds, or one that came too late to count), `bad_answer` (the answer does not read, or no key of the setting signed it for this question), `identity_refused` (Dispatch refused the broker's own token, or its file cannot be read), `database` (the login's database was not read or written) or `cuts_not_begun` (the list is stored, and the cut has not begun with the connections that it takes a right from). |
+| `broker_nats_access_list_contact_timestamp_seconds` | gauge | | When the question was sent that Dispatch's newest usable answer is to, by the clock of the login's database, as this pod last read it there. An answer to another pod counts too. Where the broker cuts connections, an answer that brought cuts counts once they have begun. 0 until the pod has read one. |
 
 Each pod counts its own answers, attempts and reads, from zero at its start.
 [Run the broker locally](/legion/broker/guides/run-locally/#read-the-log-and-the-metrics) shows a
@@ -4886,6 +4909,38 @@ the broker.
 - **Connections without a label:** an increase of `broker_nats_cut_unlabelled_total` by more than 10 in
   a minute. The auth service labels each connection that it admits, so one release or one server lets
   them in without it, and each cut then also ends good ones.
+
+- **Dispatch's access list does not arrive:** `time() - max(broker_nats_access_list_contact_timestamp_seconds) > 60`, on a broker with `BROKER_NATS_ACCESS_LIST_KEYS`.
+  The gauge is 0 where there never was a usable answer, so the expression holds then too.
+  Each pod shows what the login's database holds, so take the largest value across pods: a pod that has just started shows 0 until its first read.
+  With no pod up there is no series and the expression is silent, so have the alert also fire on a missing series.
+  Nine minutes after the alarm the sessions that depend on the contact are refused, so this alert is a page.
+  The broker supplies the metric alone: your monitoring evaluates the expression and delivers the alert.
+  The WARN line `people: Dispatch's access list is not confirmed, …` comes once at the start of such a time and names the first error.
+  The cause that rises in `broker_nats_access_list_failures_total` says where to look:
+
+  - `locked`: a change of Dispatch's access data is open.
+    Find out in Dispatch why it does not finish.
+
+  - `unavailable`: Dispatch runs and refuses.
+    Read its log, and check that its release answers the question.
+
+  - `no_answer`: check that Dispatch runs, and that the broker reaches `BROKER_PROJECT_ACCESS_URL`.
+
+  - `bad_answer`: compare the keys of `BROKER_NATS_ACCESS_LIST_KEYS` with the key that Dispatch signs with, above all after a rotation.
+
+  - `identity_refused`: check the token in `BROKER_PROJECT_ACCESS_TOKEN_FILE`, and that Dispatch lets its account ask.
+
+  - `database`: check the login's own database.
+    No session signs in while it is away.
+
+  - `cuts_not_begun`: Dispatch answers, and the auth service cannot start the cuts.
+    Look at the hub and at the `broker_nats_cut_*` metrics, not at Dispatch.
+
+  Where no cause rises, `broker_nats_access_list_answers_total` does, under `unknown` or `contradicts`.
+  Both are for whoever runs Dispatch: it may have been restored from an older backup.
+  The ERROR line `people: Dispatch's answer contradicts the applied access list, …` comes with `contradicts`.
+
 - **A hub that refuses the auth service:** `broker_nats_callout_login_refused`, 1 while the hub refuses
   each login level that the pod's auth service offers, or its key. That pod answers no NATS client.
   While each pod reports 1, no client that signs in through the auth service gets in anew, so alert as a page. The log line

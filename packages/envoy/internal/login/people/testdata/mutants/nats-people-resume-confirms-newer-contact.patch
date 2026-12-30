@@ -3,8 +3,8 @@
 # must fail: TestResumingCutsCannotConfirmAnotherCopysUnstartedCuts
 --- a/packages/envoy/internal/login/people/store.go
 +++ b/packages/envoy/internal/login/people/store.go
-@@ -205,7 +205,7 @@
- 		return fmt.Errorf("people: begin with the cuts of Dispatch's access list: %w", err)
+@@ -201,7 +201,7 @@
+ 		return fmt.Errorf("%w: %w", ErrCutsPending, err)
  	}
  	if _, err := s.Pool.Exec(ctx, `update `+s.table()+` set
 -			begun_contact_at = case when pending_cuts <@ $1::bigint[] then contact_at else begun_contact_at end,

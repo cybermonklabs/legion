@@ -1,0 +1,14 @@
+# nats-people-metrics-unstarted-contact: a list whose cuts have not begun moves the exported contact.
+# package: ./internal/login/people/
+# must fail: TestDispatchFailureMetricsAndContactAlarm/alarm
+--- a/packages/envoy/internal/login/people/apply.go
++++ b/packages/envoy/internal/login/people/apply.go
+@@ -167,7 +167,7 @@
+ 				epoch = epoch + (lost or coalesce(contact_at <= clock_timestamp() - `+contactLasts+`, false))::int, lost = false,
+ 				fresh_after = null, pending_cuts = pending_cuts || $4::bigint[]
+ 			where $3 > clock_timestamp() - `+contactLasts+` and (fresh_after is null or $3 > fresh_after)
+-			returning `+s.contact(),
++			returning contact_at`,
+ 			verdict.Record.String(), verdict.Body, pending.SentAt, cuts).Scan(&contact)
+ 		switch {
+ 		case errors.Is(err, pgx.ErrNoRows):

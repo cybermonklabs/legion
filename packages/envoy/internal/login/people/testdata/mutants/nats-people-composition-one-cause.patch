@@ -1,0 +1,18 @@
+# nats-people-composition-one-cause: the follower is not told why Dispatch did not answer.
+# package: ./cmd/cipherd/
+# must fail: TestTheFollowersQuestionSaysWhyDispatchDidNotAnswer/an-open-change
+# must fail: TestTheFollowersQuestionSaysWhyDispatchDidNotAnswer/no-service
+# must fail: TestTheFollowersQuestionSaysWhyDispatchDidNotAnswer/no-such-route
+# must fail: TestTheFollowersQuestionSaysWhyDispatchDidNotAnswer/a-malformed-body
+# must fail: TestTheFollowersQuestionSaysWhyDispatchDidNotAnswer/a-refused-account
+--- a/packages/envoy/cmd/cipherd/dispatch_follower.go
++++ b/packages/envoy/cmd/cipherd/dispatch_follower.go
+@@ -26,7 +26,7 @@
+ 		cut.looks.begins = make(chan chan struct{})
+ 		cut.looks.resolveBy(newDispatchLosses(store, *cfg.AccessKeys))
+ 	}
+-	return &people.Follower{Store: store, Keys: *cfg.AccessKeys, Ask: askForAccessList(client), Clock: clock.Real(), Log: slog.Default(),
++	return &people.Follower{Store: store, Keys: *cfg.AccessKeys, Ask: client.AccessList, Clock: clock.Real(), Log: slog.Default(),
+ 		Metrics: people.NewMetrics(registry)}
+ }
+ 

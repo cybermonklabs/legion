@@ -3,8 +3,11 @@
 # must fail: TestTheFollowerAsksOneFreshQuestionAtATime
 --- a/packages/envoy/internal/login/people/follower.go
 +++ b/packages/envoy/internal/login/people/follower.go
-@@ -62,3 +62,4 @@
+@@ -65,6 +65,7 @@
+ 	}
  	asking, cancel := f.Clock.WithTimeout(ctx, askLasts)
  	defer cancel()
 +	go f.Ask(asking, pending.Question)
  	answer, err := f.Ask(asking, pending.Question)
+ 	if err != nil {
+ 		if _, known := errors.AsType[Cause](err); !known {

@@ -1,0 +1,14 @@
+# nats-people-metrics-stale-answer-renews: an answer that confirms nothing moves the exported contact.
+# package: ./internal/login/people/
+# must fail: TestDispatchFailureMetricsAndContactAlarm/alarm
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -75,7 +75,7 @@
+ 	storing, cancel := f.Clock.WithTimeout(ctx, storeLasts)
+ 	defer cancel()
+ 	applied, err := f.Store.Apply(storing, pending, answer, f.Keys)
+-	f.Metrics.contactAt(applied.ContactAt)
++	f.Metrics.contactAt(&pending.SentAt)
+ 	return applied, err
+ }
+ 

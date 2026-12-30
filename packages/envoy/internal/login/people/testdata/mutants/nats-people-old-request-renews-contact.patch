@@ -3,12 +3,12 @@
 # must fail: TestOnlyFreshAppliedStateRenewsContact/old_request
 --- a/packages/envoy/internal/login/people/apply.go
 +++ b/packages/envoy/internal/login/people/apply.go
-@@ -163,7 +163,7 @@
+@@ -166,7 +166,7 @@
  				begun_contact_at = case when cardinality(pending_cuts || $4::bigint[]) = 0 then greatest(contact_at, $3) else begun_contact_at end,
  				epoch = epoch + (lost or coalesce(contact_at <= clock_timestamp() - `+contactLasts+`, false))::int, lost = false,
  				fresh_after = null, pending_cuts = pending_cuts || $4::bigint[]
--			where $3 > clock_timestamp() - `+contactLasts+` and (fresh_after is null or $3 > fresh_after)`,
-+			where fresh_after is null or $3 > fresh_after`,
- 			verdict.Record.String(), verdict.Body, pending.SentAt, cuts)
+-			where $3 > clock_timestamp() - `+contactLasts+` and (fresh_after is null or $3 > fresh_after)
++			where fresh_after is null or $3 > fresh_after
+ 			returning `+s.contact(),
+ 			verdict.Record.String(), verdict.Body, pending.SentAt, cuts).Scan(&contact)
  		switch {
- 		case err != nil:

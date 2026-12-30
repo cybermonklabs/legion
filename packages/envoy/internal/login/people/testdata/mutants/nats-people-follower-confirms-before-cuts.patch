@@ -3,11 +3,14 @@
 # must fail: TestTheFollowerBeginsWaitingCutsBeforeItAsks
 --- a/packages/envoy/internal/login/people/follower.go
 +++ b/packages/envoy/internal/login/people/follower.go
-@@ -76,4 +76,6 @@
+@@ -83,7 +83,9 @@
+ 	reading, cancel := f.Clock.WithTimeout(ctx, storeLasts)
+ 	defer cancel()
  	if err := f.Store.ResumeCuts(reading); err != nil {
 -		return Pending{}, err
 +		store := f.Store
 +		store.CutOn = false
 +		return store.BeginRead(reading)
  	}
- 	return f.Store.BeginRead(reading)
+ 	pending, err := f.Store.BeginRead(reading)
+ 	f.Metrics.contactAt(pending.ContactAt)

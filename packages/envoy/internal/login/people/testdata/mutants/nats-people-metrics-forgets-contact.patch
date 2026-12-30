@@ -1,0 +1,18 @@
+# nats-people-metrics-forgets-contact: an answer that confirms nothing takes the exported contact away.
+# package: ./internal/login/people/
+# must fail: TestDispatchFailureMetricsAndContactAlarm/alarm
+--- a/packages/envoy/internal/login/people/metrics.go
++++ b/packages/envoy/internal/login/people/metrics.go
+@@ -92,7 +92,11 @@
+ }
+ 
+ func (m *Metrics) contactAt(at *time.Time) {
+-	if m == nil || at == nil {
++	if m == nil {
++		return
++	}
++	if at == nil {
++		m.contact.Set(0)
+ 		return
+ 	}
+ 	m.contact.Set(at.Unix())

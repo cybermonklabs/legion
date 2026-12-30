@@ -913,9 +913,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Old stored facts without a kind are compared as a full member's, but a personless session has no member kind to lose.
   Every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
   A personless session carries no member label.
+
+- The follower in `internal/login/people` (`Follower`) keeps the applied Dispatch list up to date.
+  It asks through `projectaccess`, verifies with `accesswire`, applies with its `Store`, and has the cut of `cmd/cipherd` begin with the rows of what was lost.
+  `cmd/cipherd` composes it and translates the errors of `projectaccess` to a fixed `people.Cause`, so `people` knows no HTTP client.
+  A question to Dispatch holds no transaction and no lock on the state's row, since a Dispatch that answers slowly would then keep the other processes from applying an answer or storing a lost contact.
+  Every process of the login asks for itself over the one state in the login's database, and none leads.
   Contact counts from the database's request-send time, and with cuts enabled a newer contact cannot extend admission or confirm Dispatch until its durable closure work has begun.
   The preceding usable deadline remains in force meanwhile.
-  The prepared path statement reads the current list hash and remaining database-clock contact without another trip or a state-row lock.
+  The metric of the contact is what the follower's own statements find in the state's row, so it covers the other processes and a restart.
+  Without a login database of its own (`BROKER_NATS_LOGIN_DATABASE_URL`) the follower uses the broker's pool, and a full pool there delays a cut.
+
+- A sign-in is judged by the applied list without a further trip to the login's database.
+  Its prepared path statement also reads the current list hash and remaining database-clock contact, and takes no state-row lock.
   The token-neutral verdict runs before a first path is written, and the write stands only while its judged hash is still applied.
   A listener's word renews an existing legacy path even where that verdict refuses the token.
   Native admission stores its held authority only if that statement still sees the hash by which it was judged.

@@ -1,0 +1,14 @@
+# nats-people-metrics-cuts-as-database: cuts that have not begun count as a failure of the database.
+# package: ./internal/login/people/
+# must fail: TestDispatchFailureMetricsAndContactAlarm/counts
+--- a/packages/envoy/internal/login/people/metrics.go
++++ b/packages/envoy/internal/login/people/metrics.go
+@@ -39,8 +39,6 @@
+ 		return cause
+ 	}
+ 	switch {
+-	case errors.Is(err, ErrCutsPending):
+-		return CutsNotBegun
+ 	case errors.Is(err, ErrSource):
+ 		return Database
+ 	case errors.Is(err, accesswire.ErrSignature), errors.Is(err, accesswire.ErrOtherQuestion), errors.Is(err, accesswire.ErrList):

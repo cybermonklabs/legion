@@ -3,13 +3,12 @@
 # must fail: TestTheBinaryFollowsDispatchWithTheCutOffAndOnlyWithKeys
 --- a/packages/envoy/cmd/cipherd/dispatch_follower.go
 +++ b/packages/envoy/cmd/cipherd/dispatch_follower.go
-@@ -8,3 +8,4 @@
-+	"github.com/sjawhar/envoy/accesswire"
- 	"github.com/sjawhar/envoy/clock"
- 	"github.com/sjawhar/envoy/internal/cipher/config"
- 	"github.com/sjawhar/envoy/internal/cipher/ends"
-@@ -16,3 +17,3 @@
+@@ -18,7 +18,7 @@
+ 
+ func newDispatchFollower(cfg config.NATSCallout, login *loginDatabase, client *projectaccess.Client, cut *connectionCut, registry *metrics.Registry) *people.Follower {
  	if cfg.AccessKeys == nil {
 -		return nil
 +		cfg.AccessKeys = new(accesswire.Keys)
  	}
+ 	store := people.Store{Pool: login.Pool, Schema: login.Schema, Cuts: ends.Store{Pool: login.Pool, Schema: login.Schema}}
+ 	if cut != nil {

@@ -3,12 +3,12 @@
 # must fail: TestCutOffPollingContinuesThroughLossAndLift
 --- a/packages/envoy/internal/login/people/store.go
 +++ b/packages/envoy/internal/login/people/store.go
-@@ -134,7 +134,7 @@
- 		Scan(&signed, &hash, &waiting, &sent); err != nil {
+@@ -150,7 +150,7 @@
+ 		Scan(&signed, &hash, &waiting, &sent, &contact); err != nil {
  		return Pending{}, unread(err)
  	}
 -	if s.CutOn && waiting {
 +	if waiting {
- 		return Pending{}, ErrCutsPending
+ 		return Pending{ContactAt: contact}, ErrCutsPending
  	}
- 	return Pending{Question: accesswire.NewQuestion(heldRecord(signed, hash)), SentAt: sent}, nil
+ 	return Pending{Question: accesswire.NewQuestion(heldRecord(signed, hash)), SentAt: sent, ContactAt: contact}, nil

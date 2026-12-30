@@ -2,17 +2,21 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/login/people"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func newDispatchFollower(cfg config.NATSCallout, login *loginDatabase, client *projectaccess.Client, cut *connectionCut) *people.Follower {
+func newDispatchFollower(cfg config.NATSCallout, login *loginDatabase, client *projectaccess.Client, cut *connectionCut, registry *metrics.Registry) *people.Follower {
 	if cfg.AccessKeys == nil {
 		return nil
 	}
@@ -22,7 +26,29 @@ func newDispatchFollower(cfg config.NATSCallout, login *loginDatabase, client *p
 		cut.looks.begins = make(chan chan struct{})
 		cut.looks.resolveBy(newDispatchLosses(store, *cfg.AccessKeys))
 	}
-	return &people.Follower{Store: store, Keys: *cfg.AccessKeys, Ask: client.AccessList, Clock: clock.Real(), Log: slog.Default()}
+	return &people.Follower{Store: store, Keys: *cfg.AccessKeys, Ask: askForAccessList(client), Clock: clock.Real(), Log: slog.Default(),
+		Metrics: people.NewMetrics(registry)}
+}
+
+func askForAccessList(client *projectaccess.Client) func(context.Context, accesswire.Question) (accesswire.Answer, error) {
+	return func(ctx context.Context, question accesswire.Question) (accesswire.Answer, error) {
+		answer, err := client.AccessList(ctx, question)
+		for _, failed := range []struct {
+			as    error
+			cause people.Cause
+		}{
+			{projectaccess.ErrListLocked, people.Locked},
+			{projectaccess.ErrListUnavailable, people.Unavailable},
+			{projectaccess.ErrListRefused, people.Unavailable},
+			{projectaccess.ErrListMalformed, people.BadAnswer},
+			{dispatchread.ErrBrokerRefused, people.IdentityRefused},
+		} {
+			if errors.Is(err, failed.as) {
+				return answer, fmt.Errorf("%w: %w", failed.cause, err)
+			}
+		}
+		return answer, err
+	}
 }
 
 func startDispatchFollower(ctx context.Context, follower *people.Follower, login *loginDatabase) {

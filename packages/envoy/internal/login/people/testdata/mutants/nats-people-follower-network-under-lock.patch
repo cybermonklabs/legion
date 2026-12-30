@@ -3,7 +3,8 @@
 # must fail: TestTheFollowerHoldsNoDatabaseLockWhileItAsks
 --- a/packages/envoy/internal/login/people/follower.go
 +++ b/packages/envoy/internal/login/people/follower.go
-@@ -62,3 +62,11 @@
+@@ -65,6 +65,14 @@
+ 	}
  	asking, cancel := f.Clock.WithTimeout(ctx, askLasts)
  	defer cancel()
 +	tx, err := f.Store.Pool.Begin(ctx)
@@ -15,3 +16,5 @@
 +		return Applied{}, err
 +	}
  	answer, err := f.Ask(asking, pending.Question)
+ 	if err != nil {
+ 		if _, known := errors.AsType[Cause](err); !known {

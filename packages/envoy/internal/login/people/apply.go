@@ -2,6 +2,7 @@ package people
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -14,11 +15,13 @@ import (
 )
 
 // Applied is what Apply made of an answer: accesswire's outcome, how long to wait until the next
-// question, and the numbers of the rows that it wrote for connections to cut.
+// question, and the numbers of the rows that it wrote for connections to cut. ContactAt is State.ContactAt
+// as the answer was stored, before any cut began, and nil where nothing was stored or there is none.
 type Applied struct {
-	Outcome accesswire.Outcome
-	Wait    time.Duration
-	Cuts    []int64
+	Outcome   accesswire.Outcome
+	Wait      time.Duration
+	Cuts      []int64
+	ContactAt *time.Time
 }
 
 type event struct{ kind, record, cause string }
@@ -131,17 +134,17 @@ func (s Store) Apply(ctx context.Context, pending Pending, answer accesswire.Ans
 		if err != nil {
 			return Applied{}, err
 		}
-		cuts, stored, err := s.store(ctx, pending, verdict, now.generation, events)
+		cuts, contact, stored, err := s.store(ctx, pending, verdict, now.generation, events)
 		if err != nil {
 			return Applied{}, err
 		}
 		if stored {
-			return Applied{Outcome: verdict.Outcome, Wait: verdict.Wait, Cuts: cuts}, s.ResumeCuts(ctx)
+			return Applied{Outcome: verdict.Outcome, Wait: verdict.Wait, Cuts: cuts, ContactAt: contact}, s.ResumeCuts(ctx)
 		}
 	}
 }
 
-func (s Store) store(ctx context.Context, pending Pending, verdict accesswire.Verdict, judgedBy int64, events []event) (cuts []int64, stored bool, err error) {
+func (s Store) store(ctx context.Context, pending Pending, verdict accesswire.Verdict, judgedBy int64, events []event) (cuts []int64, contact *time.Time, stored bool, err error) {
 	cuts = make([]int64, 0, len(events))
 	err = logindb.InTx(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
 		var generation int64
@@ -158,24 +161,25 @@ func (s Store) store(ctx context.Context, pending Pending, verdict accesswire.Ve
 			}
 			cuts = append(cuts, number)
 		}
-		tag, err := tx.Exec(ctx, `update `+s.table()+` set generation = generation + 1, signed_record = $1, body = coalesce($2, body),
+		err := tx.QueryRow(ctx, `update `+s.table()+` set generation = generation + 1, signed_record = $1, body = coalesce($2, body),
 				contact_at = greatest(contact_at, $3),
 				begun_contact_at = case when cardinality(pending_cuts || $4::bigint[]) = 0 then greatest(contact_at, $3) else begun_contact_at end,
 				epoch = epoch + (lost or coalesce(contact_at <= clock_timestamp() - `+contactLasts+`, false))::int, lost = false,
 				fresh_after = null, pending_cuts = pending_cuts || $4::bigint[]
-			where $3 > clock_timestamp() - `+contactLasts+` and (fresh_after is null or $3 > fresh_after)`,
-			verdict.Record.String(), verdict.Body, pending.SentAt, cuts)
+			where $3 > clock_timestamp() - `+contactLasts+` and (fresh_after is null or $3 > fresh_after)
+			returning `+s.contact(),
+			verdict.Record.String(), verdict.Body, pending.SentAt, cuts).Scan(&contact)
 		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return false, ErrOldRequest
 		case err != nil:
 			return false, fmt.Errorf("people: store Dispatch's access list: %w", err)
-		case tag.RowsAffected() == 0:
-			return false, ErrOldRequest
 		}
 		stored = true
 		return true, nil
 	})
 	if err != nil || !stored {
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	return cuts, true, nil
+	return cuts, contact, true, nil
 }
