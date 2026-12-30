@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const childStatusController = "ses-child-project-controller"
-
 func childStatusRig(t *testing.T) *testserver.LegionStatusRig {
 	t.Helper()
 	return childStatusRigOn(t, testserver.TestServerOptions{})
@@ -37,23 +35,7 @@ func childStatusRig(t *testing.T) *testserver.LegionStatusRig {
 func childStatusRigOn(t *testing.T, serving testserver.TestServerOptions) *testserver.LegionStatusRig {
 	t.Helper()
 	serving.ParentStatusRuleProjects = []string{apitest.BrokerTestProject}
-	return provenSessionsRigOn(t, serving)
-}
-
-func provenSessionsRigOn(t *testing.T, serving testserver.TestServerOptions) *testserver.LegionStatusRig {
-	t.Helper()
-	serving.Settle = time.Hour
-	rig := testserver.NewLegionStatusRigOn(t, serving)
-	apitest.RequireTaken(t, "bind the status controller without granting P0", rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut,
-		apitest.ControllerAPIPath(apitest.BrokerTestProject), map[string]any{"session": nil, "status_session": childStatusController, "revision": 1}), http.StatusOK)
-	apitest.RequireTaken(t, "require proven sessions", rig.AsPerson(t, http.MethodPut,
-		"/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
-	return rig
-}
-
-func setChildStatusAsPerson(t *testing.T, rig *testserver.LegionStatusRig, key, status string) {
-	t.Helper()
-	apitest.RequireTaken(t, "person sets status to "+status, rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}), http.StatusOK)
+	return testserver.ProvenSessionsRigOn(t, serving)
 }
 
 type childStatusRoute struct {
@@ -298,7 +280,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	} {
 		t.Run(row.prior+" to "+row.current, func(t *testing.T) {
 			child := rig.Issue(t, nil, root, row.prior)
-			setChildStatusAsPerson(t, rig, child, row.current)
+			testserver.SetChildStatusAsPerson(t, rig, child, row.current)
 			before := childStatusSnapshotOf(t, rig, root, child)
 			requireChildStatusRefusal(t, patch.Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", row.reason)
 			requireChildStatusUnchanged(t, rig, before, root, child)
@@ -314,14 +296,14 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "todo", root)
 		}
 		child := rig.Issue(t, nil, root, "backlog")
-		setChildStatusAsPerson(t, rig, child, "triage")
+		testserver.SetChildStatusAsPerson(t, rig, child, "triage")
 		apitest.RequireTaken(t, "the managing architect sets a never-run child a person moved back to triage to todo",
 			patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 		(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "todo", root)
 	})
 
 	t.Run("a child the controller put in backlog before anyone asked for its work", func(t *testing.T) {
-		controller := rig.ProvenSession(t, childStatusController)
+		controller := rig.ProvenSession(t, apitest.ChildStatusController)
 		child := rig.Issue(t, nil, root, "triage")
 		apitest.RequireTaken(t, "the controller puts the never-run child in backlog",
 			patch.Write(t, rig, controller, child, "backlog", false), http.StatusOK)
@@ -335,7 +317,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		as   apitest.LegionCredential
 	}{
 		{"person", rig.Credential(t, apitest.LegionBrowserSignIn)},
-		{"controller", rig.ProvenSession(t, childStatusController)},
+		{"controller", rig.ProvenSession(t, apitest.ChildStatusController)},
 	} {
 		t.Run("first admission after a title edit by the "+editor.name, func(t *testing.T) {
 			child := rig.Issue(t, nil, root, "backlog")
@@ -375,7 +357,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	}
 
 	t.Run("a child the controller stopped in backlog stays stopped", func(t *testing.T) {
-		controller := rig.ProvenSession(t, childStatusController)
+		controller := rig.ProvenSession(t, apitest.ChildStatusController)
 		for _, prior := range []string{"todo", "in_progress"} {
 			child := rig.Issue(t, nil, root, prior)
 			apitest.RequireTaken(t, "the controller stops the child", patch.Write(t, rig, controller, child, "backlog", false), http.StatusOK)
@@ -435,7 +417,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 
 	t.Run("the credential of another project's controller proves no authority here", func(t *testing.T) {
 		foreignController := rig.BrokerCredential(t, "controller of a different project", func(answer *ciphertoken.Introspection) {
-			answer.Session = childStatusController
+			answer.Session = apitest.ChildStatusController
 			answer.Projects = []string{apitest.LegionOtherProject}
 		})
 		before := childStatusSnapshotOf(t, rig, root, child)
@@ -466,7 +448,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	})
 
 	t.Run("only the controller or a person moves a paused child back to todo", func(t *testing.T) {
-		controller := rig.ProvenSession(t, childStatusController)
+		controller := rig.ProvenSession(t, apitest.ChildStatusController)
 		person := rig.Credential(t, "a personal token holding person")
 		for _, as := range []apitest.LegionCredential{controller, person} {
 			child := rig.Issue(t, nil, root, "todo")
@@ -479,7 +461,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 
 	t.Run("controller attribution and the protected root backlog marker", func(t *testing.T) {
 		target := rig.Issue(t, []string{"legion"}, "", "in_progress")
-		controller := rig.ProvenSession(t, childStatusController)
+		controller := rig.ProvenSession(t, apitest.ChildStatusController)
 		expectEvent := func(key, status, role, rights string) {
 			t.Helper()
 			var gotStatus, gotRole, gotRights string
@@ -505,7 +487,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		expectEvent(child, "todo", "controller", "true")
 
 		person := apitest.LegionCredential{Send: rig.Bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson),
-			map[string]any{"kind": "session", "id": childStatusController})}
+			map[string]any{"kind": "session", "id": apitest.ChildStatusController})}
 		apitest.RequireTaken(t, "person names the controller session without taking its role", patch.Write(t, rig, person, target, "todo", false), http.StatusOK)
 		expectEvent(target, "todo", "", "")
 		apitest.RequireTaken(t, "person parks the root", patch.Write(t, rig, person, target, "backlog", false), http.StatusOK)
@@ -594,7 +576,7 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	controller := rig.ProvenSession(t, childStatusController)
+	controller := rig.ProvenSession(t, apitest.ChildStatusController)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			issue := rig.Issue(t, []string{"Legion", "keep"}, "", "in_progress")
@@ -604,7 +586,7 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 			before := childStatusSnapshotOf(t, rig, issue)
 			for _, as := range []apitest.LegionCredential{
 				architect, rig.Credential(t, apitest.LegionDaemonToken),
-				{Send: rig.Bearer("agent-token", map[string]any{"kind": "session", "id": childStatusController})},
+				{Send: rig.Bearer("agent-token", map[string]any{"kind": "session", "id": apitest.ChildStatusController})},
 			} {
 				requireChildStatusRefusal(t, as.Send(t, http.MethodPatch, path, replace), "LEGION_LABEL_NOT_PERMITTED", "legion")
 				requireChildStatusUnchanged(t, rig, before, issue)
@@ -634,7 +616,7 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 				if tc.controller {
 					wantRole = "controller"
 				}
-				if role != wantRole || statusChanged || (actor == childStatusController) != tc.controller {
+				if role != wantRole || statusChanged || (actor == apitest.ChildStatusController) != tc.controller {
 					t.Errorf("label-only PATCH event: actor=%q role=%q changed status=%t; want role=%q and no status change",
 						actor, role, statusChanged, wantRole)
 				}
@@ -716,7 +698,7 @@ func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 	rig := childStatusRig(t)
 	caller := testserver.NewBrokerCaller(t)
 	token := apitest.LiveNamedToken(caller.Jkt)
-	token.Session = childStatusController
+	token.Session = apitest.ChildStatusController
 	rig.Broker.Says("moving-controller", token)
 	for _, move := range []struct {
 		status  string
@@ -725,7 +707,7 @@ func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 		t.Run(move.status, func(t *testing.T) {
 			root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			if _, err := rig.Database.Pool.Exec(t.Context(), `update project_controllers set status_session = $1 where project_key = $2`,
-				childStatusController, apitest.BrokerTestProject); err != nil {
+				apitest.ChildStatusController, apitest.BrokerTestProject); err != nil {
 				t.Fatal(err)
 			}
 			hold, err := rig.Database.Pool.Begin(t.Context())
@@ -833,7 +815,7 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	child := rig.Issue(t, nil, root, "done")
 	caller := testserver.NewBrokerCaller(t)
 	token := apitest.LiveNamedToken(caller.Jkt)
-	token.Session = childStatusController
+	token.Session = apitest.ChildStatusController
 	rig.Broker.Says("reopening-controller", token)
 	reopen := caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "reopening-controller", map[string]any{"status": "todo"})
 	response := httptest.NewRecorder()
