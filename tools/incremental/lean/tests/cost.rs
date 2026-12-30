@@ -923,11 +923,12 @@ fn a_run_reads_each_source_once() {
     assert!((size * 9 / 10..size * 3 / 2).contains(&more), "{more} bytes more are read for a source of {size}");
 }
 
-/// The recorder sees a step run its assembler, and the record of the step has the digest of that file. A run in which one
-/// step runs reads the bytes of that program once. A run in which many steps run reads them at most once for each step that
-/// began before the record of the first of them came to the engine, and not once for each step: the engine hands the
-/// digests that recorders read in the run to the plug-in, and the recorder of a later step reads a file again only where
-/// its stamp moved.
+/// The recorder sees a step run its assembler, and the record of the step has the digest of that file. A run reads the bytes of that
+/// program once, whether one step runs or many: the engine hands the digests that recorders read in the run to the plug-in, and the
+/// recorder of a later step reads a file again only where its stamp moved.
+///
+/// One job at a time: steps that begin before the record of the first one came each read all programs that they run, and how many
+/// those are is a matter of time.
 #[test]
 fn a_run_reads_the_c_compiler_once() {
     let (size, steps): (usize, usize) = (8 << 20, 16);
@@ -941,21 +942,24 @@ fn a_run_reads_the_c_compiler_once() {
         fs::write(tools.join("as"), [fs::read(tools.join("as")).unwrap(), vec![0; size]].concat()).unwrap();
         project.uses(&json!({"cc_flags": [format!("-B{}", tools.display())]}));
         settle();
-        let (ran, first) = project.run();
+        let run = || {
+            let (is_good, ran, cost, [_, said]) = project.try_of(&["--jobs", "1"], &[]);
+            assert!(is_good, "{said}");
+            (ran, cost.read)
+        };
+        let (ran, first) = run();
         assert!(ran.len() > steps, "each module compiles, so each of the {steps} steps runs: {ran:?}");
         project.write_fast(&format!("{imports}-- two\n"));
         settle();
-        let (_, again) = project.run();
-        [first.read, again.read]
+        [first, run().1]
     });
     let ([first, again], size) = ([0, 1].map(|at| large[at] - small[at]), size as u64);
     println!(
         "for an assembler of {size} bytes {first} more are read where {steps} steps run, and {again} where one does"
     );
-    // Each of the four jobs of the run can begin a step before the first record comes; without the digests of the earlier
-    // steps, the run reads the assembler once for each of the steps.
-    assert!((size * 9 / 10..size * 8).contains(&first), "{first} bytes more are read for {steps} steps");
-    assert!((size * 9 / 10..size * 3 / 2).contains(&again), "{again} bytes more are read for an assembler of {size}");
+    for (more, steps) in [(first, steps), (again, 1)] {
+        assert!((size * 9 / 10..size * 3 / 2).contains(&more), "{more} bytes more are read for {steps} steps");
+    }
 }
 
 /// What else Lake makes is said once, also where the run fails.
