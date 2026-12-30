@@ -279,12 +279,22 @@ test("tree-delete: Delete in the menu takes away the reader's own post, and Ctrl
   await page.getByRole("menuitem", { name: /^Delete/ }).click();
   await expect(rowOf(page, `comment/${post}`)).toHaveCount(0);
 
-  await page.keyboard.press("Control+z");
   await expect(
-    page.locator("[data-tree-row]").filter({ hasText: "A reader that lags says so." })
-  ).toHaveCount(1);
+    rowOf(page, `comment/${kept}`),
+    "the row above takes the selection while the post is away"
+  ).toHaveAttribute("aria-selected", "true");
+
+  await page.keyboard.press("Control+z");
+  const back = page.locator("[data-tree-row]").filter({ hasText: "A reader that lags says so." });
+  await expect(back).toHaveCount(1);
   const words = (await readNodes(key)).filter((node) => node.kind === "comment");
   expect(words.length, "the post stands again beside the one that was kept").toBeGreaterThan(1);
+  await expect(back, "the post Ctrl+Z wrote again is the selected row").toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+  await expect(back, "and it holds the focus, so the keys act on it").toBeFocused();
+  await expect(rowOf(page, `comment/${kept}`)).toHaveAttribute("aria-selected", "false");
 });
 
 /** The tops of the rows drawn, by row. */

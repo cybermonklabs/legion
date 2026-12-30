@@ -124,10 +124,13 @@ export default function ConversationTreeTab({
   const lines = useTreeLines({ issueKey, onCreated, readAgain, treeNow });
   const { drop } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
+  /** The row Ctrl+Z brought back, selected once it is drawn again. */
+  const [cameBack, setCameBack] = useState<string | null>(null);
   const acts = useNodeActs({
     forget,
     issueKey,
     onTextRefused: (session, text) => setEditing({ draft: text, row: session.row }),
+    onUndone: setCameBack,
     treeNow,
   });
   created.current = (key, stored) =>
@@ -212,6 +215,12 @@ export default function ConversationTreeTab({
       return after;
     });
   }, []);
+
+  useLayoutEffect(() => {
+    if (cameBack === null || !itemOf.has(cameBack)) return;
+    setCameBack(null);
+    select(cameBack);
+  }, [cameBack, itemOf, select]);
 
   const focusAfterDrop = useRef<string | undefined>(undefined);
   useEffect(() => {
