@@ -163,9 +163,10 @@ func sameRuleset(a, b windowReadinessPolicy) bool {
 //   - a ruleset the read gave stays as it is where it is the same version, a deletion, or a newer
 //     revision (an event the read did not see), so its recorded_at does not move. Where an event
 //     recorded it since the read began at the revision the read gives, with other rules, the copy
-//     keeps the ruleset's id alone: whole-second revisions cannot say whether the read's answer came
-//     before or after that edit, so the next pass reads the rulesets again and settles it. Else the
-//     read's version is written;
+//     keeps the ruleset's id alone with a conflict mark, which no later delivery at that revision
+//     fills: whole-second revisions cannot say whether the read's answer came before or after that
+//     edit, so the next pass reads the rulesets again and settles it. Else the read's version is
+//     written, which clears a conflict mark;
 //   - a deletion the read did not give stays, so that a late edit finds it (recordReadinessPolicy);
 //   - a row of a ruleset the read did not give, recorded by an event since the read began, stays
 //     where it is a ruleset's id alone or its revision is later than the list: the list may not show
@@ -207,7 +208,8 @@ func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started,
 			case since && p.UpdatedAt.Equal(next.UpdatedAt) && p.Enforcement == "":
 				delete(want, p.ID) // the copy holds its id alone already
 			case since && p.UpdatedAt.Equal(next.UpdatedAt):
-				want[p.ID] = windowReadinessPolicy{Action: p.Action, BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{ID: p.ID, UpdatedAt: p.UpdatedAt}}
+				want[p.ID] = windowReadinessPolicy{Action: p.Action, Conflict: true,
+					BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{ID: p.ID, UpdatedAt: p.UpdatedAt}}
 			}
 		case p.Action == "deleted" || since && (p.Enforcement == "" || p.UpdatedAt.After(listed)):
 			// stays

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -25,6 +26,11 @@ func lockReadinessPolicyShared(ctx context.Context, tx pgx.Tx, repo string) erro
 
 type windowReadinessPolicy struct {
 	Action string `json:"action"`
+	// Conflict is whether two deliveries, or a delivery and a read at a server start, gave the ruleset
+	// other rules at one revision, which the copy cannot order. The copy holds the ruleset's id alone,
+	// and no witness at that revision fills it (recordReadinessPolicy): only a later revision, a
+	// deletion, or a read that began after the conflict (recordWindowRulesRead).
+	Conflict bool `json:"conflict,omitempty"`
 	githubapp.BranchRulesetSnapshot
 }
 
@@ -34,9 +40,11 @@ type windowReadinessPolicy struct {
 // delivered after the deletion is older than it, whatever revision it names. A witness of the same
 // revision replaces it only where it carries the ruleset, not its id alone, and carries its rules
 // where the stored witness does. Where both carry the ruleset with its rules at the same revision,
-// and they differ, the copy keeps the ruleset's id alone: whole-second revisions cannot order two
+// and they are not the same ruleset (sameRuleset, as a read at a server start compares them), the
+// copy keeps the ruleset's id alone with a conflict mark: whole-second revisions cannot order two
 // edits in one second, and deliveries can come out of order, so the next pass reads the rulesets
-// again and settles it.
+// again and settles it. A further witness at that revision cannot settle it, since it too can be
+// older than the others, so it leaves the mark.
 //
 // A ruleset the copy does not hold whole (no row, or its id alone) is one the latest read at a
 // server start did not list, one GitHub made since, or one an event named without what it requires.
@@ -60,7 +68,16 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 	if err := lockReadinessPolicy(ctx, tx, source.repo); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences as f (repo, ruleset_id, recorded_at, witness)
+	var stored windowReadinessPolicy
+	err := tx.QueryRow(ctx, `select witness from merge_window_readiness_policy_fences where repo = $1 and ruleset_id = $2`,
+		source.repo, witness.ID).Scan(&stored)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	whole := func(p windowReadinessPolicy) bool { return p.Enforcement != "" && p.Rules != nil }
+	conflict := err == nil && stored.Action != "deleted" && witness.Action != "deleted" && stored.UpdatedAt.Equal(witness.UpdatedAt) &&
+		(stored.Conflict || whole(stored) && whole(witness) && !sameRuleset(stored, witness))
+	_, err = tx.Exec(ctx, `insert into merge_window_readiness_policy_fences as f (repo, ruleset_id, recorded_at, witness)
 		select $1, $2, clock_timestamp(),
 			case when not e.loose and not e.held and b.since is not null and e.revision <= coalesce(b.until, '-infinity')
 				then $3::jsonb - 'enforcement' - 'rules' else $3::jsonb end
@@ -72,12 +89,8 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 			from merge_window_readiness_policy_fences m where m.repo = $1 and m.ruleset_id = $4) b on true
 		where e.loose or e.held or b.since is null or e.revision >= date_trunc('second', b.since)
 		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at,
-			witness = case when excluded.witness->>'action' is distinct from 'deleted'
-					and (f.witness->>'updated_at')::timestamptz = (excluded.witness->>'updated_at')::timestamptz
-					and coalesce(f.witness->>'enforcement', '') <> '' and coalesce(jsonb_typeof(f.witness->'rules'), 'null') <> 'null'
-					and coalesce(jsonb_typeof(excluded.witness->'rules'), 'null') <> 'null'
-					and f.witness - 'action' <> excluded.witness - 'action'
-				then excluded.witness - 'enforcement' - 'rules' else excluded.witness end
+			witness = case when $5 then (excluded.witness - 'enforcement' - 'rules') || '{"conflict": true}'::jsonb
+				else excluded.witness end
 		where excluded.witness->>'action' = 'deleted'
 			or f.witness->>'action' is distinct from 'deleted' and (
 				(f.witness->>'updated_at')::timestamptz < (excluded.witness->>'updated_at')::timestamptz
@@ -85,7 +98,7 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 					and coalesce(excluded.witness->>'enforcement', '') <> ''
 					and (coalesce(jsonb_typeof(excluded.witness->'rules'), 'null') <> 'null'
 						or coalesce(jsonb_typeof(f.witness->'rules'), 'null') = 'null'))`,
-		source.repo, witness.ID, witness, windowRulesReadID)
+		source.repo, witness.ID, witness, windowRulesReadID, conflict)
 	return err
 }
 

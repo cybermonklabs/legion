@@ -1,12 +1,13 @@
 kind: Changed
 body: >-
   The merge window and the merge bot read the rules of a branch from Dispatch's stored copy of the
-  repository's rulesets. A repository's repository_ruleset event changes the copy at once, with no
-  read of GitHub, and each server start reads the rulesets once. The read of the default branch's
-  rules on each reconcile pass and readiness sweep is gone. The copy also gives the merge methods the
-  rules allow, and the bot lands only where they allow squash. An event that GitHub's whole-second
-  revisions cannot order against the copy leaves the rules unread until the next pass reads the
-  rulesets again. An organization's own ruleset comes as a repository_ruleset event with no
+  repository's rulesets. A repository's repository_ruleset event that the copy can order changes the
+  copy at once, with no read of GitHub, and each server start reads the rulesets once. The read of
+  the default branch's rules on each reconcile pass and readiness sweep is gone. The copy also gives
+  the merge methods the rules allow, and the bot lands only where they allow squash. An event that
+  GitHub's whole-second revisions cannot order against the copy leaves the rules unread until the
+  next pass reads the rulesets again; no later delivery at that revision settles it. An
+  organization's own ruleset comes as a repository_ruleset event with no
   repository: each window repository of that organization reads its rulesets again at its next pass,
   and its rules are not read until then. A ruleset event that is parked, or whose envelope does not
   decode, leaves the rules unread until a pass that began after it reads them again. GitHub lists
