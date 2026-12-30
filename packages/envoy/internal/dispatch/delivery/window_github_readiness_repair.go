@@ -99,7 +99,9 @@ const windowReadinessDue = `with open_pulls as (
 		case when retry then '-infinity'::timestamptz end,
 		case when landing and (
 			(base_ref = trunk and (evidence->>'base' is distinct from base_sha or evidence->>'conflict' = 'UNKNOWN'))
-			or (base_ref <> trunk and base_sha is not null and evidence->>'base' is distinct from base_sha))
+			or (base_ref <> trunk and (
+				base_sha is not null and evidence->>'base' is distinct from base_sha
+				or base_sha is null and moved_at > coalesce(read_at, '-infinity'))))
 			then '-infinity'::timestamptz end,
 		case when read_at is null then known_at + $2::interval end,
 		case when not listing_owed and evidence->>'base' is distinct from moved_to
@@ -111,8 +113,9 @@ const windowReadinessDue = `with open_pulls as (
 			or nullif(evidence->>'review', '') is null or incomplete
 			then coalesce(read_at, known_at) + $2::interval end,
 		case when evidence->>'mergeability_pending' = 'true'
-			and (landing or not listing_owed or evidence->>'non_candidate' is distinct from 'true') then
+			and (landing or not listing_owed or pending_merge_at is not null) then
 			case when evidence->>'non_candidate' is distinct from 'true' and mergeability_retried is not true
+				and (landing or pending_merge_at is not null)
 				then coalesce(pending_merge_at, read_at) + $3::interval
 				when evidence->>'non_candidate' is distinct from 'true' or mergeability_retried is not true
 				then read_at + $2::interval end end,
@@ -128,8 +131,9 @@ const windowReadinessDue = `with open_pulls as (
 		greatest(due_at, case when head_repair_at >= coalesce(invalidated_at, '-infinity')
 			and (not landing or case when head_repair_base_sha is not null
 				then head_repair_base_sha = coalesce(base_sha, '')
+					and (base_sha is not null or head_repair_at >= coalesce(moved_at, '-infinity'))
 				else head_repair_at >= coalesce(
-					case when base_ref = trunk and evidence->>'base' is distinct from base_sha then moved_at end, '-infinity') end)
+					case when evidence->>'base' is distinct from base_sha then moved_at end, '-infinity') end)
 			and coalesce(same_head_repair, head_repair_at >= coalesce(head_at, '-infinity'))
 			then head_repair_at + $2::interval end) as due_at
 	from candidates where due_at is not null

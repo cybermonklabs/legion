@@ -311,6 +311,85 @@ func TestGitHubReadinessPushCensusRetriesOneStaleBase(t *testing.T) {
 	f.requireBase(t, "new-base")
 }
 
+func TestGitHubReadinessPushCensusKeepsKnownReleaseTipAfterStaleAnswer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newPushCensusFixture(t, "release", 1)
+	if err := ConfigureTaskReadinessRepositories(ctx, f.r.pool, []string{pushCensusRepo}); err != nil {
+		t.Fatal(err)
+	}
+	f.push(t, "release", "base", "release-new")
+	requireTip := func() {
+		t.Helper()
+		var got string
+		if err := f.r.pool.QueryRow(ctx, `select coalesce(sha, '') from workflow_task_readiness_base_tips
+			where repo = $1 and base_ref = 'release'`, pushCensusRepo).Scan(&got); err != nil || got != "release-new" {
+			t.Fatalf("recorded release tip = %q, want release-new: %v", got, err)
+		}
+	}
+	requireTip()
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	before := f.requests.Load()
+	_, err := f.r.readOwedGitHubReadiness(ctx)
+	if (err != nil && !errors.Is(err, errReadinessIncomplete)) || f.requests.Load()-before != 2 {
+		t.Fatalf("the stale census sent %d GraphQL requests, want two: %v", f.requests.Load()-before, err)
+	}
+	f.requireBase(t, "base")
+	requireTip()
+
+	f.answer("release-new")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	before = f.requests.Load()
+	f.runTargeted(t)
+	f.runDue(t)
+	f.requireBase(t, "release-new")
+	if got := f.requests.Load() - before; got == 0 || got > 2 {
+		t.Fatalf("release tip recovery sent %d GraphQL requests, want one or two", got)
+	}
+}
+
+func TestGitHubReadinessPendingPushCensusCandidateWaitsForCoverage(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	approve := func() {
+		f.fake.mu.Lock()
+		defer f.fake.mu.Unlock()
+		pull := f.fake.direct[7]
+		pull["reviewDecision"], pull["statusCheckRollup"] = "APPROVED", nil
+		if merge, ok := pull["potentialMergeCommit"].(map[string]any); ok {
+			merge["statusCheckRollup"] = nil
+		}
+	}
+	f.answer("new-base")
+	approve()
+	f.fake.mu.Lock()
+	f.fake.direct[7]["mergeable"] = "UNKNOWN"
+	f.fake.direct[7]["potentialMergeCommit"] = nil
+	f.fake.mu.Unlock()
+	f.push(t, "main", "base", "new-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("control: the push should start a census")
+	}
+	if got := readGitHubReadinessTest(t, f.r); got["mergeability_pending"] != true ||
+		got["review"] != "APPROVED" || got["non_candidate"] == true || got["rules"] == nil {
+		t.Fatalf("control: the census should store pending mergeability and rules for an approved candidate, got %v", got)
+	}
+	if next, err := f.r.nextPendingGitHubReadiness(t.Context()); err != nil ||
+		next.Before(f.clock.Now().Add(4*time.Minute)) || next.After(f.clock.Now().Add(pushCensusBound)) {
+		t.Errorf("the census candidate's next read is due at %s, want the five-minute fallback: %v", next, err)
+	}
+
+	f.answer("new-base")
+	approve()
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	before := f.named.Load()
+	f.runTargeted(t)
+	if got := readGitHubReadinessTest(t, f.r); got["conflict"] != "MERGEABLE" || f.named.Load()-before != 1 {
+		t.Fatalf("the fallback sent %d by-number reads and stored %v, want one read with settled mergeability", f.named.Load()-before, got)
+	}
+}
+
 func TestGitHubReadinessPushCensusCoversPendingNonCandidateWithoutDirectRetry(t *testing.T) {
 	t.Parallel()
 	f := newPushCensusFixture(t, "main", 1)
@@ -500,6 +579,30 @@ func TestGitHubReadinessPushCensusWakesLandingAfterOutOfOrderPush(t *testing.T) 
 	f.runTargeted(t)
 	if reads := f.named.Load(); reads != 1 {
 		t.Fatalf("the landing pull was already read for the current base, got %d by-number reads", reads)
+	}
+}
+
+func TestGitHubReadinessLandingReadsUnknownReleaseTip(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newPushCensusFixture(t, "release", 1)
+	if err := ConfigureTaskReadinessRepositories(ctx, f.r.pool, []string{pushCensusRepo}); err != nil {
+		t.Fatal(err)
+	}
+	seedLandingReadinessPull(t, f.r)
+	f.answer("release-new")
+	f.push(t, "release", "unseen-intermediate", "release-new")
+	var unknown bool
+	if err := f.r.pool.QueryRow(ctx, `select sha is null from workflow_task_readiness_base_tips
+		where repo = $1 and base_ref = 'release'`, pushCensusRepo).Scan(&unknown); err != nil || !unknown {
+		t.Fatalf("control: the out-of-order push should record an unknown release tip: %v", err)
+	}
+	before := f.named.Load()
+	f.runTargeted(t)
+	f.requireBase(t, "release-new")
+	f.runTargeted(t)
+	if got := f.named.Load() - before; got != 1 {
+		t.Fatalf("the unknown release tip sent %d by-number reads, want one", got)
 	}
 }
 

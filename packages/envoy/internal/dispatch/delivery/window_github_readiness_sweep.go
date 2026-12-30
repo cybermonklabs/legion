@@ -20,6 +20,8 @@ import (
 
 var errReadinessIncomplete = errors.New("readiness sweep incomplete")
 
+const windowReadinessPushReason = "base branch moved"
+
 const windowReadinessLastAttempt = `greatest(w.github_readiness_complete_at, w.github_readiness_empty_at)`
 
 const windowReadinessFirstPush = `least(w.github_readiness_push_at, w.github_readiness_census_push_at,
@@ -127,7 +129,7 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		case scope.gap != nil:
 			reason = "recorded event gap"
 		case scope.pushSeconds != nil && scope.hourlySeconds != nil && *scope.pushSeconds < *scope.hourlySeconds:
-			reason = "base branch moved"
+			reason = windowReadinessPushReason
 			due = now.Add(time.Duration(*scope.pushSeconds * float64(time.Second)))
 		case scope.hourlySeconds != nil:
 			reason = "hourly recovery"
@@ -202,7 +204,7 @@ func (r *WindowReconcile) readGitHubReadinessScope(ctx context.Context, scope wi
 	readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, repo.full), windowReadinessSweepTimeout)
 	defer cancel()
-	complete, err := r.sweepGitHubReadinessRepository(readCtx, repo, &cost)
+	complete, err := r.sweepGitHubReadinessRepository(readCtx, repo, reason == windowReadinessPushReason, &cost)
 	outcome := "complete"
 	switch {
 	case err != nil:
@@ -222,7 +224,7 @@ func (r *WindowReconcile) readGitHubReadinessScope(ctx context.Context, scope wi
 	return complete, err
 }
 
-func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, cost *windowPassCost) (bool, error) {
+func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, repo windowRepo, pushCensus bool, cost *windowPassCost) (bool, error) {
 	queue, err := r.readQueueForCoverage(ctx, repo, cost)
 	if err != nil {
 		return false, err
@@ -234,6 +236,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if err != nil {
 		return false, err
 	}
+	scope.pushCensus = pushCensus
 	var pushedBase string
 	if err := r.pool.QueryRow(ctx, `
 		select coalesce((select base_sha from merge_window_repositories w
@@ -448,6 +451,7 @@ type windowReadinessRepo struct {
 	windowRepo
 	trunk        string
 	taskSubjects map[int]windowReadinessTaskSubject
+	pushCensus   bool
 	repairs      map[int]windowReadinessRepair
 }
 
@@ -727,22 +731,29 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var settlement []byte
 	var checkVersion *int64
 	var policyAt *time.Time
+	var supersededBase bool
 	observed := ""
 	if o != nil {
 		observed = o.Head
 	}
 	if err := tx.QueryRow(ctx, `
 		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
-			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo)
+			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo),
+			coalesce(tip.sha <> f.github_readiness->>'base'
+				and tip.observed_at > (f.github_readiness->>'read_at')::timestamptz, false)
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
+		left join workflow_task_readiness_base_tips tip on tip.repo = f.repo and tip.base_ref = $4
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
+		repo.full, p.Number, observed, p.BaseRef).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt, &supersededBase); err != nil {
 		return false, err
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
 		_, native := repo.taskSubjects[p.Number]
 		return !native || p.Mergeable != "CONFLICTING", tx.Commit(ctx)
+	}
+	if supersededBase && held != nil && o != nil && o.BaseRef != repo.trunk && o.BaseRef == held.BaseRef && o.Base == held.Base {
+		return false, tx.Commit(ctx)
 	}
 	if held != nil && held.Head != p.Head {
 		var holdsCurrentHead bool
@@ -802,7 +813,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			if !samePendingMerge {
 				fence.MergeabilityRetried, fence.PendingMergeAt = false, nil
 			}
-			if pendingCandidate && fence.PendingMergeAt == nil && !fence.MergeabilityRetried {
+			if pendingCandidate && !repo.pushCensus && fence.PendingMergeAt == nil && !fence.MergeabilityRetried {
 				pendingAt := o.ReadAt
 				if samePendingMerge {
 					pendingAt = held.ReadAt
