@@ -34,6 +34,9 @@ const (
 	// soakProfileRate is the bytes of allocation between two samples of the server's heap
 	// profile: fine enough that the profile names what grew by a kilobyte a run.
 	soakProfileRate = 4096
+	// soakAgentCalls is the most goroutines that serve a call of the server's agent (agentCall)
+	// the server may run at the soak's end: the idle agent's claim and its renewal, two each.
+	soakAgentCalls = 4
 )
 
 // soakControlEnv, set to a number of bytes, runs c21's negative control: the server keeps that
@@ -142,9 +145,9 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	t.Logf("c21: %d runs ended in %v (%.1f a second), %d of them with a plan that waits; %d plans waiting at the end, %d agent processes started",
 		ran, soaked.Round(time.Second), float64(ran)/soaked.Seconds(), planned, states.total("waiting"), agents)
 	t.Logf("c21: the runs of the warming and the soak by case: %s", driver.words())
-	t.Logf("c21: the server's live heap outside the rooms and the caches %d KiB before and %d KiB after, %+.0f bytes a waiting plan (bound: under %d); outside the rooms %d KiB before and %d KiB after; the rooms %d KiB before and %d KiB after; the caches %s before and %s after; goroutines %d before and %d after; goleak: %.2000s",
+	t.Logf("c21: the server's live heap outside the rooms and the caches %d KiB before and %d KiB after, %+.0f bytes a waiting plan (bound: under %d); outside the rooms %d KiB before and %d KiB after; the rooms %d KiB before and %d KiB after; the caches %s before and %s after; goroutines %d before and %d after, and %d and %d serving an agent call; goleak: %.2000s",
 		before>>10, after>>10, serverPerRun, soakPerRun, restBefore.outside>>10, restAfter.outside>>10, restBefore.rooms>>10, restAfter.rooms>>10,
-		cachedBefore.words, cachedAfter.words, serverStart.goroutines, serverEnd.goroutines, serverEnd.verdict)
+		cachedBefore.words, cachedAfter.words, serverStart.goroutines, serverEnd.goroutines, serverStart.agentCalls, serverEnd.agentCalls, serverEnd.verdict)
 	t.Logf("c21: the server's heap grew most at %s", heapGrowth(sitesBefore, sitesAfter, 12))
 	t.Logf("c21: the agent's live heap %d KiB before and %d KiB after, %+.0f bytes a waiting plan (bound: under %d); goroutines %d before and %d after; goleak: %.2000s",
 		agentStart.live>>10, agentEnd.live>>10, agentPerRun, soakPerRun, agentStart.goroutines, agentEnd.goroutines, agentEnd.verdict)
@@ -185,8 +188,12 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 				bound.process, bound.start.goroutines, bound.end.goroutines, bound.end.verdict)
 		}
 		if bound.end.goroutines > bound.start.goroutines {
-			t.Errorf("the %s runs %d goroutines after the soak, want at most the %d it ran before it",
+			t.Errorf("the %s runs %d goroutines that serve no agent call after the soak, want at most the %d it ran before it",
 				bound.process, bound.end.goroutines, bound.start.goroutines)
+		}
+		if bound.end.agentCalls > soakAgentCalls {
+			t.Errorf("the %s runs %d goroutines that serve an agent call after the soak, want at most %d",
+				bound.process, bound.end.agentCalls, soakAgentCalls)
 		}
 	}
 }

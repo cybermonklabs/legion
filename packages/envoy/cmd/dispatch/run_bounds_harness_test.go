@@ -905,9 +905,9 @@ func p99(times []time.Duration) time.Duration {
 
 // leakLine is what one line of a goleak hook says (runBoundsLeakLine).
 type leakLine struct {
-	goroutines int
-	live       int64
-	verdict    string
+	goroutines, agentCalls int
+	live                   int64
+	verdict                string
 }
 
 // agentStarted is the line the server writes each time it starts its agent process.
@@ -940,17 +940,28 @@ func (s *runServer) signalLeaks(t *testing.T, process string) leakLine {
 	if err := syscall.Kill(pid, syscall.SIGUSR2); err != nil {
 		t.Fatalf("signal the %s's goleak hook: %v", process, err)
 	}
-	line := regexp.MustCompile(`run bounds test: ` + process + ` goroutines (\d+) live (\d+) goleak ([^\n]*)\n`)
-	found := testwait.Until(t, "the "+process+"'s goleak line", func() ([]string, bool) {
-		match := line.FindStringSubmatch(s.outputFrom(asked))
-		return match, match != nil
-	})
-	read := leakLine{verdict: found[3]}
-	if _, err := fmt.Sscan(found[1], &read.goroutines); err != nil {
-		t.Fatal(err)
+	return leakLineOf(t, process, testwait.Until(t, "the "+process+"'s goleak line", func() (string, bool) {
+		output := s.outputFrom(asked)
+		return output, leakLinePattern(process).MatchString(output)
+	}))
+}
+
+func leakLinePattern(process string) *regexp.Regexp {
+	return regexp.MustCompile(`run bounds test: ` + process + ` goroutines (\d+) agent calls (\d+) live (\d+) goleak ([^\n]*)\n`)
+}
+
+// leakLineOf reads the first of process's leak lines in output.
+func leakLineOf(t *testing.T, process, output string) leakLine {
+	t.Helper()
+	found := leakLinePattern(process).FindStringSubmatch(output)
+	if found == nil {
+		t.Fatalf("no leak line of the %s in %q", process, output)
 	}
-	if _, err := fmt.Sscan(found[2], &read.live); err != nil {
-		t.Fatal(err)
+	read := leakLine{verdict: found[4]}
+	for at, into := range []any{&read.goroutines, &read.agentCalls, &read.live} {
+		if _, err := fmt.Sscan(found[1+at], into); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return read
 }

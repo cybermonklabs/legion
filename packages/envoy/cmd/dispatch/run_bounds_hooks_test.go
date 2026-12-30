@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -201,10 +202,11 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // runBoundsLeakLine is what the server or its agent writes at each SIGUSR2: which of them writes
-// it, the goroutines it runs, its live heap after a collection, and either "marked" (the first
-// signal) or what goleak found beyond the marked ones, "none" or the stacks it found with each
-// line break written as " | ".
-const runBoundsLeakLine = "run bounds test: %s goroutines %d live %d goleak %s\n"
+// it, the goroutines it runs that serve no call of the server's agent and those that do
+// (agentCall), its live heap after a collection, and either "marked" (the first signal) or what
+// goleak found beyond the marked ones, "none" or the stacks it found with each line break written
+// as " | ".
+const runBoundsLeakLine = "run bounds test: %s goroutines %d agent calls %d live %d goleak %s\n"
 
 // liveAfterCollection is the live heap that a collection the process asks for finds, read where
 // no other collection ran beside it.
@@ -222,8 +224,9 @@ func liveAfterCollection() uint64 {
 }
 
 // agentCall serves one call of the server's agent, and its func1 watches that call's
-// connection. An idle agent always holds calls in flight that wait for a change of its runs, a
-// renewal and a claim for each free place, so they are no leak; the goroutine count bounds them.
+// connection. An idle agent holds a claim and a renewal in flight while the server waits for a
+// change of its runs, so they are no leak; the leak line counts them apart, and c21 bounds them
+// (soakAgentCalls).
 const agentCall = "github.com/sjawhar/envoy/internal/dispatch/api.(*AgentListener).serve"
 
 func reportLeaksOnSignal(process string) {
@@ -240,7 +243,8 @@ func reportLeaksOnSignal(process string) {
 			http.DefaultTransport.(*http.Transport).CloseIdleConnections()
 			if marked == nil {
 				marked = goleak.IgnoreCurrent()
-				fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, leastGoroutines(), liveAfterCollection(), "marked")
+				others, calls := leastGoroutines()
+				fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, others, calls, liveAfterCollection(), "marked")
 				continue
 			}
 			var found error
@@ -255,19 +259,49 @@ func reportLeaksOnSignal(process string) {
 			if found != nil {
 				verdict = strings.ReplaceAll(found.Error(), "\n", " | ")
 			}
-			fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, leastGoroutines(), liveAfterCollection(), verdict)
+			others, calls := leastGoroutines()
+			fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, others, calls, liveAfterCollection(), verdict)
 		}
 	}()
 }
 
-// leastGoroutines is the least of 20 counts of the process's goroutines 100 ms apart, so a
-// goroutine that ends within those 2 s, as a call of the idle agent does when it is answered and
-// the agent asks again, is not counted.
-func leastGoroutines() int {
-	least := runtime.NumGoroutine()
+// leastGoroutines is the least of 20 counts 100 ms apart of the process's goroutines that serve
+// no call of the server's agent, and the least of the goroutines that do (agentCall), so a
+// goroutine that ends within those 2 s is not counted.
+func leastGoroutines() (others, calls int) {
+	others, calls = goroutineCounts()
 	for range 20 {
 		time.Sleep(100 * time.Millisecond)
-		least = min(least, runtime.NumGoroutine())
+		other, call := goroutineCounts()
+		others, calls = min(others, other), min(calls, call)
 	}
-	return least
+	return others, calls
+}
+
+// goroutineCounts is how many of the process's goroutines serve no call of the server's agent,
+// and how many do: those with agentCall or its func1 on their stack.
+func goroutineCounts() (others, calls int) {
+	stacks := make([]byte, 1<<20)
+	for {
+		written := runtime.Stack(stacks, true)
+		if written < len(stacks) {
+			stacks = stacks[:written]
+			break
+		}
+		stacks = make([]byte, 2*len(stacks))
+	}
+	for goroutine := range bytes.SplitSeq(bytes.TrimSpace(stacks), []byte("\n\n")) {
+		if agentCallStack(goroutine) {
+			calls++
+		} else {
+			others++
+		}
+	}
+	return others, calls
+}
+
+// agentCallStack reports whether one goroutine's stack, as runtime.Stack writes it, runs agentCall
+// or its func1. The line that names the goroutine that started it is no frame of it.
+func agentCallStack(stack []byte) bool {
+	return bytes.Contains(stack, []byte("\n"+agentCall+"(")) || bytes.Contains(stack, []byte("\n"+agentCall+".func1("))
 }
