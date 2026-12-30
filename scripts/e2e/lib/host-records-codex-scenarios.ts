@@ -39,6 +39,11 @@ import {
 } from "./host-records-codex-fork-topics";
 import { codexTornSentUpgrade, codexTornSentReturnAndBack } from "./host-records-codex-torn-sent-upgrade";
 import { codexNewThreadRoleHeld, codexNewThreadRoleAbsent } from "./host-records-codex-role-new";
+import {
+  codexNewThreadRoleMovedKill,
+  codexNewThreadRolePerson,
+  codexNewThreadRoleWaiting,
+} from "./host-records-codex-moved-mail";
 import { codexLoadedRoleResume } from "./host-records-codex-role-resume";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
@@ -811,6 +816,15 @@ export class CodexScenarios {
           break;
         case "handled/new-thread-role-absent":
           await codexNewThreadRoleAbsent(this, dir);
+          break;
+        case "handled/new-thread-role-person":
+          await codexNewThreadRolePerson(this, dir);
+          break;
+        case "handled/new-thread-role-moved-kill":
+          await codexNewThreadRoleMovedKill(this, dir);
+          break;
+        case "handled/new-thread-role-waiting":
+          await codexNewThreadRoleWaiting(this, dir);
           break;
         case "upgrade/torn-sent-upgrade":
           await codexTornSentUpgrade(this, dir);
