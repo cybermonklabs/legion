@@ -313,6 +313,8 @@ type hiddenTwinWorld struct {
 	hidden   map[string]map[string]bool
 	labels   map[string]string
 	cut      asof.Cut
+
+	rewritePlant *hiddenRowsRewritePlant
 }
 
 func newHiddenTwinWorld(t *testing.T, side string) *hiddenTwinWorld {
@@ -975,8 +977,91 @@ func currentXid(t *testing.T, database *store.Store) string {
 	return xid
 }
 
+type hiddenRowsRewritePlant struct {
+	snapshot pgx.Tx
+	ctid     string
+	pid      int64
+	xid      string
+}
+
+func (w *hiddenTwinWorld) prepareRewritePlant(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	config := w.database.Pool.Config().ConnConfig
+	config.Database = "postgres"
+	holder, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect the rewrite plant to the postgres database: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	tx, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the rewrite plant transaction in postgres: %v", err)
+	}
+	if err := storetest.LetSitIdle(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	var xid string
+	if err := tx.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
+		t.Fatalf("assign the rewrite plant transaction id in postgres: %v", err)
+	}
+
+	snapshot, err := w.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the rewrite plant snapshot in the fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = snapshot.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	var ctid string
+	if err := snapshot.QueryRow(ctx, `select ctid::text from search_items where kind = 'comment' and id = $1`, w.base.deletedComment).Scan(&ctid); err != nil {
+		t.Fatalf("find the rewrite plant's search row before deleting its comment: %v", err)
+	}
+	w.rewritePlant = &hiddenRowsRewritePlant{snapshot: snapshot, ctid: ctid, pid: int64(holder.PgConn().PID()), xid: xid}
+}
+
+func (w *hiddenTwinWorld) releaseRewritePlantSnapshot(t *testing.T) {
+	t.Helper()
+	plant := w.rewritePlant
+	const visible = `select exists (select from search_items where kind = 'comment' and id = $1 and ctid = $2::text::tid)`
+	var before, after bool
+	if err := plant.snapshot.QueryRow(t.Context(), visible, w.base.deletedComment, plant.ctid).Scan(&before); err != nil {
+		t.Fatalf("read the rewrite plant's old comment row in the held snapshot: %v", err)
+	}
+	if err := w.database.Pool.QueryRow(t.Context(), visible, w.base.deletedComment, plant.ctid).Scan(&after); err != nil {
+		t.Fatalf("read the rewrite plant's old comment row in a fresh snapshot: %v", err)
+	}
+	if !before || after {
+		t.Fatalf("rewrite plant: old comment row %s visible before delete=%t, after delete=%t, want true and false", plant.ctid, before, after)
+	}
+	if err := plant.snapshot.Rollback(t.Context()); err != nil {
+		t.Fatalf("release the fixture snapshot before rewriting search_items: %v", err)
+	}
+}
+
+func (w *hiddenTwinWorld) requireRewritePlantXid(t *testing.T, drained string) {
+	t.Helper()
+	plant := w.rewritePlant
+	var held bool
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		select exists (
+			select from pg_stat_activity
+			where pid = $1 and datname = 'postgres' and datname <> current_database()
+			  and backend_xid = $2::text::xid8::xid and age(backend_xid) > age($3::text::xid8::xid)
+		)`, plant.pid, plant.xid, drained).Scan(&held); err != nil {
+		t.Fatalf("read the rewrite plant's transaction in pg_stat_activity: %v", err)
+	}
+	if !held {
+		t.Fatalf("rewrite plant: postgres backend %d does not hold xid %s older than %s", plant.pid, plant.xid, drained)
+	}
+}
+
 func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T, drained string) {
 	t.Helper()
+	if w.rewritePlant != nil {
+		w.releaseRewritePlantSnapshot(t)
+	}
 	began, first := time.Now(), ""
 	testwait.Until(t, w.side+": no transaction older than id "+drained+" and no older snapshot in its database",
 		func() (string, bool) {
@@ -1000,10 +1085,19 @@ func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T, drained string) {
 	if first != "" {
 		t.Logf("%s: the rewrite of search_items waited %v, first for %s", w.side, time.Since(began).Round(time.Millisecond), first)
 	}
-	for _, statement := range []string{`vacuum search_items`, `vacuum full search_items`} {
+	statements := []string{`vacuum search_items`, `vacuum full search_items`}
+	if w.rewritePlant != nil {
+		w.requireRewritePlantXid(t, drained)
+		statements = statements[1:]
+	}
+	for _, statement := range statements {
 		if _, err := w.database.Pool.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %s: %v", w.side, statement, err)
 		}
+	}
+	if w.rewritePlant != nil {
+		w.requireRewritePlantXid(t, drained)
+		t.Logf("rewrite plant: postgres backend %d held xid %s before and after VACUUM FULL, older than drain xid %s", w.rewritePlant.pid, w.rewritePlant.xid, drained)
 	}
 	var taken float64
 	var live int64
@@ -1022,7 +1116,11 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily) {
 	walk.read(t, "before the steps", walk.reads, true)
 	walk.beforeSteps = false
 	var drained string
-	for index, step := range hiddenRowsSteps() {
+	steps := hiddenRowsSteps()
+	for index, step := range steps {
+		if family == hiddenRowsKeywordReaders && index == len(steps)-1 {
+			walk.fixture.prepareRewritePlant(t)
+		}
 		walk.onBoth(t, step.name, func(t *testing.T, w *hiddenTwinWorld) {
 			write := step.fixture
 			if w == walk.twin {
