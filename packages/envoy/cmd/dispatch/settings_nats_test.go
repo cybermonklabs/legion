@@ -211,6 +211,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, id := range []string{"dispatch.*", `host"1`, "host\u200b1"} {
 			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+" holds a wildcard")
 		}
+		boot := resolveWith(t, map[string]string{roleDeliverySetting: "service", machineIDSetting: " a/b "})
+		if got, want := boot.RoleCaller.Subject, "envoy.roles.v1.send.dispatch.a/b"; got != want {
+			t.Errorf("%s: Dispatch asks the role service on %q, want %q", machineIDSetting, got, want)
+		}
+	},
+	roleDeliverySetting: func(t *testing.T) {
+		for value, want := range map[string]string{"": roleDeliveryListener, "listener": roleDeliveryListener, "service": roleDeliveryService} {
+			if boot := resolveWith(t, map[string]string{roleDeliverySetting: value, machineIDSetting: "dispatch"}); boot.RoleDelivery != want {
+				t.Errorf("%s=%q: RoleDelivery = %q, want %q", roleDeliverySetting, value, boot.RoleDelivery, want)
+			}
+		}
 	},
 })
 
