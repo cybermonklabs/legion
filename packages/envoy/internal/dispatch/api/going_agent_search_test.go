@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/websearch"
 )
 
-// standInSearch is a search provider under the test's hand: it keeps the query it was asked and
-// answers the pages, or the failure, the test gave it.
 type standInSearch struct {
 	asked   []string
 	results []websearch.Result

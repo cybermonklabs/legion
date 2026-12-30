@@ -1,20 +1,10 @@
 package goingtools
 
-// agent_reads.go is the catalogue of every read the command bar's agent may make through the
-// route table. One table names each read and the routes it reaches, so the routes a deployment
-// mounts for the agent (api: registerGoingAgentRead), the path a named read resolves to
-// (api: readPath) and the inventory that holds every route a person reads through to a tool
-// (api: everyPersonReadHasATool) all read the same rows. A read bound here gives no permission:
-// every request still goes through the route table as the person (dispatch://INFRA-1588/spec#b-r12).
-
 import (
 	"net/http"
 	"slices"
 )
 
-// The reads that are the agent's own, which no dispatch tool names: the planner makes them while
-// it builds a plan. agentwire names the first three, and this package may not import it, so the
-// names are written out and held to agentwire's by a test.
 const (
 	ReadRoster       = "read_roster"
 	ReadProgress     = "read_progress"
@@ -54,7 +44,6 @@ const (
 	ReadWorkflow      = "read_workflow"
 )
 
-// The read routes the catalogue names beside those of reads.go.
 const (
 	Whoami             = "/api/v1/whoami"
 	Limits             = "/api/v1/limits"
@@ -80,13 +69,10 @@ type AgentRead struct {
 	Query map[string]string
 }
 
-// get is one GET route of a read, with the argument each placeholder of its path takes.
 func get(pattern string, path map[string]string) Route {
 	return Route{Method: http.MethodGet, Pattern: pattern, Path: path}
 }
 
-// agentReads is every read the agent may make, in the order a reader of the catalogue meets them:
-// the reads of its own, then the reads a dispatch tool names.
 var agentReads = []AgentRead{
 	{Name: ReadRoster, Routes: []Route{get(Agents, nil)}},
 	{Name: ReadProgress, Routes: []Route{

@@ -1,10 +1,5 @@
 package api
 
-// going_agent_read_names_test.go holds the names of the read catalogue
-// (goingtools.AgentReads) to the two places a name must agree with: the worker's wire, which the
-// catalogue's package may not import, and the generated tool specification, which names every
-// dispatch tool. A name that agrees with neither reaches a read no caller can ask for.
-
 import (
 	"regexp"
 	"strings"

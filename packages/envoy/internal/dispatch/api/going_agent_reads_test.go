@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// goingReadsRig is a server with its agent listener, for the two reads outside Dispatch the
-// server makes for a run: a GitHub read and a web read.
 type goingReadsRig struct {
 	mux    http.Handler
 	db     *store.Store
@@ -54,9 +53,6 @@ func newGoingReadsRigOn(t *testing.T, options testServerOptions, settle ...func(
 		client: agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}}
 }
 
-// working creates a run of login with words and claims it, so its caller holds the lease a call
-// needs. The run is stopped when the test that claimed it ends, so a later claim of the same rig
-// reaches the run it made and not this one, and the person's three working runs stay free.
 func (r goingReadsRig) working(t *testing.T, login, words string) (string, string) {
 	t.Helper()
 	created := dispatchRequest(t, r.mux, http.MethodPost, commandBarRuns, map[string]string{"words": words}, login)
@@ -78,8 +74,6 @@ func (r goingReadsRig) working(t *testing.T, login, words string) (string, strin
 	return run, claim.Run.LeaseToken
 }
 
-// saveToolStep saves the result of one tool call of run as the worker saves it, so the server
-// reads it as evidence of what the run was told.
 func (r goingReadsRig) saveToolStep(t *testing.T, run, token string, step int, tool, result string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"call": map[string]string{"tool": tool}, "result": result})
@@ -126,6 +120,14 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 			}
 		case "/away":
 			http.Redirect(w, r, "http://10.0.0.1/", http.StatusFound)
+		case "/broken":
+			conn, buffered, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			_, _ = buffered.WriteString("HTTP/1.1 200 OK\r\nUPSTREAM-MARKER malformed header\r\n\r\n")
+			_ = buffered.Flush()
+			_ = conn.Close()
 		default:
 			_, _ = w.Write([]byte("a page of the web"))
 		}
@@ -177,10 +179,24 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 		}
 	})
 
-	t.Run("a redirect to a private address is refused", func(t *testing.T) {
+	t.Run("a redirect to a private address is refused, naming none", func(t *testing.T) {
 		run, token := rig.working(t, "alice", words)
 		_, err := rig.webRead(t, run, token, 1, web.URL+"/away")
 		requireAgentCode(t, err, agentwire.CodeAddressRefused)
+		var refusal *agentwire.Error
+		if errors.As(err, &refusal) && strings.Contains(refusal.Message, "10.0.0.1") {
+			t.Errorf("the refusal says %q, which names the address the page sent the read to", refusal.Message)
+		}
+	})
+
+	t.Run("a page that answers no HTTP is refused in the server's words", func(t *testing.T) {
+		run, token := rig.working(t, "alice", words)
+		_, err := rig.webRead(t, run, token, 1, web.URL+"/broken")
+		requireAgentCode(t, err, agentwire.CodeWebFailed)
+		var refusal *agentwire.Error
+		if errors.As(err, &refusal) && (strings.Contains(refusal.Message, "UPSTREAM-MARKER") || strings.Contains(refusal.Message, "malformed")) {
+			t.Errorf("the refusal says %q, which carries the page's words", refusal.Message)
+		}
 	})
 
 	t.Run("a name that resolves to loopback is refused by the production check", func(t *testing.T) {
@@ -216,6 +232,101 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 	})
 }
 
+type githubReadsRig struct {
+	goingReadsRig
+	host  string
+	mu    sync.Mutex
+	asked []string
+}
+
+func (r *githubReadsRig) reads() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.asked)
+}
+
+func newGitHubReadsRig(t *testing.T) *githubReadsRig {
+	t.Helper()
+	rig := &githubReadsRig{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","issues":"read"}}`)
+	})
+	mux.HandleFunc("GET /repos/acme/tokenless/installation", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"message":"UPSTREAM-MARKER the installation store is down"}`)
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	redirect := func(to string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, githubtest.URL(r, to), http.StatusMovedPermanently)
+		}
+	}
+	mux.HandleFunc("GET /repos/acme/widgets/redirect", redirect("/repos/acme/sealed/issues/9"))
+	mux.HandleFunc("GET /repos/acme/widgets/moved", redirect("/repos/acme/widgets/issues/7"))
+	mux.HandleFunc("GET /repos/acme/widgets/renamed", redirect("/repositories/1/issues/7"))
+	mux.HandleFunc("GET /repos/acme/widgets/offsite", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://elsewhere.invalid/repos/acme/widgets/issues/7", http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("GET /repos/acme/widgets/broken", func(w http.ResponseWriter, _ *http.Request) {
+		conn, buffered, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = buffered.WriteString("HTTP/1.1 200 OK\r\nUPSTREAM-MARKER malformed header\r\n\r\n")
+		_ = buffered.Flush()
+		_ = conn.Close()
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		read := r.Method + " " + r.URL.EscapedPath()
+		if r.URL.RawQuery != "" {
+			read += "?" + r.URL.RawQuery
+		}
+		rig.mu.Lock()
+		rig.asked = append(rig.asked, read)
+		rig.mu.Unlock()
+		fmt.Fprintf(w, `{"read":%q}`, r.URL.EscapedPath())
+	})
+	base := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	parsed, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.host = parsed.Host
+	rig.goingReadsRig = newGoingReadsRigOn(t, testServerOptions{
+		app:           &auth.AppConfig{ClientID: "Iv1.reads", PEM: fixtureAppPEM(t)},
+		githubAPIBase: base,
+	})
+	for _, project := range []struct{ key, owner, repository string }{
+		{"WIDGET", "alice", "widgets"}, {"TOKENLESS", "alice", "tokenless"}, {"SEALED", "bob", "sealed"},
+	} {
+		made := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/projects",
+			map[string]string{"key": project.key, "name": project.key}, project.owner)
+		if made.Code != http.StatusCreated {
+			t.Fatalf("create the project %s: %d %s", project.key, made.Code, made.Body)
+		}
+		seedExec(t, rig.db, "the project names its repository",
+			`update projects set default_repo = $1 where key = $2`, refs.ExternalRepo("acme", project.repository), project.key)
+	}
+	seedExec(t, rig.db, "bob alone reads the sealed project", `update projects set visibility = 'private' where key = 'SEALED'`)
+	return rig
+}
+
+func (r *githubReadsRig) reader(t *testing.T) func(t *testing.T, path, query string) (agentwire.CallAnswer, error) {
+	t.Helper()
+	run, token := r.working(t, "alice", "read the comments of acme/widgets issue 7")
+	call := 0
+	return func(t *testing.T, path, query string) (agentwire.CallAnswer, error) {
+		t.Helper()
+		call++
+		return r.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: call,
+			Kind: agentwire.KindGitHub, Path: path, Query: query})
+	}
+}
+
 // TestAGitHubReadIsOneGetUnderARepositoryDispatchMapsToAProject holds the one GitHub tool to
 // R12: one GET under /repos/{owner}/{repo}, of a repository that is the default repository of a
 // project the run's person can read, with the query the read carries beside its path. A path
@@ -223,67 +334,13 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 // before anything is read.
 func TestAGitHubReadIsOneGetUnderARepositoryDispatchMapsToAProject(t *testing.T) {
 	t.Parallel()
-	var asked struct {
-		sync.Mutex
-		reads []string
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","issues":"read"}}`)
-	})
-	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		read := r.Method + " " + r.URL.EscapedPath()
-		if r.URL.RawQuery != "" {
-			read += "?" + r.URL.RawQuery
-		}
-		asked.Lock()
-		asked.reads = append(asked.reads, read)
-		asked.Unlock()
-		fmt.Fprintf(w, `{"read":%q}`, r.URL.EscapedPath())
-	})
-	rig := newGoingReadsRigOn(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.reads", PEM: fixtureAppPEM(t)},
-		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
-	})
-	reads := func() []string {
-		asked.Lock()
-		defer asked.Unlock()
-		return slices.Clone(asked.reads)
-	}
-	made := dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": "WIDGET", "name": "Widgets"}, "alice")
-	if made.Code != http.StatusCreated {
-		t.Fatalf("create the project of the mapped repository: %d %s", made.Code, made.Body)
-	}
-	seedExec(t, rig.db, "the project names the repository",
-		`update projects set default_repo = $1 where key = 'WIDGET'`, refs.ExternalRepo("acme", "widgets"))
-	made = dispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/projects",
-		map[string]string{"key": "SEALED", "name": "Sealed"}, "bob")
-	if made.Code != http.StatusCreated {
-		t.Fatalf("create the project bob alone can read: %d %s", made.Code, made.Body)
-	}
-	seedExec(t, rig.db, "bob's project alone names the sealed repository",
-		`update projects set default_repo = $1, visibility = 'private' where key = 'SEALED'`,
-		refs.ExternalRepo("acme", "sealed"))
-
-	run, token := rig.working(t, "alice", "read the comments of acme/widgets issue 7")
-	call := 0
-	read := func(t *testing.T, path, query string) (agentwire.CallAnswer, error) {
-		t.Helper()
-		call++
-		return rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: call,
-			Kind: agentwire.KindGitHub, Path: path, Query: query})
-	}
-
+	rig := newGitHubReadsRig(t)
+	read := rig.reader(t)
 	answer, err := read(t, "/repos/acme/widgets/issues/7/comments", "per_page=2")
 	if err != nil || answer.Status != http.StatusOK {
 		t.Fatalf("a read under the mapped repository = %+v, %v; want 200", answer, err)
 	}
-	if got := reads(); len(got) != 1 || got[0] != "GET /repos/acme/widgets/issues/7/comments?per_page=2" {
+	if got := rig.reads(); len(got) != 1 || got[0] != "GET /repos/acme/widgets/issues/7/comments?per_page=2" {
 		t.Fatalf("the App was asked %v, want one GET of the path with its query", got)
 	}
 
@@ -307,8 +364,58 @@ func TestAGitHubReadIsOneGetUnderARepositoryDispatchMapsToAProject(t *testing.T)
 	}
 	_, err = read(t, "/repos/acme/widgets/pulls", "%zz")
 	requireAgentCode(t, err, agentwire.CodeBadRequest)
-	if got := reads(); len(got) != 1 {
+	if got := rig.reads(); len(got) != 1 {
 		t.Errorf("the App was asked %v, want the one read of the mapped repository alone", got)
+	}
+}
+
+// TestAGitHubRedirectIsJudgedWhereItLeads holds the GitHub read's repository check to the place
+// a redirect leads: a redirect from a mapped repository to one the person may not read is refused
+// as the direct read of that repository is, and nothing there is read; a redirect within a mapped
+// repository is followed; a redirect to a path that names no repository is refused.
+func TestAGitHubRedirectIsJudgedWhereItLeads(t *testing.T) {
+	t.Parallel()
+	rig := newGitHubReadsRig(t)
+	read := rig.reader(t)
+	_, err := read(t, "/repos/acme/sealed/issues/9", "")
+	requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	_, err = read(t, "/repos/acme/widgets/redirect", "")
+	requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	_, err = read(t, "/repos/acme/widgets/renamed", "")
+	requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	_, err = read(t, "/repos/acme/widgets/offsite", "")
+	requireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	if got := rig.reads(); len(got) != 0 {
+		t.Fatalf("the App was asked %v, want nothing read where a redirect left the mapped repository", got)
+	}
+	answer, err := read(t, "/repos/acme/widgets/moved", "")
+	if err != nil || answer.Status != http.StatusOK {
+		t.Fatalf("a redirect within the mapped repository = %+v, %v; want it followed to a 200", answer, err)
+	}
+	if got := rig.reads(); len(got) != 1 || got[0] != "GET /repos/acme/widgets/issues/7" {
+		t.Fatalf("the App was asked %v, want the one read the redirect named", got)
+	}
+}
+
+// TestAGitHubRefusalCarriesNoWordOfGitHubs holds the GitHub read to the rule that a refusal is
+// the server's own sentence: neither the words GitHub or the client answered nor GitHub's address
+// reach the run, whether the installation token or the read itself failed.
+func TestAGitHubRefusalCarriesNoWordOfGitHubs(t *testing.T) {
+	t.Parallel()
+	rig := newGitHubReadsRig(t)
+	read := rig.reader(t)
+	for _, path := range []string{"/repos/acme/tokenless/pulls/1", "/repos/acme/widgets/broken"} {
+		_, err := read(t, path, "")
+		requireAgentCode(t, err, agentwire.CodeGitHubUnavailable)
+		var refusal *agentwire.Error
+		if !errors.As(err, &refusal) {
+			t.Fatalf("the read of %s = %v, want a refusal", path, err)
+		}
+		for _, upstream := range []string{"UPSTREAM-MARKER", "malformed", rig.host, "127.0.0.1"} {
+			if strings.Contains(refusal.Message, upstream) {
+				t.Errorf("the refusal of %s says %q, which carries %q", path, refusal.Message, upstream)
+			}
+		}
 	}
 }
 

@@ -19,9 +19,6 @@ const (
 	webSearchKeyFileSetting  = "DISPATCH_WEB_SEARCH_KEY_FILE"
 )
 
-// webSearchSettings is the search provider an operator configured: a kind the build holds, the
-// service's address where it is not the provider's own, and the file holding its key. With no
-// kind set the server has no web search and says so.
 type webSearchSettings struct {
 	Kind     string
 	Endpoint string
@@ -68,9 +65,6 @@ func webSearchNoKey(context.Context) (string, error) {
 	return "", errors.New("the search provider's key is read at startup")
 }
 
-// newWebSearch builds the search provider the settings name, which searches the web for the
-// command bar's runs. A server with no kind set has no web search: it starts, says so, and tells
-// a run that asks for one that it has none.
 func newWebSearch(settings webSearchSettings, model agentloop.Model) (websearch.Provider, error) {
 	if settings.Kind == "" {
 		slog.Warn("dispatch: no web search configured, so the command bar cannot search the web", "setting", webSearchKindSetting)

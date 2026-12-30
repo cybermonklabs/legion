@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// readTypeAnswer is the schema a read of a type answers, decoded.
 type readTypeAnswer struct {
 	Type   string `json:"type"`
 	Fields []struct {

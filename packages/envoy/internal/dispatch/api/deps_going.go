@@ -17,9 +17,6 @@ type goingDeps struct {
 	// ChangeWriter writes the words of a planned change that the person did not give. A server
 	// with it and a Decider turns command-bar requests into plans.
 	ChangeWriter ChangeWriter
-	// WebSearch searches the web for a run, through the provider the operator configured
-	// (cmd/dispatch: DISPATCH_WEB_SEARCH_KIND); nil means this server has no web search, which it
-	// says to a run that asks for one.
 	WebSearch websearch.Provider
 	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
 	// DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks), gives the card's seeding search
@@ -39,7 +36,9 @@ type GoingDepsInput struct {
 	Decider *Decider
 	// ChangeWriter writes a planned change's missing words; see Deps.ChangeWriter.
 	ChangeWriter ChangeWriter
-	// WebSearch searches the web for a run; see Deps.WebSearch.
+	// WebSearch searches the web for a run, through the provider the operator configured
+	// (cmd/dispatch: DISPATCH_WEB_SEARCH_KIND); nil means this server has no web search, which it
+	// says to a run that asks for one.
 	WebSearch websearch.Provider
 	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
 	GoingFrozenSearch *GoingFrozenSearch

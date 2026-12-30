@@ -1,13 +1,5 @@
 package api
 
-// going_person_reads_test.go holds the command bar's reads to the route table at /api/v2: every
-// route a person's own credential reaches that reads is bound to a read of the catalogue
-// (goingtools.AgentReads), or stands in goingPersonReadsLeftOut with the reason it is left out, or
-// stands in goingPersonReadsNotBuiltYet until its group is built. A route added later with none of
-// the three fails here, as does an entry of either list that names no route of the table, a route
-// that is both bound and left out, and a read of the catalogue whose route the table does not
-// serve. It is the promise going_person_routes_test.go makes for writes, made for reads.
-
 import (
 	"fmt"
 	"maps"
@@ -20,16 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
-// goingReadLeftOutKind is why a route a person may read carries no read of the command bar.
 type goingReadLeftOutKind string
 
 const (
-	// The kinds of R12's list of what the bar's tools leave out.
 	readLeftOutCredential goingReadLeftOutKind = "a credential Dispatch grants, approves or revokes"
 	readLeftOutAgentToken goingReadLeftOutKind = "a personal agent token"
 	readLeftOutSignIn     goingReadLeftOutKind = "a sign-in of the person's own"
 	readLeftOutBar        goingReadLeftOutKind = "the command bar's own record of its runs"
-	// The rest, each a read a call of the agent cannot carry or cannot use.
+
 	readLeftOutStream         goingReadLeftOutKind = "a stream or a socket, which one call cannot hold open"
 	readLeftOutBytes          goingReadLeftOutKind = "the bytes of a file, which a call's answer does not carry"
 	readLeftOutPage           goingReadLeftOutKind = "a view only the page draws"
@@ -42,8 +32,6 @@ var goingReadLeftOutKinds = []goingReadLeftOutKind{
 	readLeftOutStream, readLeftOutBytes, readLeftOutPage, readLeftOutTable, readLeftOutThroughAnother,
 }
 
-// goingReadLeftOut is one route the command bar leaves out: its kind and, for a route reached
-// through another read, the read that reaches it.
 type goingReadLeftOut struct {
 	kind    goingReadLeftOutKind
 	through string
@@ -56,8 +44,6 @@ func (left goingReadLeftOut) String() string {
 	return string(left.kind)
 }
 
-// goingPersonReadsLeftOut is each /api/v2 route a person's own credential reaches that reads and
-// that the command bar makes through no read of its catalogue, with the reason it is left out.
 var goingPersonReadsLeftOut = map[string]goingReadLeftOut{
 	"GET /api/v2":                    {kind: readLeftOutTable},
 	"GET /api/v2/openapi":            {kind: readLeftOutTable},
@@ -81,13 +67,8 @@ var goingPersonReadsLeftOut = map[string]goingReadLeftOut{
 	"GET /api/v2/going-runs/{id}/plan":   {kind: readLeftOutBar},
 }
 
-// goingPersonReadsNotBuiltYet is each route a person may read whose read is still to be built, by
-// the group it belongs to. The test prints it, and it is empty when every read a person makes has
-// its tool.
 var goingPersonReadsNotBuiltYet = map[string]string{}
 
-// goingPersonReadBindings is, by "<METHOD> <pattern>", the reads of the catalogue that reach each
-// route.
 func goingPersonReadBindings() map[string][]string {
 	bound := map[string][]string{}
 	for _, read := range goingtools.AgentReads() {
@@ -104,7 +85,6 @@ func goingPersonReadBindings() map[string][]string {
 	return bound
 }
 
-// goingPersonReads is each /api/v2 route of routes that reads, by "<METHOD> <pattern>".
 func goingPersonReads(routes []apiRoute) map[string]apiRoute {
 	reads := map[string]apiRoute{}
 	for _, route := range routes {
@@ -115,9 +95,6 @@ func goingPersonReads(routes []apiRoute) map[string]apiRoute {
 	return reads
 }
 
-// goingPersonReadProblems lists the inventory's failures separately from reporting them, so a
-// control can take one read or one exclusion away and prove the same guard names the route it
-// uncovered.
 func goingPersonReadProblems(routes []apiRoute, bound map[string][]string, leftOut map[string]goingReadLeftOut, notBuilt map[string]string) []string {
 	var problems []string
 	report := func(format string, arguments ...any) {
@@ -186,8 +163,6 @@ func goingPersonReadProblems(routes []apiRoute, bound map[string][]string, leftO
 	return problems
 }
 
-// everyPersonReadHasATool is TestEveryPersonReadHasATool's walk over the routes a deployment
-// serves, with the routes a test hook adds beside them.
 func everyPersonReadHasATool(t *testing.T, served, hooked []apiRoute) {
 	t.Helper()
 	bound := goingPersonReadBindings()
@@ -239,12 +214,6 @@ func goingReadNotBuiltReport() string {
 	return strings.Join(lines, "\n")
 }
 
-// personReadInventoryControls breaks the inventory on purpose, one fault at a time, and holds it
-// to naming each: a bound route whose read is taken away, a left-out route whose reason is taken
-// away, a waiting route taken off its list, a route that is bound and left out at once, a route in
-// both lists, an entry naming no route of the table, a through-another reason naming no read, a
-// reason of no kind the file names, a walk that enumerated nothing, and a caller rule in neither
-// table.
 func personReadInventoryControls(t *testing.T, routes []apiRoute) {
 	t.Helper()
 	const issue = "GET /api/v2/issues/{key}"
@@ -374,7 +343,7 @@ func personReadInventoryControls(t *testing.T, routes []apiRoute) {
 	})
 
 	t.Run("a caller rule in neither table", func(t *testing.T) {
-		// A number past every kind route_callers.go declares, so the rule is one no table names.
+
 		const unnamed = callerKind(200)
 		if unnamed.facts().name != "" {
 			t.Fatalf("callerKind(%d) is %s, a kind route_callers.go declares, so the control names a declared rule", unnamed, unnamed)
