@@ -67,6 +67,7 @@ fn close(file: i32) {
 struct Open {
     to_write: Option<i32>,
     to_read: Option<i32>,
+    aside: Option<i32>,
 }
 
 fn get(file: i32) -> String {
@@ -87,17 +88,28 @@ fn does(order: &str, held: &mut Open) -> String {
         }
         "stat" => look(path, 0),
         "lstat" => look(path, libc::AT_SYMLINK_NOFOLLOW),
-        // One order in a thread of its own. That then counts for 100 ms without a call, and ends.
+        // Orders with ` and ` between them, in a thread of their own. That then counts for 100 ms without a call, and ends.
         "aside" => {
             let (order, (say, hear)) = (order["aside ".len()..].to_owned(), std::sync::mpsc::channel());
             std::thread::spawn(move || {
-                say.send(does(&order, &mut Open::default())).expect("somebody hears it");
+                let saw: Vec<String> = order.split(" and ").map(|one| does(one, &mut Open::default())).collect();
+                say.send((saw.join(" and "), unsafe { libc::gettid() })).expect("somebody hears it");
                 let start = std::time::Instant::now();
                 while start.elapsed().as_millis() < 100 {
                     std::hint::spin_loop();
                 }
             });
-            hear.recv().expect("what it saw")
+            let (saw, thread) = hear.recv().expect("what it saw");
+            held.aside = Some(thread);
+            saw
+        }
+        // Waits until the kernel has no such thread any more.
+        "gone" => {
+            let thread = held.aside.take().expect("a thread of its own");
+            while unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), thread, 0) } == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            "ok".to_owned()
         }
         // Looks until it sees something else there, for 100 ms at most, and says whether that came in one tick of the kernel's
         // clock with the look before.
@@ -220,19 +232,45 @@ fn does(order: &str, held: &mut Open) -> String {
             });
             "ok".to_owned()
         }
-        // Eight threads that write to one file and give it a new time, as commands do that share a cache.
+        // Eight threads that write to one file and give it a new time, as commands do that share a cache. Half of them do that by
+        // another name of the file, where it has one, and half of them give the time by a descriptor.
         "crowd" => {
             std::thread::scope(|all| {
-                for _ in 0..8 {
-                    all.spawn(|| {
+                for which in 0..8 {
+                    all.spawn(move || {
+                        let path = if which % 2 == 1 && !other.is_empty() { other } else { path };
                         for _ in 0..100 {
                             if let Ok(file) = open(path, libc::O_RDWR | libc::O_CREAT) {
                                 unsafe { libc::write(file, b"mine".as_ptr().cast(), 4) };
                                 close(file);
                             }
-                            unsafe { libc::utimensat(libc::AT_FDCWD, text(path).as_ptr(), std::ptr::null(), 0) };
+                            if which < 4 {
+                                unsafe { libc::utimensat(libc::AT_FDCWD, text(path).as_ptr(), std::ptr::null(), 0) };
+                            } else if let Ok(file) = open(path, libc::O_RDONLY) {
+                                unsafe { libc::futimens(file, std::ptr::null()) };
+                                close(file);
+                            }
                         }
                     });
+                }
+            });
+            "ok".to_owned()
+        }
+        // One thread that gives the file a new time every 50 ms, and one that looks at it all the time.
+        "slowly" => {
+            match open(path, libc::O_RDWR | libc::O_CREAT) {
+                Ok(file) => close(file),
+                Err(error) => return error,
+            }
+            std::thread::scope(|all| {
+                let gives = all.spawn(|| {
+                    for _ in 0..20 {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        unsafe { libc::utimensat(libc::AT_FDCWD, text(path).as_ptr(), std::ptr::null(), 0) };
+                    }
+                });
+                while !gives.is_finished() {
+                    look(path, 0);
                 }
             });
             "ok".to_owned()

@@ -859,10 +859,11 @@ fn a_unit_is_not_kept_where_a_stranger_wrote_to_its_own_file() {
         ("a write r/d1/z x; a write r/l/z mine; a stat r/ll/z", "r/d1/z"),
         ("a write r/d1/z mine; a link r/d1/z r/d2/m; a stat r/d1/z; a remove r/d2/m; a stat r/d1/z", "r/d1/z"),
         ("a write r/d1/z mine; a link r/d1/z r/d2/m; a read r/d1/z", "r/d1/z"),
-        // By another thread, which makes no other call that the recorder sees: one that is at work still, and one that has ended and
-        // left the file as it was.
+        // By another thread. The first one is at work still and makes no other call that the recorder sees. The second one has ended,
+        // and the third one made another call and is at work still, and both left the file as it was.
         ("a aside write r/d1/z mine; a read r/d1/z", "r/d1/z"),
-        ("a write r/d1/z mine; a aside append r/d1/z; a sleep 150; a read r/d1/z", "r/d1/z"),
+        ("a write r/d1/z mine; a aside append r/d1/z; a gone; a read r/d1/z", "r/d1/z"),
+        ("a write r/d1/z mine; a aside append r/d1/z and stat r/d1; a read r/d1/z", "r/d1/z"),
     ];
     // What it does itself is no stranger's doing, also where it has the file open and nobody hears of its writes, and where it
     // writes by another name.
@@ -900,7 +901,7 @@ fn a_unit_is_not_kept_where_a_stranger_wrote_to_its_own_file() {
         })
     });
     let wrong = kept_wrongly(&mut cases, all);
-    assert!(wrong.is_empty(), "{} of 84: {wrong:#?}", wrong.len());
+    assert!(wrong.is_empty(), "{} of 96: {wrong:#?}", wrong.len());
 }
 
 /// The recorder lets the call of one thread go on, and another thread can look at the file before the kernel makes that call. What
@@ -908,15 +909,20 @@ fn a_unit_is_not_kept_where_a_stranger_wrote_to_its_own_file() {
 #[test]
 fn a_unit_whose_threads_change_one_file_at_once_is_no_stranger_to_itself() {
     let mut cases = Cases::new("pairs-crowd");
-    for does in ["crowd", "swarm"] {
-        for file in ["r/d1/z", "r/d2/m"] {
-            for _ in 0..3 {
-                let orders = format!("a {does} {file}; a write {file} mine; a read {file}");
-                let [a, _] = cases.case(&lines(&orders), true);
-                assert!(!a.gaps.iter().any(|gap| gap.contains("belongs to no unit")), "{orders}: {:?}", a.gaps);
-                // What one thread takes away just when another one looks at it can count as there before the work.
-                assert!(a.is_kept(0) || does == "swarm", "it is not kept: {orders}: {:?} {:?}", a.gaps, a.broken[0]);
-            }
+    for does in [
+        "a crowd r/d1/z",
+        "a crowd r/d2/m",
+        "a write r/d1/z mine; a link r/d1/z r/d2/m; a crowd r/d1/z r/d2/m",
+        "a slowly r/d1/z",
+        "a swarm r/d1/z",
+        "a swarm r/d2/m",
+    ] {
+        for _ in 0..3 {
+            let orders = format!("{does}; a write r/d1/z mine; a read r/d1/z");
+            let [a, _] = cases.case(&lines(&orders), true);
+            assert!(!a.gaps.iter().any(|gap| gap.contains("belongs to no unit")), "{orders}: {:?}", a.gaps);
+            // What one thread takes away just when another one looks at it can count as there before the work.
+            assert!(a.is_kept(0) || does.contains("swarm"), "it is not kept: {orders}: {:?} {:?}", a.gaps, a.broken[0]);
         }
     }
 }
