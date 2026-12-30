@@ -45,8 +45,9 @@ type SessionEntry struct {
 	Epoch          string     `json:"epoch,omitempty"`
 	// ConsumerStart is the stream sequence the session's consumer starts at, as the registration
 	// that wrote this entry read it (bus.SessionConsumers.Ensure). Every stored message at or after
-	// it is the consumer's to deliver. One below it is in no consumer, and the topic fan-out
-	// skips it with a log line (fanoutDelivery in cmd/listener/delivery.go; ErrBeforeConsumerStart).
+	// it is the consumer's to deliver. The record places one below it in no consumer, and the topic
+	// fan-out skips it with a log line (fanoutDelivery in cmd/listener/delivery.go;
+	// ErrBeforeConsumerStart).
 	// A message on the session's own agent subject is not judged by this
 	// field: the listener acknowledges it while the session has a record (cmd/listener's
 	// agentSubjectNeedsDelivery). A restart of the consumer normally moves its start forward, to
