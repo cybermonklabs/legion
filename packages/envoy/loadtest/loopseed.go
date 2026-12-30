@@ -775,13 +775,11 @@ func loopRehearsal(p *loopPlan, n int) *loopPlan {
 }
 
 func runLoopSeedPlan(args []string) error {
-	fs := newCommandFlagSet("loop-seed-plan", flag.ExitOnError)
+	fs := flag.NewFlagSet("loop-seed-plan", flag.ExitOnError)
 	seed := fs.Uint64("seed", 1, "the seed of every size the plan draws")
 	out := fs.String("out", "", "the plan's path (default $LOADTEST_ROOT/loopseed.plan.json)")
 	rehearsal := fs.Int("rehearsal", 0, "plan the first n proposals alone, for a rehearsal on a stack too small for the whole seed (0: the whole seed)")
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

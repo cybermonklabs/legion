@@ -19,9 +19,9 @@ type bundleVerification struct {
 }
 
 func runReplayVerifyBundle(args []string) error {
-	fl := newCommandFlagSet("replay-verify-bundle", flag.ContinueOnError)
+	fl := flag.NewFlagSet("replay-verify-bundle", flag.ContinueOnError)
 	dir := fl.String("dir", "", "bundle directory")
-	if err := parseCommandFlags(fl, args); err != nil {
+	if err := fl.Parse(args); err != nil {
 		return err
 	}
 	if *dir == "" || fl.NArg() != 0 {
