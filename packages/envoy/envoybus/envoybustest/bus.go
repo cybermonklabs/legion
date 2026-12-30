@@ -31,6 +31,7 @@ type (
 	NotificationStreamState = bus.NotificationStreamState
 	SequenceBinding         = bus.SequenceBinding
 	SequenceTarget          = bus.SequenceTarget
+	StoreNotMadeError       = bus.StoreNotMadeError
 )
 
 // The bus's durables, buckets, keys, prefixes and settings.
@@ -51,6 +52,7 @@ const (
 	PublishDedupePrefix           = bus.PublishDedupePrefix
 	ConnLockWait                  = bus.ConnLockWait
 	RequestTimeout                = bus.RequestTimeout
+	RepairBucketsCreate           = bus.RepairBucketsCreate
 )
 
 const SequenceUnknown = bus.SequenceUnknown
@@ -68,8 +70,10 @@ var (
 	ErrRefused                   = bus.ErrRefused
 	ErrRequestLostWithConnection = bus.ErrRequestLostWithConnection
 	ErrStreamFull                = bus.ErrStreamFull
+	ErrStreamNotMade             = bus.ErrStreamNotMade
 	ErrSubscriptionHeld          = bus.ErrSubscriptionHeld
 	ErrTooLarge                  = bus.ErrTooLarge
+	ErrUnacknowledged            = bus.ErrUnacknowledged
 	ErrUnavailable               = bus.ErrUnavailable
 	ErrWindowDeadline            = bus.ErrWindowDeadline
 )
@@ -154,6 +158,10 @@ func StreamConfig() nats.StreamConfig {
 	return bus.StreamConfig()
 }
 
+func MissingStore(stream string, operatorMade, processMakesIt bool, answer error) error {
+	return bus.MissingStore(stream, operatorMade, processMakesIt, answer)
+}
+
 func StreamCaptures(topic string) bool {
 	return bus.StreamCaptures(topic)
 }
@@ -196,6 +204,10 @@ func MsgIDKey(item contracts.Envelope) bus.MsgKey {
 
 func ForwardMsgID(key string, subject string) string {
 	return bus.ForwardMsgID(key, subject)
+}
+
+func StoredMsgID(item contracts.Envelope) string {
+	return bus.StoredMsgID(item)
 }
 
 func KeptRoleSubject(role string) string {

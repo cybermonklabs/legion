@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -192,6 +193,9 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	for index, event := range invalidatedEvents(t, ctx, pool) {
 		requireInvalidatedEvent(t, fmt.Sprintf("browser event %d", index), event, false, "3130")
 	}
+	payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/github_repository.invalidated-writer.json", map[string]any{
+		"repository_ids": []string{"3130"},
+	})
 }
 
 // A GitHub authority event whose transaction fails is handed back while it is younger than the
@@ -802,5 +806,8 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 			t.Fatalf("%s appended %+v, want one browser event", row.name, logged)
 		}
 		requireInvalidatedEvent(t, row.name, logged[0], row.every, row.ids...)
+		if row.every {
+			payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/github_repository.invalidated-writer-every-repository.json", nil)
+		}
 	}
 }

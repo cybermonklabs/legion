@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 )
@@ -68,13 +70,9 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 
 func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection) (GitHubConnection, bool, error) {
 	principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return c, false, ctx.Err()
-		case <-timer.C:
+	for wait := time.Duration(0); ; wait = githubRefreshPoll {
+		if err := clock.Real().Sleep(ctx, wait); err != nil {
+			return c, false, err
 		}
 		var claimHeld bool
 		var cachedAppOnly *bool
@@ -94,7 +92,6 @@ func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection
 		if !claimHeld {
 			return next, true, nil
 		}
-		timer.Reset(githubRefreshPoll)
 	}
 }
 

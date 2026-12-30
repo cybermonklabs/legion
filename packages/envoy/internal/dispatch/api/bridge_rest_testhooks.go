@@ -60,6 +60,8 @@ type CreatedProjectForTest = createdProject
 
 type DashboardBuildsForTest = dashboardBuilds
 
+var DecodeDelegatedBodyForTest = decodeDelegatedBody
+
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
@@ -181,6 +183,10 @@ func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter 
 	return &successorWriter{ResponseWriter: f.ResponseWriter, linked: f.Linked}
 }
 
+func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
+	return &core.TestHookFanout{Server: f.Server.Server, Waiting: f.Waiting}
+}
+
 var OpenAPIDocumentForForTest = openAPIDocumentFor
 
 var PathObjectOfForTest = pathObjectOf
@@ -300,6 +306,8 @@ var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
 
+var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
+
 var ServerResolverOfForTest = (*server).resolverOf
 
 var ServerResumeDefinitionForTest = (*server).resumeDefinition
@@ -317,6 +325,8 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 }
 
 var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
+
+func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
 
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
@@ -372,6 +382,11 @@ var SweepPassErrorForTest = sweepPassError
 
 type TaggingWriterForTest = taggingWriter
 
+type TestHookFanoutFieldsForTest struct {
+	Server  *server
+	Waiting map[string]*core.TestHookWait
+}
+
 var TestHookRoutesForTest = testHookRoutes
 
 type TypedWriterForTest = typedWriter
@@ -379,6 +394,8 @@ type TypedWriterForTest = typedWriter
 var UnreadableTargetStepForTest = unreadableTargetStep
 
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
+
+var V2DecoderReadJSONBytesForTest = (*v2Decoder).readJSONBytes
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
 

@@ -53,7 +53,8 @@ const (
 	windowRepairMergeable     = "mergeable"
 )
 
-const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond'`
+const windowRepairOwedAgain = `on conflict (repo, number) do update set owed_at = merge_window_repairs.owed_at + interval '1 microsecond',
+	reason = case when excluded.reason = '` + windowRepairMergeable + `' then excluded.reason else merge_window_repairs.reason end`
 
 type streamSeqKey struct{}
 
@@ -378,7 +379,14 @@ func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.
 }
 
 func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	err := applyWindowSourceTx(ctx, pool, ci, check, log, source, queueAt)
+	runs, err := windowLegacyCheckRuns(ctx, pool, source.repo, ci, log, source.p, source.fields)
+	switch {
+	case errors.Is(err, errWindowMalformed):
+	case err != nil:
+		err = fmt.Errorf("%w: %w", errWindowNotRecorded, err)
+	default:
+		err = applyWindowSourceTx(ctx, pool, runs, check, source, queueAt)
+	}
 	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
 		return &windowBaseMoveOwed{ref: branch, err: err}
 	}
@@ -394,7 +402,7 @@ func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
 
 func (e *windowBaseMoveOwed) Unwrap() error { return e.err }
 
-func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
+func applyWindowSourceTx(ctx context.Context, pool *store.Pool, runs legacyCheckRuns, check mergewindow.ApprovalCheck, source windowSource, queueAt *time.Time) error {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
@@ -407,7 +415,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, ch
 	if !claimed {
 		return nil
 	}
-	if err := writeWindowSource(ctx, tx, ci, check, log, source, queueAt); err != nil {
+	if err := writeWindowSource(ctx, tx, runs, check, source, queueAt); err != nil {
 		if errors.Is(err, errWindowMalformed) {
 			return err
 		}
@@ -422,7 +430,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, ch
 	return nil
 }
 
-func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
+func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, check mergewindow.ApprovalCheck, source windowSource, queueAt *time.Time) error {
 	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 			return err
@@ -450,7 +458,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	}
 	var journal []windowEvent
 	if !created {
-		if journal, err = windowJournal(ctx, tx, ci, log, e, formerBase, queueAt); err != nil {
+		if journal, err = windowJournal(ctx, tx, runs, e, formerBase, queueAt); err != nil {
 			return err
 		}
 	}
@@ -605,6 +613,11 @@ func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) erro
 const windowParkWait = 5 * time.Second
 
 func (in *Intake) windowNotRecorded(msg *natsgo.Msg, err error) deliverEnd {
+	if errors.Is(err, errWindowLegacyUnread) {
+		in.tuning.log.Warn("dispatch delivery: the merge window needs legacy CI completion times that were not read; handing the envelope back",
+			"subject", msg.Subject, "error", err)
+		return deliverHandBack
+	}
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	if spent {
 		return deliverAcknowledge

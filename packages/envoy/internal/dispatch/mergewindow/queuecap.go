@@ -312,7 +312,7 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 	case limit == 0:
 		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: Free}, w.s.Repo+" has no queue cap")
 	case w.s.QueueUnread != "":
-		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
+		return w.admitAll(admissions, heads, append(candidates, uncharged...), judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "", 0)}, "not judged: "+w.s.QueueUnread+" not read")
 	}
 	for _, c := range uncharged {
 		admissions = w.admitted(admissions, heads[c.head], c, NotJudged,
@@ -348,6 +348,15 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 	var waiting []Admission
 	stopped, above := false, 0
 	counted := map[int]bool{}
+	numbers := make([]int, 0, length+len(w.prs))
+	for _, entry := range w.s.Queue {
+		numbers = append(numbers, entry.Number)
+	}
+	number := func(c capCandidate) {
+		for _, i := range c.subjects {
+			numbers = append(numbers, w.prs[i].Number)
+		}
+	}
 	for _, c := range w.capOrder(known) {
 		lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] })
 		switch {
@@ -356,8 +365,10 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			if slices.ContainsFunc(c.below, func(x int) bool { return !freed[x] && !counted[x] }) {
 				continue
 			}
+			number(c)
 		case !stopped && (len(c.subjects) <= free || free == limit):
 			free -= len(c.subjects)
+			number(c)
 			for _, i := range c.subjects {
 				freed[i] = true
 			}
@@ -366,9 +377,10 @@ func (w *window) admitHeads(heads []headJudgement) []Admission {
 			continue
 		default:
 			stopped = true
+			number(c)
 			waiting = w.wait(waiting, heads[c.head], c, CapWait{
 				Length: length, Cap: limit, Above: above, Taken: taken,
-				Given: initialFree - free, Needed: len(c.subjects),
+				Given: initialFree - free, Needed: len(c.subjects), counted: numbers[:len(numbers):len(numbers)],
 			})
 		}
 		above += len(c.subjects)

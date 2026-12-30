@@ -134,7 +134,7 @@ func endGitHubAuthority(ctx context.Context, pool *store.Pool, broker *events.Br
 				payload.RepositoryIDs = append(payload.RepositoryIDs, strconv.FormatInt(id, 10))
 			}
 		}
-		event, err := broker.Append(ctx, tx, model.Event{Type: wireevents.GitHubRepositoryInvalidatedEvent, Actor: gitHubAuthorityActor, Payload: payload})
+		event, err := broker.Append(ctx, tx, model.GitHubRepositoryInvalidated.New(model.Event{}, gitHubAuthorityActor, payload))
 		if err != nil {
 			return false, ended, fmt.Errorf("append %s: %w", wireevents.GitHubRepositoryInvalidatedEvent, err)
 		}
