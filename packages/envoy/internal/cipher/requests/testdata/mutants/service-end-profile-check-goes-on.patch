@@ -1,0 +1,14 @@
+# service-end-profile-check-goes-on: a request whose caller ended during its profile check goes on to its approver.
+# package: ./internal/cipher/requests/
+# must fail: TestAProfileCheckAsksWhetherItsCallerHasEnded/before_the_check
+--- a/packages/envoy/internal/cipher/requests/profile_check.go
++++ b/packages/envoy/internal/cipher/requests/profile_check.go
+@@ -161,7 +161,7 @@
+ 		}
+ 		checked, refusal := m.checkProfile(budget, mint, enr.ID, d.Name, source, served, target)
+ 		if !checked {
+-			return false, refusal
++			return false, nil
+ 		}
+ 		if refusal != nil {
+ 			m.refusedBeforeApproval(enr.ID, d.Name, refusal)

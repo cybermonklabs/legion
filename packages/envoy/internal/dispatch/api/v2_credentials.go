@@ -36,7 +36,6 @@ var (
 	brokerCodeMismatchRefusal             = apicode.Refusal{Condition: apicode.BrokerCodeMismatch, Code: apicode.CodeMismatch}
 	brokerCodeRequiredRefusal             = apicode.Refusal{Condition: apicode.BrokerCodeRequired, Code: apicode.CodeRequired}
 	brokerCredentialIDInputRefusal        = apicode.Refusal{Condition: apicode.BrokerCredentialIDInput, Code: apicode.CredentialIDInput}
-	brokerDatabaseUnavailableRefusal      = apicode.Refusal{Condition: apicode.BrokerDatabaseUnavailable, Code: apicode.DatabaseUnavailable}
 	brokerDecideOnBrokerPageRefusal       = apicode.Refusal{Condition: apicode.BrokerDecideOnBrokerPage, Code: apicode.DecideOnBrokerPage}
 	brokerDispatchSigninOffRefusal        = apicode.Refusal{Condition: apicode.BrokerDispatchSigninOff, Code: apicode.DispatchSigninOff}
 	brokerGrantIDInputRefusal             = apicode.Refusal{Condition: apicode.BrokerGrantIDInput, Code: apicode.GrantIDInput}
@@ -80,6 +79,8 @@ var brokerAccountRefusals = []brokerAccountRefusal{
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenInvalid, Code: apicode.AccountTokenInvalid}},
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokenTooLongLived, Code: apicode.AccountTokenTooLongLived}},
 	{http.StatusUnauthorized, apicode.Refusal{Condition: apicode.BrokerAccountTokensOff, Code: apicode.AccountTokensOff}},
+	{http.StatusForbidden, apicode.Refusal{Condition: apicode.BrokerServiceEnded, Code: apicode.ServiceEnded}},
+	{http.StatusServiceUnavailable, apicode.Refusal{Condition: apicode.BrokerDatabaseUnavailable, Code: apicode.DatabaseUnavailable}},
 	{http.StatusServiceUnavailable, apicode.Refusal{Condition: apicode.BrokerIssuerUnavailable, Code: apicode.IssuerUnavailable}},
 	{http.StatusTooManyRequests, apicode.Refusal{Condition: apicode.BrokerRateLimited, Code: apicode.RateLimited}},
 }
@@ -141,7 +142,6 @@ var (
 			brokerApproverAccountInputRefusal, brokerApproverIsGroupRefusal, brokerApproverReplacedRefusal, brokerApproverRequiredRefusal,
 			brokerBrowserSignInRequiredRefusal,
 			brokerCodeMismatchRefusal, brokerCodeRequiredRefusal,
-			brokerDatabaseUnavailableRefusal,
 			brokerDecideOnBrokerPageRefusal, brokerDispatchSigninOffRefusal, brokerInternalRefusal, brokerInvalidDecisionRefusal,
 			brokerJudgeDecidesRefusal, brokerKeyBindsReadTokenRefusal, brokerKeyHoldsLiveCredentialRefusal,
 			brokerMemberKindUncheckableRefusal, brokerNotApproverRefusal, brokerProjectAccessUnavailableRefusal,
