@@ -56,8 +56,9 @@ import (
 
 type Config struct {
 	PolicyConfiguration policy.Configuration
-	BoxRequesterRoles   map[identity.Account]string
-	PodRequesterRoles   map[[2]string]string
+	// BROKER_REQUESTER_PLACEMENTS: space-separated entries mapping verified placements to roles, using role=box=account or role=pod=issuer-url=service-account-subject.
+	BoxRequesterRoles map[identity.Account]string
+	PodRequesterRoles map[[2]string]string
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -2016,7 +2017,6 @@ func parseAPIAccounts(setting, value string, identities boot.Settings) ([]apiAcc
 	return entries, nil
 }
 
-// BROKER_REQUESTER_PLACEMENTS: space-separated entries mapping verified placements to roles, using role=box=account or role=pod=issuer-url=service-account-subject.
 const requesterPlacementsSetting = "BROKER_REQUESTER_PLACEMENTS"
 
 func (cfg *Config) loadRequesterPlacements(raw string) error {
