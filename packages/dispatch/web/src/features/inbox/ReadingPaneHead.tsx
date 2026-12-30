@@ -6,7 +6,11 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { DocumentLine, type DocumentLineFacts } from "./ApprovalDocumentLine";
-import { type RequestDocument, RequestDocumentList } from "./ApprovalRequestReview";
+import {
+  type RequestDocument,
+  RequestDocumentList,
+  requestAwaitsDecision,
+} from "./ApprovalRequestReview";
 import { askIssueKey } from "./ask-name";
 import { gateLineState, gateLineWords } from "./RowMarks";
 
@@ -14,7 +18,7 @@ type DrawnLine = Pick<ApprovalGateLine, "artifact_id" | "step"> & {
   readonly approval: ArtifactApproval | null | "reading";
 };
 
-const STATE_ROOM: ArtifactApproval = {
+const AWAITING: ArtifactApproval = {
   carries_version: null,
   latest_version: 0,
   state: "awaiting",
@@ -35,16 +39,27 @@ function onlyDocumentLine(
   };
 }
 
+export function waitingRequestLead(
+  ask: Pick<InboxRow, "approval" | "state">,
+  documents: readonly RequestDocument[]
+): string | undefined {
+  return ask.state === "open" && documents.length > 1 && requestAwaitsDecision(documents)
+    ? ask.approval?.artifact_id
+    : undefined;
+}
+
 export function ApprovalLines({
   afterDocument,
   documentLine,
   documents,
   gate,
+  waitingLead,
 }: {
   afterDocument?: string | undefined;
   documentLine?: DocumentLineFacts | undefined;
   documents?: readonly RequestDocument[] | undefined;
   gate: readonly ApprovalGateLine[] | undefined;
+  waitingLead?: string | undefined;
 }): ReactNode {
   const after =
     documentLine !== undefined ? (
@@ -71,6 +86,13 @@ export function ApprovalLines({
       >
         {lines.map((line, index) => {
           const step = gateStepLabel(line.step);
+          const approval =
+            step === undefined &&
+            line.artifact_id === waitingLead &&
+            line.approval !== "reading" &&
+            line.approval?.state === "approved"
+              ? AWAITING
+              : line.approval;
           return (
             <li
               className="flex min-w-0 flex-wrap items-center gap-2"
@@ -80,19 +102,19 @@ export function ApprovalLines({
               {step === undefined ? null : (
                 <span className={`text-xs font-medium ${textMutedOnCanvas}`}>{step}</span>
               )}
-              {index === at && listSaysStates ? null : line.approval === "reading" ? (
+              {index === at && listSaysStates ? null : approval === "reading" ? (
                 <span
                   aria-hidden="true"
-                  className={`${approvalPillClassName(STATE_ROOM.state)} invisible`}
+                  className={`${approvalPillClassName(AWAITING.state)} invisible`}
                 >
-                  {gateLineWords(STATE_ROOM)}
+                  {gateLineWords(AWAITING)}
                 </span>
               ) : (
                 <span
-                  className={approvalPillClassName(line.approval?.state ?? "draft")}
-                  data-inbox-approval-state={gateLineState(line.approval?.state ?? "draft")}
+                  className={approvalPillClassName(approval?.state ?? "draft")}
+                  data-inbox-approval-state={gateLineState(approval?.state ?? "draft")}
                 >
-                  {gateLineWords(line.approval)}
+                  {gateLineWords(approval)}
                 </span>
               )}
               {index === at ? after : null}

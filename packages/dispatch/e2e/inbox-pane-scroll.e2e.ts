@@ -69,6 +69,7 @@ import {
 } from "./inbox-pane-scroll";
 import { holdReadMarks } from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
+import { pauseClock } from "./page-clock";
 import { resetDatabase } from "./reset";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
@@ -558,8 +559,64 @@ test("Next change moves the column to the next changed block", async ({ browser 
   }
 });
 
+interface DrawnChangeLine {
+  readonly height: number;
+  readonly nextChange: boolean;
+}
+
+// SLOW(>=2s): an approval with six changes opened at three widths with a mouse and with a finger.
+test("the change line over a marked document is as high at its first drawing as with Next change in it", async ({
+  browser,
+}) => {
+  const seed = await seedApprovalWithMarks();
+  for (const pointer of ["mouse", "finger"] as const) {
+    const alice = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      for (const size of [
+        { height: 900, width: 1440 },
+        { height: 768, width: 1024 },
+        { height: 844, width: 390 },
+      ]) {
+        const at = `${size.width} px with a ${pointer}`;
+        const page = await alice.newPage();
+        await page.setViewportSize(size);
+        await page.addInitScript(() => {
+          const drawn: { height: number; nextChange: boolean }[] = [];
+          Reflect.set(window, "changeLines", drawn);
+          new MutationObserver(() => {
+            const line = document.querySelector("[data-approval-marking]");
+            if (line === null) return;
+            drawn.push({
+              height: line.getBoundingClientRect().height,
+              nextChange: line.querySelector("button") !== null,
+            });
+          }).observe(document, { characterData: true, childList: true, subtree: true });
+        });
+        await page.goto(inboxAt(seed.approvalAskId));
+        await expect(
+          page
+            .locator("[data-approval-marking]")
+            .getByRole("button", { exact: true, name: "Next change" })
+        ).toBeVisible();
+        const drawn = await page.evaluate(
+          () => Reflect.get(window, "changeLines") as DrawnChangeLine[]
+        );
+        expect(drawn[0]?.nextChange, `${at}: the line's first drawing has no Next change`).toBe(
+          false
+        );
+        expect
+          .soft([...new Set(drawn.map(({ height }) => height))], `${at}: the line's heights`)
+          .toHaveLength(1);
+        await page.close();
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
 // SLOW(>=2s): seeds the questions, holds the diagram undrawn, and waits for another session's
-test("Show in the document pressed while the placement runs leaves the column at the decision", async ({
+test("Show in the document pressed while the placement runs leaves the column at the decision, and Skip to the answer pressed after it leaves the column at the answer", async ({
   browser,
 }) => {
   const seed = await seedQuestions();
@@ -575,16 +632,18 @@ test("Show in the document pressed while the placement runs leaves the column at
     await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
       QUESTION
     );
-    const head = (await headControls(page)).locator("[data-ask-card-head]").first();
+    const card = await headControls(page);
+    const head = card.locator("[data-ask-card-head]").first();
     const more = head.locator("[data-ask-more]");
-    await more.dispatchEvent("click");
-    await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
-    const show = head
-      .locator("[data-ask-more-menu]")
-      .getByRole("menuitem", { name: "Show in the document" });
-    await expect(show).toBeVisible();
-    await show.dispatchEvent("click");
-    await expect(more, "Show in the document shuts More").toHaveAttribute("aria-expanded", "false");
+    const pressInMore = async (name: string) => {
+      await more.dispatchEvent("click");
+      await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
+      const entry = head.locator("[data-ask-more-menu]").getByRole("menuitem", { name });
+      await expect(entry).toBeVisible();
+      await entry.dispatchEvent("click");
+      await expect(more, `${name} shuts More`).toHaveAttribute("aria-expanded", "false");
+    };
+    await pressInMore("Show in the document");
 
     await rewordBelow(seed.artifactId);
     await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);
@@ -594,6 +653,21 @@ test("Show in the document pressed while the placement runs leaves the column at
     await runOutPlacement(page);
     expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
     expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
+
+    const option = card.getByRole("radio").first();
+    await pauseClock(page);
+    await pressInMore("Show in the document");
+    await expect(option).not.toBeInViewport();
+    await pressInMore("Skip to the answer");
+    await expect(option).toBeInViewport({ ratio: 1 });
+    await page.clock.resume();
+    await page.evaluate(() => window.__releaseMermaid?.());
+    await expect(
+      pane.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toHaveCount(1);
+    await runOutPlacement(page);
+    await restingColumn(page);
+    await expect(option).toBeInViewport({ ratio: 1 });
   } finally {
     await alice.close();
   }

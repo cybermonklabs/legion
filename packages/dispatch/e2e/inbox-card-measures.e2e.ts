@@ -1,14 +1,16 @@
 /** @stack real R2's measured parts of the Inbox's card (dispatch://INFRA-6758/spec#b-r-fixes), each read on a
  *  question, a decision block's ask, an approval request and a comment thread that the server holds: the card's head
- *  is lower than `main`'s column header and each of its lines no lower than the smallest control; at 1024x768 and
- *  1180x820 the opened card starts within 128 px of the window's top and the list's first row within 176 px, under
- *  the first band's heading; the question keeps at least half the card's width at each width the two layouts draw;
- *  and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the settled one, after a
- *  load and a reload, also when the decision block's own wording answers after the document's own text has landed.
+ *  is lower than `main`'s column header, over a thread lower than that header with the subject line that stood under
+ *  it, and each of its lines is no lower than the smallest control, every control of a line one height; at 1024x768
+ *  and 1180x820 the opened card starts within 128 px of the window's top and the list's first row within 176 px,
+ *  under the first band's heading; the question keeps at least half the card's width at each width the two layouts
+ *  draw; and at 1440, 1024 and 390 px nothing the card draws moves between its first drawing and the settled one,
+ *  after a load and a reload, also when the decision block's own wording answers after the document's own text has
+ *  landed.
  *  `main`'s column header (`ReadingPaneHead` in the pane's `header`) at 1440x900, read once at origin/main 807a53ea179
  *  on 2026-12-29 over the same four items: 98 px over a question, 94 px over a decision, 104 px over an approval
- *  request and 62 px over a thread. On `main` from 768 to 1279 px no column header is drawn: the item opens over the
- *  list under a 44 px strip. */
+ *  request and 62 px over a thread, whose subject line under it ended at 94 px (origin/main 54b4fb9494d, 2026-12-30).
+ *  On `main` from 768 to 1279 px no column header is drawn: the item opens over the list under a 44 px strip. */
 import {
   createAsk,
   createComment,
@@ -18,6 +20,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { asTester, PROJECT, seedProject, seedSurface } from "./ask-card";
+import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { recordNumbers } from "./inbox-layout-widths";
 import { inboxPane, readingView } from "./inbox-pane";
 import { replyRowId, seedCommentThread } from "./inbox-threads";
@@ -32,10 +35,15 @@ const MAIN_COLUMN_HEADER: Record<Kind, number> = {
   approval: 104,
   decision: 94,
   question: 98,
-  thread: 62,
+  thread: 94,
 };
 const CONTROL_HEIGHT = 28;
-const PHONE_ABOVE_BODY = 92;
+const PHONE_ABOVE_BODY: Record<Kind, number> = {
+  approval: 92,
+  decision: 92,
+  question: 92,
+  thread: 93,
+};
 const CARD_AT_MOST = 128;
 const FIRST_ROW_AT_MOST = 176;
 
@@ -167,7 +175,6 @@ function expectLines(
   for (const [index, line] of head.lines.entries()) {
     const height = Math.round(line);
     numbers[`head line ${index + 1} ${kind} ${width}`] = height;
-    if (kind === "thread") continue;
     expect
       .soft(
         height,
@@ -178,24 +185,21 @@ function expectLines(
 }
 
 // SLOW(>=2s): four items seeded, each opened at 1440 px and at 390 px.
-test("over a question, a decision and an approval request the card's head is lower than main's column header and each of its lines no lower than a control, and on a phone the card's body starts within 92 px of the top", async ({
+test("the card's head is lower than main's column header, over a thread lower than main's with its subject line, and each of its lines no lower than a control, and on a phone the card's body starts within 92 px of the top, a thread's within 93 px", async ({
   page,
 }, testInfo) => {
   const items = await seedItems();
   const numbers: Record<string, number> = {};
   try {
     for (const kind of KINDS) {
-      const asks = kind !== "thread";
       await page.setViewportSize({ height: 900, width: 1440 });
       const wide = await readHead(inboxPane(page), await openItem(page, items[kind]));
       const height = Math.round(wide.bottom - wide.top);
       numbers[`head ${kind} 1440`] = height;
       numbers[`main's column header ${kind} 1440`] = MAIN_COLUMN_HEADER[kind];
-      if (asks) {
-        expect
-          .soft(height, `1440 px: the ${kind}'s head against main's ${MAIN_COLUMN_HEADER[kind]} px`)
-          .toBeLessThan(MAIN_COLUMN_HEADER[kind]);
-      }
+      expect
+        .soft(height, `1440 px: the ${kind}'s head against main's ${MAIN_COLUMN_HEADER[kind]} px`)
+        .toBeLessThan(MAIN_COLUMN_HEADER[kind]);
       expectLines(wide, kind, 1440, numbers);
 
       await page.setViewportSize({ height: 844, width: 390 });
@@ -203,11 +207,9 @@ test("over a question, a decision and an approval request the card's head is low
       const above = Math.round(phone.body - phone.view);
       numbers[`head ${kind} 390`] = Math.round(phone.bottom - phone.top);
       numbers[`above the body ${kind} 390`] = above;
-      if (asks) {
-        expect
-          .soft(above, `390 px: the space above the ${kind}'s body`)
-          .toBeLessThanOrEqual(PHONE_ABOVE_BODY);
-      }
+      expect
+        .soft(above, `390 px: the space above the ${kind}'s body`)
+        .toBeLessThanOrEqual(PHONE_ABOVE_BODY[kind]);
       expectLines(phone, kind, 390, numbers);
     }
   } finally {
@@ -270,6 +272,68 @@ test("at 1024x768 and 1180x820 the opened card starts within 128 px of the top a
   }
 });
 
+const HEAD_CONTROL = { finger: 36, mouse: CONTROL_HEIGHT } as const;
+const STILL_WIDTHS = [
+  { height: 900, width: 1440 },
+  { height: 768, width: 1024 },
+  { height: 844, width: 390 },
+] as const;
+const DRAWN_CONTROLS: Record<Kind, readonly string[]> = {
+  approval: ["Priority", "Snooze", "More"],
+  decision: ["Priority", "Snooze", "More"],
+  question: ["Priority", "Snooze", "More"],
+  thread: ["Priority", "Dismiss", "More"],
+};
+
+// SLOW(>=2s): four items seeded, each opened at three widths with a mouse and with a finger.
+test("every control of a card's head is as high as the others, 28 px with a mouse and 36 px with a finger, at 1440, 1024 and 390 px", async ({
+  browser,
+}, testInfo) => {
+  const items = await seedItems();
+  const numbers: Record<string, number> = {};
+  try {
+    for (const pointer of ["mouse", "finger"] as const) {
+      const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+      const page = await context.newPage();
+      try {
+        for (const size of STILL_WIDTHS) {
+          await page.setViewportSize(size);
+          for (const kind of KINDS) {
+            const at = `${size.width} px with a ${pointer}, a ${kind}`;
+            const card = await openItem(page, items[kind]);
+            const controls = await card
+              .locator("[data-ask-head-controls] :is(a, button)")
+              .filter({ visible: true })
+              .evaluateAll((parts) =>
+                parts.map((part) => ({
+                  height: part.getBoundingClientRect().height,
+                  name:
+                    part.closest("[data-ask-head-priority]") === null
+                      ? (part.getAttribute("aria-label") ?? part.textContent ?? "").split(
+                          /[: ]/u
+                        )[0]
+                      : "Priority",
+                }))
+              );
+            for (const { height, name } of controls) {
+              numbers[`${name} ${kind} ${size.width} ${pointer}`] = height;
+            }
+            expect
+              .soft(controls, `${at}: the head's controls`)
+              .toEqual(
+                DRAWN_CONTROLS[kind].map((name) => ({ height: HEAD_CONTROL[pointer], name }))
+              );
+          }
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await recordNumbers(testInfo, numbers, "control");
+  }
+});
+
 const QUESTION_WIDTHS = [390, SPLIT_WIDTH - 1, SPLIT_WIDTH, 1180, 1440, 2560] as const;
 
 // SLOW(>=2s): three asks seeded, each opened at six widths.
@@ -301,87 +365,6 @@ test("the question keeps at least half the card's width at each width the two la
     await recordNumbers(testInfo, numbers);
   }
 });
-
-const PARTS = {
-  button: "[data-held-foot] button",
-  card: ":is(article[data-ask-card], [data-ask-record], article[data-inbox-thread-card])",
-  foot: "[data-held-foot]",
-  head: "[data-pane-head-line], [data-ask-card-head]",
-  kind: "[data-ask-kind]",
-  options: "[data-ask-card] fieldset",
-  question: "[data-ask-question]",
-  reply: "[data-held-foot] textarea",
-  state: "[data-inbox-approval-state], [data-ask-state]",
-} as const;
-
-type Drawn = Record<string, { readonly at: number[]; readonly boxes: { x: number; y: number }[] }>;
-
-async function watchParts(page: Page): Promise<void> {
-  await page.addInitScript((parts) => {
-    const drawn: Record<string, { at: number[]; boxes: { x: number; y: number }[] }> = {};
-    let changed = 0;
-    Reflect.set(window, "cardParts", () => ({ changed, drawn, now: performance.now() }));
-    const read = () => {
-      const root =
-        document.querySelector('[data-testid="inbox-reading-view"]') ??
-        document.querySelector('[data-testid="inbox-pane"]');
-      if (root !== null) {
-        for (const [part, css] of Object.entries(parts)) {
-          const seen = new Map<string, number>();
-          for (const node of root.querySelectorAll<HTMLElement>(css)) {
-            const box = node.getBoundingClientRect();
-            if (box.height === 0 || !node.checkVisibility()) continue;
-            const name =
-              part === "button"
-                ? `button ${(node.getAttribute("aria-label") ?? node.textContent ?? "").trim()}`
-                : part;
-            const count = (seen.get(name) ?? 0) + 1;
-            seen.set(name, count);
-            const key = count === 1 ? name : `${name} ${count}`;
-            const place = { x: Math.round(box.left), y: Math.round(box.top) };
-            const entry = drawn[key];
-            const last = entry?.boxes.at(-1);
-            if (entry === undefined) {
-              drawn[key] = { at: [performance.now()], boxes: [place] };
-              changed = performance.now();
-            } else if (last === undefined || last.x !== place.x || last.y !== place.y) {
-              entry.boxes.push(place);
-              entry.at.push(performance.now());
-              changed = performance.now();
-            }
-          }
-        }
-      }
-      requestAnimationFrame(read);
-    };
-    requestAnimationFrame(read);
-  }, PARTS);
-}
-
-async function settledParts(page: Page, what: string): Promise<Drawn> {
-  await page.waitForLoadState("networkidle");
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const read = Reflect.get(window, "cardParts") as () => { changed: number; now: number };
-          const { changed, now } = read();
-          return now - changed;
-        }),
-      { message: `${what}: a second with nothing redrawn`, timeout: 20_000 }
-    )
-    .toBeGreaterThan(1000);
-  return page.evaluate(() => {
-    const read = Reflect.get(window, "cardParts") as () => { drawn: Drawn };
-    return read().drawn;
-  });
-}
-
-const STILL_WIDTHS = [
-  { height: 900, width: 1440 },
-  { height: 768, width: 1024 },
-  { height: 844, width: 390 },
-] as const;
 
 const DRAWN_PARTS: Record<Kind, readonly string[]> = {
   approval: [
@@ -455,20 +438,8 @@ async function expectStill(
       for (const part of DRAWN_PARTS[kind]) {
         expect.soft(Object.keys(drawn), `${at}: the parts drawn`).toContain(part);
       }
-      for (const [part, { boxes }] of Object.entries(drawn)) {
-        const first = boxes[0];
-        const settled = boxes.at(-1);
-        if (first === undefined || settled === undefined) continue;
-        const moved = Math.max(
-          ...boxes.map((box) => Math.max(Math.abs(box.x - settled.x), Math.abs(box.y - settled.y)))
-        );
+      for (const [part, moved] of Object.entries(expectOnePlaceEach(drawn, at))) {
         numbers[`${kind} ${width} ${load} ${part}`] = moved;
-        expect
-          .soft(
-            boxes,
-            `${at}: ${part} from its first drawing to the settled one, moved ${moved} px`
-          )
-          .toHaveLength(1);
       }
     }
   }
@@ -511,7 +482,7 @@ for (const kind of KINDS) {
     page,
   }, testInfo: TestInfo) => {
     const items = await seedItems();
-    await watchParts(page);
+    await watchParts(page, CARD_PARTS);
     const wording = kind === "decision" ? await holdBlockWording(page) : undefined;
     const numbers: Record<string, number> = {};
     try {

@@ -10,7 +10,6 @@ import {
   patchIssue,
 } from "./api";
 import { chooseDisplay, pickFilterOption } from "./filters";
-import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import { assertPageFits } from "./unclipped";
 
@@ -37,14 +36,6 @@ const referencesTest = stubbed(async () => {
   });
   await createComment(issue.key, { body: "See dispatch://CORE/artifact/design-notes" }, session);
   return { issue: issue.key };
-});
-
-referencesTest.use({
-  abortsUnanswered: knownMisses({
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-2/summary",
-    row: "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
-  }),
 });
 
 const bandsTest = stubbed(async () => {

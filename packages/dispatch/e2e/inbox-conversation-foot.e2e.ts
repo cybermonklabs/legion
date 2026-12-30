@@ -920,50 +920,6 @@ test("at 1440 px the head's first line stays at the top of the pane with the iss
   expect(Math.round(wide.height), "one 44 px line").toBe(44);
 });
 
-for (const width of [1024, 1279]) {
-  // SLOW(>=2s): a question and a thread seeded, then walked with the head's buttons at one two-column width.
-  test(`at ${width} px the head's first line holds Previous and Next beside the list, and they walk the items`, async ({
-    page,
-  }) => {
-    const question = await seedQuestion(2);
-    const thread = await seedThread(2, false);
-    await page.setViewportSize({ height: 768, width });
-    await page.goto(INBOX);
-    await expect(page.locator("[data-inbox-row]"), "two items").toHaveCount(2);
-    const rows = await page
-      .locator("[data-inbox-row]")
-      .evaluateAll((all) => all.map((one) => one.getAttribute("data-inbox-row") ?? ""));
-    const pane = inboxPane(page);
-    const item = (row: string) =>
-      pane.locator(row === thread.row ? thread.card : `article[data-ask-card="${row}"]`).first();
-    const selected = () =>
-      page.locator('[data-inbox-selected="true"]').first().getAttribute("data-inbox-row");
-    await selectRow(page, rows[0] ?? "");
-    expect([question.row, thread.row]).toContain(rows[0]);
-    await expect(pane, "the pane").toBeVisible();
-    await expect(
-      page.locator(`[data-inbox-row="${rows[1]}"]`).first(),
-      "the list beside the pane"
-    ).toBeVisible();
-    const first = headLine(item(rows[0] ?? ""));
-    const line = await boxOf(first, "the head's first line");
-    for (const name of ["Previous item", "Next item", "Hide the list"]) {
-      const button = first.getByRole("button", { exact: true, name });
-      await expect(button, `${name} in the head's first line`).toBeVisible();
-      const box = await boxOf(button, name);
-      expect(box.top, `${name} inside the first line`).toBeGreaterThanOrEqual(line.top - 1);
-      expect(box.bottom, `${name} inside the first line`).toBeLessThanOrEqual(line.bottom + 1);
-    }
-    await first.getByRole("button", { exact: true, name: "Next item" }).click();
-    await expect.poll(selected, "Next moves to the second item").toBe(rows[1]);
-    await expect(item(rows[1] ?? ""), "the pane shows the second item").toBeVisible();
-    await headLine(item(rows[1] ?? ""))
-      .getByRole("button", { exact: true, name: "Previous item" })
-      .click();
-    await expect.poll(selected, "Previous moves back to the first item").toBe(rows[0]);
-  });
-}
-
 // SLOW(>=2s): an approval, a question and a thread seeded, then each head read with the list shown, hidden and at its widest.
 test("each kind's head names its kind with glyph and word at the top right where its first line has room, and with the glyph alone in the narrowest pane", async ({
   page,

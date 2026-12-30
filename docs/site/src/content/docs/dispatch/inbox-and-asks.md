@@ -296,8 +296,10 @@ choices, in the head band of its card:
 A snoozed ask moves into the folded **Snoozed** band, which is there whatever you group the list
 by. Open the band to see when each ask comes back and to end a snooze early. A snooze outranks
 whose turn it is: an agent replying to a snoozed ask does not bring it back, and it does not
-count toward the sidebar's **Inbox** number or **Blocked on you**. A thread cannot be snoozed: it
-is read or it is not.
+count toward the sidebar's **Inbox** number or **Blocked on you**. A comment thread, a message
+thread and an agent message cannot be snoozed: each is read or it is not. The thread of an ask
+you replied to offers **Snooze** while the ask is open. It snoozes the ask, and the thread's own
+row stays where it is until you dismiss it.
 
 To snooze several asks at once, tick each row's checkbox, or press `x` on the row the right
 column is showing (on the focused row where there is no second column). A bar appears over the
@@ -413,7 +415,9 @@ Under those two lines the row has its own line of controls:
 A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.
 
-The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**. **Change answer** stands under your answer in the card, and after the card come **Agree** and then **Your answers and replies**: every answer and reply you gave on the ask, newest first.
+The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**.
+**Change answer** stands under your answer in the card.
+**Agree** and then **Your answers and replies** come last in the card, above its foot; the second lists every answer and reply you gave on the ask, newest first.
 While the ask's thread is dismissed, the column shows that thread, as the Inbox shows an ask's thread: the card with its replies, and for a decision block's ask, the document under the card.
 **Change answer** puts the card's form there until you save or cancel.
 Each answer and reply shows what you picked and wrote, or your reply, who made it and when.
@@ -509,9 +513,10 @@ card. A document draws it in the ask block itself, and the drawer draws it in th
 1. Read the question. In the Inbox, the head band above it holds the issue with its priority, the
    ask's urgency and state, and the card's actions, with the kind of ask at its right and **Copy
    reference** in its **More** (⋯); below 1024 px the strip over the item holds the issue instead.
-   The line under the band says who asked and when. On the issue page and in a document, one line
-   above the question holds the kind of ask, who asked and when, and the copy button at its end
-   copies the ask's `dispatch://` reference. The question uses the full width of the card.
+   The line under the band says who asked and when. The issue page's **Threads** tab draws the same
+   head without the issue. On the issue page's other tabs and in a document, one line above the
+   question holds the kind of ask, who asked and when, and the copy button at its end copies the
+   ask's `dispatch://` reference. The question uses the full width of the card.
    Where the turn is not yours, a line under the question says whose it is.
 2. Pick an option. When the ask allows more than one, the options are checkboxes. To answer in your
    own words, pick **Other** and type your answer; Other needs text.
@@ -530,6 +535,14 @@ your text and your pick, trimmed to the options the new wording still offers. Wh
 options is left and the box holds your text, **Answer** stays refused until you pick again or
 change the text, so the edit never sends your answer in one press. If someone answered or closed
 the ask before you, the card says so and offers no retry.
+
+Where Dispatch refuses an answer, a question back or a reply for any other reason, the card gives
+Dispatch's reason and keeps your pick and your text, with **Retry** where sending the same words
+again can work.
+
+In the Inbox's right column, an ask written in a document opens with that document under its
+question. If Dispatch cannot read the document, the card says it could not open it, with **Retry**,
+and still takes your answer.
 
 ### The card's other actions
 

@@ -16,9 +16,11 @@ import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../a
 import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { StripMeasure } from "../../components/strip-text";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
@@ -35,7 +37,6 @@ import type { DocumentLineFacts } from "./ApprovalDocumentLine";
 import { DOCUMENT_READ_FAILED, DocumentTabs, VersionControl } from "./ApprovalDocumentPicks";
 import {
   ApprovalRequestReview,
-  HeldApprove,
   type RequestDocument,
   requestAwaitsDecision,
   useRequestDocuments,
@@ -48,7 +49,7 @@ import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./in
 import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import { DocumentLoading, DocumentPane, PaneFrame, useSettledOnDocument } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
+import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
 
@@ -81,11 +82,12 @@ interface PaneFlowProps {
 }
 
 function columnHead({ ask, viewer }: Pick<PaneFlowProps, "ask" | "viewer">): AskCardHead {
+  const askPage = askPagePath(ask);
   return {
-    issue: { elementTiming: "inbox-content" },
+    issue: { elementTiming: "inbox-content", to: askPage },
     actions: {
       assigns: true,
-      openPage: askPagePath(ask),
+      openPage: askPage,
       snoozes: true,
       unassigned: isUnassigned({ ask, kind: "ask" }),
       viewer,
@@ -97,56 +99,30 @@ function ApprovalFoot({
   approvesVersion,
   artifact,
   ask,
-  held,
-  note,
   onAnswered,
-}: {
+  refusal,
+  ...press
+}: ApprovalFootPress & {
   approvesVersion: number | undefined;
-  artifact: Artifact;
+  artifact: Artifact | undefined;
   ask: InboxRow;
-  held: boolean;
-  note: () => string;
   onAnswered: AskAnswered;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, true);
+  const documents = useRequestDocuments(ask.approval, artifact !== undefined);
   return (
     <ApprovalRequestReview
       approvesVersion={approvesVersion}
       artifact={artifact}
       ask={ask}
       documents={documents}
-      held={held}
-      note={note}
+      noteRefusal={refusal}
       onAnswered={onAnswered}
+      {...press}
     />
   );
 }
 
-function approvalFoot({
-  approvesVersion,
-  artifact,
-  ask,
-  onAnswered,
-}: {
-  approvesVersion: number | undefined;
-  artifact: Artifact | undefined;
-  ask: InboxRow;
-  onAnswered: AskAnswered;
-}): ((foot: { held: boolean; note: () => string }) => ReactNode) | undefined {
-  if (artifact === undefined || ask.approval === undefined) return undefined;
-  return ({ held, note }) => (
-    <ApprovalFoot
-      approvesVersion={approvesVersion}
-      artifact={artifact}
-      ask={ask}
-      held={held}
-      note={note}
-      onAnswered={onAnswered}
-    />
-  );
-}
-
-function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
+function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   return (
     <AskCard
       approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
@@ -162,11 +138,7 @@ function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 }
 
 function CardBody(flow: PaneFlowProps): ReactNode {
-  return (
-    <PaneFrame head={null}>
-      <QuestionCard {...flow} />
-    </PaneFrame>
-  );
+  return <PaneFrame head={null}>{questionCard(flow)}</PaneFrame>;
 }
 
 const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
@@ -241,6 +213,8 @@ function markedWords(
     : `${named}: ${counted(approved)}`;
 }
 
+const NEXT_CHANGE = "Next change";
+
 function MarkingLine({
   changes,
   mark,
@@ -282,19 +256,30 @@ function MarkingLine({
       </div>
     );
   }
+  const offered = onNextChange !== undefined;
+  const against = mark.read === "settled" ? mark.approved?.version : undefined;
+  const mayOffer = offered || (against !== undefined && against !== version);
   return (
     <p
       // biome-ignore lint/plugin/literal-style: the change line stands at z-[5], over the document's own positioned blocks and under the head's first line (z-10), whose menus must open over it
-      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${pageMutedText} ${onNextChange === undefined ? "" : `sticky top-[var(--pane-head-line,0px)] z-[5] py-1 ${pagePaneBg}`}`}
+      className={`mb-2 flex items-center gap-x-2 text-xs ${pageMutedText} ${mayOffer ? "min-h-9 touch-floor:min-h-11" : ""} ${offered ? `sticky top-[var(--pane-head-line,0px)] z-[5] ${pagePaneBg}` : ""}`}
       data-approval-marking=""
-      data-pane-stuck-line={onNextChange === undefined ? undefined : ""}
+      data-pane-stuck-line={offered ? "" : undefined}
     >
-      {markedWords(name, version, mark, counted)}
-      {onNextChange === undefined ? null : (
-        <Button onClick={onNextChange} variant="ghost">
-          Next change
-        </Button>
-      )}
+      <span className="min-w-0 break-words">{markedWords(name, version, mark, counted)}</span>
+      {mayOffer ? (
+        <span className="inline-grid shrink-0 *:col-start-1 *:row-start-1">
+          <StripMeasure
+            className="whitespace-nowrap border-x px-3 text-sm font-medium"
+            text={NEXT_CHANGE}
+          />
+          {offered ? (
+            <Button onClick={onNextChange} variant="ghost">
+              {NEXT_CHANGE}
+            </Button>
+          ) : null}
+        </span>
+      ) : null}
     </p>
   );
 }
@@ -534,9 +519,17 @@ function ApprovalBody({
       <AskCard
         approvalAwaits={requestAwaitsDecision(documents)}
         approvalFoot={
-          artifact === undefined && !failed
-            ? () => <HeldApprove />
-            : approvalFoot({ approvesVersion, artifact, ask, onAnswered })
+          artifact === undefined && failed
+            ? undefined
+            : (press) => (
+                <ApprovalFoot
+                  approvesVersion={approvesVersion}
+                  artifact={artifact}
+                  ask={ask}
+                  onAnswered={onAnswered}
+                  {...press}
+                />
+              )
         }
         approvalNamesVersion={approvesVersion !== undefined}
         approvalState={
@@ -545,6 +538,7 @@ function ApprovalBody({
             documentLine={documentLine}
             documents={failed ? undefined : documents}
             gate={gate}
+            waitingLead={waitingRequestLead(ask, documents)}
           />
         }
         ask={ask}
@@ -690,7 +684,7 @@ function DecisionBody({
       }}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} viewer={viewer} />}
+      fallback={questionCard({ ask, onAnswered, viewer })}
       hostedBlockId={blockId}
       issueKey={ask.issue_key}
       item={ask.id}

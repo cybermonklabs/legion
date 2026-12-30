@@ -168,6 +168,7 @@ export interface AskAnswerForm {
   readonly otherSelected: boolean;
   readonly pickHeld: boolean;
   readonly questionBackOut: boolean;
+  readonly questionBackRefusal: string | null;
   readonly questionLabel: () => string;
   readonly questionReads: ReactNode;
   readonly reasonFieldShownBefore: { current: boolean };
@@ -734,11 +735,14 @@ export function useAskAnswerForm({
       draftQuestionBack !== "" &&
       text.trim() === draftQuestionBack.trim()
   );
-  const answerRefusal = holdsFailedQuestionBack
-    ? ASK_FORM_WORDS.refused.question_back
+  const refused = isApproval ? ASK_APPROVAL_WORDS.refused : ASK_FORM_WORDS.refused;
+  const questionBackRefusal = holdsFailedQuestionBack
+    ? refused.question_back
     : holdsDraftQuestionBack
-      ? ASK_FORM_WORDS.refused.question_back_no_retry
-      : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
+      ? refused.question_back_no_retry
+      : null;
+  const answerRefusal =
+    questionBackRefusal ?? submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -782,6 +786,8 @@ export function useAskAnswerForm({
     setQuestionChoice(false);
     setSelected([]);
     setOtherSelected(false);
+    if (mutation.error !== null && mutation.variables !== undefined) mutation.reset();
+    setKeptRefusal(null);
   };
 
   const toggleOther = () => {
@@ -871,7 +877,12 @@ export function useAskAnswerForm({
     setLanding({ readAfter, write: Math.max(landedWrite, landing.write) });
   }
   const refusing = isSubmitting || awaitingRead;
-  const formNow = { answerRefusal, choice: questionChoice, clarificationRefusal };
+  const formNow = {
+    answerRefusal,
+    choice: questionChoice,
+    clarificationRefusal,
+    questionBackRefusal,
+  };
   const [heldForm, setHeldForm] = useState<typeof formNow | null>(null);
   const held = refusing ? (heldForm ?? formNow) : null;
   if (held !== heldForm) setHeldForm(held);
@@ -943,6 +954,7 @@ export function useAskAnswerForm({
     otherSelected,
     pickHeld,
     questionBackOut,
+    questionBackRefusal: shown.questionBackRefusal,
     questionLabel: question.line,
     questionReads: question.reads,
     reasonFieldShownBefore,

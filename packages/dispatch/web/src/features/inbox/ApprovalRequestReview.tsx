@@ -5,21 +5,20 @@ import { Link } from "react-router-dom";
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
-import { dsControlBox } from "../../components/design-controls";
-import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { RefusableButton } from "../../components/RefusableButton";
+import { StripMeasure } from "../../components/strip-text";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
+import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { sharedDraftKey } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
+import { approvalLabel } from "../doc/ApprovalChip";
 import {
   approvalDocuments,
   type FormRefusalPress,
@@ -103,10 +102,6 @@ export function requestAwaitsDecision(documents: readonly RequestDocument[]): bo
   return documents.some(({ state }) => state !== "approved");
 }
 
-function awaitsReview(documents: readonly RequestDocument[]): boolean {
-  return documents.some(({ state }) => state === "awaiting" || state === "failed");
-}
-
 interface ApprovePress extends AskPress {
   readonly at: FormRefusalPress;
   readonly names: string;
@@ -139,12 +134,17 @@ function dropSentNote(askId: string, sent: string | undefined): void {
   }
 }
 
-function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: Artifact): void {
+function invalidateRequestReviewReads(
+  queryClient: QueryClient,
+  ask: Ask,
+  lead: Artifact | undefined
+): void {
   const keys = ownerReadKeys(ask);
+  const owner = lead ?? { issue_key: ask.issue_key, project: ask.approval_artifact?.project ?? "" };
   for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
     const document =
       queryClient.getQueryData<Artifact>(["artifact", id]) ??
-      (id === lead.id ? lead : { id, issue_key: lead.issue_key, project: lead.project });
+      (id === lead?.id ? lead : { id, issue_key: owner.issue_key, project: owner.project });
     keys.push(...reviewReadKeys(document));
   }
 
@@ -156,6 +156,10 @@ function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: 
     void queryClient.invalidateQueries({ queryKey });
   }
 }
+
+const DOCUMENT_NAME =
+  "inline-flex items-center font-medium touch-floor:min-h-11 touch-floor:min-w-11";
+const WIDEST_STATE_WORDS = [APPROVAL_REQUEST_WORDS.awaiting, "Changes requested"] as const;
 
 export function RequestDocumentList({
   documents,
@@ -170,19 +174,30 @@ export function RequestDocumentList({
       {documents.map(({ artifact, state, document }) => (
         <li data-request-document={document.artifact_id} key={document.artifact_id}>
           {artifact === undefined ? (
-            <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>
+            <span className={`${DOCUMENT_NAME} ${textSecondaryOnCanvas}`}>{document.name}</span>
           ) : (
             <Link
-              className={`font-medium underline ${linkText} ${linkHoverText}`}
+              className={`${DOCUMENT_NAME} underline ${linkText} ${linkHoverText}`}
               to={buildReferencePath(documentRoute(artifact, document.version))}
             >
               {document.name}
             </Link>
           )}{" "}
           <span className={textMutedOnCanvas}>v{document.version}</span>
-          {documents.length < 2 || state === "pending" || state === "failed" ? null : (
-            <span className={state === "approved" ? successText : textMutedOnCanvas}>
-              {` · ${APPROVAL_REQUEST_WORDS[state]}`}
+          {documents.length < 2 ? null : (
+            <span className="inline-grid whitespace-pre *:col-start-1 *:row-start-1">
+              {WIDEST_STATE_WORDS.map((words) => (
+                <StripMeasure className="" key={words} text={` · ${words}`} />
+              ))}
+              {state === "pending" || state === "failed" ? null : (
+                <span className={state === "approved" ? successText : textMutedOnCanvas}>
+                  {` · ${
+                    artifact?.approval?.state === "changes_requested"
+                      ? approvalLabel(artifact.approval)
+                      : APPROVAL_REQUEST_WORDS[state]
+                  }`}
+                </span>
+              )}
             </span>
           )}
         </li>
@@ -196,22 +211,6 @@ function approvesWords(documents: readonly RequestDocument[]): string {
   return `${APPROVAL_REQUEST_WORDS.approves} ${named.join(" and ")}`;
 }
 
-const APPROVE_LOOK = `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`;
-
-export function HeldApprove(): ReactNode {
-  return (
-    // biome-ignore lint/plugin/native-control: the held twin of the foot's live Approve below, with its look, word and data hook; the design Button takes no className, so it cannot draw that look
-    <button
-      aria-disabled={true}
-      className={APPROVE_LOOK}
-      data-approval-request-approve=""
-      type="button"
-    >
-      {APPROVAL_REQUEST_WORDS.approve}
-    </button>
-  );
-}
-
 export function ApprovalRequestReview({
   approvesVersion,
   artifact,
@@ -219,15 +218,21 @@ export function ApprovalRequestReview({
   documents,
   held = false,
   note,
+  noteRefusal = null,
   onAnswered,
+  onRefusedPress,
+  refusalShownBy,
 }: {
   approvesVersion?: number | undefined;
-  artifact: Artifact;
+  artifact: Artifact | undefined;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   held?: boolean;
   note?: () => string;
+  noteRefusal?: string | null;
   onAnswered: (askId: string) => void;
+  onRefusedPress?: () => void;
+  refusalShownBy?: string | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
@@ -307,14 +312,12 @@ export function ApprovalRequestReview({
   const pending = approve.isPending || approve.keptPending;
   return (
     <>
-      {documents.some(({ state }) => state === "pending") ? (
-        <HeldApprove />
-      ) : awaitsReview(documents) ? (
-        <button
-          className={APPROVE_LOOK}
-          data-approval-request-approve=""
-          ref={approveButton}
-          {...heldPress(pending || held, () =>
+      {requestAwaitsDecision(documents) ? (
+        <RefusableButton
+          busy={pending ? APPROVAL_REQUEST_WORDS.approving : undefined}
+          held={held || documents.some(({ state }) => state === "pending")}
+          look="card"
+          onPress={() =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
@@ -332,16 +335,18 @@ export function ApprovalRequestReview({
                 note: note?.().trim() ?? "",
               });
             })
-          )}
+          }
+          onRefusedPress={onRefusedPress}
+          ref={approveButton}
+          refusal={noteRefusal}
+          refusalShownBy={refusalShownBy}
           title={approvesVersion === undefined ? undefined : approvesWords(documents)}
-          type="button"
+          wordsMark={{ "data-approval-request-approve": "" }}
         >
-          {pending
-            ? APPROVAL_REQUEST_WORDS.approving
-            : approvesVersion === undefined
-              ? APPROVAL_REQUEST_WORDS.approve
-              : `${APPROVAL_REQUEST_WORDS.approve} v${approvesVersion}`}
-        </button>
+          {approvesVersion === undefined
+            ? APPROVAL_REQUEST_WORDS.approve
+            : `${APPROVAL_REQUEST_WORDS.approve} v${approvesVersion}`}
+        </RefusableButton>
       ) : null}
       {approve.late === undefined ? null : (
         <LateStatus

@@ -962,13 +962,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     "false"
   );
   await page.keyboard.press("Escape");
-  await expect(
-    paneScroller(page),
-    "Escape leaves the head's Snooze for the reading column's body"
-  ).toBeFocused();
-  await expect(readingViewOf(page, ledger.id)).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(ask).toBeFocused();
+  await expect(ask, "Escape on the head's closed Snooze goes back to the row").toBeFocused();
   await page.keyboard.press("y");
   await expect
     .poll(async () => (await copied()).join(" "), { message: "the y key" })

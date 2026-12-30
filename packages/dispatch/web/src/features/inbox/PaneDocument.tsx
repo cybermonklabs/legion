@@ -1,6 +1,7 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Component,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -12,8 +13,9 @@ import {
 
 import { artifactQueryOptions, issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
-import { ARM_ON_PRESS } from "../../components/focus-place";
+import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { QueryError } from "../../components/QueryError";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
@@ -27,6 +29,7 @@ import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
+import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -129,6 +132,35 @@ export function PaneFrame({
   );
 }
 
+interface PaneFocusProps {
+  readonly children: ReactNode;
+  readonly item: string;
+}
+
+interface PaneFocus {
+  readonly around: ParentNode;
+  readonly scroller: Element;
+}
+
+export class KeptPaneFocus extends Component<PaneFocusProps, object, PaneFocus | null> {
+  getSnapshotBeforeUpdate(before: Readonly<PaneFocusProps>): PaneFocus | null {
+    const scroller = document.activeElement?.closest(PANE_SCROLLER_SELECTOR);
+    const around = scroller?.closest("#inbox-pane")?.parentNode;
+    if (scroller == null || around == null || before.item !== this.props.item) return null;
+    return { around, scroller };
+  }
+
+  componentDidUpdate(_before: PaneFocusProps, _state: object, held: PaneFocus | null): void {
+    if (held === null || held.scroller.isConnected || !focusLost()) return;
+    const scroller = held.around.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
+    if (scroller !== null) focusNoScroll(scroller);
+  }
+
+  render(): ReactNode {
+    return this.props.children;
+  }
+}
+
 export interface DocumentAtBlock {
   readonly artifact: Artifact | undefined;
   readonly blockFound: boolean | undefined;
@@ -142,8 +174,14 @@ export interface DocumentAtBlock {
   readonly sectionBlockId: string | undefined;
   readonly showsDocument: boolean;
   readonly releasePlacement: () => void;
+  readonly retry: () => void;
+  readonly retrying: boolean;
   readonly skipToBlock: () => void;
   readonly user: AuthenticatedUser | undefined;
+}
+
+function failedUnread(read: Pick<UseQueryResult, "data" | "isFetched">): boolean {
+  return read.isFetched && read.data === undefined;
 }
 
 function useDocumentAtBlock({
@@ -185,7 +223,7 @@ function useDocumentAtBlock({
   const artifact = artifactQuery.data;
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
   const failed =
-    artifactQuery.isLoadingError || textQuery.isLoadingError || unavailable === artifactId;
+    failedUnread(artifactQuery) || failedUnread(textQuery) || unavailable === artifactId;
   const showsDocument = !failed && artifact !== undefined;
 
   useEffect(() => {
@@ -265,6 +303,16 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
+  const queryClient = useQueryClient();
+  const retry = () => {
+    setUnavailable(undefined);
+    void queryClient.refetchQueries({
+      predicate: ({ state }) => state.status === "error",
+      queryKey: ["artifact", artifactId],
+      type: "active",
+    });
+  };
+
   const releasePlacement = useCallback(() => {
     placement.current?.hold.release();
     cancelBlockScroll();
@@ -278,7 +326,11 @@ function useDocumentAtBlock({
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onUnavailable: () => setUnavailable(artifactId),
     releasePlacement,
-    ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
+    ready:
+      failed ||
+      (settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined),
+    retry,
+    retrying: artifactQuery.isFetching || textQuery.isFetching,
     scroller,
     sectionBar,
     sectionBlockId,
@@ -381,27 +433,33 @@ export function DocumentPane({
     openAt,
   });
   const { artifact, blockFound, failed, user } = document;
+  const saysUnread = failed && hostedBlockId !== undefined;
   const fallsBack =
-    failed ||
+    (failed && !saysUnread) ||
     (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined));
 
   const body = (): ReactNode => {
     if (fallsBack) {
       return fallback;
     }
-    const drawn =
-      !document.ready || artifact === undefined || user === undefined ? (
-        <DocumentLoading name={loadingName} />
-      ) : (
-        <PaneDocument
-          anchoredThread={anchoredThread}
-          artifact={artifact}
-          document={document}
-          hostedBlockId={hostedBlockId}
-          onAskAnswered={onAskAnswered}
-          user={user}
-        />
-      );
+    const drawn = saysUnread ? (
+      <QueryError
+        message={`Could not open ${artifact?.name ?? loadingName}.`}
+        onRetry={document.retry}
+        retrying={document.retrying}
+      />
+    ) : !document.ready || artifact === undefined || user === undefined ? (
+      <DocumentLoading name={loadingName} />
+    ) : (
+      <PaneDocument
+        anchoredThread={anchoredThread}
+        artifact={artifact}
+        document={document}
+        hostedBlockId={hostedBlockId}
+        onAskAnswered={onAskAnswered}
+        user={user}
+      />
+    );
     const wrapped = around === undefined ? drawn : around(drawn, document);
     return paneBody === undefined ? (
       wrapped
@@ -421,7 +479,7 @@ export function DocumentPane({
       scroller={document.scroller}
       sectionBar={document.sectionBar}
     >
-      {body()}
+      <KeptPaneFocus item={item}>{body()}</KeptPaneFocus>
     </PaneFrame>
   );
 }

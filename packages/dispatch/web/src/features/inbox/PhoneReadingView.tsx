@@ -185,7 +185,7 @@ export function PhoneReadingView({
             ? "contents"
             : selectionShown
               ? "min-h-0 min-w-0"
-              : "min-h-0 min-w-0 [--inbox-strip-height:--spacing(11)] [&_[data-testid=inbox-pane-scroller]]:pt-(--inbox-strip-height)"
+              : "min-h-0 min-w-0 [--inbox-strip-height:--spacing(11)] [&_[data-testid=inbox-pane-scroller]]:scroll-pt-(--inbox-strip-height) [&_[data-testid=inbox-pane-scroller]]:pt-(--inbox-strip-height)"
         }
         ref={body}
       >

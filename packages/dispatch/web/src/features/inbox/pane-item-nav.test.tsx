@@ -156,7 +156,7 @@ const DRAWN: DrawnHead = {
     },
     flow: "wrap",
     issue: { issue: { elementTiming: undefined, issueKey: "CORE-1", title: "Core work" } },
-    kind: { compact: true, compactInTightHead: false, kind: "approval" },
+    kind: { compact: true, compactInTightHead: undefined, kind: "approval" },
     urgency: {},
   },
   onRefusalHost: () => undefined,

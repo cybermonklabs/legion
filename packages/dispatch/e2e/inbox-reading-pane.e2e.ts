@@ -32,6 +32,7 @@ import {
   openCardMore,
   paneScroller,
   readingView,
+  readingViewOf,
   selectedRow,
   selectRow,
 } from "./inbox-pane";
@@ -477,7 +478,7 @@ test("an options-only answer the server refuses keeps its question in the column
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
 
-    await expect(card.getByRole("alert")).toContainText("Could not save your answer.");
+    await expect(card.getByRole("alert")).toContainText("expected_edited_at is required");
     await expect(card.getByRole("alert").getByRole("button", { name: "Retry" })).toBeVisible();
     await expect(block).toContainText(DECISION_QUESTION);
     await expect(page).toHaveURL(inboxAt(seed.decisionAskId));
@@ -513,6 +514,64 @@ test("Enter puts the focus in the selected decision block's answer field", async
       "Ledger first, for the lease."
     );
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): six Inbox rows seeded and an approval's document drawn before Enter.
+test("at 1440 px Enter on an approval's row puts the cursor in its note box", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const pane = inboxPane(page);
+    await page.goto(INBOX);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.decisionAskId);
+    await page.keyboard.press("j");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
+    await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
+    const note = pane
+      .getByTestId(`ask-${seed.approvalAskId}`)
+      .locator("[data-held-foot]")
+      .getByRole("textbox", { exact: true, name: "Note (optional)" });
+    await expect(note).toBeVisible();
+    await expect(note).not.toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(note).toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): six Inbox rows seeded and an approval opened from its row.
+test("below 1024 px Enter on an approval's row opens it, and Enter again puts the cursor in its note box", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 768, width: PHONE_LAYOUT_WIDTH });
+    await page.goto(INBOX);
+    await inboxRow(page, seed.approvalAskId).focus();
+
+    await page.keyboard.press("Enter");
+    const view = readingViewOf(page, seed.approvalAskId);
+    await expect(view).toBeVisible();
+    await expect(view.getByRole("region", { name: "Document version 4" })).toBeVisible();
+    const note = view
+      .locator("[data-held-foot]")
+      .getByRole("textbox", { exact: true, name: "Note (optional)" });
+    await expect(note).toBeVisible();
+    await expect(note).not.toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(note).toBeFocused();
   } finally {
     await alice.close();
   }
