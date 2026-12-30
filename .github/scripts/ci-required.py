@@ -299,7 +299,8 @@ def base_tests(base, packages, related, gazelle):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    return query_labels(packages, 'required', cwd=workspace, related=related, gazelle=gazelle) - KNOWN_FAILURES
+    labels = query_labels(packages, 'required', cwd=workspace, related=related, gazelle=gazelle)
+    return labels.difference(KNOWN_FAILURES)
 
 
 def check_demotions(missing, packages):
@@ -370,9 +371,9 @@ def select(base, head, mode='required'):
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
         vet_native_modules(native, paths, status_pipe)
-        for label in sorted(labels & KNOWN_FAILURES):
+        for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
-        labels -= KNOWN_FAILURES
+        labels.difference_update(KNOWN_FAILURES)
         for module in sorted(modules):
             print(f'Changed module: //{module}', file=sys.stderr)
             labels.update(f'//{module}:{vet}' for vet in VETS[module])

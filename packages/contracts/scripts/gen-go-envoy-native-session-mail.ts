@@ -119,7 +119,8 @@ const (
 ${goNamedValues("RefuseKind", ownRefuseKinds)}
 )
 
-// Why mail may be missing. Generated from SESSION_MAIL_GAP_KINDS.
+// What a gap tells: that mail may be lost, that a replaced session went back to its old path and gets its mail itself,
+// or that mail went to another session. Generated from SESSION_MAIL_GAP_KINDS.
 const (
 ${goNamedValues("SessionMailGapKind", SESSION_MAIL_GAP_KINDS)}
 )
