@@ -842,14 +842,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
 	}
-	var live bool
-	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
-			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
-		return ErrGrantNotLive
-	}
-	if err != nil {
+	if err := grantReleaseLive(ctx, tx, grantID, checked.enrollmentID); err != nil {
 		return err
 	}
 	for _, released := range read {
@@ -865,4 +858,15 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 	m.logger().Info(ReleasedMessage, attrs...)
 	return nil
+}
+
+func grantReleaseLive(ctx context.Context, q rowQuerier, grantID, enrollmentID string) error {
+	var live bool
+	err := q.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
+			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, enrollmentID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return ErrGrantNotLive
+	}
+	return err
 }
