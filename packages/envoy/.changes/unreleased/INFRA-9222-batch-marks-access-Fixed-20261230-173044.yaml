@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  PATCH /api/v2/me/marks refuses the whole set of named marks with 404 THREAD_NOT_FOUND, and writes none of them, when the caller loses access to a named thread while the request waits for a lock. Before, the request wrote the other marks and left that thread out.
+time: 2026-12-30T17:30:44Z
+custom:
+  Issue: INFRA-9222

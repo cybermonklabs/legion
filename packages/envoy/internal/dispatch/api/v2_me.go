@@ -626,7 +626,7 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	if len(dismissals.read) > 0 {
 		owners = store.LockOwners
 	}
-	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, owners, scope.replyCredential)
+	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, owners)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -674,15 +674,12 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	if err != nil {
 		return 0, nil, err
 	}
-	clear(held)
-	for _, thread := range visible {
-		held[thread] = struct{}{}
+	if len(visible) < len(heldThreads) {
+		lost := slices.DeleteFunc(heldThreads, func(thread string) bool { return slices.Contains(visible, thread) })
+		return 0, nil, core.MissingThreadMark(lost[0])
 	}
 	for _, pass := range passes {
-		pass.read.threads = slices.DeleteFunc(pass.read.threads, func(thread string) bool {
-			_, admitted := held[thread]
-			return !admitted
-		})
+		pass.read.threads = pass.rows.threads
 		changed, newlyDismissed, announced, err := dismissInboxReplyThreads(ctx, tx, actor, pass.plan, pass.read)
 		if err != nil {
 			return 0, nil, err
@@ -722,13 +719,18 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	return updated, appended, nil
 }
 
+const markNamedThreads = `
+	select thread_id::text, issue_key, artifact_id::text, version from user_threads
+	where login = $1 and thread_id = any($2::uuid[])
+	order by thread_id`
+
 func lockMarkThreads(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string,
-	owners func(context.Context, store.OwnerLocker, ...store.Owner) error, credential []byte,
+	owners func(context.Context, store.OwnerLocker, ...store.Owner) error,
 ) (markHeld, []string, error) {
 	read := newInboxReadThreads()
 	if len(threads) > 0 {
-		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads, login, threads, credential); err != nil {
+		if err := readInboxReplyRows(ctx, tx, &read, markNamedThreads, login, threads); err != nil {
 			return nil, nil, err
 		}
 	}

@@ -592,6 +592,100 @@ func TestRestoreChecksAccessAfterTheProjectLockAndBeforeReplayingAMark(t *testin
 	}
 }
 
+func TestNamedMarksRefuseTheWholeBatchWhenAThreadsAccessEndsWhileTheyWait(t *testing.T) {
+	t.Parallel()
+	const member = "reader@example.com"
+	for _, wait := range []struct {
+		name, statement string
+		hold            func(t *testing.T, tx pgx.Tx)
+		revokeInHold    bool
+	}{
+		{"for the project lock", store.OwnerLockStatement, func(t *testing.T, tx pgx.Tx) {
+			if err := store.LockOwner(t.Context(), tx, store.ProjectOwner(countsPrivateProject)); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"for the person's marks lock", `select pg_advisory_xact_lock($1, hashtext($2::text))`, func(t *testing.T, tx pgx.Tx) {
+			if err := core.LockPersonMarksForTest(t.Context(), tx, member, core.MarksAloneForTest); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	} {
+		for _, revoke := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/revoke=%t", wait.name, revoke), func(t *testing.T) {
+				t.Parallel()
+				handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{InboxMuteEnabled: true, InboxStatementBound: apitest.PastTheRun})
+				apitest.CreateTestProject(t, handler, countsPublicProject, countsPrivateProject)
+				makeInboxFixtureProjectPrivate(t, database, deps)
+				testserver.SeedMember(t, database, deps, member, "full", countsPrivateProject)
+				thread := func(project string) string {
+					issue := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+						map[string]any{"project": project, "title": "Release checklist"}, member))
+					root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Ready?"}, member)
+					apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Yes.", "reply_to": root.ID}, "alice")
+					return root.ID
+				}
+				private, public := thread(countsPrivateProject), thread(countsPublicProject)
+				rows := []string{"reply:" + private, "reply:" + public}
+				apitest.RequireMuteCount(t, handler, member, testserver.DismissBody(t, database, member, rows), 2)
+				before := map[string]inboxMuteMarkSnapshot{}
+				for _, id := range []string{private, public} {
+					before[id] = muteMarkSnapshot(t, database, member, id)
+				}
+				events := apitest.CountEvents(t, database, "user_thread_state.updated")
+				remove := func(tx pgx.Tx) error {
+					_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, countsPrivateProject, access.PrincipalPerson,
+						member, model.Actor{Kind: "user", ID: "alice"})
+					return err
+				}
+				held := apitest.BeginGateHold(t, database, "the lock the batch waits for")
+				wait.hold(t, held.Tx)
+				body := map[string]any{"items": []map[string]any{
+					{"kind": "thread", "id": public, "dismissed": false},
+					{"kind": "thread", "id": private, "dismissed": false},
+				}}
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					answered <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", body, member)
+				}()
+				storetest.WaitForStatementBehind(t, database, held.Tx, wait.statement)
+				switch {
+				case revoke && wait.revokeInHold:
+					if err := remove(held.Tx); err != nil {
+						t.Fatal(err)
+					}
+				case revoke:
+					apitest.AccessWrite(t, database, "revoke the reader while the batch waits", remove)
+				}
+				held.Commit(t)
+				response := apitest.AwaitResponse(t, answered)
+				if !revoke {
+					if response.Code != http.StatusOK || apitest.DecodeBody[map[string]any](t, response)["updated"] != float64(2) {
+						t.Fatalf("the batch with access kept: %d %s, want 200 with 2 updated", response.Code, response.Body.String())
+					}
+					for _, id := range []string{private, public} {
+						if after := muteMarkSnapshot(t, database, member, id); after.muted || after.dismissed != "" {
+							t.Errorf("the batch with access kept did not restore %s: %+v", id, after)
+						}
+					}
+					return
+				}
+				if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusNotFound || code != "THREAD_NOT_FOUND" {
+					t.Errorf("the batch after access to one thread ended: %d %s, want 404 THREAD_NOT_FOUND", response.Code, response.Body.String())
+				}
+				for _, id := range []string{private, public} {
+					if after := muteMarkSnapshot(t, database, member, id); after != before[id] {
+						t.Errorf("the refused batch changed the mark of %s from %+v to %+v", id, before[id], after)
+					}
+				}
+				if got := apitest.CountEvents(t, database, "user_thread_state.updated"); got != events {
+					t.Errorf("the refused batch appended %d thread-state events", got-events)
+				}
+			})
+		}
+	}
+}
+
 func TestRevokedThreadMarkReplayDoesNotRevealADeletedRoot(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{InboxMuteEnabled: true})
