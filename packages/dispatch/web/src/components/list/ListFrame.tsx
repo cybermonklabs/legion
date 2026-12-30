@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import {
+  pressClearanceAnyWidth,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
@@ -208,7 +209,7 @@ function TableGroupLine({
     <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
       <td className="h-9 px-2 py-0" colSpan={columns}>
         <div
-          className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1 any-pointer-coarse:gap-y-2"
+          className={`sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1 ${pressClearanceAnyWidth}`}
           style={{ width }}
         >
           <span className={`flex min-w-0 font-semibold ${textPrimaryOnCanvas}`}>
