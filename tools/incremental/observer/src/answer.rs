@@ -5,8 +5,9 @@
 //! its bytes with ` x` where it may be run, the content of a directory is the digest of a list of its names and kinds, and a
 //! path that cannot be read is `not readable`.
 
+use crate::looks::{self, look};
 use crate::own::split;
-use crate::{Ask, Got};
+use crate::{Ask, Got, mem};
 use libc::*;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString, OsStr};
@@ -14,7 +15,6 @@ use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
 
 /// What a path that exists and cannot be read comes to. A path that is not there is [`Got::Absent`], and one that cannot be
 /// read for any other reason is [`Got::Unknown`], which never equals anything.
@@ -87,10 +87,21 @@ pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
     };
     let mut there: stat64 = unsafe { std::mem::zeroed() };
     let flags = if follow { 0 } else { AT_SYMLINK_NOFOLLOW };
-    match unsafe { fstatat64(AT_FDCWD, path.as_ptr(), &mut there, flags) } {
-        0 => Ok(there),
-        _ => Err(errno()),
-    }
+    look(looks::PLACE, path.as_bytes(), || match unsafe { fstatat64(AT_FDCWD, path.as_ptr(), &mut there, flags) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    })?;
+    Ok(there)
+}
+
+/// Opens a file to read it.
+pub fn open(at: &[u8]) -> Result<File, i32> {
+    look(looks::BYTES, at, || File::open(path(at)))
+}
+
+/// Where a link points. Fails with `EINVAL` for what is none.
+pub fn read_link(at: &[u8]) -> Result<Vec<u8>, i32> {
+    look(looks::TARGET, at, || std::fs::read_link(path(at))).map(|to| to.into_os_string().into_encoded_bytes())
 }
 
 /// The stamp of what a look found.
@@ -102,6 +113,20 @@ pub fn stamp(there: &stat64) -> Stamp {
         mtime: (there.st_mtime, there.st_mtime_nsec),
         ctime: (there.st_ctime, there.st_ctime_nsec),
     }
+}
+
+/// Whether whatever changes from now on at this path gets a later time than this one, which is the last that it had: the seconds and
+/// the nanoseconds. All that changes within one tick of the clock of the file system gets the same time.
+pub fn tells(path: &[u8], changed: (i64, i64)) -> bool {
+    mem::tells(path, changed)
+}
+
+/// Reads something of what had this stamp right before, and gives with it the stamp that stands for what was read. None does where a
+/// change can keep the stamp: all changes within one tick of the clock have the same time, and one of them can come behind the
+/// reader. So the age that counts is the one from before the read, and whatever is kept for a stamp is read by this.
+pub fn read_for<T>(path: &[u8], stamp: Stamp, read: impl FnOnce() -> T) -> (T, Option<Stamp>) {
+    let tells = mem::tells(path, stamp.ctime);
+    (read(), tells.then_some(stamp))
 }
 
 /// What a path is, in the one word that the engine uses.
@@ -171,7 +196,7 @@ pub fn may(path: &[u8], what: &str) -> Got {
 fn is_one_user() -> bool {
     static IS_ONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         let (user, group) = unsafe { (getuid(), getgid()) };
-        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let status = mem::text_of("/proc/self/status").unwrap_or_default();
         let may = status.lines().find_map(|line| line.strip_prefix("CapEff:"));
         let has_none = may.is_some_and(|may| may.trim().bytes().all(|digit| digit == b'0'));
         (user, group) == unsafe { (geteuid(), getegid()) } && (user == 0 || has_none)
@@ -187,7 +212,13 @@ pub fn has_attributes(path: &[u8]) -> bool {
 /// Whether the file gives rights to the program that is started from it, beside those of its owner.
 pub fn has_capabilities(path: &[u8]) -> bool {
     let name = c"security.capability";
-    cstr(path).is_some_and(|path| unsafe { getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) } > 0)
+    let Some(path) = cstr(path) else { return false };
+    let ask = || match unsafe { getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) } {
+        size if size >= 0 => Ok(size > 0),
+        _ if [ENODATA, EOPNOTSUPP].contains(&errno()) => Ok(false),
+        _ => Err(std::io::Error::last_os_error()),
+    };
+    look("the rights that it gives", path.as_bytes(), ask).unwrap_or(false)
 }
 
 /// What the kernel makes up of the machine as it is at this moment, with the fact ([`host`]) that such a file has beside it.
@@ -238,15 +269,23 @@ pub fn is_on_made_up(path: &[u8], there: &stat64) -> bool {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
     static KNOWN: LazyLock<Mutex<HashMap<u64, bool>>> = LazyLock::new(Mutex::default);
+    // proc, sysfs, cgroup and cgroup2, debugfs, tracefs, securityfs, bpf
+    const KINDS: [u32; 8] =
+        [0x9fa0, 0x6265_6572, 0x0027_e0eb, 0x6367_7270, 0x6462_6720, 0x7472_6163, 0x7363_6673, 0xcafe_4a11];
     let mut known = KNOWN.lock().unwrap_or_else(|held| held.into_inner());
-    *known.entry(there.st_dev).or_insert_with(|| {
-        // proc, sysfs, cgroup and cgroup2, debugfs, tracefs, securityfs, bpf
-        const KINDS: [u32; 8] =
-            [0x9fa0, 0x6265_6572, 0x0027_e0eb, 0x6367_7270, 0x6462_6720, 0x7472_6163, 0x7363_6673, 0xcafe_4a11];
-        let mut on: statfs = unsafe { std::mem::zeroed() };
-        let asked = cstr(path).is_some_and(|path| unsafe { statfs(path.as_ptr(), &raw mut on) } == 0);
-        asked && KINDS.contains(&(on.f_type as u32))
-    })
+    if let Some(is_made_up) = known.get(&there.st_dev) {
+        return *is_made_up;
+    }
+    let mut on: statfs = unsafe { std::mem::zeroed() };
+    let Some(path) = cstr(path) else { return false };
+    let ask = || match unsafe { statfs(path.as_ptr(), &raw mut on) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    };
+    if look("the file system that it is on", path.as_bytes(), ask).is_err() {
+        return false; // another look at a file of this device can say it
+    }
+    *known.entry(there.st_dev).or_insert(KINDS.contains(&(on.f_type as u32)))
 }
 
 /// Whether a path goes through a link of `/proc`, such as `/proc/self/cwd`, which leads another process elsewhere. A link at
@@ -302,7 +341,6 @@ fn is_in_proc(there: &stat64) -> bool {
 
 /// Whether a path comes to `/proc`, by its names and by the links on its way.
 fn enters_proc(path: &[u8], follows: bool) -> bool {
-    use std::os::unix::ffi::OsStrExt;
     let names = |path: &[u8]| -> Vec<Vec<u8>> {
         path.split(|byte| *byte == b'/').rev().filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect()
     };
@@ -325,17 +363,16 @@ fn enters_proc(path: &[u8], follows: bool) -> bool {
         if rest.is_empty() && !follows {
             return false;
         }
-        match std::fs::read_link(std::ffi::OsStr::from_bytes(&at)).map_err(|error| error.raw_os_error()) {
+        match read_link(&at) {
             Ok(to) => {
-                let to = to.as_os_str().as_bytes();
                 at.truncate(if to.starts_with(b"/") { 0 } else { dir });
-                rest.extend(names(to));
+                rest.extend(names(&to));
                 links += 1;
                 if links > 40 {
                     return false; // the kernel follows no more either
                 }
             }
-            Err(Some(EINVAL)) => {} // no link
+            Err(EINVAL) => {} // no link
             Err(_) => return false,
         }
     }
@@ -367,6 +404,10 @@ fn hex(hash: Sha256) -> String {
 pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
     // Which signal says that somebody waits for the lease (`fcntl(2)`); `libc` has no name for it.
     const F_SETSIG: c_int = 10;
+    #[cfg(test)]
+    if tests::NOBODY_TELLS.get() {
+        return Err(EINVAL);
+    }
     let ask = |command, value: c_int| match unsafe { fcntl(file.as_raw_fd(), command, value) } {
         -1 => Err(errno()),
         _ => Ok(()),
@@ -379,23 +420,42 @@ pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
     }
 }
 
+/// Whether somebody can be in the middle of a `write` to this file, or write to it through a map, so that it holds other bytes
+/// later and has the same time. Whoever opens it after this question moves its time.
+///
+/// Where nobody can tell who has it open, the write counts that gave the file its time ([`mem::can_go_on`]). The kernel tells only
+/// the owner of a file and who has `CAP_LEASE`, so for a file of somebody else that costs no call.
+pub fn may_be_in_a_write(path: &[u8], there: &stat64) -> bool {
+    let me = unsafe { geteuid() };
+    let told = if me == 0 || there.st_uid == me {
+        open(path).and_then(|file| is_open_for_writing(&file))
+    } else {
+        Err(EACCES)
+    };
+    told.unwrap_or_else(|_| mem::can_go_on((there.st_ctime, there.st_ctime_nsec), there.st_size))
+}
+
+/// The digest of a file's bytes as they are, also where somebody has it open for writing.
+pub fn digest_at(path: &[u8]) -> Result<String, i32> {
+    digest_of(path, open(path)?)
+}
+
 /// The digest of a file's bytes. Fails with `EBUSY` where somebody has it open for writing ([`is_open_for_writing`]).
 pub fn hash(path: &[u8]) -> Result<String, i32> {
-    let file = File::open(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+    let file = open(path)?;
     if is_open_for_writing(&file) == Ok(true) {
         return Err(EBUSY);
     }
-    digest_of(file)
+    digest_of(path, file)
 }
 
-fn digest_of(mut file: std::fs::File) -> Result<String, i32> {
+fn digest_of(path: &[u8], mut file: File) -> Result<String, i32> {
     let mut hash = Sha256::new();
     let mut part = vec![0u8; 1 << 17];
     loop {
-        match file.read(&mut part) {
-            Ok(0) => return Ok(hex(hash)),
-            Ok(size) => hash.update(&part[..size]),
-            Err(error) => return Err(error.raw_os_error().unwrap_or(EIO)),
+        match look(looks::BYTES, path, || file.read(&mut part))? {
+            0 => return Ok(hex(hash)),
+            size => hash.update(&part[..size]),
         }
     }
 }
@@ -426,12 +486,12 @@ pub fn link(path: &[u8], there: &Result<stat64, i32>) -> Got {
     if there.st_mode & S_IFMT != S_IFLNK {
         return Got::Found(kind(there.st_mode).to_owned());
     }
-    match std::fs::read_link(Path::new(OsStr::from_bytes(path))) {
-        Ok(to) => match to.into_os_string().into_string() {
+    match read_link(path) {
+        Ok(to) => match String::from_utf8(to) {
             Ok(to) => Got::Found(format!("link {to}")),
             Err(_) => Got::Unknown,
         },
-        Err(error) => from(error.raw_os_error().unwrap_or(EIO)),
+        Err(error) => from(error),
     }
 }
 
@@ -454,12 +514,8 @@ pub fn links(path: &[u8], follow: bool) -> Vec<Vec<u8>> {
             continue;
         }
         let next = [&at[..], b"/", &part].concat();
-        let to = if follow || !todo.is_empty() {
-            std::fs::read_link(Path::new(OsStr::from_bytes(&next))).ok()
-        } else {
-            None
-        };
-        let Some(to) = to.map(|to| to.into_os_string().into_encoded_bytes()) else {
+        let to = if follow || !todo.is_empty() { read_link(&next).ok() } else { None };
+        let Some(to) = to else {
             at = next;
             continue;
         };
@@ -505,11 +561,10 @@ fn add(list: &mut Vec<u8>, part: &[u8]) {
 /// may say `unknown` in the listing itself.
 pub fn names(path: &[u8]) -> Result<Vec<(Vec<u8>, u32)>, i32> {
     let mut found = Vec::new();
-    let read = std::fs::read_dir(Path::new(OsStr::from_bytes(path))).map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
-    for entry in read {
-        let entry = entry.map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+    let read = || std::fs::read_dir(self::path(path))?.collect::<std::io::Result<Vec<_>>>();
+    for entry in look(looks::NAMES, path, read)? {
         let name = entry.file_name().into_encoded_bytes();
-        let kind = entry.file_type().map_err(|e| e.raw_os_error().unwrap_or(EIO))?;
+        let kind = look(looks::NAMES, path, || entry.file_type())?;
         let mode = if kind.is_dir() {
             S_IFDIR
         } else if kind.is_file() {
@@ -619,7 +674,7 @@ pub fn host(what: &str) -> Got {
             }
             // Which processors the machine has and what they are, without the speed of each at this moment.
             "processors" => {
-                let Ok(all) = std::fs::read_to_string("/proc/cpuinfo") else { return Got::Unknown };
+                let Ok(all) = mem::text_of("/proc/cpuinfo") else { return Got::Unknown };
                 let steady: Vec<&str> = all.lines().filter(|line| !line.starts_with("cpu MHz")).collect();
                 digest(steady.join("\n").as_bytes())
             }
@@ -630,22 +685,27 @@ pub fn host(what: &str) -> Got {
                     return Got::Unknown;
                 }
                 let machine = all.totalram * all.mem_unit as u64;
-                let group = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok();
-                let group = group.and_then(|text| text.trim().parse::<u64>().ok());
+                let group = match mem::text_of("/sys/fs/cgroup/memory.max") {
+                    Ok(text) => text.trim().parse::<u64>().ok(),
+                    Err(error) if from(error) != Got::Unknown => None,
+                    Err(_) => return Got::Unknown,
+                };
                 machine.min(group.unwrap_or(u64::MAX)).to_string()
             }
             // Who the work runs as and what it makes files as. Its groups are here too: a call asks for them, and they are
             // the same while the work runs.
             "identity" => {
-                let mut groups = [0 as gid_t; 256];
-                let count = getgroups(groups.len() as c_int, groups.as_mut_ptr()).max(0) as usize;
+                let mut groups = vec![0 as gid_t; getgroups(0, std::ptr::null_mut()).max(0) as usize];
+                let count = getgroups(groups.len() as c_int, groups.as_mut_ptr());
+                if count != groups.len() as c_int {
+                    return Got::Unknown;
+                }
                 // From the kernel's own text: `umask` would set it for a moment, and for every thread of the client.
-                let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+                let Ok(status) = mem::text_of("/proc/self/status") else { return Got::Unknown };
                 let field = |name: &str| {
                     let value = status.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
                     value.map_or_else(|| "not told".to_owned(), |value| value.trim().to_owned())
                 };
-                let mut groups = groups[..count].to_vec();
                 groups.sort_unstable();
                 let (mask, may) = (field("Umask"), field("CapEff"));
                 format!("uid {} gid {} groups {groups:?} umask {mask} capabilities {may}", getuid(), getgid())
@@ -708,8 +768,26 @@ pub fn bytes(path: &CStr) -> &[u8] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// Whether the kernel tells this thread nothing about who writes to a file, as of a file of another user.
+        pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// As the kernel cuts the name `abcdefghijklmn\u{e9}`, where the program that uses the recorder has it.
+    #[test]
+    fn a_name_that_is_no_text_hides_nothing_of_who_the_work_runs_as() {
+        let own = std::fs::read("/proc/self/comm").unwrap();
+        let before = host("identity");
+        let half = b"abcdefghijklmn\xc3";
+        std::fs::write("/proc/self/comm", half).unwrap();
+        let (named, now) = (std::fs::read("/proc/self/comm").unwrap(), host("identity"));
+        std::fs::write("/proc/self/comm", own.trim_ascii_end()).unwrap();
+        assert_eq!(named.trim_ascii_end(), half);
+        assert_eq!(now, before);
+    }
 
     #[test]
     fn a_number_that_a_file_gets_between_two_looks_is_a_link_of_proc_all_the_same() {

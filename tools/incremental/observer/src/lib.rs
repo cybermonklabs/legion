@@ -11,12 +11,14 @@
 #![deny(missing_docs)]
 #![allow(non_upper_case_globals)] // libc names the call numbers so
 
+pub mod accept;
 pub mod answer;
 mod cache;
 mod child;
 mod ends;
 mod filter;
 mod guard;
+mod looks;
 mod mem;
 mod net;
 mod notify;
@@ -141,8 +143,9 @@ pub struct Settings {
     /// them were read. A variable that the process has and that is not named here is a gap.
     pub variables: Vec<String>,
     /// The gaps that the client accepts, and the facts of the machine that it does not want compared: by their kind
-    /// (`host`), by the fact (`host: cpus`), or by the start of their text (`host: /work: how much space`). An accepted
-    /// one does not make a record incomplete, and every record that has one names it. See also [`PLUG_IN`].
+    /// (`host`), by the very text (`host: cpus`), or by a beginning that ends with `*` (`host: /work: how much space*`), as
+    /// [`accept::fits`] says. An accepted one does not make a record incomplete, and every record that has one names it.
+    /// See also [`PLUG_IN`].
     pub accepted: Vec<String>,
     /// The path at which the work says where a unit begins and ends: it looks at `<mark>/begin/<unit>` and
     /// `<mark>/end/<unit>`, with the unit's name in the form of [`Mark::name`]. Nothing is ever there. For a third such look

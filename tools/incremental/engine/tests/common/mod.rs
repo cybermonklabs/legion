@@ -561,6 +561,11 @@ pub fn the_next_run_starts(scratch: &Scratch, plugin: &mut Closures, one: &str, 
     assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
 }
 
+pub fn runs_nothing(scratch: &Scratch, plugin: &mut Closures) {
+    let kept = scratch.drive(plugin);
+    assert!(kept.values().all(|end| *end == KEPT), "{kept:?}");
+}
+
 pub fn runs_then_keeps(scratch: &Scratch, plugin: &mut Closures) {
     let first = scratch.drive(plugin);
     assert!(first.values().all(|end| *end == End::Ran(Why::NoRecord, None)), "{first:?}");

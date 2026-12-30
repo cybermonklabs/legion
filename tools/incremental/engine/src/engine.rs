@@ -14,7 +14,7 @@ use crate::plugin::{Event, Plugin, Program, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom};
-use crate::reason::{Excluded, Gap, Missing, NotUsed};
+use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
 use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
@@ -118,6 +118,8 @@ pub struct Engine<'a> {
     settled_since: Vec<String>,
     /// The unit that each output in the project is of.
     made: Makers,
+    /// The unit that each output is of, of the units with a record that no list of this run names ([`Engine::take_gone`]).
+    gone: Makers,
     /// The unit that wrote at each path that no output stands for ([`Ran::touched`]), for the reads alone.
     touched: Makers,
     /// Those paths by the unit that wrote them, for [`Engine::reads`]. A unit that ran twice has them once.
@@ -208,6 +210,8 @@ pub struct Engine<'a> {
     told_old: BTreeSet<String>,
     /// The units that stay as they ended for this run ([`Engine::later`]), by what was decided of each last.
     later: BTreeMap<String, Later>,
+    /// The most earlier runs that a unit of this run rests on ([`Unit::carry_runs`]).
+    most_runs: usize,
     /// What the units changed that run at the same time ([`Ran::own`]).
     races: Races,
     /// The units of this run whose records are not used, because another unit changed what they looked at.
@@ -223,22 +227,8 @@ pub struct Later {
     pub why: Why,
     /// Whether the next run starts the unit. Else an earlier result of it holds, and the next run puts that back.
     pub starts: bool,
-    /// What the line of the run says of it.
+    /// What is known of the change behind that.
     pub news: News,
-}
-
-/// What a run says of a unit that ran in it, where the plug-in does not say it ([`Engine::end_run`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum News {
-    /// Somebody else changed this, which the unit had read, while the unit ran.
-    Meanwhile(String),
-    /// This changed after the unit had run.
-    After(String),
-    /// Nothing that it had read is known to be another one: the reason says what is wrong.
-    Why,
-    /// No line. Nothing shows that somebody changed something: the unit changed itself what it had read, which a build from nothing
-    /// has too, or it says "nothing" of a path where it could not open what is there.
-    Nothing,
 }
 
 /// When something became another thing than a unit found there that ran.
@@ -286,8 +276,8 @@ struct Held {
     ended: bool,
     /// Whether something that it asked for changed while it ran, so that nobody knows what it saw.
     moved: bool,
-    /// The first of that by name which the unit did not change itself, as far as it says.
-    meanwhile: Option<String>,
+    /// The first question of that whose answer the unit did not change itself, as far as it says.
+    meanwhile: Option<Question>,
     /// What it says that it changed ([`Own::changed`]).
     changed: Vec<String>,
 }
@@ -559,6 +549,7 @@ impl<'a> Engine<'a> {
             settled: HashMap::new(),
             settled_since: Vec::new(),
             made: Makers::default(),
+            gone: Makers::default(),
             touched: Makers::default(),
             touched_by: BTreeMap::new(),
             turn: 0,
@@ -605,6 +596,7 @@ impl<'a> Engine<'a> {
             started_twice: BTreeSet::new(),
             told_old: BTreeSet::new(),
             later: BTreeMap::new(),
+            most_runs: 0,
             races: Races::default(),
             struck: BTreeSet::new(),
             raced: HashMap::new(),
@@ -805,8 +797,13 @@ impl<'a> Engine<'a> {
     pub(crate) fn end_run(&mut self) -> Result<()> {
         self.wrote_first = None;
         let starts = self.later.iter().filter(|(_, later)| later.starts);
-        let starts: Vec<StartsLater> =
-            starts.map(|(unit, Later { why, .. })| StartsLater { unit: unit.clone(), why: why.clone() }).collect();
+        let starts: Vec<StartsLater> = starts
+            .map(|(unit, Later { why, news, .. })| StartsLater {
+                unit: unit.clone(),
+                why: why.clone(),
+                news: news.clone(),
+            })
+            .collect();
         let is_told = match self.plugin.as_deref_mut() {
             Some(plugin) if !starts.is_empty() => plugin.starts_next_run(&starts)?,
             _ => false,
@@ -891,6 +888,10 @@ impl<'a> Engine<'a> {
     /// outside of its outputs is done, such as a file that it moved, and a second start would find that, which no build does
     /// that starts each unit once.
     ///
+    /// Such an output can be another one before the unit ends too, and then its record says that it changed meanwhile
+    /// ([`Gap::Changed`]) and has the answer of the end. Then the record stays one that is not used, where the output itself is
+    /// one that came since the unit began. So it makes no difference which of the two units ends first.
+    ///
     /// For all else that is wrong with its record, from before its end or after, the unit stays as it ended, and the run says
     /// so ([`Engine::note_later`]). So it does where the unit had its second start already, as two units that read what the
     /// other makes would start each other for ever. The next run decides by the record as it is.
@@ -932,14 +933,27 @@ impl<'a> Engine<'a> {
                 || matches!(facts.questions.get(number), Question::Own(..))
                     && below(unit, number).into_iter().any(&mut others_make)
         };
+        // What changed while it ran counts where it is an output that came since the unit began. An older one is what the unit
+        // read, wherever the unit itself made the path lead since.
+        let is_theirs_anew = |question: &Question| {
+            let Some(began) = self.held.get(unit).map(|held| held.at) else { return false };
+            let is_new = |at: &Path, has_below| self.world.is_new(at, has_below, began);
+            let at = Ways::new(&self.world).of(question).filter(|_| is_of_content(question));
+            at.is_some_and(|at| at.places().any(|(place, has_below)| is_theirs(place) && is_new(place, has_below)))
+        };
+        let is_changed = match &record.complete {
+            Complete::No(missing) => matches!(&*missing.gap, Gap::Changed { question } if is_theirs_anew(question)),
+            _ => false,
+        };
         let of_others = |list: &Notes| list.iter().copied().filter(&mut is_of_others).collect::<Vec<_>>().into();
         let notes = record.notes.iter().map(of_others).collect();
+        let complete = if is_changed { record.complete.clone() } else { Complete::Yes };
         // Of a run whose record may miss something nobody says what of the list it used, so that is all that it saw.
         let of_list = || Some(self.lists.all_of(self.held.get(unit)?.sight.view??));
         let sees = record.sees.clone().or_else(of_list);
         // Who vouches for it is not told: the unit is one that ran.
         let observed_by = record.observed_by.or(Some(Observer::PlugIn));
-        Some(Rc::new(Record { notes, sees, observed_by, complete: Complete::Yes, ..Record::clone(&record) }))
+        Some(Rc::new(Record { notes, sees, observed_by, complete, ..Record::clone(&record) }))
     }
 
     /// Whether this unit made or wrote what is at this path or below it, by what it said. A directory that it made says nothing of
@@ -1016,8 +1030,8 @@ impl<'a> Engine<'a> {
     /// after that. Notes that are so go into `is_so`: units share most of them.
     fn changed_for(&self, unit: &str, is_so: &mut Set<NoteNo>) -> Option<News> {
         let held = self.held.get(unit)?;
-        if let Some(name) = &held.meanwhile {
-            return Some(News::Meanwhile(name.clone()));
+        if let Some(question) = &held.meanwhile {
+            return Some(News::Meanwhile { question: question.clone() });
         }
         let (by, record) = self.ran_in_this(unit)?;
         record
@@ -1047,15 +1061,15 @@ impl<'a> Engine<'a> {
         }
         match self.when(note, question, held.at, as_of(held, by))? {
             When::Meanwhile if self.is_own_doing(unit, note.question) => None,
-            When::Meanwhile => Some(News::Meanwhile(name(question))),
+            When::Meanwhile => Some(News::Meanwhile { question: question.clone() }),
             When::After if self.is_written_there(unit, question) => None,
             // What it changed right before its end looks as if it came after that. So the time has to lie after the end itself.
             When::After if self.is_own_doing(unit, note.question) => {
                 let itself = as_of(held, by + crate::clock::TICK)?;
                 (self.when(note, question, held.at, Some(itself)) == Some(When::After))
-                    .then(|| News::After(name(question)))
+                    .then(|| News::After { question: question.clone() })
             }
-            When::After => Some(News::After(name(question))),
+            When::After => Some(News::After { question: question.clone() }),
         }
     }
 
@@ -1067,7 +1081,10 @@ impl<'a> Engine<'a> {
         let mut is_so = Set::default();
         let is_told = |unit: &str| self.told_old.contains(unit) || self.later.contains_key(unit);
         let units = self.ended_by.keys().filter(|unit| self.looks_back && !is_told(unit));
-        units.filter(|unit| matches!(self.changed_for(unit, &mut is_so), Some(News::Meanwhile(_)))).cloned().collect()
+        units
+            .filter(|unit| matches!(self.changed_for(unit, &mut is_so), Some(News::Meanwhile { .. })))
+            .cloned()
+            .collect()
     }
 
     /// Says of each unit where something that it read changed again after all had been decided once more. This run decides no third
@@ -1096,7 +1113,7 @@ impl<'a> Engine<'a> {
                 Some((by, record)) => {
                     let mut notes = record.notes.iter().flat_map(|list| list.iter());
                     notes.find_map(|note| match self.change_of(unit, held, by, *note, &mut is_so_of_ran) {
-                        Some(News::After(name)) => Some(name),
+                        Some(News::After { question }) => Some(name(&question)),
                         _ => None,
                     })
                 }
@@ -1541,6 +1558,28 @@ impl<'a> Engine<'a> {
         Ok(self.reads.of(&self.store, &self.world, units, makers, &self.touched_by, rests_on))
     }
 
+    /// Takes the units that have a record but that no list of this run names, for [`Engine::reads`] and for
+    /// [`Engine::sees_another`], and gives their names: the list of their maker took their outputs away, or left them, maybe
+    /// after a unit had read them. Whoever read from such a unit is asked whether it sees another thing there now
+    /// ([`crate::drive`]).
+    pub fn take_gone(&mut self) -> Result<BTreeSet<String>> {
+        let listed: HashSet<&str> =
+            self.listed.values().flat_map(|(_, units)| units.iter().map(|unit| unit.unit.as_str())).collect();
+        let gone: BTreeSet<String> =
+            self.store.units().filter(|unit| !listed.contains(unit.as_str())).cloned().collect();
+        let mut made = Makers::default();
+        for unit in &gone {
+            let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
+            let Some(record) = done.cloned() else { continue };
+            let name: Rc<str> = unit.as_str().into();
+            let ats = self.ats_of(&record.outputs);
+            ats.iter().flatten().flat_map(At::as_output).for_each(|at| made.insert(at, &name));
+        }
+        self.gone = made;
+        self.reads(&[], gone.iter().map(String::as_str))?;
+        Ok(gone)
+    }
+
     /// From which units the units of the project read, as far as that is another thing since they were listed: `did` are all
     /// that did something since then. For these it is all from which they read, and for the others only that on which an
     /// answer of the plug-in rests, which may have come only now. `None` where it can be more than that: an output is at a path
@@ -1640,23 +1679,40 @@ impl<'a> Engine<'a> {
         Ok(otherwise)
     }
 
-    /// Whether this unit may have seen something else than what is there now at some path where one of these others makes
-    /// something, by the record that it was kept for or that its run made. What an answer of the plug-in rests on counts too:
-    /// where that answer is no layer ([`Today::unlayered`]), it counts as another one if it rests on such a path at all.
-    pub fn sees_another(&self, unit: &str, others: &BTreeSet<&str>) -> bool {
-        if self.held.get(unit).is_some_and(|held| held.moved) {
-            return true;
-        }
-        let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
-        let Some(record) = record else { return true };
+    /// Why this unit may have seen something else than what is there now at some path where one of these others makes
+    /// something, by the record that it was kept for or that its run made, or `None` where it saw the same. What an answer of
+    /// the plug-in rests on counts too: where that answer is no layer ([`Today::unlayered`]), it counts as another one if it
+    /// rests on such a path at all.
+    pub fn sees_another(&self, unit: &str, others: &BTreeSet<&str>) -> Option<Why> {
         let is_theirs = |at: At| {
             let mut places = at.places();
             let around =
                 |makers: &Makers, place: &Path| makers.around(place).into_iter().any(|unit| others.contains(unit));
-            places.any(|(place, _)| around(&self.made, place) || around(&self.touched, place))
+            places.any(|(place, _)| {
+                around(&self.made, place) || around(&self.touched, place) || around(&self.gone, place)
+            })
         };
-        let (facts, asker) = (&self.store.facts, self.held.get(unit).and_then(|held| held.asker));
         let mut ways = Ways::new(&self.world);
+        if self.held.get(unit).is_some_and(|held| held.moved) {
+            // Where what changed while it ran is what one of these wrote, that is what it sees otherwise now.
+            let newest = self.store.records(unit).first().cloned();
+            let changed = newest.as_ref().and_then(|record| match &record.complete {
+                Complete::No(missing) => match &*missing.gap {
+                    Gap::Changed { question } => Some(question.clone()),
+                    _ => None,
+                },
+                Complete::Yes | Complete::Unsaid => None,
+            });
+            if let Some(question) = changed.filter(|question| ways.of(question).is_some_and(is_theirs)) {
+                let why = format!("{} changed while it ran, where another unit wrote", name(&question));
+                return Some(Why::Excluded(Excluded::new(NotUsed::Moved { question }, why)));
+            }
+            let why = "nobody knows what it saw: something that it asked for changed while it ran";
+            return Some(Why::Excluded(Excluded::new(NotUsed::Incomplete(Gap::View), why)));
+        }
+        let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
+        let Some(record) = record else { return Some(Why::NoRecord) };
+        let (facts, asker) = (&self.store.facts, self.held.get(unit).and_then(|held| held.asker));
         let mut next: Vec<NoteNo> = record.notes.iter().flat_map(|list| list.iter().copied()).collect();
         let mut seen: Set<NoteNo> = Set::default();
         while let Some(number) = next.pop() {
@@ -1666,27 +1722,63 @@ impl<'a> Engine<'a> {
             let note = facts.notes.get(number);
             let question = facts.questions.get(note.question);
             if let Some(at) = ways.of(question) {
-                if is_theirs(at) && self.world.answer(question).as_ref() != Some(&note.answer) {
-                    return true;
+                let now = self.world.answer(question);
+                if is_theirs(at) && now.as_ref() != Some(&note.answer) {
+                    let (then, now) = (note.answer.clone(), now.unwrap_or(Answer::Unknown));
+                    return Some(Why::Changed {
+                        question: question.clone(),
+                        then,
+                        now,
+                        then_text: None,
+                        now_text: None,
+                    });
                 }
                 continue;
             }
             for layer in self.today.layers_of(asker, note.question) {
                 // Another unit was decided since, and got another answer.
                 if !layer.found.by_asker && layer.found.answer != note.answer {
-                    return true;
+                    let (then, now) = (note.answer.clone(), layer.found.answer.clone());
+                    return Some(Why::Changed {
+                        question: question.clone(),
+                        then,
+                        now,
+                        then_text: None,
+                        now_text: None,
+                    });
                 }
                 next.extend(&layer.notes);
             }
             // Nobody kept what that answer was, and with which answer of the other.
             if self.today.unlayered(asker, note.question).next().is_some() {
                 let mut rests = rests_on(&self.store, &self.today, &self.held)(unit, note.question).into_iter();
-                if rests.any(|one| ways.of(facts.questions.get(one)).is_some_and(is_theirs)) {
-                    return true;
+                if let Some(one) = rests.find(|one| ways.of(facts.questions.get(*one)).is_some_and(is_theirs)) {
+                    let why = format!("an answer that it got rests on {}, where another unit wrote", self.text(one));
+                    return Some(Why::Excluded(Excluded::new(NotUsed::Moved { question: self.question(one) }, why)));
                 }
             }
         }
-        false
+        None
+    }
+
+    /// Whether this unit may be decided once more in this run for what it sees otherwise now ([`Engine::sees_another`]): not
+    /// where it started twice in this run already. Where it is decided again, only what another unit made counts
+    /// ([`Engine::ran_already`]): it starts once more for that, and not for a file that somebody outside of the run changed
+    /// meanwhile, for which the next run starts it.
+    pub fn may_start_again(&self, unit: &str) -> bool {
+        !self.started_twice.contains(unit)
+    }
+
+    /// Notes that the next run starts this unit, which settles in this run as it is: what it read changed again after it
+    /// was decided again for such a change, and it is not decided a third time ([`crate::drive`]).
+    pub fn starts_next_run(&mut self, unit: &str, why: Why) {
+        let news = match &why {
+            Why::Changed { question, then, now, .. } if *then != Answer::Unknown && *now != Answer::Unknown => {
+                News::After { question: question.clone() }
+            }
+            _ => News::Why,
+        };
+        self.later.insert(unit.to_owned(), Later { why, starts: true, news });
     }
 
     /// Looks at everything anew, because another run worked in this project since these units were decided: drops every
@@ -2075,7 +2167,7 @@ impl<'a> Engine<'a> {
             let is_now = now.is_some();
             let news = self.changed_for(alone.unit, &mut is_so);
             // The record of a failed run can have what is there now, though it came while the unit ran.
-            let is_of_failed = matches!(news, Some(News::Meanwhile(_)));
+            let is_of_failed = matches!(news, Some(News::Meanwhile { .. }));
             let failed = || is_of_failed.then(|| Why::Excluded(Excluded::failed()));
             let Some(why) = now.or(waits).or_else(failed) else {
                 self.later.remove(alone.unit);
@@ -2086,7 +2178,11 @@ impl<'a> Engine<'a> {
                     if *then != Answer::Unknown && *now != Answer::Unknown =>
                 {
                     // No time says since when the plug-in answers something else.
-                    if is_now && World::answers(question) { News::Nothing } else { News::After(name(question)) }
+                    if is_now && World::answers(question) {
+                        News::Nothing
+                    } else {
+                        News::After { question: question.clone() }
+                    }
                 }
                 _ => News::Why,
             });
@@ -2148,6 +2244,7 @@ impl<'a> Engine<'a> {
     /// Finds the answers of now to what the last runs of these units asked, for those that run and carry it into the record
     /// of that run ([`Unit::carry_runs`]), each question once. The plug-in is asked in one request for all.
     fn carry(&mut self, units: &[Unit]) -> Result<()> {
+        self.most_runs = units.iter().map(|unit| unit.carry_runs).chain([self.most_runs]).max().unwrap_or(0);
         let facts = &self.store.facts;
         let mut carried = Vec::new();
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
@@ -2356,8 +2453,9 @@ impl<'a> Engine<'a> {
                 let mut records: Vec<_> = records.map(|record| (record.clone(), why_not(record))).collect();
                 let own = self.ran_already(&unit.unit, withdrawn);
                 let ran = records.first_mut().zip(own.clone()).map(|(newest, own)| {
-                    let sees = own.sees.clone();
+                    let (is_whole, sees) = (own.complete == Complete::Yes, own.sees.clone());
                     let (record, why) = std::mem::replace(newest, (own, None));
+                    newest.1 = why.clone().filter(|_| !is_whole);
                     if record.ended == Ended::Done {
                         return (record, why);
                     }
@@ -2844,8 +2942,10 @@ impl<'a> Engine<'a> {
     /// stays, and the unit has no result ([`foreseen::can_put`]). Where no directory stands there, nothing is asked: a
     /// file or a link at the place of an output is replaced, as it was before.
     fn dir_is_its_own(&self, unit: &str, name: &str, path: &Below, at: &Path) -> bool {
-        if !fs::symlink_metadata(at).is_ok_and(|there| there.is_dir()) {
-            return true;
+        match fs::symlink_metadata(at) {
+            Ok(there) if there.is_dir() => {}
+            Ok(_) => return true,
+            Err(error) => return world::is_answer(&error),
         }
         let older = self.store.older(unit).iter().take(OLDER);
         let records = self.store.records(unit).iter().chain(older);
@@ -3584,7 +3684,7 @@ impl<'a> Engine<'a> {
                 let at = self.world.places().at(&Below { place: String::new(), path: path.clone() });
                 let doubt = match (&answer, at) {
                     (None, _) | (_, None) => Some("nobody knows what it holds".to_owned()),
-                    (Some(Answer::Absent), Some(at)) if !at.exists() => None,
+                    (Some(Answer::Absent), Some(at)) if at.try_exists().is_ok_and(|is_there| !is_there) => None,
                     (Some(_), Some(at)) => said.changed(&at).map(|doubt| doubt.why),
                 };
                 used.extend(answer.map(|answer| Asked::Got(question.clone(), answer)));
@@ -4080,7 +4180,7 @@ impl<'a> Engine<'a> {
         }
         let held = &self.held[&unit];
         let (mut moved, mut meanwhile) = (held.moved, None);
-        let of_another = |number| (!self.is_own_doing(&unit, number)).then(|| name(&self.question(number)));
+        let of_another = |number| (!self.is_own_doing(&unit, number)).then(|| self.question(number));
         let is_said = |note: &NoteNo| {
             let own = &notes[0][before.len()..];
             !alone.contains(note) && (own.contains(note) || notes[1..].iter().any(|list| list.contains(note)))
@@ -4340,6 +4440,9 @@ impl<'a> Engine<'a> {
                 None => of_maker.push((record.maker.clone(), vec![record])),
             }
         }
+        if self.most_runs > 0 && !of_maker.is_empty() {
+            self.store.rests_on_runs(self.most_runs)?;
+        }
         of_maker.into_iter().try_for_each(|(maker, records)| self.store.write(&maker, records))?;
         // A record that is written is newer than all others of its unit.
         for unit in &ran {
@@ -4484,7 +4587,7 @@ fn as_of(held: &Held, by: Duration) -> Option<Moment> {
 }
 
 /// What a reader calls that about which this asks.
-fn name(question: &Question) -> String {
+pub(crate) fn name(question: &Question) -> String {
     world::path_of(question).map_or_else(|| text(question), str::to_owned)
 }
 

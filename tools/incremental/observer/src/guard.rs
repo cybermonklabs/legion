@@ -43,6 +43,16 @@ pub fn wake() -> c_int {
     SIGRTMIN() + 11
 }
 
+/// Has to be called once before anybody sends it.
+pub fn can_wake() {
+    extern "C" fn nothing(_: c_int) {}
+    unsafe {
+        let mut action: sigaction = std::mem::zeroed();
+        action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
+        sigaction(wake(), &raw const action, std::ptr::null_mut());
+    }
+}
+
 /// A call: its number, its arguments, and where the program goes on after it.
 type Call = (i32, [u64; 6], u64);
 
@@ -67,12 +77,25 @@ struct Asked {
 pub struct Told {
     gave: Receiver<i64>,
     _goes_on: Sender<()>,
+    tid: i32,
+    /// The thread of the guard.
+    by: i32,
 }
 
 impl Told {
     /// Waits for it. There is none where the thread died in the call.
+    ///
+    /// The kernel tells the guard of each such end but one. Where another thread of the process starts a program, that one gets
+    /// the number of the first thread, and the first thread is gone without a word. So whoever waits long asks whether the
+    /// guard still traces the thread, which it does for as long as this is there.
     pub fn gave(&self) -> Option<i64> {
-        self.gave.recv().ok()
+        loop {
+            match self.gave.recv_timeout(Duration::from_millis(20)) {
+                Ok(gave) => return Some(gave),
+                Err(RecvTimeoutError::Timeout) if is_traced_by(self.tid, self.by) => {}
+                Err(_) => return self.gave.try_recv().ok(),
+            }
+        }
     }
 }
 
@@ -134,7 +157,8 @@ impl Guard {
     pub fn tells(&self, tid: i32, nr: i32, next: u64) -> Option<Told> {
         let ((say, gave), (lets, goes_on)) = (channel(), channel());
         let asked = Asked { call: (nr, next), gave: say, goes_on };
-        self.ask(|| Order::Tell(tid, asked), None).then_some(Told { gave, _goes_on: lets })
+        let is_told = self.ask(|| Order::Tell(tid, asked), None);
+        is_told.then(|| Told { gave, _goes_on: lets, tid, by: self.running().tid })
     }
 
     /// The recorder has taken this call and lets it go on. Says whether it can wait.
@@ -236,7 +260,7 @@ impl Tracer {
                 if is_held {
                     lock(&self.shared.held).insert(pid);
                     // One that was traced for its call alone stays so.
-                    for tid in mem::threads(pid).filter(|tid| self.asked.contains_key(tid)) {
+                    for tid in mem::threads(pid).into_iter().flatten().filter(|tid| self.asked.contains_key(tid)) {
                         self.leaving.remove(&tid);
                     }
                 }
@@ -256,7 +280,7 @@ impl Tracer {
             }
             Order::LetGo(pid, waits) => {
                 lock(&self.shared.held).remove(&pid);
-                let own: HashSet<i32> = mem::threads(pid).filter(|tid| is_own(*tid)).collect();
+                let own: HashSet<i32> = mem::threads(pid).into_iter().flatten().filter(|tid| is_own(*tid)).collect();
                 for tid in &own {
                     unsafe { ptrace(PTRACE_INTERRUPT, *tid, 0, 0) };
                 }
@@ -366,14 +390,17 @@ pub fn spare(tid: i32, signal: c_int, is_lost: impl Fn(&user_regs_struct) -> boo
 
 /// Whether what is at a path can let somebody wait who opens it.
 fn can_wait(path: &[u8]) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let there = std::fs::metadata(std::ffi::OsStr::from_bytes(path));
-    there.is_ok_and(|there| !there.is_file() && !there.is_dir())
+    let there = crate::answer::stat(path, true);
+    there.is_ok_and(|there| ![S_IFREG, S_IFDIR].contains(&(there.st_mode & S_IFMT)))
 }
 
 /// Whether this thread is traced by the one that asks.
 fn is_own(tid: i32) -> bool {
-    mem::status(tid, "TracerPid") == Some(unsafe { gettid() })
+    is_traced_by(tid, unsafe { gettid() })
+}
+
+fn is_traced_by(tid: i32, by: i32) -> bool {
+    mem::status(tid, "TracerPid") == Some(by)
 }
 
 /// Traces a thread, with all that it starts. Says whether the kernel lets it.
@@ -382,11 +409,12 @@ fn trace(tid: i32) -> bool {
     unsafe { ptrace(PTRACE_SEIZE, tid, 0, c_ulong::from(options as u32)) == 0 }
 }
 
-/// Traces every thread of a process, also those that it makes meanwhile.
+/// Traces every thread of a process, also those that it makes meanwhile. Says no where nobody can tell which it has.
 fn seize(pid: i32) -> bool {
     loop {
         let mut is_new = false;
-        for tid in mem::threads(pid) {
+        let Some(all) = mem::threads(pid) else { return false };
+        for tid in all {
             if trace(tid) {
                 is_new = true;
             } else if !is_own(tid) && !mem::is_dead(tid) {
@@ -402,9 +430,111 @@ fn seize(pid: i32) -> bool {
 
 /// Whether the process ignores this signal, and no other one waits that it has a handler for.
 fn is_ignored(tid: i32, signal: c_int) -> bool {
-    let set = |key: &str| mem::signals(tid, key).unwrap_or(0);
+    let Ok(said) = mem::text_of(format!("/proc/{tid}/status")) else { return false };
+    let set = |key: &str| mem::set_in(&said, key).unwrap_or(0);
     let bit = 1u64 << (signal - 1);
     let caught = set("SigCgt");
     let is_none = [SIGCHLD, SIGCONT, SIGURG, SIGWINCH].contains(&signal) || set("SigIgn") & bit != 0;
     caught & bit == 0 && is_none && (set("SigPnd") | set("ShdPnd")) & !set("SigBlk") & caught == 0
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// A process whose first thread is in a call that only a fatal signal ends, and whose other thread waits to start a program.
+    pub struct Two {
+        pub pid: i32,
+        ends: [i32; 2],
+        _stack: Vec<u8>,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl Two {
+        pub fn new() -> Self {
+            /// Starts a program once somebody says so.
+            extern "C" fn starts(said: *mut c_void) -> c_int {
+                let mut byte = 0_u8;
+                unsafe {
+                    read(said as c_int, (&raw mut byte).cast(), 1);
+                    let words = [c"sleep".as_ptr(), c"60".as_ptr(), std::ptr::null()];
+                    execve(c"/bin/sleep".as_ptr(), words.as_ptr(), std::ptr::null());
+                    _exit(1)
+                }
+            }
+            let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+            let mut ends = [0; 2];
+            assert_eq!(unsafe { pipe(ends.as_mut_ptr()) }, 0);
+            let mut stack = vec![0_u8; 1 << 16];
+            let top = unsafe { stack.as_mut_ptr().add(stack.len()) };
+            let pid = unsafe { fork() };
+            if pid == 0 {
+                // SAFETY: the process has only this thread, and calls nothing that takes a lock or memory.
+                unsafe {
+                    let beside = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM;
+                    clone(starts, top.cast(), beside, ends[0] as *mut c_void);
+                    // It waits here until this child ends.
+                    if syscall(SYS_clone, CLONE_VFORK | SIGCHLD, 0, 0, 0, 0) == 0 {
+                        prctl(PR_SET_PDEATHSIG, SIGKILL);
+                        sleep(60);
+                    }
+                    _exit(0)
+                }
+            }
+            let two = Self { pid, ends, _stack: stack, _alone };
+            two.within("the first thread waits for its child", &|stat| {
+                mem::threads(pid).is_some_and(|all| all.len() == 2) && stat.contains(") D ")
+            });
+            two
+        }
+
+        fn within(&self, what: &str, is_so: &dyn Fn(&str) -> bool) {
+            let begun = Instant::now();
+            while !is_so(&std::fs::read_to_string(format!("/proc/{}/stat", self.pid)).unwrap_or_default()) {
+                assert!(begun.elapsed() < Duration::from_secs(10), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// The other thread starts its program. With that the kernel ends the first thread and gives its number to the other one,
+        /// and says nothing of that to who traces the first one.
+        pub fn starts(&self) {
+            self.starts_now();
+            self.within("the other thread starts its program", &|stat| stat.contains("(sleep)"));
+        }
+    }
+
+    impl Two {
+        /// The same, and nobody waits for it.
+        pub fn starts_now(&self) {
+            assert_eq!(unsafe { write(self.ends[1], c"x".as_ptr().cast(), 1) }, 1);
+        }
+    }
+
+    impl Drop for Two {
+        fn drop(&mut self) {
+            unsafe {
+                kill(self.pid, SIGKILL);
+                waitpid(self.pid, std::ptr::null_mut(), __WALL);
+                self.ends.iter().for_each(|end| assert_eq!(close(*end), 0));
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_waits_for_a_first_thread_that_went_without_a_word() {
+        let two = Two::new();
+        can_wake();
+        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[]));
+        let told = guard.tells(two.pid, SYS_bind as i32, 0).expect("the kernel lets it trace the thread");
+        let (say, said) = channel();
+        let waits = std::thread::spawn(move || say.send(told.gave()));
+        assert_eq!(said.recv_timeout(Duration::from_millis(50)), Err(RecvTimeoutError::Timeout), "it is in its call");
+        two.starts();
+        let gave = said.recv_timeout(Duration::from_secs(5));
+        drop(guard); // also lets go whoever still waits
+        waits.join().unwrap().ok();
+        assert_eq!(gave, Ok(None), "the thread is gone, and nobody can say what the kernel gave for its call");
+    }
 }

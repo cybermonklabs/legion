@@ -269,7 +269,7 @@ fn a_change_that_the_client_accepts_is_no_reason_against_the_load() {
     assert!(
         not_accepted.errors.contains(NOT_KEPT) && not_accepted.errors.contains("moved: /proc/sys/kernel/random/uuid")
     );
-    let accepts = [&space[..], &["--accept", "moved: /proc/sys/kernel/random/uuid"]].concat();
+    let accepts = [&space[..], &["--accept", "moved: /proc/sys/kernel/random/uuid: *"]].concat();
     for _ in 0..2 {
         let said = project.run_with(&accepts);
         assert!(!said.errors.contains("load: "), "{}", said.errors);
