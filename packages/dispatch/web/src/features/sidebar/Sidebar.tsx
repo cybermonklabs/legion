@@ -3,8 +3,12 @@ import { type ReactNode, useContext, useState, useSyncExternalStore } from "reac
 import { Link, useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../api/queries";
-import type { AuthenticatedUser } from "../../api/types";
+import {
+  prioritySummaryQuery,
+  projectsQuery,
+  type SignedInUser,
+  userAgentStateQuery,
+} from "../../api/queries";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PinButton } from "../../components/PinButton";
@@ -23,10 +27,10 @@ import {
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { unreadRepliesLabel } from "../agents/unread";
+import { useThreadsHere } from "../conversation-tree/tree-here";
 import { InboxCountBadge } from "../inbox/InboxCountBadge";
 import { preloadInboxDrawer } from "../inbox/inbox-drawer-loader";
 import { useDrawnInboxCount } from "../inbox/useInboxCount";
-import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import {
@@ -35,7 +39,6 @@ import {
   parseIssuePath,
   parseProjectPath,
   routeIsInbox,
-  unknownToShell,
 } from "../refs/page-routes";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 
@@ -175,7 +178,7 @@ export function Sidebar({
   onHide?: () => void;
   onNavigate?: () => void;
   onOpenInboxDrawer?: () => void;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   const location = useLocation();
   const pinned = useQuery({
@@ -199,10 +202,8 @@ export function Sidebar({
     () => views.opened(user.login).length > 0
   );
   const currentLiveView = workspace?.activeSession;
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const currentIssue = unknownToShell(location.pathname, location.search, newPage)
-    ? undefined
-    : parseIssuePath(location.pathname)?.key;
+  const here = useThreadsHere(location.pathname, location.search);
+  const currentIssue = here.unknownToShell ? undefined : parseIssuePath(location.pathname)?.key;
   const currentProject = parseProjectPath(location.pathname)?.project;
 
   const hideControl =

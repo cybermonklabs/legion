@@ -114,7 +114,7 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 	t.Parallel()
 	t.Run("the send route, for Dispatch", func(t *testing.T) {
 		t.Parallel()
-		rig := newDispatchSendRig(t, natsgrant.Dispatch("form-dispatch"))
+		rig := newDispatchSendRig(t, natsgrant.Dispatch("form-dispatch", storeWords))
 		const role = "form-marked"
 		for _, row := range []struct {
 			name, target, project string
@@ -189,7 +189,7 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 			const machine, follower = "form-webhook", "ses_form_conflict"
 			pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets.js", Number: "7"}
 			conflict := mergestate.Event{Head: "head", Base: "main", ConfirmedAt: 1}
-			server, seed := startGrantedServer(t, natsgrant.WebhookListener(machine))
+			server, seed := startGrantedServer(t, natsgrant.WebhookListener(machine, storeWords))
 			owner := connectOwner(t, server)
 			seedConflict(t, owner, pull, conflict, follower)
 
@@ -254,7 +254,7 @@ func seedConflict(t *testing.T, owner *bus.Client, pull mergestate.PullRequest, 
 // listener reads the first copy where it lies and answers the repeat as its duplicate.
 func TestARepeatedSendIsStoredOnceWhicheverSubjectHoldsIt(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, natsgrant.Dispatch("form-repeats"))
+	rig := newDispatchSendRig(t, natsgrant.Dispatch("form-repeats", storeWords))
 	for _, row := range []struct {
 		name, target, first, repeat string
 		enrolled                    bool
@@ -332,7 +332,7 @@ func TestOnlyDispatchNamesTheProjectOfASend(t *testing.T) {
 // send nowhere, and still stores a send that names no project.
 func TestAListenerWithoutDispatchsLaneRefusesASendThatNamesAProject(t *testing.T) {
 	t.Parallel()
-	rig := newDispatchSendRig(t, natsgrant.Listener("form-listener"))
+	rig := newDispatchSendRig(t, natsgrant.Listener("form-listener", storeWords))
 	for _, row := range []struct {
 		name, target string
 		enrolled     bool
@@ -381,7 +381,7 @@ func TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject(t *tes
 
 	var answer limitedAnswer
 	stored, _ := rig.storedBy(t, func() {
-		answer = rig.sendAs(t, testDispatchPrincipal, target, map[string]any{"project": formProject})
+		answer = rig.sendAs(t, testDispatchPrincipal, target, map[string]any{"project": formProject, "message": logTextWords})
 	})
 
 	answer.requireStatus(t, "the send", http.StatusOK)
@@ -389,10 +389,14 @@ func TestASendToASessionThatDispatchsFormCannotNameStaysOnItsAgentSubject(t *tes
 		t.Fatalf("the send stored %d messages, want one, on the session's agent subject", len(stored))
 	}
 	item := decodeStored(t, stored[0])
+	if item.PayloadSummary != logTextWords {
+		t.Fatalf("the copy's summary is %q, want the marked %q", item.PayloadSummary, logTextWords)
+	}
 	if item.Topic != agent || stored[0].Header.Get(natsgo.MsgIdHdr) != bus.KeyedMsgID(item, agent) {
 		t.Errorf("the copy has the topic %s and the message id %s, want the agent subject's", item.Topic, stored[0].Header.Get(natsgo.MsgIdHdr))
 	}
 	if lines := linesIn(rig.harness.logs.String(), "listener send stays on the session's agent subject: Dispatch's form cannot name the session", map[string]any{"level": "WARN", "session_id": target, "event_id": item.EventID}); len(lines) != 1 {
 		t.Errorf("the listener logged %d WARN lines that name the session and event %s, want one", len(lines), item.EventID)
 	}
+	requireNoLogText(t, map[string]string{"own logger": rig.harness.logs.String()})
 }
