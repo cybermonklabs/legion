@@ -83,6 +83,7 @@ export function PressButton({
         onClick={(event) => {
           if (held) {
             event.preventDefault();
+            if (type === "submit") event.currentTarget.form?.reportValidity();
             return;
           }
           onClick?.(event);

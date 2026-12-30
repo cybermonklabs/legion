@@ -2,7 +2,7 @@ export const POPUP_SURFACE =
   "max-w-(--available-width) rounded-lg border border-border bg-surface p-1 text-sm text-text shadow-lg";
 
 export const LIST_ROW =
-  "flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-sm text-text hover:bg-surface-hover data-[highlighted]:bg-surface-hover data-[selected]:font-medium data-[disabled]:opacity-60 data-[disabled]:cursor-default";
+  "flex min-w-0 shrink-0 items-center gap-2 rounded-md px-2 py-1 text-sm text-text any-pointer-coarse:min-h-11 hover:bg-surface-hover data-[highlighted]:bg-surface-hover data-[selected]:font-medium data-[disabled]:opacity-60 data-[disabled]:cursor-default";
 
 export const LIST_MARK = "inline-flex size-4 shrink-0 items-center justify-center";
 export const CHECK_PATH = "m3 8 3 3 7-7";
