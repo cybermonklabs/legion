@@ -4,6 +4,8 @@ import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "r
 
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
+import { causedByReader, ownStopOf } from "../../components/focus-place";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { TurnPin } from "../conversation/ConversationCards";
@@ -63,24 +65,33 @@ export function useThreadActions(
   const read = useQuery({ ...commentQuery(id), enabled: false });
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
   const closed = issue.data !== undefined && issue.data.closed_at !== null;
+  const root = read.data?.comment;
+  const reread = async (acted: string) => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+      queryClient.invalidateQueries({ queryKey: commentQuery(acted).queryKey }),
+      queryClient.invalidateQueries({ queryKey: myRepliesKey }),
+    ]);
+  };
   const queue = useCommentActionQueue({
-    comments: undefined,
+    comments: root === undefined ? undefined : [root],
     issue: issueKey,
-    onSuccess: async ({ id: done }) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
-        queryClient.invalidateQueries({ queryKey: commentQuery(done).queryKey }),
-        queryClient.invalidateQueries({ queryKey: myRepliesKey }),
-      ]);
-    },
+    onError: (_error, { id: refused }) => void reread(refused),
+    onSuccess: ({ id: done }) => reread(done),
   });
   const latest = useRef(queue);
   useLayoutEffect(() => {
     latest.current = queue;
   });
-  const root = read.data?.comment;
   const pending = root !== undefined && queue.pendingActionIds.has(root.id);
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
+  const box = useRef<HTMLSpanElement>(null);
+  const failureLeft = useFocusHandOff((left) => {
+    const turn = box.current?.closest<HTMLElement>("[data-inbox-thread-turn]");
+    return turn === null || turn === undefined || causedByReader(left)
+      ? undefined
+      : ownStopOf(turn);
+  });
   const actions = useCallback(
     (turn: ThreadTurn): ReactNode => {
       if (pinId === undefined || turn.id !== thread?.thread_id) return null;
@@ -89,13 +100,15 @@ export function useThreadActions(
       const act = (kind: CommentAction) => latest.current.mutateItem({ id: root.id, kind });
       const suggestion = root.suggestion;
       const decided = suggestion !== null && suggestion.accepted !== null;
+      const decisionUnread = suggestion?.accepted === null && failure?.decided === true;
       const actionable =
         suggestion !== null &&
         suggestion.accepted === null &&
+        !decisionUnread &&
         !root.resolved &&
         root.anchor?.orphaned !== true;
       return (
-        <>
+        <span className="contents" ref={box}>
           {pin}
           {actionable ? (
             <>
@@ -118,7 +131,7 @@ export function useThreadActions(
                 Reject
               </Button>
             </>
-          ) : root.resolved ? (
+          ) : decisionUnread ? null : root.resolved ? (
             decided ? null : (
               <Button key="reopen" onClick={() => act("reopen")} pending={pending} variant="link">
                 Reopen
@@ -130,19 +143,21 @@ export function useThreadActions(
             </Button>
           )}
           {failure === undefined ? null : (
-            <span className={`text-xs ${dangerText}`} role="alert">
-              {failure.message}
+            <span className="contents" ref={failureLeft}>
+              <span className={`text-xs ${dangerText}`} role="alert">
+                {failure.message}
+              </span>
+              {failure.retryable ? (
+                <Button onClick={() => latest.current.retryItem()} variant="link">
+                  Retry
+                </Button>
+              ) : null}
             </span>
           )}
-          {failure?.retryable === true ? (
-            <Button onClick={() => latest.current.retryItem()} variant="link">
-              Retry
-            </Button>
-          ) : null}
-        </>
+        </span>
       );
     },
-    [closed, failure, pending, pinId, pinned, root, thread?.thread_id, togglePin]
+    [closed, failure, failureLeft, pending, pinId, pinned, root, thread?.thread_id, togglePin]
   );
   return pinId === undefined ? undefined : actions;
 }
