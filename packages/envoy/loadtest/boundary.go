@@ -159,7 +159,7 @@ func fileSHA256(path string) (string, error) {
 }
 
 func (b *boundaryProbe) watch(ctx context.Context, wg *sync.WaitGroup, from, to time.Time) {
-	wg.Go(func() { b.start = b.readAt(ctx, from, from.Add(min(boundaryRunLimit, to.Sub(from)))) })
+	wg.Go(func() { b.start = b.readAt(ctx, from, from.Add(boundaryRunLimit)) })
 	wg.Go(func() { b.end = b.readAt(ctx, to, to.Add(boundaryRunLimit)) })
 }
 
@@ -206,7 +206,6 @@ func runBoundaryHelper(ctx context.Context, path, pg string) boundaryAnswer {
 	if err := json.Unmarshal(stdout.Bytes(), &a); err != nil {
 		return unreadBoundary(fmt.Sprintf("the boundary helper's answer is not its JSON: %v", err))
 	}
-	a.settle(pg)
 	return a
 }
 
