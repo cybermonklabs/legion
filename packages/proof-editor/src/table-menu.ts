@@ -123,7 +123,7 @@ class TableMenu {
       const cellLeft = firstCell.getBoundingClientRect().left + caret.table.scrollLeft;
       const textLeft = cellLeft + firstCell.clientLeft + paddingLeft;
       const caretLeft = this.view.coordsAtPos(this.view.state.selection.head).left;
-      return Math.max(left, Math.min(textLeft, caretLeft)) - width;
+      return Math.max(textLeft, Math.min(textLeft, caretLeft)) - width;
     });
     if (!opened?.menu.isOpen) return;
     const choices: MenuChoice[] = [];
