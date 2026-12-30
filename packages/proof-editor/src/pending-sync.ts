@@ -793,7 +793,7 @@ export function startPendingSync({
         return;
       }
       const pause = typeof window === "undefined" ? undefined : window.__dispatchReplayPause;
-      const parked: PendingKey[] = [];
+      const parked: RestoredEdit[] = [];
       restoring = true;
       try {
         for (const row of restored) {
@@ -801,7 +801,7 @@ export function startPendingSync({
             continue;
           }
           if (ofAnotherHistory(held, row.update)) {
-            parked.push(row.key);
+            parked.push(row);
             continue;
           }
           nextOrdinal += 1;
@@ -843,7 +843,7 @@ export function startPendingSync({
           }
           ordinary += 1;
           if (addsParking(scratch, row.update)) {
-            parked.push(row.key);
+            parked.push(row);
             scratch = scratchOf(doc);
             continue;
           }
@@ -862,7 +862,12 @@ export function startPendingSync({
         restoring = false;
       }
       if (parked.length > 0 && !destroyed) {
-        await edits.park(parked);
+        try {
+          await edits.park(parked.map((row) => row.key));
+        } catch (error) {
+          console.error("Could not keep document edits of another history apart", error);
+          await keepInMemory(artifactId, parked, deleteCount, writer);
+        }
       }
       await report();
     } catch (error) {

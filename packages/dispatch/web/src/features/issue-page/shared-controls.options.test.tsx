@@ -51,7 +51,7 @@ import { withoutEllipsis } from "../../components/tooltips";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { liveTextQueryOptions } from "../doc/ProofDocument";
+import { liveTextQueryOptions } from "../doc/live-text";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";

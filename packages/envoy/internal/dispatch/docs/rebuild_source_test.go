@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -751,24 +752,51 @@ func TestARebuildOfAClosedIssuesDocumentKeepsItsStoredEdits(t *testing.T) {
 func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 	t.Parallel()
 	markdown := "Given text.\n"
+	inOrder := func(broken bool) func(*testing.T, *store.Store, string) {
+		return func(t *testing.T, database *store.Store, artifactID string) {
+			t.Helper()
+			first, second, _ := sourceUpdates(t)
+			appendUpdates(t, NewPgVersioned(database), artifactID, first, newerElementUpdate(t), second)
+			if broken {
+				breakStoredUpdate(t, database, artifactID, 3)
+			}
+		}
+	}
+	afterAnotherEdit := func(heldBack bool) func(*testing.T, *store.Store, string) {
+		return func(t *testing.T, database *store.Store, artifactID string) {
+			t.Helper()
+			history := makeGuardedHistory(t, false)
+			page := copyPageDocument(t, mergeStoredOrder(t, history.base, history.predecessor), 74)
+			fragment := page.GetXmlFragment(fragmentName)
+			newer := docspeer.Transact(page, func(txn *crdt.Transaction) {
+				fragment.InsertElement(txn, fragment.Len(), crdt.NewYXmlElement("element_of_a_later_build"))
+			})
+			persist := NewPgVersioned(database)
+			appendUpdates(t, persist, artifactID, history.base)
+			if !heldBack {
+				appendUpdates(t, persist, artifactID, newer)
+			} else if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, newer); err != nil {
+				t.Fatalf("append the edit that the server holds back: %v", err)
+			}
+			appendUpdates(t, persist, artifactID, history.predecessor)
+		}
+	}
 	for _, test := range []struct {
 		name     string
 		markdown *string
-		broken   bool
+		store    func(*testing.T, *store.Store, string)
 	}{
-		{"with no new text", nil, false},
-		{"with the text that a person gives", &markdown, false},
-		{"with an update after it that does not decode", nil, true},
+		{"with no new text", nil, inOrder(false)},
+		{"with the text that a person gives", &markdown, inOrder(false)},
+		{"with an update after it that does not decode", nil, inOrder(true)},
+		{"in an edit stored before the one it follows", nil, afterAnotherEdit(false)},
+		{"in an edit that the server held back for the one it follows", nil, afterAnotherEdit(true)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "One.\n")
-			first, second, _ := sourceUpdates(t)
-			appendUpdates(t, NewPgVersioned(database), artifactID, first, newerElementUpdate(t), second)
-			if test.broken {
-				breakStoredUpdate(t, database, artifactID, 3)
-			}
+			test.store(t, database, artifactID)
 			service, held, _ := newUnloadableService(t, database)
 			held.broken.Store(true)
 			history, saved := historyCountOf(t, service, artifactID), savedVersionsOf(t, service, artifactID)
@@ -803,15 +831,20 @@ func TestARebuildStartsFromTheSavedVersionWhereTheStoredUpdatesGiveNoDocument(t 
 	for _, test := range []struct {
 		name   string
 		update []byte
+		broken bool
 	}{
-		{"a tree outside the schema", outsideSchemaUpdate(t)},
-		{"no text", crdt.EncodeStateAsUpdateV1(noText, nil)},
+		{"a tree outside the schema", outsideSchemaUpdate(t), false},
+		{"no text", crdt.EncodeStateAsUpdateV1(noText, nil), false},
+		{"an update that does not decode", outsideSchemaUpdate(t), true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "Saved.\n")
 			appendUpdates(t, NewPgVersioned(database), artifactID, test.update, waiting)
+			if test.broken {
+				breakStoredUpdate(t, database, artifactID, 1)
+			}
 			service, held, logs := newUnloadableService(t, database)
 			held.broken.Store(true)
 
@@ -827,8 +860,15 @@ func TestARebuildStartsFromTheSavedVersionWhereTheStoredUpdatesGiveNoDocument(t 
 				t.Fatalf("the rebuilt document reads %q (%v), want its saved version", text, err)
 			}
 			line := linesHolding(logs.String(), "rebuilt a document's history")
-			if !strings.Contains(line, "source=saved_version") || !strings.Contains(line, "refused=") || !strings.Contains(line, "waiting_items=") || strings.Contains(line, "waiting_items=0") {
-				t.Fatalf("the rebuild logged %q, want its source, the reason and the items that waited", line)
+			if !strings.Contains(line, "source=saved_version") || !strings.Contains(line, "refused=") {
+				t.Fatalf("the rebuild logged %q, want its source and the reason", line)
+			}
+			if test.broken {
+				if !strings.Contains(line, "waiting_edits_known=false") || strings.Contains(line, "waiting_items=") || strings.Contains(line, "waiting_edits=") {
+					t.Fatalf("the rebuild logged %q, want no count of what waited, since the stored updates give none", line)
+				}
+			} else if !strings.Contains(line, "waiting_items=") || strings.Contains(line, "waiting_items=0") {
+				t.Fatalf("the rebuild logged %q, want the items that waited", line)
 			}
 		})
 	}

@@ -492,6 +492,128 @@ test("a panel whose connection the server closes for a refused update offers no 
   }
 });
 
+const APPLY = { name: "Apply to this document" };
+
+test("Apply shows once the document is rebuilt and the window gets the focus while the read from before the rebuild is out", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
+  const transport = scriptedTransport(server);
+  const unloadable = new ApiError(409, {
+    code: "DOCUMENT_UNLOADABLE",
+    error: "the document's stored history cannot load",
+  });
+  const old = Promise.withResolvers<ArtifactText>();
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValueOnce(unloadable);
+  const { queryClient, view } = renderSignedIn(
+    "alice",
+    <KeptEditsPanel artifactId={artifactId} />,
+    transport.runtime
+  );
+  try {
+    const panel = await screen.findByTestId("kept-edits");
+    await within(panel).findByRole("heading", {
+      name: "Saved edits of a document this page could not read",
+    });
+    getArtifactText.mockReturnValueOnce(old.promise);
+    await act(async () => {
+      void queryClient.invalidateQueries({ queryKey: ["kept-edits", "answer", artifactId] });
+    });
+    expect(getArtifactText).toHaveBeenCalledTimes(2);
+    getArtifactText.mockResolvedValue(live(1));
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => old.reject(unloadable));
+
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+    expect(await within(panel).findByRole("button", APPLY)).toBeVisible();
+    expect(getArtifactText).toHaveBeenCalledTimes(3);
+  } finally {
+    view.unmount();
+    getArtifactText.mockRestore();
+  }
+});
+
+test("Apply comes back by itself after the server closes the panel's connection as rebuilt", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const { view } = renderSignedIn(
+    "alice",
+    <KeptEditsPanel artifactId={artifactId} />,
+    transport.runtime
+  );
+  try {
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+    await within(panel).findByRole("button", APPLY);
+
+    act(() => transport.connections[0]?.callbacks.onOutsideSchema());
+
+    await waitFor(() => expect(within(panel).queryByRole("button", APPLY)).toBeNull());
+    await waitFor(() => expect(transport.connections).toHaveLength(2));
+    expect(transport.connections[0]?.destroyed).toBe(true);
+    admitWritable(transport.connections[1]);
+    expect(await within(panel).findByRole("button", APPLY)).toBeVisible();
+  } finally {
+    view.unmount();
+    getArtifactText.mockRestore();
+  }
+});
+
+test("a panel whose connection the server keeps refusing stops after a few tries and says so", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const { view } = renderSignedIn(
+    "alice",
+    <KeptEditsPanel artifactId={artifactId} />,
+    transport.runtime
+  );
+  try {
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    const waits: (number | undefined)[] = [];
+    const setTimer = window.setTimeout.bind(window);
+    const refuse = () => {
+      const timer = spyOn(window, "setTimeout").mockImplementation(((
+        run: () => void,
+        delay?: number
+      ) => {
+        waits.push(delay);
+        return setTimer(run, 0);
+      }) as typeof window.setTimeout);
+      try {
+        act(() => transport.connections.at(-1)?.callbacks.onOutsideSchema());
+      } finally {
+        timer.mockRestore();
+      }
+    };
+    for (const tries of [2, 3, 4, 5, 6]) {
+      refuse();
+      await waitFor(() => expect(transport.connections).toHaveLength(tries));
+    }
+    refuse();
+    expect(waits.filter((wait) => wait !== undefined && wait >= 1_000)).toEqual([
+      1_000, 2_000, 4_000, 8_000,
+    ]);
+    expect(await within(panel).findByText(/could not be opened/)).toBeVisible();
+    await afterFrameAndTasks();
+    expect(transport.connections).toHaveLength(6);
+  } finally {
+    view.unmount();
+    getArtifactText.mockRestore();
+  }
+});
+
 test("an entry typed against a history the current document lacks offers no Apply", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" typed elsewhere"], 0);

@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,8 +36,10 @@ func (p *PgVersioned) RebuildSource(ctx context.Context, room string) (RebuildSo
 		}
 		guarded, err := cuts.guarded()
 		refused := make(map[crdt.ClientID]uint64)
-		source.Doc.OnGuardedRefused(func(items []crdt.ID, _ error) {
+		var unknown error
+		source.Doc.OnGuardedRefused(func(items []crdt.ID, cause error) {
 			lowerRefusedClocks(refused, items)
+			unknown = cmp.Or(unknown, unknownElementIn(cause))
 		})
 		defer source.Doc.OnGuardedRefused(nil)
 		if err == nil {
@@ -45,6 +48,9 @@ func (p *PgVersioned) RebuildSource(ctx context.Context, room string) (RebuildSo
 		if err != nil {
 			logTo(p.logger).Warn("dispatch: a rebuild leaves out the guarded part of a document's stored updates", "room", room, "error", LoggedError(err))
 			return nil
+		}
+		if unknown != nil {
+			return newerContent(unknown)
 		}
 		source.waiting = waitingContentIn(source.Doc, guarded, refused)
 		return nil

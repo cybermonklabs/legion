@@ -225,7 +225,7 @@ func fold(updates updateSource, maxPending int) (state []byte, readBack *crdt.Do
 			return nil, nil, nil, err
 		}
 		if state, err = crdt.MergeUpdatesV1(parts...); err != nil {
-			return nil, nil, nil, fmt.Errorf("keep parked document updates: %w", err)
+			return nil, nil, fmt.Errorf("keep parked document updates: %w", err), nil
 		}
 	}
 	doc = nil

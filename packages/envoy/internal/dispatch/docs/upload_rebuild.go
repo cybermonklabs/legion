@@ -21,7 +21,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if !op.write.cold {
 		return nil, 0, op.rebuildRefused(roomOpenHere)
 	}
-	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
+	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld)
 	if errors.Is(err, ErrDocumentLive) {
 		return nil, 0, op.rebuildRefused(roomRebuilding)
 	}
@@ -55,11 +55,10 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}
 	op.fork = fork
 	op.write.loss = nil
-	operation := "an " + op.capRebuild.words().noun
+	ledger, operation := ledgerFrom(ctx), "an "+op.capRebuild.words().noun
 	// kept for one release: decisions-step
 	if op.decisionsStep {
 		operation = "a decisions step"
-		ledger := ledgerFrom(ctx)
 		ledger.stepRebuilt = append(ledger.stepRebuilt, RebuiltDocument{
 			Artifact: artifactID, RemovedUpdates: report.RemovedUpdates, RemovedSnapshots: report.RemovedSnapshots,
 			Head: report.Head, ReplacedHistoryClients: len(retired),
@@ -70,7 +69,9 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		"head", report.Head, "replaced_history_clients", len(retired),
 	}
 	fields = append(fields, waiting.fields()...)
-	s.log().Info("dispatch: "+operation+" past the decode cap rebuilt its document's history in its transaction", fields...)
+	ledger.onceCommitted(func() {
+		s.log().Info("dispatch: "+operation+" past the decode cap rebuilt its document's history in its transaction", fields...)
+	})
 	return seed, persistence.Version(report.Head), nil
 }
 

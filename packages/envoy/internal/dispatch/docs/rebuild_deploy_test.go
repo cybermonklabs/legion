@@ -21,6 +21,10 @@ func TestARebuildIsRefusedBesideAProcessOfAnotherBuild(t *testing.T) {
 		{"a process of another build", func(t *testing.T, service *Service) func() {
 			return registerProcess(t, service.store, service.buildCommit+"-next")
 		}, roomOtherBuild, "Ask again after the deploy, in a few minutes"},
+		{"a process that does not answer, beside a process of another build", func(t *testing.T, service *Service) func() {
+			deregister, disconnect := registerProcess(t, service.store, service.buildCommit+"-next"), silentMember(t, service)
+			return func() { deregister(); disconnect() }
+		}, roomUnanswered, "Ask again after the deploy, in a few minutes"},
 		{"a process that does not answer", silentMember, roomUnanswered, "Stop. Ask a person whether to rebuild the document after two minutes"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -59,5 +63,25 @@ func TestARebuildIsRefusedBesideAProcessOfAnotherBuild(t *testing.T) {
 				t.Fatalf("the rebuilt document reads %q (%v), want its saved version", text, err)
 			}
 		})
+	}
+}
+
+func TestARebuildIsRefusedWhereAProcessOfAnotherBuildStartsWhileItReads(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "One.\n")
+	first, second, _ := sourceUpdates(t)
+	appendUpdates(t, NewPgVersioned(database), artifactID, first, second)
+	service, held, _ := newUnloadableService(t, database)
+	held.broken.Store(true)
+	held.afterSourceRead = func() { registerProcess(t, database, service.buildCommit+"-next") }
+	history := historyCountOf(t, service, artifactID)
+
+	_, _, err := rebuildDocument(t, service, artifactID, nil)
+	if !errors.Is(err, ErrDocumentLive) || !strings.Contains(err.Error(), roomOtherBuild) || !strings.Contains(err.Error(), "Ask again after the deploy, in a few minutes") {
+		t.Fatalf("the rebuild answered %v, want ErrDocumentLive, because a process of another build started meanwhile", err)
+	}
+	if after := historyCountOf(t, service, artifactID); after != history {
+		t.Fatalf("the refused rebuild left the history %+v, want %+v", after, history)
 	}
 }

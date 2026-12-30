@@ -13,6 +13,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { useReadAgainOnFocus } from "../../hooks/useReadAgainOnFocus";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -20,6 +21,7 @@ import {
   linkText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { SCHEMA_REFUSAL_DELAYS_MS } from "../doc/connection";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "../doc/schema";
 import { UnsavedInput } from "../doc/UnsavedInput";
@@ -286,6 +288,7 @@ function useCurrentDocument({
   const [unopened, setUnopened] = useState(false);
   const writerDocument = useRef(document);
   writerDocument.current = document;
+  const refusals = useRef(0);
   const opens = login !== undefined && (wanted || sending);
   useEffect(() => {
     if (!opens) {
@@ -296,6 +299,7 @@ function useCurrentDocument({
     let writable = false;
     let synced = false;
     let kept: number | undefined;
+    let reopening: number | undefined;
     const show = () => {
       setCurrent(writable && synced ? connection?.doc : undefined);
     };
@@ -322,6 +326,16 @@ function useCurrentDocument({
             if (stopped) return;
             writable = false;
             show();
+            const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals.current];
+            if (delay === undefined) {
+              setUnopened(true);
+              return;
+            }
+            refusals.current += 1;
+            reopening = window.setTimeout(() => {
+              setOpened((count) => count + 1);
+              void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
+            }, delay);
           },
           onUpdateRefused(outcome) {
             if (stopped) return;
@@ -345,6 +359,7 @@ function useCurrentDocument({
           onSynced() {
             if (stopped) return;
             synced = true;
+            refusals.current = 0;
             show();
           },
           schemaCreatable: compiledSchemaCreatable,
@@ -361,6 +376,7 @@ function useCurrentDocument({
       });
     return () => {
       stopped = true;
+      window.clearTimeout(reopening);
       connection?.destroy();
       setCurrent(undefined);
     };
@@ -405,11 +421,17 @@ export function KeptEditsPanel({
     queryKey: ["kept-edits", "transport"],
     staleTime: Number.POSITIVE_INFINITY,
   });
+  const answerKey = ["kept-edits", "answer", artifactId, login];
   const read = useQuery({
     enabled: answer === undefined && shows,
     queryFn: () => readDocumentAnswer(artifactId),
-    queryKey: ["kept-edits", "answer", artifactId, login],
+    queryKey: answerKey,
     staleTime: 0,
+  });
+  useReadAgainOnFocus({
+    failedRead: ({ data }) => (data as DocumentAnswer | undefined)?.kind === "unknown",
+    queryKey: answerKey,
+    watches: answer === undefined && shows,
   });
   const documentAnswer = answer ?? read.data;
   const recorded = rows === undefined ? undefined : recordedDocument(rows);

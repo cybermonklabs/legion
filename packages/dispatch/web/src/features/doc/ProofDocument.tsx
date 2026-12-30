@@ -92,7 +92,12 @@ import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
-import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
+import {
+  type ConnectionState,
+  colorForLogin,
+  SCHEMA_REFUSAL_DELAYS_MS,
+  type ShownPending,
+} from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -100,6 +105,12 @@ import { DocumentReferences } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
+import {
+  liveTextQueryOptions,
+  readLiveTextAnew,
+  refreshReadsBesideText,
+  useTextAgainOnFocus,
+} from "./live-text";
 import {
   blockOffsets,
   blockPlacements as collectBlockPlacements,
@@ -131,12 +142,6 @@ function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
 }
 
 const CONTROL_CHARACTERS = /\p{Cc}/gu;
-
-export const liveTextQueryOptions = (artifactId: string) =>
-  queryOptions({
-    queryKey: ["artifact", artifactId, "text"],
-    queryFn: () => api.getArtifactText(artifactId),
-  });
 
 type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
 
@@ -181,8 +186,6 @@ function admissionBlock(error: unknown): AdmissionBlock {
   }
   return { kind: "failed", message };
 }
-
-const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
 
 const NEWER_CONTENT_RELOAD_MS = 60_000;
 
@@ -232,7 +235,6 @@ export interface ProofDocumentProps {
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
-  onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
@@ -323,7 +325,6 @@ export function ProofDocument({
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
-  onUnavailable,
   onVersionChange,
   requirementCoverage,
   showDiff,
@@ -346,6 +347,8 @@ export function ProofDocument({
   const wasClosedRef = useRef(isClosed);
   const schemaReadOnlyRef = useRef(false);
   const userRef = useRef(user);
+  const artifactRef = useRef(artifact);
+  artifactRef.current = artifact;
   const [anchoredHost, setAnchoredHost] = useState<AnchoredBlockHost | undefined>(undefined);
   const [requirementHosts, setRequirementHosts] = useState<readonly RequirementBlockHost[]>([]);
   const hasRequirementSlots = requirementCoverage !== undefined;
@@ -422,8 +425,6 @@ export function ProofDocument({
     }
     live.readmit();
   }, []);
-  const onUnavailableRef = useRef(onUnavailable);
-  onUnavailableRef.current = onUnavailable;
   const page = surface === "page";
   const liveAccess = useCallback(
     (connection: DocumentConnection | undefined, closed: boolean) =>
@@ -432,12 +433,6 @@ export function ProofDocument({
         : editorAccess(page, closed, schemaReadOnlyRef.current),
     [page]
   );
-  useEffect(() => {
-    if (page || admission === undefined) {
-      return;
-    }
-    onUnavailableRef.current?.(admission.message);
-  }, [admission, page]);
   const repairError = page && admission?.kind === "repair" ? admission : undefined;
   const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
   const recoveryKey = liveTextQueryOptions(artifact.id).queryKey;
@@ -975,7 +970,7 @@ export function ProofDocument({
       }
       setConnection("connecting");
       refusalTimer = window.setTimeout(
-        after === undefined ? admit : () => void after.then(admit),
+        after === undefined ? reopen : () => void after.then(reopen),
         delay
       );
     };
@@ -993,17 +988,23 @@ export function ProofDocument({
       );
       refusals += 1;
     };
-    const admit = () => {
+    const admit = (reopening = false) => {
       let deleteCount: number | undefined;
-      const textRead = queryClient
-        .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
-        .then(
-          (text) => {
-            deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-            return undefined;
-          },
-          (error: unknown) => admissionBlock(error)
-        );
+      let anotherText = false;
+      const textQueryKey = liveTextQueryOptions(artifact.id).queryKey;
+      const shownToken = queryClient.getQueryData(textQueryKey)?.token;
+      const textRead = (
+        reopening
+          ? readLiveTextAnew(queryClient, artifact.id)
+          : queryClient.fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
+      ).then(
+        (text) => {
+          deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
+          anotherText = text.token !== shownToken;
+          return undefined;
+        },
+        (error: unknown) => admissionBlock(error)
+      );
       void Promise.all([textRead, loadTransport(), keptInputSettled(userRef.current.login)])
         .then(([block, connect]) => {
           if (!mounted) {
@@ -1033,6 +1034,9 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          if (reopening && anotherText) {
+            refreshReadsBesideText(queryClient, artifactRef.current);
+          }
           const sync = { synced: false };
           currentSync = sync;
           if (syncWaitOver) setSyncGivenUp(true);
@@ -1066,7 +1070,7 @@ export function ProofDocument({
                 }
                 if (changed) {
                   setConnection("connecting");
-                  admit();
+                  reopen();
                   return;
                 }
                 backOff(
@@ -1214,6 +1218,7 @@ export function ProofDocument({
         })
         .catch(reportLoadFailure);
     };
+    const reopen = () => admit(true);
     admit();
 
     return () => {
@@ -1247,23 +1252,22 @@ export function ProofDocument({
 
   const textReadAt = liveTextQuery.isSuccess ? liveTextQuery.dataUpdatedAt : undefined;
   useEffect(() => {
-    if (textReadAt !== undefined) {
+    if (textReadAt !== undefined && admission !== undefined) {
       readmitRef.current?.();
     }
-  }, [textReadAt]);
+  }, [admission, textReadAt]);
 
-  const { refetch: readTextAgain } = liveTextQuery;
+  useTextAgainOnFocus({
+    artifact,
+    artifactId: artifact.id,
+    failed: admission !== undefined || liveTextQuery.isError,
+    watches: page,
+  });
   useEffect(() => {
-    const refreshConnection = () => {
-      if (readmitRef.current !== undefined) {
-        void readTextAgain({ cancelRefetch: false });
-      } else {
-        connectionRef.current?.reconnect();
-      }
-    };
-    window.addEventListener("focus", refreshConnection);
-    return () => window.removeEventListener("focus", refreshConnection);
-  }, [readTextAgain]);
+    const reconnect = () => connectionRef.current?.reconnect();
+    window.addEventListener("focus", reconnect);
+    return () => window.removeEventListener("focus", reconnect);
+  }, []);
 
   useEffect(() => {
     setQuoteRefusal(undefined);
@@ -1311,6 +1315,9 @@ export function ProofDocument({
       {definition}
       {nameVersion.unanswered === undefined ? null : (
         <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
+      )}
+      {rebuild.unanswered === undefined ? null : (
+        <LandedWithoutAnswer what={`The rebuild of ${artifact.name}`} />
       )}
       {isClosed ? <p>This issue is closed. Its document is read-only.</p> : null}
       {newerContent ? (

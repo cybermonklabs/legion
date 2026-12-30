@@ -842,6 +842,21 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "docs_norace_rebuild_past_cap_waiting_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestARebuildPastTheCapOfItemsKeepsTheNewestTextBesideAWaitingDelete"]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "docs_norace_rebuild_unreadable_test",
     size = "small",
     timeout = "short",

@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -45,16 +46,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if !joined {
 		return RebuildReport{}, VersionResult{}, errUnjoined
 	}
-	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, true)
+	cause, err := s.holdRoomForRebuild(ctx, tx, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil })
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	if cause != "" {
-		next := askAfterTwoMinutes
-		if cause == roomOtherBuild {
-			next = askAfterDeploy
-		}
-		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, next)
+	if err := s.refuseLiveRebuild(ctx, tx, artifactID, cause); err != nil {
+		return RebuildReport{}, VersionResult{}, err
 	}
 	var judged historyHead
 	err = whileLoading(ctx, func() error {
@@ -219,6 +216,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
 
+	if err := s.refuseLiveRebuild(ctx, tx, artifactID, ""); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
 	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, seed)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
@@ -238,11 +238,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}
+	ledger := ledgerFrom(ctx)
 	if from == FromStoredUpdates {
-		ledger := ledgerFrom(ctx)
 		ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
 	}
-	s.logRebuild(artifactID, report, len(source.Clients), refused, waiting)
+	clients := len(source.Clients)
+	ledger.onceCommitted(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
 	if markdown == nil || latest.holds(canonical) {
 		return report, VersionResult{Version: latest.Version}, nil
 	}
@@ -276,7 +277,7 @@ func (s *Service) logRebuild(room string, report RebuildReport, clients int, ref
 	s.log().Info("dispatch: rebuilt a document's history", fields...)
 }
 
-func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool, every bool) (string, error) {
+func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool) (string, error) {
 	if _, loaded := s.rebuilding.LoadOrStore(artifactID, struct{}{}); loaded {
 		return "", fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
 	}
@@ -292,9 +293,6 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 		if answer.holds {
 			return roomOpenElsewhere, nil
 		}
-	}
-	if !every {
-		return "", nil
 	}
 	if len(unanswered) > 0 {
 		return roomUnanswered, nil
@@ -312,6 +310,23 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 		return roomUnanswered, nil
 	}
 	return "", nil
+}
+
+// refuseLiveRebuild refuses the rebuild where cause names who may hold the document, or where a
+// process of another build serves: that process takes no notice of a replaced history.
+func (s *Service) refuseLiveRebuild(ctx context.Context, tx pgx.Tx, artifactID, cause string) error {
+	oneBuild, err := processes.EveryLiveServes(ctx, tx, s.buildCommit)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
+	}
+	next := askAfterTwoMinutes
+	if !oneBuild {
+		cause, next = cmp.Or(cause, roomOtherBuild), askAfterDeploy
+	}
+	if cause == "" {
+		return nil
+	}
+	return liveRebuildRefusal(ctx, tx, artifactID, cause, next)
 }
 
 const (

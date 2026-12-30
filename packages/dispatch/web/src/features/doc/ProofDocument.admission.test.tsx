@@ -1327,6 +1327,64 @@ test.each([
   }
 );
 
+test("a page shows why the server refused its rebuild, and keeps the button", async () => {
+  const user = userEvent.setup();
+  const refusal =
+    "document artifact-1 is open in another Dispatch process. Ask again after the deploy, in a few minutes.";
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+  );
+  const rebuild = spyOn(api, "rebuildArtifact").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_LIVE", error: refusal })
+  );
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const { connections, view } = renderProofDocument();
+  try {
+    await user.click(await screen.findByRole("button", { name: "Rebuild this document" }));
+    expect(await screen.findByText(refusal, { exact: false })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Rebuild this document" })).toBeEnabled();
+    expect(connections).toHaveLength(0);
+  } finally {
+    view.unmount();
+    confirm.mockRestore();
+    rebuild.mockRestore();
+    getText.mockRestore();
+  }
+});
+
+test("a rebuild whose answer was lost opens the document and says that it was made", async () => {
+  const user = userEvent.setup();
+  const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+  );
+  const rebuild = spyOn(api, "rebuildArtifact").mockRejectedValue(
+    new ApiError(409, { code: "KEY_COMMITTED", error: "made; the answer was lost" })
+  );
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const { connections, view } = renderProofDocument();
+  try {
+    const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+    getText.mockResolvedValue({
+      markdown: "Rebuilt text",
+      token: "sha256:rebuilt",
+      version: 1,
+      unsettled: false,
+    });
+    await user.click(pressed);
+    expect((await screen.findByTestId("landed-without-answer")).textContent).toBe(
+      "The rebuild of spec.md was made, but Dispatch lost its answer, so it may take a moment to appear."
+    );
+    await waitFor(() => expect(connections).toHaveLength(1));
+    expect(pressed).not.toBeInTheDocument();
+    expect(rebuild).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    confirm.mockRestore();
+    rebuild.mockRestore();
+    getText.mockRestore();
+  }
+});
+
 test("a rebuild reports its saved-version result when window focus already admitted the page before its answer", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<ArtifactRebuildReport>();
@@ -1781,16 +1839,13 @@ test("ProofDocument shows content this build cannot show yet without a replace d
   }
 });
 
-test("a pane draws neither prompt for a blocked admission and reports it to its host", async () => {
+test("a pane draws neither prompt for a blocked admission", async () => {
   const repair = new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL });
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(repair);
-  const reported: string[] = [];
-  const schema = renderProofDocument({
-    onUnavailable: (reason) => reported.push(reason),
-    surface: "pane",
-  });
+  const schema = renderProofDocument({ surface: "pane" });
   try {
-    await waitFor(() => expect(reported).toEqual([SCHEMA_REFUSAL]));
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalled());
+    await afterFrameAndTasks();
     expect(
       screen.queryByText("Upload markdown to replace and repair this document.")
     ).not.toBeInTheDocument();
@@ -1800,16 +1855,14 @@ test("a pane draws neither prompt for a blocked admission and reports it to its 
     schema.view.unmount();
   }
 
+  getArtifactText.mockClear();
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
   );
-  const history = renderProofDocument({
-    onUnavailable: (reason) => reported.push(reason),
-    surface: "pane",
-  });
+  const history = renderProofDocument({ surface: "pane" });
   try {
-    await waitFor(() => expect(reported).toHaveLength(2));
-    expect(reported[1]).toBe(UNLOADABLE_REFUSAL);
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalled());
+    await afterFrameAndTasks();
     expect(screen.queryByRole("button", { name: "Rebuild this document" })).not.toBeInTheDocument();
     expect(history.connections).toHaveLength(0);
   } finally {

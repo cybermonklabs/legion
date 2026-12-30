@@ -18,11 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) *Service {
+func setLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`, artifactID, markdown); err != nil {
 		t.Fatalf("store the latest version: %v", err)
 	}
+}
+
+func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdown string) *Service {
+	t.Helper()
+	setLatestVersion(t, database, artifactID, markdown)
 	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)
@@ -114,6 +119,30 @@ func TestARebuildThatLostToAnotherOneIsRefusedAndChangesNothing(t *testing.T) {
 			}
 			requireOnce(t, "the document", storedMarkdown(t, database, artifactID), sentence)
 		})
+	}
+}
+
+func TestARebuildFromStoredUpdatesGoesOnBesideASavedVersionHoldingNewerContent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "One.\n")
+	first, second, _ := sourceUpdates(t)
+	appendUpdates(t, NewPgVersioned(database), artifactID, first, second)
+	setLatestVersion(t, database, artifactID, "One.\n\n:::"+UnknownElementForTest+"{#newer-1}\nWritten by a newer build.\n:::\n")
+	service, held, _ := newUnloadableService(t, database)
+	held.broken.Store(true)
+	saved := savedVersionsOf(t, service, artifactID)
+
+	report, _, err := rebuildDocument(t, service, artifactID, nil)
+	if err != nil {
+		t.Fatalf("rebuild from stored updates this build knows whole: %v", err)
+	}
+	requireSource(t, report, FromStoredUpdates, 1)
+	if text, err := service.Text(context.Background(), artifactID); err != nil || text != "One.\n\nTwo.\n" {
+		t.Fatalf("the rebuilt document reads %q (%v), want what its stored updates held", text, err)
+	}
+	if after := savedVersionsOf(t, service, artifactID); !maps.Equal(after, saved) {
+		t.Fatalf("the rebuild left the versions %v, want %v", after, saved)
 	}
 }
 

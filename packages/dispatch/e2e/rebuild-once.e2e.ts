@@ -10,7 +10,16 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 
-import { editArtifact, getArtifactText, latestVersion, quiesceDocuments } from "./api";
+import {
+  createProject,
+  createProjectDocument,
+  editArtifact,
+  getArtifactText,
+  getInbox,
+  latestVersion,
+  quiesceDocuments,
+  renameArtifact,
+} from "./api";
 import { carriesClocks } from "./document-frames";
 import {
   connectedDot,
@@ -22,6 +31,7 @@ import {
   installEditorHandles,
   typeAtEnd,
 } from "./editor";
+import { inboxPane, selectRow } from "./inbox-pane";
 import {
   keptEditEntry,
   keptEditsPanel,
@@ -495,4 +505,48 @@ test("a page names the saved version that a rebuild started from and says that l
       `Dispatch rebuilt this document from version ${saved}, its latest saved version. Any edits made after that version are gone.`
     )
   ).toBeVisible();
+});
+
+// SLOW(>=2s): an Inbox pane loses its document to a broken history and opens the rebuilt one
+test("an Inbox pane that fell back to its question while its document could not load shows the rebuilt document when the window gets the focus", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const block = "pane-question";
+  const question = "Which window does the replay read?";
+  await createProject({ key: "PANE", name: "Pane rebuild" });
+  const { artifact } = await createProjectDocument("PANE", {
+    content: `# Pane notes\n\n${SHOWS}\n\n:::ask{#${block} urgency="med" multiple="false" state="open"}\n${question}\n\n- The last hour\n- The last day\n:::\n`,
+    name: "pane-notes.md",
+  });
+  const askId = async () => (await getInbox()).find((row) => row.block_id === block)?.id ?? "";
+  await expect.poll(askId, { message: "the Inbox lists the document's question" }).not.toBe("");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const transport = await documentTransport(page);
+    await page.goto("/?assignee=everyone");
+    await selectRow(page, await askId());
+    await expect(documentEditor(page)).toContainText(SHOWS);
+    const loaded = await page.evaluate(() => performance.timeOrigin);
+
+    transport.hold();
+    await transport.sever();
+    await breakHistory(artifact.id, "its one update");
+    await renameArtifact(artifact.id, { name: "pane-notes-renamed.md" });
+    await expect(documentEditor(page)).toHaveCount(0);
+    await expect(inboxPane(page)).toContainText(question);
+
+    await rebuild(page, artifact.id);
+    await transport.release();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+    await expect(documentEditor(page)).toContainText(SHOWS);
+    expect(await shownTimes(page)).toBe(1);
+    expect(await page.evaluate(() => performance.timeOrigin), "the page did not load again").toBe(
+      loaded
+    );
+  } finally {
+    await alice.close();
+  }
 });

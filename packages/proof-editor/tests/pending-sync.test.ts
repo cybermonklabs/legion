@@ -786,6 +786,43 @@ test("a restored row the socket dropped before its answer is retired by the next
   expect(await rowsOf(artifact)).toEqual([]);
 });
 
+test("a row of another history that the browser cannot park is kept in this tab, and no later admission sends it", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const [stale] = await savedChanges(artifact, serverWith("shared", 100), (browser) =>
+      typeInto(browser, " stale")
+    );
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(serverWith("shared", 200)), SERVER);
+    const edits = await storeFor(artifact, doc.clientID);
+    const sent: Uint8Array[] = [];
+    const states: PendingState[] = [];
+    const sync = startPendingSync({
+      artifactId: artifact,
+      doc,
+      onChange: (state) => states.push(state),
+      remoteOrigin: SERVER,
+      send: (update) => sent.push(update),
+      store: Promise.resolve({ ...edits, park: () => Promise.reject(new Error("park failed")) }),
+    });
+    cleanups.push(() => sync.destroy());
+
+    await admit(sync, false);
+    const kept = (await readKeptRows(artifact, undefined)).filter((row) => row.parked);
+    expect(kept.map((row) => row.key)).toEqual([stale?.key]);
+    expect(states.at(-1)?.kept).toBe(1);
+
+    await admit(sync, true);
+    await admit(sync, false);
+    expect(sent).toEqual([]);
+    expect(paragraphText(doc).toString()).toBe("shared");
+    expect(states.at(-1)?.kept).toBe(1);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 test("a stale saved row does not discard another row that still applies, and is kept", async () => {
   const artifact = artifactId();
   const [stale] = await savedChanges(artifact, serverWith("shared", 100), (browser) =>
