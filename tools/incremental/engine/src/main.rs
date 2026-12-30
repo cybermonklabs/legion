@@ -1,5 +1,6 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
+use incremental::accept;
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
@@ -57,7 +58,8 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
 --key     a file of 32 random bytes. No record has the value of a variable, but a digest made with these. Machines that share
           a store share the key too, or a unit that used a variable runs again on each. Without it the store has its own
 --plain   a variable that holds no secret, beside the usual ones such as TZ: its digest needs no key. NAME* names many
---accept  something that the engine may miss or not compare, by its kind or the start of its text, such as \"host: cpus\"
+--accept  something that the engine may miss or not compare: a kind, such as \"moved\", or the very text, such as
+          \"host: cpus\", or a beginning of the text that ends with *, such as \"moved: /proc/meminfo: *\"
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
 2: the engine could not do its work, or not all of it, which it says.";
@@ -258,6 +260,7 @@ fn run(options: &Options) -> Result<bool> {
     plugin.end()?;
     report(&ends, &made_by, &words, &options.maker.by);
     report_lines(&lines);
+    tell_unfit();
     Ok(ends.values().all(End::is_good))
 }
 
@@ -265,6 +268,13 @@ fn run(options: &Options) -> Result<bool> {
 fn report_lines(lines: &[(String, String)]) {
     for (unit, text) in lines {
         println!("units     {unit}: {text}");
+    }
+}
+
+/// Names each accept that took nothing while a text began with it: it was meant for a beginning, which needs a `*`.
+fn tell_unfit() {
+    for (one, what) in accept::unfit() {
+        eprintln!("{}", accept::unfit_line(&one, &what));
     }
 }
 
@@ -299,7 +309,9 @@ fn say_status(options: &Options) -> Result<()> {
     }
     note_counts(&engine);
     drop(engine);
-    plugin.end()
+    let ended = plugin.end();
+    tell_unfit();
+    ended
 }
 
 /// Changes what only the plug-in itself read.

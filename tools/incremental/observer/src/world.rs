@@ -12,6 +12,7 @@
 //! 5. When a unit has ended, every answer that it got is asked again. One that moved, and that the work did not move, is a
 //!    gap; so is every call whose effect is not known here. A gap that nobody accepted makes the record incomplete.
 
+use crate::accept;
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
 use crate::guard::Guard;
@@ -2335,7 +2336,7 @@ impl World {
             let name = self.named(&path);
             let mut is_question = |kind: &'static str, has_moved: bool, what: &str| {
                 // The client does not want this very one compared.
-                if self.is_left_out(kind, &name) {
+                if self.accepts_by_name(kind, &name) {
                     moved.push(Gap { kind, at: path.clone(), what: String::new() });
                     return false;
                 }
@@ -2412,24 +2413,17 @@ impl World {
         (facts, moved)
     }
 
-    /// Whether the client named this path, or a directory above it, as one that is not to be compared.
-    fn is_left_out(&self, kind: &str, name: &str) -> bool {
-        let named = self.settings.accepted.iter().filter_map(|one| one.split_once(": "));
-        named.into_iter().any(|(one, path)| one == kind && below(name.as_bytes(), path.as_bytes()))
-    }
-
-    /// The same, where the client named this very one, or the start of its text, and not only its kind.
+    /// Whether the client named this one, and not only its kind: `file: <path>` leaves that path out of the comparison,
+    /// `moved: <path>: <what>` takes it out of the record. Its very text, or a beginning that ends with `*` (`file: lib/*`).
     fn accepts_by_name(&self, kind: &str, what: &str) -> bool {
-        let named = self.settings.accepted.iter().filter_map(|one| one.split_once(": "));
-        named.into_iter().any(|(one, rest)| one == kind && what.starts_with(rest))
+        let mut named = self.settings.accepted.iter().filter(|one| one.contains(": ")).peekable();
+        named.peek().is_some() && accept::takes(named, &format!("{kind}: {what}"))
     }
 
-    /// Whether the client accepted this gap.
+    /// Whether the client accepted this gap: by its kind, by its very text, or by a beginning that ends with `*`.
     fn accepts(&self, kind: &str, what: &str) -> bool {
-        self.settings.accepted.iter().any(|one| match one.split_once(": ") {
-            None => one == kind,
-            Some((one, rest)) => one == kind && what.starts_with(rest),
-        })
+        let text = if what.is_empty() { kind.to_owned() } else { format!("{kind}: {what}") };
+        accept::takes(&self.settings.accepted, &text)
     }
 
     /// What others have beside the unit's own in the directories that it made for its results and listed.
@@ -2584,7 +2578,7 @@ impl World {
             } else if kind == FILE
                 && let Some((stamp, _)) = &had.stamp
                 && programs.iter().any(|(file, _)| *file == (stamp.dev, stamp.ino))
-                && !self.is_left_out("file", &self.named(&had.path))
+                && !self.accepts_by_name("file", &self.named(&had.path))
             {
                 these.extend(programs.iter().filter(|(file, _)| *file == (stamp.dev, stamp.ino)).map(|(_, by)| *by));
             }

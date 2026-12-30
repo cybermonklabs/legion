@@ -79,14 +79,7 @@ pub fn arguments(command: &[OsString]) -> Answer {
     Answer::Found(digest(format!("{:?}", command.get(1..).unwrap_or_default()).as_bytes()))
 }
 
-/// Whether one of these names this gap or this fact of the machine: by its kind (`host`), or by the start of its text
-/// (`host: cpus`).
-pub fn accepts(accepted: &[String], what: &str) -> bool {
-    accepted.iter().any(|one| {
-        what.strip_prefix(one.as_str())
-            .is_some_and(|rest| one.contains(": ") || rest.is_empty() || rest.starts_with(": "))
-    })
-}
+pub use crate::accept::accepts;
 
 /// What a unit used, as the recorder saw it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -533,19 +526,6 @@ pub const OUTPUT_EDITED: &str = "an edit of an output while its own unit runs, w
 
 #[cfg(test)]
 mod tests {
-    use super::accepts;
-
-    #[test]
-    fn a_client_accepts_by_kind_or_by_the_start_of_the_text() {
-        let accepted = ["host: cpus".to_owned(), "lock".to_owned(), "host: /work: how much".to_owned()];
-        for what in ["host: cpus", "lock: a: whether", "host: /work: how much space is free"] {
-            assert!(accepts(&accepted, what), "{what}");
-        }
-        for what in ["host: uname", "host", "locks: a", "host: /other: how much space is free"] {
-            assert!(!accepts(&accepted, what), "{what}");
-        }
-    }
-
     /// A client that starts one piece of work by itself, and no plug-in that marks units, says where the results are
     /// ([`Watch::results`]). Without that the work's own output is an input of it, and nothing that makes it again can
     /// ever be kept.

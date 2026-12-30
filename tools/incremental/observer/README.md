@@ -111,11 +111,12 @@ None of it is about a language (`Settings`):
 - `variables`: the variables that the work is given. No recorder sees which of them were read, so each counts for every
   unit of the process. A variable that the process has and that nobody named here is a gap.
 - `accepted`: the gaps that the client accepts, and the facts of the machine that it does not want compared: by kind
-  (`host`), or by kind and the start of the text (`host: cpus`, `host: /work: how much space`). They do not make a record
-  incomplete, and every record that has one names it. A path that changed during the run and is accepted by its name
-  (`moved: /var/run/state`) is no question any more. With `moved` alone it stays one, with the answer that the work got.
-  `file: <path>`, `link: <path>` and `dir: <path>` take that question out in the same way, also for all below the path. It
-  is written as in the record.
+  (`host`), by the very text (`host: cpus`), or by a beginning of the text that ends with `*` (`host: /work: how much*`).
+  No other beginning counts. They do not make a record incomplete, and every record that has one names it. A path that
+  changed during the run and is accepted by its name (`moved: /var/run/state: *`) is no question any more. With `moved`
+  alone it stays one, with the answer that the work got. `file: <path>`, `link: <path>` and `dir: <path>` take that
+  question out in the same way: that path alone, or with `file: <path>/*` all below it. A path is written as in the record.
+  An accept that took nothing while a text began with it is in `accept::tally()`, and `incremental-observe run` names it.
   Each Go program reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the group's `cpu.max` as it starts. They hold the
   numbers of the container, so without that no record of a Go program holds in another container. For `uname` and
   `hostname` the same is true of another machine. `plug-in` is for a program that only hands out the work (above).
