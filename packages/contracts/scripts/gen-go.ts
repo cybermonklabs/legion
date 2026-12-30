@@ -283,6 +283,7 @@ import {
   renderEnvelopeReaderGo,
   renderEnvelopeTypescript,
 } from "./gen-envelope";
+import { renderDaemonStateGo } from "./gen-go-daemon-state";
 import {
   renderDispatchFrameSchema,
   renderDispatchFrameSchemaGo,
@@ -531,9 +532,10 @@ func ControllerRoleToken(project string) string {
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
 // /v1/messages/publish answer for a message the listener never published: one the bus refused
 // before it sent anything, because the deployed stream does not capture a topic this build stores
-// (bus.ErrSubjectNotDeployed), and a send whose lookup of its idempotency_key's message id got no
-// answer. Nothing was stored, and the same message may be sent again, after a refused topic once
-// the stream captures it. Generated from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which
+// (bus.ErrSubjectNotDeployed), a send whose lookup of its idempotency_key's message id got no
+// answer, and one refused because the listener is at the end of its stop. Nothing was stored, and
+// the same message may be sent again: after a refused topic once the stream captures it, after a
+// stop once a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which
 // envoy-client's transport reads to tell this answer from a 5xx after which the message may have
 // been stored, so the listener and the client cannot word it apart.
 const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
@@ -2303,6 +2305,12 @@ ${definitions.join("\n\n")}
 `;
 }
 
+const checkOnly = process.argv.includes("--check");
+const envoyWebOnly = process.argv.includes("--envoy-web-only");
+if (checkOnly && envoyWebOnly) {
+  throw new Error("gen-go --check checks every output: remove --envoy-web-only");
+}
+
 const envelope = readEnvelopeSchema(await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
@@ -2332,7 +2340,21 @@ ${POSSIBLY_DELIVERED_CAUSES.map((cause) => `\t${JSON.stringify(cause)},`).join("
 `;
 }
 
+const daemonStateOutputs = envoyWebOnly
+  ? []
+  : [
+      {
+        path: resolve(
+          import.meta.dir,
+          "../../envoy/internal/dispatch/legion/state_wire_generated.go"
+        ),
+        rendered: await renderDaemonStateGo(),
+        language: "go" as const,
+      },
+    ];
+
 const outputs = [
+  ...daemonStateOutputs,
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
     rendered: renderContracts(envelope),
@@ -2539,8 +2561,6 @@ function formatGo(gofmt: string, files: readonly string[]): void {
   });
   if (formatted.exitCode !== 0) throw new Error("gofmt failed");
 }
-
-const checkOnly = process.argv.includes("--check");
 
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
 if (!checkOnly) {
