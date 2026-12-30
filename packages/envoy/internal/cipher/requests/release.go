@@ -1107,7 +1107,7 @@ const withdrawalTries = 3
 
 func (m *Machine) auditWithdrawn(ctx context.Context, used int64, grantID string, checked grantRelease, use grantUse, reason error) {
 	detached := context.WithoutCancel(ctx)
-	detail := auditDetail{"withdraws": used, "names": use.names, "reason": reason.Error()}
+	detail := auditDetail{"names": use.names, "reason": reason.Error()}
 	var err error
 	for try := 1; try <= withdrawalTries; try++ {
 		if try > 1 {
