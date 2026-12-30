@@ -294,33 +294,47 @@ test("an answer of MLflow that names its experiment is named once in the record'
 });
 
 test("past the read, each run's lines give the time of its own last read", async () => {
-  using opened = model([oak, wren]);
-  await refresh(opened, fakeReader({ [oak]: noRun(oak), "wren-one": wrenRecord }).reader);
-  const laterRead = firstRead + 120_000;
-  // The status is kept under the selected experiment's ID.
-  const update = "UPDATE experiment_record_status SET observed_at = ? WHERE experiment = ?";
-  expect(opened.db.run(update, [laterRead, wren]).changes).toBe(1);
   const times = (text: string | null | undefined, part: string) =>
     (text ?? "").split(part).length - 1;
-  const oakAt = new Date(firstRead).toISOString();
-  const wrenAt = new Date(laterRead).toISOString();
-  // After the readings of `wren-one`, so both runs are unknown and each has a line: one whose
-  // answer names the experiment, one whose reason does not.
+  const laterRead = firstRead + 120_000;
+  // Both windows end past both reads and start after the readings of `wren-one`, so both runs are
+  // unknown and each has a line. The first wraps each run's reason; the second starts at the later
+  // read, at or after the read of `wren-one`, so its line says its window is not read yet.
   const afterReadings = Date.parse("2033-05-02T07:31:00Z");
 
-  for (const selected of [
-    [oak, wren],
-    [wren, oak],
-  ]) {
-    const { record, source } = readExperimentRecord(opened.db, selected, afterReadings, secondRead);
-    const reasonOf = (id: string) => record.runs.find((run) => run.experiment === id)?.reason;
+  // Each run holds the later read in turn, so a line that takes another run's time shows it.
+  for (const later of [oak, wren]) {
+    using opened = model([oak, wren]);
+    await refresh(opened, fakeReader({ [oak]: noRun(oak), "wren-one": wrenRecord }).reader);
+    // The status is kept under the selected experiment's ID.
+    const update = "UPDATE experiment_record_status SET observed_at = ? WHERE experiment = ?";
+    expect(opened.db.run(update, [laterRead, later]).changes).toBe(1);
+    const oakAt = new Date(later === oak ? laterRead : firstRead).toISOString();
+    const wrenAt = new Date(later === wren ? laterRead : firstRead).toISOString();
 
-    expect([times(reasonOf(oak), oakAt), times(reasonOf(oak), wrenAt)]).toEqual([1, 0]);
-    expect([times(reasonOf("wren-one"), wrenAt), times(reasonOf("wren-one"), oakAt)]).toEqual([
-      1, 0,
-    ]);
-    for (const text of [record.reason, source.reason])
-      expect([times(text, oakAt), times(text, wrenAt)]).toEqual([1, 1]);
+    for (const [from, selected] of [
+      [afterReadings, [oak, wren]],
+      [afterReadings, [wren, oak]],
+      [laterRead, [oak, wren]],
+      [laterRead, [wren, oak]],
+    ] as const) {
+      const { record, source } = readExperimentRecord(opened.db, selected, from, secondRead);
+      const reasonOf = (id: string) => record.runs.find((run) => run.experiment === id)?.reason;
+
+      expect([times(reasonOf(oak), oakAt), times(reasonOf(oak), wrenAt)]).toEqual([1, 0]);
+      expect([times(reasonOf("wren-one"), oakAt), times(reasonOf("wren-one"), wrenAt)]).toEqual([
+        0, 1,
+      ]);
+      // In the record's reason and in the note, each part that names a run gives that run's time
+      // and not the other's, and a part that names no run gives neither.
+      const own = (part: string) =>
+        part.includes(oak) ? [1, 0] : part.includes("wren-one") ? [0, 1] : [0, 0];
+      for (const text of [record.reason, source.reason]) {
+        expect([times(text, oakAt), times(text, wrenAt)]).toEqual([1, 1]);
+        for (const part of (text ?? "").split("; "))
+          expect([times(part, oakAt), times(part, wrenAt)]).toEqual(own(part));
+      }
+    }
   }
 });
 

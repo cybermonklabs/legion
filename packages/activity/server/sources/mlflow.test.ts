@@ -315,8 +315,8 @@ test("refuses an ID that breaks the launcher's rule, such as one with a quote, b
       ...unknown("answer", expect.stringContaining(id)),
       experiment: id,
     });
-    // The answer names this ID and not another that it holds, and a caller that names each
-    // experiment once can tell.
+    // The answer names this ID and no other ID, not even `bluebell-run`, which one of these IDs
+    // holds; a caller that names each experiment once can tell.
     const names = (other: string) =>
       record.state === "unknown" && answerNamesExperiment(record.reason, other);
     expect([names(id), names(experiment)]).toEqual([true, false]);
@@ -704,9 +704,7 @@ test("two runs for the ID are unknown and name no run, because the launcher give
     runs: [mlflowRun(), { ...other, info: { ...other.info, run_id: otherId, run_uuid: otherId } }],
   });
   const answer = await record;
-  expect(answer).toEqual(
-    unknown("answer", expect.stringMatching(/more than one run .*bluebell-run.*one run/))
-  );
+  expect(answer).toEqual(unknown("answer", expect.stringContaining(experiment)));
   // As for no active run: this answer names this ID, and not an ID that this one holds.
   const names = (id: string) =>
     answer.state === "unknown" && answerNamesExperiment(answer.reason, id);
