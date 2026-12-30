@@ -1033,7 +1033,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         return await giveAgain(entry, mail.givenAt, admit);
       return await deliver(entry, (begin) => handOver(entry, begin), admit);
     } catch (error) {
-      if (entry.signal.aborted) return "not-now";
+      if (entry.signal.aborted) return "handled";
       throw error;
     } finally {
       open.delete(entry);
