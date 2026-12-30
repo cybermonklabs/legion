@@ -250,8 +250,12 @@ Use them only if the new result is the same as one from nothing.
   A path is where the thing really is, with no link on the way to it, from the root or absolute.
   `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
   Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.
-  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it with nothing beside it.
-  So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
+  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, and the run says so and names the other unit and the place.
+  In the next run both start again, and can meet there again. With `--take-turns` they take turns in it: one of them starts only when the other one has ended, and all others run beside them. Where a place was free for one that waits, standard error says so once in the run: how many take turns, two of them, and the place. Where one needs what the other one makes there, name it in `needs`: then they come one after the other in each run, and none runs again for that.
+  This only saves runs, and it has two bounds, each for the whole run.
+  Where a unit for which others wait runs for more than three times as long as the last time, and for at least 10 seconds, nobody waits any more in that run: the unit may itself wait for one of them. So name each unit in `needs` for which another one waits; if you do not, such a run can take that much longer once.
+  And the turns may make a run as much longer as its units take without them, by their last `took_ms`, or a minute longer where that is more. Once it is over that, nobody waits any more, and the rest has its turn in the next runs.
+  Where the two run again all the same because of that place, as with a database that both change, they run at once again until one of them was kept or runs for another reason, and after the first of the two bounds until it was kept.
   The other unit loses nothing by that, and neither do two units that only write to one place.
 
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
@@ -520,8 +524,16 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   Where a unit was marked, what the engine saw counts, whatever you say.
 
 What the engine could not see is the reason in `complete`, and the record is not used.
-`--accept <kind>` or `--accept "<kind>: <start of the text>"` accepts such a gap, or a fact of the machine that is not to be compared, such as `--accept "host: cpus"`.
-Each record then has the question `{"accepted": "host: cpus"}`, and it holds only for a client that still accepts that.
+`--accept` accepts such a gap, or a fact of the machine that is not to be compared.
+A gap or a fact is written `<kind>: <text>`, and an accept takes it in one of three ways:
+
+- by its kind alone, such as `--accept moved`;
+- by its very text, such as `--accept "host: cpus"`;
+- by a beginning of its text that ends with `*`, such as `--accept "moved: /proc/meminfo: *"` or `--accept "file: /cache/*"`.
+
+No other beginning counts: `--accept "network: 127.0.0.1:5432"` takes neither `network: 127.0.0.1:5432: …` nor `network: 127.0.0.1:54321: …`.
+An accept that takes nothing in a run while a text begins with it is named at the end of the run, on standard error.
+Each record then has the question `{"accepted": "host: cpus"}` with the text that was taken, and it holds only for a client that still accepts that.
 
 Watching costs time, so it is a choice for each run.
 A run without `--watch` still uses the records of watched runs.
@@ -564,6 +576,12 @@ So before the run ends or a unit starts, the engine finds each answer once more 
 Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
 An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
+A file that somebody has open for writing, such as a database that a notebook uses, does not run its units: only another content does.
+Who has a file mapped in memory can change it without another time, so each run reads such a file once for its decisions, and once more after each unit that had known it before.
+That goes on until a run finds that nobody has it open.
+Three things are not seen: what is written through memory while a unit runs and taken back before the unit ends; what is written so while a unit runs that never used the file before, where the engine does not watch; and, on a file system in memory such as `/dev/shm`, what somebody writes so who opened the file after a run had read it.
+`status` names each such file in a line that begins with `open`.
+A unit whose own output is still open for writing when it ends runs again, as nobody knows what the output will hold.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
 

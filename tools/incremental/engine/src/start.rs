@@ -79,14 +79,7 @@ pub fn arguments(command: &[OsString]) -> Answer {
     Answer::Found(digest(format!("{:?}", command.get(1..).unwrap_or_default()).as_bytes()))
 }
 
-/// Whether one of these names this gap or this fact of the machine: by its kind (`host`), or by the start of its text
-/// (`host: cpus`).
-pub fn accepts(accepted: &[String], what: &str) -> bool {
-    accepted.iter().any(|one| {
-        what.strip_prefix(one.as_str())
-            .is_some_and(|rest| one.contains(": ") || rest.is_empty() || rest.starts_with(": "))
-    })
-}
+pub use crate::accept::accepts;
 
 /// What a unit used, as the recorder saw it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -99,6 +92,8 @@ pub struct Seen {
     pub names: Vec<String>,
     /// What the unit used and the recorder could not see, or `None` where it saw all.
     pub missing: Option<String>,
+    /// The first place where another unit that ran beside it changed what it looked at, and that unit, for each such unit.
+    pub raced: Vec<(String, String)>,
     /// Whether something at a path that it used was another thing before it ended, so that nobody knows which it saw.
     pub moved: bool,
     /// The digests of the files that it had to read since the last unit.
@@ -168,7 +163,17 @@ pub trait Started {
 
 /// Whether somebody has this file open for writing, or mapped so. Fails where nobody can tell.
 pub fn is_open_for_writing(file: &std::fs::File) -> std::result::Result<bool, i32> {
+    #[cfg(test)]
+    if tests::NOBODY_TELLS.get() {
+        return Err(libc::EACCES);
+    }
     watched::is_open_for_writing(file)
+}
+
+/// Whether whatever changes from now on at this path gets a later time than this one, which is the last that it had. `None` where
+/// the system does not say.
+pub fn tells(path: &Path, changed: (i64, i64)) -> Option<bool> {
+    watched::tells(path, changed)
 }
 
 /// Starts a program and does not watch it.
@@ -247,8 +252,9 @@ fn kill_below(pid: u32) {
 fn below(pid: u32) -> Vec<u32> {
     let parent_of = |entry: std::fs::DirEntry| -> Option<(u32, u32)> {
         let child = entry.file_name().to_str()?.parse().ok()?;
-        let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
-        // The name of the program stands in brackets and may hold anything; the parent is the second field after it.
+        // The name of the program stands in brackets and may hold anything, also what is no text: the kernel cuts it at 15 bytes, in
+        // the middle of a letter too. The parent is the second field after it.
+        let stat = String::from_utf8_lossy(&std::fs::read(entry.path().join("stat")).ok()?).into_owned();
         let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
         Some((child, parent))
     };
@@ -292,6 +298,10 @@ mod watched {
         Err(libc::ENOSYS)
     }
 
+    pub fn tells(_: &std::path::Path, _: (i64, i64)) -> Option<bool> {
+        None
+    }
+
     pub const NEVER_SEEN: &[&str] = &[];
 }
 
@@ -304,6 +314,10 @@ mod watched {
 
     pub use observer::NEVER_SEEN;
     pub use observer::answer::is_open_for_writing;
+
+    pub fn tells(path: &Path, changed: (i64, i64)) -> Option<bool> {
+        Some(observer::answer::tells(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()), changed))
+    }
 
     pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
         Ok(Box::new(Recorder(watch)))
@@ -418,6 +432,7 @@ mod watched {
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.seen(unit, made, parts);
             let missing = seen.missing();
+            let raced = seen.raced.iter().map(|one| (one.path.clone(), one.unit.clone())).collect();
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
             let mut own = facts(seen.asked, &self.hears);
@@ -432,12 +447,13 @@ mod watched {
                 (one.path, Known::content(stamp, one.content))
             });
             let stamps = Stamps { files: stamps.collect(), ..Stamps::default() };
-            Some(Seen { own, lists, names: seen.names, missing, moved, stamps })
+            Some(Seen { own, lists, names: seen.names, missing, raced, moved, stamps })
         }
 
         fn whole(&mut self, parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.whole(parts);
             let missing = seen.missing();
+            let raced = seen.raced.iter().map(|one| (one.path.clone(), one.unit.clone())).collect();
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
             let mut own = facts(seen.asked, &self.hears);
@@ -445,7 +461,7 @@ mod watched {
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
             let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used, &self.hears))).collect();
-            Some(Seen { own, lists, names: seen.names, missing, moved, stamps: Stamps::default() })
+            Some(Seen { own, lists, names: seen.names, missing, raced, moved, stamps: Stamps::default() })
         }
 
         fn beside(&mut self) -> Vec<(Question, Answer)> {
@@ -532,18 +548,29 @@ pub fn never_compared(observed_by: Option<Observer>) -> Vec<&'static str> {
 pub const OUTPUT_EDITED: &str = "an edit of an output while its own unit runs, which is taken as the unit's result";
 
 #[cfg(test)]
-mod tests {
-    use super::accepts;
+pub(crate) mod tests {
+    use super::below;
+    use std::process::{Command, Stdio};
 
+    thread_local! {
+        /// Whether the system tells this thread nothing about who writes to a file, as of a file of another user.
+        pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The kernel cuts the name of a program at 15 bytes, here in the middle of the last letter. The process has to be found all the
+    /// same, or it goes on once its plug-in was stopped.
     #[test]
-    fn a_client_accepts_by_kind_or_by_the_start_of_the_text() {
-        let accepted = ["host: cpus".to_owned(), "lock".to_owned(), "host: /work: how much".to_owned()];
-        for what in ["host: cpus", "lock: a: whether", "host: /work: how much space is free"] {
-            assert!(accepts(&accepted, what), "{what}");
-        }
-        for what in ["host: uname", "host", "locks: a", "host: /other: how much space is free"] {
-            assert!(!accepts(&accepted, what), "{what}");
-        }
+    fn a_process_whose_name_ends_in_half_a_letter_is_below_its_parent() {
+        let dir = std::env::temp_dir().join(format!("incremental-half-a-letter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = dir.join("aaaaaaaaaaaaaaü");
+        std::os::unix::fs::symlink("/bin/sh", &name).unwrap();
+        let mut child = Command::new(&name).args(["-c", "read x"]).stdin(Stdio::piped()).spawn().unwrap();
+        let found = below(std::process::id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.contains(&child.id()), "{} is not among {found:?}", child.id());
     }
 
     /// A client that starts one piece of work by itself, and no plug-in that marks units, says where the results are

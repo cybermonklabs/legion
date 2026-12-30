@@ -1,5 +1,6 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
+use incremental::accept;
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
@@ -22,13 +23,14 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--take-turns] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
        incremental-engine collect --store <dir> [--days <n>] [--drop-refused]
+       incremental-engine version
 
 run       settles the units, or all where none is given, and what they need
 status    says of each unit whether it holds now, and why not, and runs nothing. Of a unit that rests on the load of the
@@ -45,7 +47,11 @@ host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
 collect   removes records that nobody used for 30 days or that were replaced 16 times, outputs that no record names, and
           the directories sets and loads that older engines kept
+version   prints the commit from which this program was built, with +dirty where its tree differed from it
 
+--take-turns
+          two units that disturbed each other when they ran side by side run one after the other in the next run, so that the
+          run after it can keep both. Without it both start again in each run
 --force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
@@ -57,7 +63,8 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
 --key     a file of 32 random bytes. No record has the value of a variable, but a digest made with these. Machines that share
           a store share the key too, or a unit that used a variable runs again on each. Without it the store has its own
 --plain   a variable that holds no secret, beside the usual ones such as TZ: its digest needs no key. NAME* names many
---accept  something that the engine may miss or not compare, by its kind or the start of its text, such as \"host: cpus\"
+--accept  something that the engine may miss or not compare: a kind, such as \"moved\", or the very text, such as
+          \"host: cpus\", or a beginning of the text that ends with *, such as \"moved: /proc/meminfo: *\"
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
 2: the engine could not do its work, or not all of it, which it says.";
@@ -80,6 +87,7 @@ struct Options {
     beside: usize,
     watch: Watch,
     is_forced: bool,
+    takes_turns: bool,
     key: Option<PathBuf>,
     plain: Vec<String>,
 }
@@ -105,6 +113,7 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--drop-refused") => options.drop_refused = true,
             Some("--force") => options.is_forced = true,
+            Some("--take-turns") => options.takes_turns = true,
             Some("--watch") => options.is_watched = true,
             Some("--beside") => {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
@@ -236,6 +245,9 @@ fn run(options: &Options) -> Result<bool> {
     if options.is_forced {
         engine.force_all();
     }
+    if options.takes_turns {
+        engine.take_turns(options.jobs);
+    }
     if let Some(load) = &load {
         start_load(options, &mut engine, load, root)?;
     }
@@ -258,6 +270,7 @@ fn run(options: &Options) -> Result<bool> {
     plugin.end()?;
     report(&ends, &made_by, &words, &options.maker.by);
     report_lines(&lines);
+    tell_unfit();
     Ok(ends.values().all(End::is_good))
 }
 
@@ -265,6 +278,13 @@ fn run(options: &Options) -> Result<bool> {
 fn report_lines(lines: &[(String, String)]) {
     for (unit, text) in lines {
         println!("units     {unit}: {text}");
+    }
+}
+
+/// Names each accept that took nothing while a text began with it: it was meant for a beginning, which needs a `*`.
+fn tell_unfit() {
+    for (one, what) in accept::unfit() {
+        eprintln!("{}", accept::unfit_line(&one, &what));
     }
 }
 
@@ -287,6 +307,13 @@ fn say_status(options: &Options) -> Result<()> {
     }
     let now = status(&mut engine, &options.units)?;
     engine.keep_digests();
+    for path in engine.held_open() {
+        println!(
+            "open      {}: somebody has it open for writing, so each run reads it. What they write through memory while a \
+             unit runs, and take back before it ends, nobody sees",
+            path.strip_prefix(&options.root).unwrap_or(&path).display()
+        );
+    }
     for (unit, now) in now {
         match now {
             Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
@@ -299,7 +326,9 @@ fn say_status(options: &Options) -> Result<()> {
     }
     note_counts(&engine);
     drop(engine);
-    plugin.end()
+    let ended = plugin.end();
+    tell_unfit();
+    ended
 }
 
 /// Changes what only the plug-in itself read.
@@ -543,6 +572,10 @@ fn main() -> ExitCode {
         Some("host") => serve(&options).map(|()| 0),
         Some("withdraw") => withdraw(&options).map(|()| 0),
         Some("collect") => collect(&options).map(|()| 0),
+        Some("version") => {
+            println!("incremental-engine {}", incremental::COMMIT);
+            Ok(0)
+        }
         _ => Err(Error::new(USAGE)),
     });
     if profile::is_on() {

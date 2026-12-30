@@ -40,13 +40,61 @@ pub fn engine_program() -> Command {
     program(env!("CARGO_BIN_EXE_incremental-engine"))
 }
 
+/// The first bytes of a file, mapped for reading and writing. The file itself is closed.
+#[cfg(target_os = "linux")]
+pub struct Map(*mut u8);
+
+#[cfg(target_os = "linux")]
+pub const PAGE: usize = 4096;
+
+#[cfg(target_os = "linux")]
+impl Map {
+    pub fn new(path: &Path) -> Self {
+        let file = fs::File::options().read(true).write(true).open(path).unwrap();
+        let rights = libc::PROT_READ | libc::PROT_WRITE;
+        let at = unsafe {
+            libc::mmap(std::ptr::null_mut(), PAGE, rights, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&file), 0)
+        };
+        assert_ne!(at, libc::MAP_FAILED);
+        Self(at.cast())
+    }
+
+    pub fn put(&self, letter: u8) {
+        unsafe { self.0.write_volatile(letter) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Map {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.0.cast(), PAGE) };
+    }
+}
+
+/// The time of the last change of a file.
+pub fn time(path: &Path) -> (i64, i64) {
+    let there = fs::metadata(path).unwrap();
+    (std::os::unix::fs::MetadataExt::ctime(&there), std::os::unix::fs::MetadataExt::ctime_nsec(&there))
+}
+
 pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new() -> Self {
+        Self::below(&std::env::temp_dir())
+    }
+
+    /// One in the memory of the machine, for what changes through a [`Map`]. On a disk the kernel can write the page back at any
+    /// moment, and the next change moves the time of the file then.
+    pub fn in_memory() -> Self {
+        let memory = Path::new("/dev/shm");
+        if memory.is_dir() { Self::below(memory) } else { Self::new() }
+    }
+
+    fn below(dir: &Path) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let name = format!("incremental-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = std::env::temp_dir().join(name);
+        let dir = dir.join(name);
         fs::create_dir_all(dir.join("project")).unwrap();
         Self(dir)
     }
@@ -75,7 +123,12 @@ impl Scratch {
 
     pub fn engine<'a>(&self, plugin: &'a mut Closures) -> Engine<'a> {
         plugin.root = Some(self.path(""));
-        Engine::new(World::new(self.path("")), self.store(), Some(plugin), Maker::default()).unwrap()
+        let takes_turns = plugin.takes_turns;
+        let mut engine = Engine::new(World::new(self.path("")), self.store(), Some(plugin), Maker::default()).unwrap();
+        if takes_turns {
+            engine.take_turns(usize::MAX);
+        }
+        engine
     }
 
     /// An engine for a host that gives all answers.
@@ -148,6 +201,8 @@ pub struct Closures<'a> {
     pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
     pub claims: RefCell<Vec<String>>,
+    /// Whether the units take turns in a run ([`Engine::take_turns`]).
+    pub takes_turns: bool,
     /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
     pub hears_later: Option<HearsLater<'a>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
@@ -162,7 +217,8 @@ pub struct Closures<'a> {
     clock: Option<Clock>,
     /// How many requests it takes at a time.
     pub takes: usize,
-    /// The unit whose end comes only once nothing else is there to tell and the engine waits for it alone.
+    /// The unit whose end comes only once nothing else is there to tell and the engine waits for it alone, or some seconds more
+    /// before it starts those that wait for this one.
     pub slowest: Option<String>,
     /// How many questions were asked when the first end of that unit came.
     pub asked_by_slowest: Option<usize>,
@@ -198,6 +254,7 @@ impl<'a> Closures<'a> {
             loaded: None,
             claim: None,
             claims: RefCell::default(),
+            takes_turns: false,
             hears_later: None,
             without_run: RefCell::default(),
             foreseen: Vec::new(),
@@ -333,7 +390,9 @@ impl Plugin for Closures<'_> {
 
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
         let event = self.events.pop_front();
-        if event.is_some() || until.is_some() {
+        // The engine lets go of a unit for which others wait after 10 s, and not sooner. All else for which it waits comes sooner.
+        let waits_for_it = until.is_none_or(|until| until > Instant::now() + Duration::from_secs(5));
+        if event.is_some() || !waits_for_it {
             return Ok(event);
         }
         let mut event = self.last.pop_front();
@@ -559,6 +618,11 @@ pub fn the_next_run_starts(scratch: &Scratch, plugin: &mut Closures, one: &str, 
     assert!(matches!(&ends[one], End::Ran(because, _) if because == why), "{why:?}: {ends:?}");
     let ends = scratch.drive(plugin);
     assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
+pub fn runs_nothing(scratch: &Scratch, plugin: &mut Closures) {
+    let kept = scratch.drive(plugin);
+    assert!(kept.values().all(|end| *end == KEPT), "{kept:?}");
 }
 
 pub fn runs_then_keeps(scratch: &Scratch, plugin: &mut Closures) {

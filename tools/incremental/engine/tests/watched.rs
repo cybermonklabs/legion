@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Scratch, engine_program, program};
+use common::{Map, Scratch, engine_program, program, time};
 use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
 use incremental::world::{World, digest};
@@ -55,18 +55,24 @@ impl Project {
     }
 
     fn run(&self) -> BTreeMap<String, String> {
+        self.said().0
+    }
+
+    /// What [`Project::run`] gives, and what the engine wrote to standard error.
+    fn said(&self) -> (BTreeMap<String, String>, String) {
         let mut engine = self.engine("run");
         engine.arg("--root").arg(self.scratch.path("")).args(&self.options);
         engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&self.units);
         let ran = engine.output().unwrap();
-        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        let errors = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert!(ran.status.success(), "{errors}");
         let lines = String::from_utf8(ran.stdout).unwrap();
         let line = |line: &str| {
             let (word, rest) = line.split_once(' ')?;
             let (unit, why) = rest.trim_start().split_once(": ")?;
             Some((unit.to_owned(), format!("{word}: {why}")))
         };
-        lines.lines().map(|one| line(one).unwrap()).collect()
+        (lines.lines().map(|one| line(one).unwrap()).collect(), errors)
     }
 
     /// The units that ran.
@@ -416,6 +422,24 @@ fn a_fact_of_the_machine_that_is_accepted_is_named_and_not_compared() {
     let record = project.records("name")[0].to_string();
     assert!(record.contains(r#"{"accepted":"host: uname"}"#) && !record.contains(r#"{"host":"uname"}"#), "{record}");
     assert_eq!(project.ran(), NONE);
+}
+
+/// Only the very text of a fact counts, or a beginning that ends with `*`. An accept that took nothing while a text began with
+/// it is named at the end of the run: else a line that took a beginning before would stop working in silence.
+#[test]
+fn an_accept_that_took_nothing_while_a_text_began_with_it_is_named() {
+    let mut project = Project::new(&["name=shell:uname"], &["--watch", "--accept", "host: unam"]);
+    let (_, errors) = project.said();
+    let record = project.records("name")[0].to_string();
+    assert!(record.contains(r#"{"host":"uname"}"#) && !record.contains("host: unam"), "{record}");
+    let line = r#"--accept "host: unam" took nothing in this run, and "host: uname" begins with it"#;
+    assert!(errors.contains(line), "{errors}");
+    project.options = vec!["--watch", "--accept", "host: unam*"];
+    let project = Project { scratch: Scratch::new(), ..project };
+    let (_, errors) = project.said();
+    let record = project.records("name")[0].to_string();
+    assert!(record.contains(r#"{"accepted":"host: uname"}"#) && !record.contains(r#"{"host":"uname"}"#), "{record}");
+    assert!(!errors.contains("took nothing"), "{errors}");
 }
 
 /// The second run starts with this priority. A unit that asked for its own runs, and one that did not is kept. They write
@@ -996,6 +1020,95 @@ fn the_engine_takes_the_digests_that_the_recorder_made() {
     assert!(String::from_utf8_lossy(&stamps).contains(&digest));
 }
 
+/// The recorder sees that `two` changed what `one` looks at while both ran. So the record of `one` is not used, and in the next run
+/// one of the two waits until the other one has ended. `other`, which has nothing to do with it, runs beside `one`. What `two`
+/// writes is what was there, so all rest then.
+#[test]
+fn units_that_raced_by_what_the_recorder_saw_take_turns_and_any_other_one_runs_beside_them() {
+    // With `memory/meet` the units `one` and `other` wait for each other, some seconds at most.
+    let units = [
+        "one=beside:echo begin-one >> memory/when; until [ -e memory/wrote ]; do sleep 0.01; done; cat shared; \
+         : > memory/looked; . ./meet.sh; echo end-one >> memory/when",
+        "two=beside:echo begin-two >> memory/when; cat two.txt; echo same > shared; : > memory/wrote; \
+         until [ -e memory/looked ]; do sleep 0.01; done; echo end-two >> memory/when",
+        "other=beside:echo begin-other >> memory/when; cat other.txt; . ./meet.sh; echo end-other >> memory/when",
+    ];
+    let mut project = Project::new(&units, &["--take-turns", "--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+    project.hands_out = true;
+    let meet = "n=0; while [ -e memory/meet ] && [ $(grep -c begin-o memory/when) -lt 2 ] && [ $n -lt 1000 ]; do \
+                sleep 0.01; n=$((n+1)); done; sleep 0.2";
+    project.scratch.write("meet.sh", meet);
+    project.scratch.write("shared", "same\n");
+    // All three run. Gives why, what the run said, and whether the second of these came before the first one in the log.
+    let next = |text: &str| {
+        for input in ["two.txt", "other.txt"] {
+            project.scratch.write(input, text);
+        }
+        project.scratch.write("memory/when", "");
+        let (units, said) = project.said();
+        assert!(units.values().all(|how| how.starts_with("ran")), "{units:?}");
+        let log = project.scratch.read("memory/when");
+        let at = |what: &str| log.lines().position(|line| line == what).unwrap_or_else(|| panic!("no {what} in {log}"));
+        let is_beside = |one: &str, other: &str| {
+            at(&format!("begin-{one}")) < at(&format!("end-{other}"))
+                && at(&format!("begin-{other}")) < at(&format!("end-{one}"))
+        };
+        (format!("{units:?}"), said, [is_beside("one", "two"), is_beside("one", "other")])
+    };
+    let (_, said, beside) = next("one");
+    assert_eq!((beside, said.contains("take turns")), ([true; 2], false), "{said}");
+    project.scratch.write("memory/meet", "");
+    let (why, said, beside) = next("two");
+    assert!(why.contains("raced: shared: two changed it beside this one"), "{why}");
+    assert_eq!(beside, [false, true], "{said}");
+    let line = |unit: &str, other: &str| {
+        format!(
+            "2 units take turns in this run, such as {unit} after {other}: one of them changes shared while another one looks there. \
+             Where one needs what another one makes there, declare it, and none waits for that"
+        )
+    };
+    let told: Vec<&str> = said.lines().filter(|line| line.contains("take turns")).collect();
+    assert!(told == [line("one", "two")] || told == [line("two", "one")], "{said}");
+    assert_eq!(project.ran(), NONE, "it took its turn, so its record holds");
+    // The control: those that did not race when they ran last run beside each other.
+    project.scratch.write("shared", "another\n");
+    assert_eq!(next("three").2, [true; 2]);
+}
+
+/// Each of these waits for what the next one does, and names no other one as one that it needs. Side by side all end. Where they
+/// take turns that would never end, so after a while all start. That costs its time once, and not for each of them, and is not
+/// tried again, also where another reason starts them.
+#[test]
+fn units_that_wait_for_each_other_without_needing_each_other_end_although_they_raced() {
+    let units = [
+        "one=beside:cat one.txt shared; echo same > shared; next=2; . ./wait.sh; : > memory/1",
+        "two=beside:cat shared; echo same > shared; next=3; . ./wait.sh; : > memory/2",
+        "three=beside:cat shared; echo same > shared; next=4; . ./wait.sh; : > memory/3",
+        "four=beside:cat shared; echo same > shared; until [ -e memory/all ]; do sleep 0.01; done; : > memory/4",
+    ];
+    let mut project = Project::new(&units, &["--take-turns", "--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+    project.hands_out = true;
+    // Neither waits for ever, so that this ends where the engine lets nobody go.
+    let wait = "date +%s >> memory/began; [ $next = 2 ] && : > memory/all; n=0; \
+                until [ -e memory/$next ]; do sleep 0.01; n=$((n+1)); [ $n -lt 4000 ] || { : > memory/gave-up; break; }; done";
+    project.scratch.write("wait.sh", wait);
+    project.scratch.write("shared", "same\n");
+    for (text, waits) in [("1", false), ("2", true), ("3", false)] {
+        project.scratch.write("one.txt", text);
+        for file in ["all", "1", "2", "3", "4", "began"] {
+            let _ = std::fs::remove_file(project.scratch.path(&format!("memory/{file}")));
+        }
+        let (units, said) = project.said();
+        assert!(units.values().all(|how| how.starts_with("ran")), "{text}: {units:?}");
+        assert_eq!(said.matches("take turns in this run").count(), usize::from(waits), "{text}: {said}");
+        assert_eq!(said.contains("runs much longer than the last time"), waits, "{text}: {said}");
+        assert!(!project.scratch.path("memory/gave-up").exists(), "{text}: {said}");
+        let began: Vec<u64> = project.scratch.read("memory/began").lines().map(|line| line.parse().unwrap()).collect();
+        let took = began.iter().max().unwrap() - began.iter().min().unwrap();
+        assert!(took < 18, "{text}: {took} s from the first to the last begin\n{said}");
+    }
+}
+
 #[test]
 fn a_file_that_the_kit_changed_is_put_back_although_the_kit_was_killed() {
     let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
@@ -1235,4 +1348,58 @@ kill $!
     assert_eq!(project.run()["one"], "ran: it has no record");
     assert_eq!(project.records("one")[0]["complete"], json!(true));
     assert_eq!(project.ran(), NONE);
+}
+
+/// Another program has a file open for writing that a unit reads and nobody declared. The unit is kept for as long as the file
+/// holds the same, and status says that the file is open. A write of the holder runs the unit.
+#[test]
+fn an_undeclared_file_that_somebody_holds_open_keeps_its_unit_until_it_holds_something_else() {
+    let project = Project::new(&["file=read:base", "other=read:other.txt"], &["--watch"]);
+    project.scratch.write("base", "one");
+    project.scratch.write("other.txt", "one");
+    let holder = fs::File::options().write(true).open(project.scratch.path("base")).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(project.ran(), ["file", "other"]);
+    assert_eq!(project.ran(), NONE);
+    let said = |project: &Project| {
+        let mut engine = project.engine("status");
+        engine.arg("--root").arg(project.scratch.path("")).args(&project.options);
+        engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&project.units);
+        let said = String::from_utf8(engine.output().unwrap().stdout).unwrap();
+        said.lines().filter(|line| line.starts_with("open ")).map(str::to_owned).collect::<Vec<String>>()
+    };
+    let open = said(&project);
+    assert!(open.len() == 1 && open[0].starts_with("open      base: somebody has it open for writing"), "{open:?}");
+    std::os::unix::fs::FileExt::write_all_at(&holder, b"two", 0).unwrap();
+    // While the write is younger than a tick of the clock, the next one can have the same time, so there is no answer yet.
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(project.ran(), ["file"]);
+    assert_eq!(project.ran(), NONE);
+    drop(holder);
+    assert_eq!(project.ran(), NONE);
+    assert_eq!(said(&project), NONE);
+}
+
+/// Somebody has a file mapped for writing that a unit reads and nobody declared. It changes only after the unit ended, and its time
+/// is still the one that it had in the unit. So nothing may stand for that time: the next run reads the file, also where nobody
+/// has it any more by then.
+#[test]
+fn an_undeclared_file_that_changes_through_a_map_after_its_unit_ended_runs_it() {
+    let project = Project { scratch: Scratch::in_memory(), ..Project::new(&["file=read:base"], &["--watch"]) };
+    project.scratch.write("base", "a");
+    let path = project.scratch.path("base");
+    let map = Map::new(&path);
+    map.put(b'b');
+    std::thread::sleep(Duration::from_millis(60));
+    let before = time(&path);
+    assert_eq!(project.ran(), ["file"]);
+    assert_eq!(project.ran(), NONE, "somebody has it, and it holds what it held");
+    map.put(b'c');
+    assert_eq!(project.ran(), ["file"], "a result of the old bytes was kept");
+    assert_eq!(project.ran(), NONE);
+    map.put(b'd');
+    drop(map);
+    assert_eq!(project.ran(), ["file"], "a result of the old bytes was kept, and nobody has the file any more");
+    assert_eq!(project.ran(), NONE);
+    assert_eq!(time(&path), before, "the time moved, so this shows nothing");
 }

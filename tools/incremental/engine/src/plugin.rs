@@ -9,6 +9,7 @@ use crate::message::{
 };
 use crate::place::Places;
 use crate::profile::{self, Class, Span};
+use crate::reason::{Gap, Missing, News};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
 use crate::world::Stamps;
 use crate::{Error, On, Result};
@@ -108,7 +109,7 @@ pub trait Plugin {
     /// These units ran in this run and stay as they ended, and the next run starts them: something that came while they ran or
     /// after it speaks against their records, such as another unit that changed what they read. It comes once, with all of them, when
     /// the run ends, and not where there are none. True says that the plug-in tells it to whoever has to know. Else the engine
-    /// says a line of each, but for those of which nothing shows that somebody changed something ([`crate::engine::News::Nothing`]).
+    /// says a line of each, but for those of which nothing shows that somebody changed something ([`News::Nothing`]).
     /// The next run can start more than these: a unit that failed, and one whose own record misses something as it ends, are not
     /// said here unless they were decided once more, or somebody changed what they had read and the host looks back
     /// ([`crate::engine::Engine::look_back`]).
@@ -167,6 +168,9 @@ pub struct StartsLater {
     /// Why, as the next run says it to the plug-in with the unit ([`crate::message::Do::why`]), unless something else changes
     /// before that.
     pub why: Why,
+    /// What is known of the change behind that, for whoever says it in words of its own: whether something changed while the unit
+    /// ran, after that, or not at all as far as anybody can tell.
+    pub news: News,
 }
 
 /// How a unit ended that nobody had to run.
@@ -189,6 +193,8 @@ pub enum Event {
     Facts(Vec<Asked>),
     /// What several units of one process share.
     Shared(String, Vec<Asked>),
+    /// The host really started this unit, which it had kept waiting for a place.
+    Begins(String),
     /// A unit ended.
     Ran(Ran),
     /// A unit ended, and the engine itself saw what it used, which comes beside it. The last says whether something of that
@@ -750,7 +756,15 @@ pub fn watched(
     ran.complete = match (ran.complete, seen.missing) {
         // The plug-in knows of something that nobody can see.
         (Complete::No(why), _) => Complete::No(why),
-        (_, Some(why)) => Complete::No(why.into()),
+        (_, Some(why)) => {
+            let mut raced = seen.raced.into_iter();
+            Complete::No(match raced.next() {
+                Some((path, unit)) => {
+                    Missing::new(Gap::Raced { path, unit, others: raced.map(|(_, unit)| unit).collect() }, why)
+                }
+                None => why.into(),
+            })
+        }
         (_, None) => Complete::Yes,
     };
     // What was not seen can be another program that used the same files.

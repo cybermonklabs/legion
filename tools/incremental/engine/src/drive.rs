@@ -6,6 +6,7 @@ use crate::message::{Claim, Ended, Kept, Observer, Question, Unit, Unplaced, Use
 use crate::plan::Plan;
 use crate::plugin::WithoutRun;
 use crate::store::Record;
+use crate::turns::{Beside, Runs};
 use crate::{Early, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -368,27 +369,6 @@ struct Open {
     ended: bool,
 }
 
-/// Units that run at the same time.
-#[derive(Clone, Copy, Default)]
-struct Beside {
-    is_any: bool,
-    /// Whether one of these raced.
-    has_raced: bool,
-}
-
-impl Beside {
-    fn add(&mut self, engine: &Engine, unit: &str) {
-        self.is_any = true;
-        self.has_raced |= engine.has_raced(unit);
-    }
-
-    /// Whether this unit can run beside them. One that raced runs alone, and not only apart from those with which it raced: it
-    /// can race with any other one too, and with many units that would take a run for each two of them.
-    fn can_have(self, engine: &Engine, unit: &str) -> bool {
-        !self.is_any || !self.has_raced && !engine.has_raced(unit)
-    }
-}
-
 /// A unit that has an end.
 struct Settled {
     end: End,
@@ -438,6 +418,8 @@ struct Drive<'a, 'b> {
     standstill: Standstill,
     /// The orders by [`Unit::after`] that were dropped and said, so each is said once.
     dropped: BTreeSet<(String, String)>,
+    /// How long the open requests have run.
+    runs: Runs,
 }
 
 /// How long to wait before a claim is asked for again that another run held.
@@ -499,6 +481,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             did: 0,
             standstill: Standstill::default(),
             dropped: BTreeSet::new(),
+            runs: Runs::default(),
         }
     }
 
@@ -802,7 +785,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                     continue;
                 }
                 Verdict::Run(why) => {
-                    self.engine.note_raced(&unit.unit);
+                    self.engine.note_to_run(&unit.unit, &why);
                     self.queue.push((unit, why));
                     continue;
                 }
@@ -823,7 +806,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             done.push(unit.unit.clone());
             let end = match given {
                 Ok(Some(why)) => {
-                    self.engine.note_raced(&unit.unit);
+                    self.engine.note_to_run(&unit.unit, &why);
                     self.queue.push((unit, why));
                     continue;
                 }
@@ -848,6 +831,9 @@ impl<'a, 'b> Drive<'a, 'b> {
 
     fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
         self.count += 1;
+        if !matches!(end, End::CannotRun(_) | End::Unplaced(_)) {
+            self.engine.note_end(&unit.unit, matches!(end, End::Kept(_) | End::Restored(_)));
+        }
         self.did += usize::from(matches!(end, End::Restored(_)));
         self.is_late |= matches!(end, End::Ran(..) | End::Restored(_)) && self.engine.changes_the_load(&unit.unit);
         // Whoever waits for it probably runs now, so what they wait for is decided before the rest.
@@ -876,15 +862,14 @@ impl<'a, 'b> Drive<'a, 'b> {
     }
 
     /// The places in the queue of the units that go in one request, for the first such group that fits. Units of one asker
-    /// go together, but not those with a limit to their time and those without. A unit that raced when it ran last
-    /// ([`crate::reason::Gap::Raced`]) waits until nothing runs, and all others wait until it ended. What does not run holds
-    /// nobody back, so where nothing runs there is always a group. In a group such a unit is alone too.
+    /// go together, but not those with a limit to their time and those without. A unit that met another one when it ran last
+    /// ([`crate::turns`]) waits until that one ended, in a group too. What does not run holds nobody back, so where nothing
+    /// runs there is always a group, and of two that wait for each other the first in the queue starts.
     fn group(&self, fits: impl Fn(usize) -> bool) -> Option<BTreeSet<usize>> {
-        let mut running = Beside::default();
-        self.open.values().flat_map(|open| &open.units).for_each(|(unit, _)| running.add(self.engine, &unit.unit));
+        let (turns, running) = (self.engine.turns(), self.running());
         let mut seen = BTreeSet::new();
         for (place, (unit, _)) in self.queue.iter().enumerate() {
-            if !running.can_have(self.engine, &unit.unit) {
+            if running.keeps_out(turns, &unit.unit).is_some() {
                 continue;
             }
             let is_alone = |unit: &Unit| unit.asker.is_none() || self.alone.contains(&unit.unit);
@@ -895,11 +880,11 @@ impl<'a, 'b> Drive<'a, 'b> {
                 let of_one = (&other.asker, other.time_ms.is_some()) == (&unit.asker, unit.time_ms.is_some());
                 other.unit == unit.unit || !is_alone(unit) && !is_alone(other) && of_one
             };
-            let mut with = running;
+            let mut with = running.clone();
             let group = self.queue.iter().enumerate().skip(place).filter(|(_, (other, _))| {
-                let is_one = is_with(other) && with.can_have(self.engine, &other.unit);
+                let is_one = is_with(other) && with.keeps_out(turns, &other.unit).is_none();
                 if is_one {
-                    with.add(self.engine, &other.unit);
+                    with.add(turns, &other.unit);
                 }
                 is_one
             });
@@ -912,12 +897,81 @@ impl<'a, 'b> Drive<'a, 'b> {
         None
     }
 
+    /// The units that run.
+    fn at_work(&self) -> impl Iterator<Item = &str> {
+        self.open.values().flat_map(|open| &open.units).map(|(unit, _)| unit.unit.as_str())
+    }
+
+    /// Where these met others ([`crate::turns`]).
+    fn running(&self) -> Beside<'_> {
+        let mut running = Beside::default();
+        self.at_work().for_each(|unit| running.add(self.engine.turns(), unit));
+        running
+    }
+
+    /// Whether a unit waits for this one.
+    fn holds(&self, unit: &str) -> bool {
+        let (turns, mut beside) = (self.engine.turns(), Beside::default());
+        beside.add(turns, unit);
+        self.queue.iter().any(|(one, _)| beside.keeps_out(turns, &one.unit).is_some())
+    }
+
+    /// Lets all go that wait, where a unit for which one waits runs much longer than the last time.
+    fn let_go(&mut self) {
+        let now = Instant::now();
+        let is_late = |id: &u64| self.runs.lets_go(*id).is_some_and(|at| at <= now);
+        let late = self.open.iter().filter(|(id, _)| is_late(id)).flat_map(|(_, open)| &open.units);
+        let late = late.map(|(unit, _)| &unit.unit).find(|unit| self.holds(unit));
+        if let Some(unit) = late {
+            crate::aside::tell(&format!(
+                "nobody waits any more in this run: {unit} runs much longer than the last time"
+            ));
+            self.engine.turns_mut().lets_all_go();
+        }
+    }
+
+    /// Says once in a run that units take turns in it, which and because of which place: the run takes longer for it, and nothing
+    /// else would tell the user why. Gives whether any waits though a place is free.
+    fn tell_turns(&mut self) -> bool {
+        let (turns, running) = (self.engine.turns(), self.running());
+        let mut waits: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (unit, _) in &self.queue {
+            if let Some(place) = running.keeps_out(turns, &unit.unit) {
+                waits.entry(place).or_default().push(&unit.unit);
+            }
+        }
+        let Some((place, units)) = waits.iter().max_by_key(|(_, units)| units.len()) else { return false };
+        let holds = |one: &&str| {
+            let mut beside = Beside::default();
+            beside.add(turns, one);
+            beside.keeps_out(turns, units[0]).is_some()
+        };
+        let first: Vec<&str> = self.at_work().filter(holds).collect();
+        let more = if waits.len() > 1 { format!(", and so at {} more", waits.len() - 1) } else { String::new() };
+        let line = format!(
+            "{} units take turns in this run, such as {} after {}: one of them changes {place} while another one looks there{more}. \
+             Where one needs what another one makes there, declare it, and none waits for that",
+            first.len() + units.len(),
+            units[0],
+            first.first().unwrap_or(&"another one"),
+        );
+        if self.engine.turns_mut().tells() {
+            crate::aside::tell(&line);
+        }
+        true
+    }
+
     /// Fills the free places.
     fn start(&mut self) -> Result<()> {
+        self.let_go();
         while self.open.len() < self.jobs && self.engine.can_ask() {
             let running = self.open.values().flat_map(|open| &open.units).map(|(unit, _)| unit);
             let most = running.filter_map(|unit| unit.beside).min().unwrap_or(usize::MAX);
-            let Some(places) = self.group(|group| self.open.len() < most.min(group).max(1)) else { return Ok(()) };
+            let Some(places) = self.group(|group| self.open.len() < most.min(group).max(1)) else {
+                let does_wait = self.engine.turns().has_a_place(self.open.len()) && self.tell_turns();
+                self.engine.turns_mut().waits(does_wait, Instant::now());
+                return Ok(());
+            };
             let mut place = 0;
             let units = self.queue.extract_if(.., |_| {
                 place += 1;
@@ -933,8 +987,11 @@ impl<'a, 'b> Drive<'a, 'b> {
             let id = self.engine.start(units.iter().map(|(unit, why)| (unit.unit.clone(), why.clone())).collect())?;
             self.did += 1;
             let until = time.map(|time| Instant::now() + Duration::from_millis(time));
+            let took = units.iter().map(|(unit, _)| self.engine.took(&unit.unit)).sum();
+            self.runs.is_given_out(id, took, Instant::now());
             self.open.insert(id, Open { units, until, ended: false });
         }
+        self.engine.turns_mut().waits(false, Instant::now());
         Ok(())
     }
 
@@ -944,8 +1001,15 @@ impl<'a, 'b> Drive<'a, 'b> {
         let late = self.open.values().filter_map(|open| open.until).min();
         let write = self.engine.write_by();
         let ask = self.waits_for_others().then_some(self.ask_at);
-        let until = late.into_iter().chain(write).chain(ask).min();
         let now = Instant::now();
+        // A unit that waits for one of these starts then.
+        let lets_go = self
+            .open
+            .keys()
+            .filter_map(|id| self.runs.lets_go(*id))
+            .filter(|at| *at > now && !self.queue.is_empty())
+            .min();
+        let until = late.into_iter().chain(write).chain(ask).chain(lets_go).min();
         let is_time = until.is_some_and(|until| until <= now);
         match self.engine.event(if is_left { Some(now) } else { until })? {
             Some(heard) => self.hear(heard)?,
@@ -965,14 +1029,29 @@ impl<'a, 'b> Drive<'a, 'b> {
     fn hear(&mut self, heard: Heard) -> Result<()> {
         match heard {
             Heard::More | Heard::Ended { ended: Ended::NotRun, .. } => {}
+            Heard::Begins(unit) => {
+                let is_in = |open: &Open| open.units.iter().any(|(one, _)| one.unit == unit);
+                if let Some((id, _)) = self.open.iter().find(|(_, open)| is_in(open)) {
+                    self.runs.begins(*id, Instant::now());
+                }
+            }
             Heard::Ended { unit, ended: Ended::Again, .. } => {
                 self.again.insert(unit);
             }
             Heard::Ended { unit, ended, word } => {
-                for open in self.open.values_mut() {
+                for (id, open) in &mut self.open {
                     if let Some(place) = open.units.iter().position(|(one, _)| one.unit == unit) {
                         let (unit, why) = open.units.remove(place);
                         open.ended = true;
+                        self.runs.ends(*id, false, Instant::now());
+                        if self.holds(&unit.unit)
+                            && let Some(waited) = self.engine.turns_mut().had_a_turn(Instant::now())
+                        {
+                            crate::aside::tell(&format!(
+                                "nobody waits any more in this run: that made it {:.1} s longer so far",
+                                waited.as_secs_f64()
+                            ));
+                        }
                         let end = match ended {
                             Ended::Done => End::Ran(why, word),
                             _ => End::Failed(why, word.unwrap_or_default()),
@@ -983,6 +1062,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             Heard::Done(id) => {
                 let Some(open) = self.open.remove(&id) else { return Ok(()) };
+                self.runs.ends(id, true, Instant::now());
                 let is_again = open.units.iter().any(|(unit, _)| self.again.contains(&unit.unit));
                 let mut again = Vec::new();
                 for (unit, why) in open.units {
@@ -1003,6 +1083,7 @@ impl<'a, 'b> Drive<'a, 'b> {
     /// Ends the plug-in, because a request took too long. The units of others that ran beside it are asked for again.
     fn late(&mut self) -> Result<()> {
         self.engine.abandon()?;
+        self.runs = Runs::default();
         let now = Instant::now();
         for open in std::mem::take(&mut self.open).into_values() {
             let is_late = open.until.is_some_and(|until| until <= now);

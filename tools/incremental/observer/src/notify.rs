@@ -2,7 +2,7 @@
 //! tells the kernel to go on. Nothing traces the work for that, so the work can trace.
 
 use crate::child::{self, Keeper};
-use crate::guard::{ERESTARTNOINTR, Guard, Told, wake};
+use crate::guard::{self, ERESTARTNOINTR, Guard, Told, wake};
 use crate::mem;
 use crate::world::{Call, World};
 use libc::*;
@@ -81,8 +81,6 @@ struct Shared {
     done: AtomicBool,
 }
 
-extern "C" fn nothing(_: c_int) {}
-
 /// Whether a stopped thread gives its processor to the one that serves it, and gets it back (Linux 6.6; an older kernel
 /// refuses that, and the stops only cost more). Where the work asks one call at a time, such a stop costs little more than half.
 /// Where several threads ask at once, the one that serves takes the next call instead of a pause, and the one that it let go
@@ -136,11 +134,7 @@ impl HandOver {
 /// Serves the stops of a filter.
 pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize) -> Watching {
     let listener = keeper.listener.as_raw_fd();
-    unsafe {
-        let mut action: sigaction = std::mem::zeroed();
-        action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
-        sigaction(wake(), &raw const action, std::ptr::null_mut());
-    }
+    guard::can_wake();
     let done = AtomicBool::new(false);
     let shared = Arc::new(Shared {
         listener,
@@ -195,18 +189,17 @@ impl Shared {
             }
         }
         // Before the answer, so that the thread stops behind its call and before its program goes on.
-        let is_awaited = self.world.awaits(tid, call.nr);
-        let told = self.world.guard.get().filter(|_| is_awaited).and_then(|guard| guard.tells(tid, call.nr, call.ip));
+        let asks = self.world.awaits(tid, call.nr);
+        let guard = self.world.guard.get().filter(|_| asks.is_some());
+        let told = guard.and_then(|guard| guard.tells(tid, call.nr, call.ip));
         if told.is_some() && self.is_hasty {
             self.hold_fast(call.id);
         }
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
         let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
-        match is_awaited {
-            true if is_made => self.world.ended(tid, told.as_ref().and_then(Told::gave)),
-            true => self.world.never_made(tid),
-            false => {}
+        if let Some(asks) = asks.filter(|_| is_made) {
+            self.world.ended(&asks, told.as_ref().and_then(Told::gave));
         }
     }
 

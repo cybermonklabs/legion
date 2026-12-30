@@ -2,8 +2,8 @@
 //! compile costs more than all else that this program does for it.
 
 use crate::toolchain::{Stamp, stamp_of};
-use incremental::clock::is_young;
-use incremental::world::copy;
+use incremental::clock::read_for;
+use incremental::world::{copy, digest_and_held, may_be_in_a_write};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -42,12 +42,13 @@ impl Digests {
         *one = None;
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let digest = copy(path, None)?;
-        // As in `World::known`: a file that changed within a tick of the look can change again and keep its stamp. Who writes it
-        // can set the time of its bytes, and not that of its state.
-        if let Some(stamp) =
-            stamp.filter(|stamp| stamp_of(path) == Some(*stamp) && !is_young((stamp[5], stamp[6]), looked))
-        {
+        let Some(stamp) = stamp else { return copy(path, None) };
+        // Where nobody could look, nobody knows who writes.
+        let is_unsure = std::fs::metadata(path).map_or(true, |there| may_be_in_a_write(path, &there, looked));
+        // Who writes a file can set the time of its bytes, and not that of its state.
+        let (found, tells) = read_for(path, (stamp[5], stamp[6]), || digest_and_held(path));
+        let (digest, is_held) = found?;
+        if tells && !is_unsure && !is_held && stamp_of(path) == Some(stamp) {
             *one = Some((stamp, digest.clone()));
         }
         Ok(digest)
@@ -144,6 +145,44 @@ mod tests {
             }
             assert_eq!(digests.of(&file).unwrap(), sha256(&bytes[1]), "round {round}");
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Somebody has a library mapped for writing for long, and changes it once more: its stamp stays. So nothing is kept for the
+    /// stamp until nobody has it any more. On a disk the kernel can write the page back in that time, and the next change moves the
+    /// stamp then. In the memory of the machine it never does.
+    #[test]
+    fn a_file_that_somebody_has_mapped_is_read_each_time() {
+        use std::os::fd::AsRawFd as _;
+        let memory = Path::new("/dev/shm");
+        let dir = if memory.is_dir() {
+            memory.join(format!("leanplug-digests-mapped-{}", std::process::id()))
+        } else {
+            scratch("mapped")
+        };
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lib.so");
+        fs::write(&path, b"a").unwrap();
+        let file = File::options().read(true).write(true).open(&path).unwrap();
+        let (rights, how) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
+        let map = unsafe { libc::mmap(std::ptr::null_mut(), 1, rights, how, file.as_raw_fd(), 0) };
+        assert_ne!(map, libc::MAP_FAILED);
+        drop(file);
+        let put = |letter: u8| unsafe { map.cast::<u8>().write_volatile(letter) };
+        put(b'b');
+        // A file that has just changed is read each time for another reason.
+        std::thread::sleep(std::time::Duration::from_secs(11));
+        let digests = Digests::default();
+        let before = stamp_of(&path);
+        assert_eq!(digests.of(&path).unwrap(), sha256(b"b"));
+        put(b'c');
+        assert!(stamp_of(&path) == before, "the stamp moved, so this shows nothing");
+        assert_eq!(digests.of(&path).unwrap(), sha256(b"c"), "what it held before");
+        assert_eq!(unsafe { libc::munmap(map, 1) }, 0);
+        assert_eq!(digests.of(&path).unwrap(), sha256(b"c"));
+        let read = reads(&digests);
+        assert_eq!(digests.of(&path).unwrap(), sha256(b"c"));
+        assert_eq!(reads(&digests), read, "nobody has it any more, so one read is enough");
         fs::remove_dir_all(&dir).unwrap();
     }
 

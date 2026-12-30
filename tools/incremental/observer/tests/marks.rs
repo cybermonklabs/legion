@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Lists, Scratch, Worker, asked, files, settings};
+use common::{Lists, Map, Scratch, Worker, asked, files, settings, time};
 use observer::{Ask, Got, Seen, Settings, answer};
 use std::path::PathBuf;
 
@@ -19,7 +19,10 @@ fn worker() -> PathBuf {
 
 /// A scratch directory with files to read, and marks in it.
 fn ready(name: &str) -> (Scratch, Settings) {
-    let scratch = Scratch::new(name);
+    ready_in(Scratch::new(name))
+}
+
+fn ready_in(scratch: Scratch) -> (Scratch, Settings) {
     for (name, what) in [("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n"), ("d.txt", "d\n")] {
         scratch.write(name, what);
     }
@@ -517,10 +520,12 @@ fn what_is_shared_and_read_again_after_a_change_has_both_answers() {
     worker.end();
 }
 
+/// Only the very text of the gap, or a beginning that ends with `*`: the path alone is the start of the text and takes nothing.
 #[test]
 fn what_moved_and_is_accepted_by_its_name_is_no_question() {
+    let uuid = "moved: /proc/sys/kernel/random/uuid";
     for (accepted, is_question, is_whole) in
-        [("moved: /proc/sys/kernel/random/uuid", false, true), ("moved", true, true), ("host", true, false)]
+        [(&format!("{uuid}: *")[..], false, true), (uuid, true, false), ("moved", true, true), ("host", true, false)]
     {
         let (scratch, mut settings) = ready(&format!("accepted-{}", accepted.len()));
         settings.accepted = vec![accepted.to_owned()];
@@ -544,17 +549,23 @@ fn what_moved_and_is_accepted_by_its_name_is_no_question() {
 #[test]
 fn a_file_that_the_client_does_not_want_compared_is_named_as_in_the_record() {
     let (scratch, mut settings) = ready("not-compared");
-    // A path, and not the start of one: `b` is not `b.txt`.
-    settings.accepted = ["file: a.txt", "file: b", "file: /proc/self/cgroup"].map(str::to_owned).to_vec();
+    scratch.write("lib/one.txt", "one\n");
+    scratch.write("doc/two.txt", "two\n");
+    // A path, and not the start of one: `b` is not `b.txt`, and `doc` is not `doc/two.txt`. `lib/*` takes all below `lib`.
+    let accepted = ["file: a.txt", "file: b", "file: /proc/self/cgroup", "file: lib/*", "file: doc"];
+    settings.accepted = accepted.map(str::to_owned).to_vec();
     let mut worker = start(&settings, &scratch.at);
-    for order in ["begin one", "read a.txt", "read b.txt", "read /proc/self/cgroup", "end one"] {
+    let reads = ["read a.txt", "read b.txt", "read /proc/self/cgroup", "read lib/one.txt", "read doc/two.txt"];
+    for order in [&["begin one"][..], &reads, &["end one"]].concat() {
         worker.ask(order);
     }
     let one = worker.watched.seen("one", &[], &[]);
-    assert_eq!(files(&one.asked), ["b.txt"]);
+    let files = files(&one.asked);
+    assert!(files.contains(&"b.txt".to_owned()) && files.contains(&"doc/two.txt".to_owned()), "{files:?}");
+    assert!(!files.iter().any(|file| ["a.txt", "lib/one.txt"].contains(&file.as_str())), "{files:?}");
     // No name of the scratch directory: the record holds where the project is at another place.
     let accepted: Vec<&str> = one.accepted.iter().map(String::as_str).collect();
-    assert_eq!(accepted, ["file: /proc/self/cgroup", "file: a.txt"]);
+    assert_eq!(accepted, ["file: /proc/self/cgroup", "file: a.txt", "file: lib/one.txt"]);
     assert_eq!(one.gaps, Vec::<String>::new());
     worker.end();
 }
@@ -682,6 +693,35 @@ fn what_a_helper_read_for_one_unit_counts_for_the_next() {
         &["begin one", "begin two", "helper", "ask a.txt", "end one", "ask b.txt", "end two"],
         "helper-while-two",
     );
+}
+
+/// The kernel cuts the name of a program behind 15 bytes, also in the middle of a letter. What is no text then is still a
+/// process, which can hold what it read.
+#[test]
+fn a_helper_whose_name_is_cut_in_the_middle_of_a_letter_counts_as_any_other() {
+    for (program, name) in [("abcdefghijklmno", "helper-named"), ("abcdefghijklmn\u{e9}", "helper-cut")] {
+        for is_first in [true, false] {
+            let (scratch, settings) = ready(name);
+            std::os::unix::fs::symlink("/bin/sh", scratch.at.join(program)).unwrap();
+            let line = "while read what; do test -n \"$kept\" || read kept < $what; echo $kept; done";
+            scratch.write("helper.sh", line);
+            let mut worker = start(&settings, &scratch.at);
+            let starts = format!("starts {} helper.sh", scratch.at.join(program).display());
+            let begins = if is_first { [&*starts, "begin one"] } else { ["begin one", &*starts] };
+            for order in begins.into_iter().chain(["ask a.txt", "end one", "begin two", "ask b.txt", "end two"]) {
+                assert_eq!(worker.ask(order), "ok", "{order}");
+            }
+            let one = worker.watched.seen("one", &[], &[]);
+            let runs_on = one.gaps.iter().any(|gap| gap.contains("left the process"));
+            assert_eq!(runs_on, !is_first, "{program}: {:?}", one.gaps);
+            let mut lists = Lists::default();
+            drop(lists.all(&one));
+            let two = worker.watched.seen("two", &[], &[]);
+            let has = files(&lists.all(&two)).contains(&"a.txt".to_owned());
+            assert!(has, "{program}, started first: {is_first}: `two` got what was in a.txt");
+            worker.end();
+        }
+    }
 }
 
 #[test]
@@ -1417,35 +1457,142 @@ fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
     }
 }
 
-/// A unit looks at a file while somebody has it open for writing, and has no answer for it. That says nothing for the next unit:
-/// it has none either while the file is still open, and the content once it is closed. The close leaves the time as it was.
+/// What a file holds changes while a unit runs, and its time stays: the unit has no answer for it. That says nothing for the next
+/// unit. It has none either where the same comes once more, and the content where nothing changes, while somebody still has the
+/// file mapped for writing and once nobody has.
 #[test]
 fn a_file_without_an_answer_for_one_unit_is_looked_at_anew_for_the_next_one() {
-    let (scratch, settings) = ready("no-answer");
+    let (scratch, settings) = ready_in(Scratch::in_memory("no-answer"));
     let mut worker = start(&settings, &scratch.at);
     let path = scratch.at.join("a.txt");
+    let map = Map::new(&path);
+    let mut answer_of = |unit: &str, change: Option<u8>| {
+        assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
+        assert_eq!(worker.ask("read a.txt"), "ok");
+        change.into_iter().for_each(|letter| map.put(letter));
+        assert_eq!(worker.ask(&format!("end {unit}")), "ok");
+        asked(&worker.watched.seen(unit, &[], &[]).asked, &Ask::File("a.txt".to_owned()))
+    };
+    let before = time(&path);
+    assert_eq!(answer_of("one", Some(b'1')), Some(Got::Unknown));
+    assert_eq!(answer_of("two", Some(b'2')), Some(Got::Unknown), "it changed once more");
+    let three = answer_of("three", None);
+    assert!(matches!(three, Some(Got::Found(_))), "it did not change, and somebody still has it: {three:?}");
+    drop(map);
+    // A program that another test starts just now holds all that is open here until it has its own program.
+    let began = std::time::Instant::now();
+    while matches!(answer::hash(path.as_os_str().as_encoded_bytes()), Ok((_, true))) && began.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     let mut answer_of = |unit: &str| {
         for order in [format!("begin {unit}"), "read a.txt".to_owned(), format!("end {unit}")] {
             assert_eq!(worker.ask(&order), "ok", "{order}");
         }
         asked(&worker.watched.seen(unit, &[], &[]).asked, &Ask::File("a.txt".to_owned()))
     };
-    let mut writer = std::fs::File::options().write(true).open(&path).unwrap();
-    std::io::Write::write_all(&mut writer, b"x").unwrap();
-    let time = || std::os::unix::fs::MetadataExt::ctime_nsec(&std::fs::metadata(&path).unwrap());
-    let before = time();
-    assert_eq!(answer_of("one"), Some(Got::Unknown));
-    assert_eq!(answer_of("two"), Some(Got::Unknown), "it is still open");
-    drop(writer);
-    // A program that another test starts just now holds all that is open here until it has its own program.
-    let began = std::time::Instant::now();
-    while answer::hash(path.as_os_str().as_encoded_bytes()).is_err() && began.elapsed().as_secs() < 10 {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let three = answer_of("three");
-    assert_eq!(time(), before, "the time moved, so this shows nothing");
-    assert!(matches!(three, Some(Got::Found(_))), "nobody has it open: {three:?}");
+    assert_eq!(answer_of("four"), three, "nobody has it any more");
+    assert_eq!(time(&path), before, "the time moved, so this shows nothing");
     worker.end();
+}
+
+/// Somebody maps a file for writing after a unit looked at it, and still has it when the unit ends. On ext4 a change through the map
+/// moves the time of the file, so what it holds at the end is an answer where the time stayed. On tmpfs the time stays, and then the
+/// unit can have read something else. A file that was mapped before the look too was read then, and both reads say the same.
+#[test]
+fn a_file_that_somebody_maps_after_the_look_has_an_answer_only_where_its_time_would_tell() {
+    // As `mem::moves_with_a_map` has them: ext4, Btrfs, F2FS and XFS.
+    const TELL: [i64; 4] = [0xEF53, 0x9123_683E, 0xF2F5_2010, 0x5846_5342];
+    let mut stayed = 0;
+    for dir in [std::env::temp_dir(), "/dev/shm".into()] {
+        for (is_mapped_before, changes) in [(true, false), (false, false), (false, true)] {
+            let (scratch, settings) = ready(&format!("mapped-late-{is_mapped_before}-{changes}"));
+            let there = Scratch { at: dir.join(format!("observer-late-{}", std::process::id())) };
+            std::fs::create_dir_all(&there.at).unwrap();
+            let path = there.write("it", "b");
+            let kind = unsafe {
+                let mut of: libc::statfs = std::mem::zeroed();
+                let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+                assert_eq!(libc::statfs(name.as_ptr(), &mut of), 0);
+                of.f_type as i64
+            };
+            let _before = is_mapped_before.then(|| Map::new(&path));
+            let mut worker = start(&settings, &scratch.at);
+            let mut ask = |order: &str| assert_eq!(worker.ask(order), "ok", "{order}");
+            ["begin one", &format!("read {}", path.display())].into_iter().for_each(&mut ask);
+            let was = time(&path);
+            let map = Map::only_read(&path);
+            if changes {
+                map.put(b'c');
+            }
+            ask("end one");
+            let what = format!("{kind:#x}, mapped before: {is_mapped_before}, it changes: {changes}");
+            stayed += u32::from(changes && time(&path) == was);
+            println!("{what}: the time stayed: {}", time(&path) == was);
+            let got = asked(&worker.watched.seen("one", &[], &[]).asked, &Ask::File(path.display().to_string()));
+            let has_answer = is_mapped_before || !changes && TELL.contains(&kind);
+            assert_eq!(matches!(got, Some(Got::Found(_))), has_answer, "{what}: {got:?}");
+            assert!(got.is_some(), "{what}: the unit did not ask for it");
+            worker.end();
+        }
+    }
+    if stayed == 0 {
+        println!("no change through a map left the time as it was here, so this shows only half");
+    }
+}
+
+/// The answer that one unit got for a file that somebody has mapped is the one of the next unit only while the file holds the same: its
+/// stamp says nothing of a change.
+#[test]
+fn an_answer_for_a_file_that_somebody_has_mapped_goes_to_the_next_unit_only_while_the_file_holds_that() {
+    for changes in [false, true] {
+        let (scratch, settings) = ready_in(Scratch::in_memory(&format!("answer-of-another-{changes}")));
+        let mut worker = start(&settings, &scratch.at);
+        let path = scratch.at.join("a.txt");
+        let map = Map::new(&path);
+        map.put(b'1');
+        let before = time(&path);
+        let mut answer_of = |unit: &str| {
+            for order in [format!("begin {unit}"), "read a.txt".to_owned(), format!("end {unit}")] {
+                assert_eq!(worker.ask(&order), "ok", "{order}");
+            }
+            asked(&worker.watched.seen(unit, &[], &[]).asked, &Ask::File("a.txt".to_owned()))
+        };
+        let now = || Some(Got::Found(answer::digest_at(path.as_os_str().as_encoded_bytes()).unwrap()));
+        assert_eq!(answer_of("one"), now());
+        if changes {
+            map.put(b'2');
+        }
+        assert_eq!(answer_of("two"), now(), "it changes: {changes}");
+        assert_eq!(time(&path), before, "the time moved, so this shows nothing");
+        worker.end();
+    }
+}
+
+/// Two units at once look at a file that somebody has mapped. It changes before the second one looks and is as before when that one
+/// ends, and its time stays. So the look of the first one is none of the second one.
+#[test]
+fn a_unit_does_not_take_over_the_look_of_one_that_still_runs_at_a_file_that_somebody_has_mapped() {
+    for changes in [false, true] {
+        let (scratch, settings) = ready_in(Scratch::in_memory(&format!("look-of-another-{changes}")));
+        let mut worker = start(&settings, &scratch.at);
+        let path = scratch.at.join("a.txt");
+        let map = Map::new(&path);
+        map.put(b'1');
+        let before = time(&path);
+        let mut ask = |order: &str| assert_eq!(worker.ask(order), "ok", "{order}");
+        ["works one", "ask a.txt"].into_iter().for_each(&mut ask);
+        if changes {
+            map.put(b'2');
+        }
+        ["begin two", "read a.txt"].into_iter().for_each(&mut ask);
+        map.put(b'1');
+        ["end two", "ask end"].into_iter().for_each(&mut ask);
+        let got = |of: &str| asked(&worker.watched.seen(of, &[], &[]).asked, &Ask::File("a.txt".to_owned()));
+        let two = got("two");
+        assert_eq!(matches!(two, Some(Got::Found(_))), !changes, "it changes: {changes}: {two:?}");
+        assert_eq!(time(&path), before, "the time moved, so this shows nothing");
+        worker.end();
+    }
 }
 
 /// A client leaves these out, because a memory gave the unit nothing there. A path among them at which the unit saw something is a
@@ -1640,6 +1787,27 @@ fn a_file_of_the_start_that_a_unit_beside_wrote_was_not_the_same_at_each_use() {
         );
         worker.end();
     }
+}
+
+/// Somebody has a file open for writing and does not write while a unit runs. The unit has its content for an answer, also where the
+/// last write was just before the look: that one waits until the next write has a later time.
+#[test]
+fn a_file_that_somebody_has_open_has_its_content_for_an_answer_also_just_after_a_write() {
+    let (scratch, settings) = ready("written-now");
+    let mut worker = start(&settings, &scratch.at);
+    let path = scratch.at.join("a.txt");
+    let writer = std::fs::File::options().write(true).open(&path).unwrap();
+    for number in 0..50 {
+        let unit = format!("one{number}");
+        std::os::unix::fs::FileExt::write_all_at(&writer, format!("{number:02}").as_bytes(), 0).unwrap();
+        for order in [format!("begin {unit}"), "read a.txt".to_owned(), format!("end {unit}")] {
+            assert_eq!(worker.ask(&order), "ok", "{order}");
+        }
+        let got = asked(&worker.watched.seen(&unit, &[], &[]).asked, &Ask::File("a.txt".to_owned()));
+        let is = answer::digest_at(path.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(got, Some(Got::Found(is)), "{number}");
+    }
+    worker.end();
 }
 
 /// What a unit used only as it started goes out too, but not where a unit beside it changed that: the client answers for the file
