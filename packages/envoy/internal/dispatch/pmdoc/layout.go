@@ -85,11 +85,18 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 	l.flags = append(l.flags, flags)
 }
 
+// SpliceDeclinedBlockID forces a splice to decline each document that holds a top-level block with
+// this id. It stands in for guards that this source has not. Only a measurement's fixture writes it.
+const SpliceDeclinedBlockID = "5711ce00-0000-4000-8000-000000000001"
+
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
 	l.spanCells = spanCells - r.spanBudget
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && r.spanBudget > 0
 	for index, block := range written.Children {
+		if block.ID() == SpliceDeclinedBlockID {
+			l.incremental = false
+		}
 		if holdsFootnoteDefinition(block) {
 			l.flags[index] |= blockHoldsFootnoteDefinition
 		}
