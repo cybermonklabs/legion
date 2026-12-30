@@ -259,9 +259,10 @@ func (p *SessionPull) wakeNext() {
 	}
 }
 
-// FrameSent tells the pull that the session is sent a frame of a message the pull handed on. The
-// pull then holds its next request until the frame's answer (FrameAnswered) or its own end, and sets
-// no limit to that wait: a relay ends the pull at its receipt deadline.
+// FrameSent tells the pull that the session is sent a frame of a message the pull handed on. Until
+// the session has answered a frame of the pull, the pull sends no request while a frame waits for its
+// answer (FrameAnswered), and it sets no limit to that wait: a relay ends the pull at its receipt
+// deadline.
 func (p *SessionPull) FrameSent() {
 	p.mu.Lock()
 	p.waiting++

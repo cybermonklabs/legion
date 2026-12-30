@@ -18,36 +18,53 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func (tap *pullTap) batchesSince(t *testing.T) []int {
+func (tap *pullTap) requestsSince(t *testing.T) []*natsgo.Msg {
 	t.Helper()
 	if err := tap.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the tap: %v", err)
 	}
-	var batches []int
+	var requests []*natsgo.Msg
 	for {
 		waiting, _, err := tap.sub.Pending()
 		if err != nil {
 			t.Fatalf("count the requests the tap holds: %v", err)
 		}
 		if waiting == 0 {
-			return batches
+			return requests
 		}
-		batches = append(batches, batchOf(t, tap.next(t, "a request the tap holds")))
+		requests = append(requests, tap.next(t, "a request the tap holds"))
 	}
+}
+
+func batchesOf(t *testing.T, requests []*natsgo.Msg) []int {
+	t.Helper()
+	batches := make([]int, 0, len(requests))
+	for _, request := range requests {
+		batches = append(batches, batchOf(t, request))
+	}
+	return batches
 }
 
 func (tap *pullTap) requireBatches(t *testing.T, what string, want ...int) {
 	t.Helper()
-	if got := tap.batchesSince(t); !slices.Equal(got, want) {
+	if got := batchesOf(t, tap.requestsSince(t)); !slices.Equal(got, want) {
 		t.Fatalf("%s: the relay's requests asked for %v messages, want %v", what, got, want)
 	}
 }
 
 func (tap *pullTap) requireEachBatch(t *testing.T, what string, want int) {
 	t.Helper()
-	got := tap.batchesSince(t)
+	requests := tap.requestsSince(t)
+	got := batchesOf(t, requests)
 	if len(got) == 0 || slices.ContainsFunc(got, func(batch int) bool { return batch != want }) {
 		t.Fatalf("%s: the relay's requests asked for %v messages, want %d in each", what, got, want)
+	}
+	pulls := map[string]bool{}
+	for _, request := range requests {
+		if pulls[request.Reply] {
+			t.Fatalf("%s: a pull sent more than one of the relay's %d requests, want one from each pull", what, len(requests))
+		}
+		pulls[request.Reply] = true
 	}
 }
 
