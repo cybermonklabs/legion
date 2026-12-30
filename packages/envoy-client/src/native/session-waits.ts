@@ -55,7 +55,7 @@ export const blocked = (before: Pace): Pace => ({ ...before, hold: "blocked" });
 export function regular(before: Pace, now: number): Pace {
   const { hold, refused, ...rest } = before;
   if (hold !== "blocked") return before;
-  if (rest.wait === undefined) return rest;
+  if (rest.wait === undefined) return opened(rest, now);
   const until = Math.max(now, rest.closedUntil ?? now);
   return { ...rest, wait: cutTo({ ...rest.wait, tries: 0 }, until) };
 }
