@@ -235,7 +235,7 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 	r.readGroup(issue)
 	var selected dispatch.WorkflowSnapshot
 	var started []string
-	testwait.Eventually(r.t, "Dispatch to start the first task of "+issue.key+"'s plan under its approved basis", func() bool {
+	testwait.Eventually(r.t, "Dispatch to start the first task of "+issue.key+"'s plan under its approved basis and Legion to launch its worker", func() bool {
 		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.key+"/workflow", nil, &selected)
 		started = nil
 		for _, slot := range selected.Tasks {
@@ -243,12 +243,24 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 				started = append(started, slot.Role)
 			}
 		}
-		return selected.Plan != nil && selected.Approval.Approved && len(started) != 0
+		launched := r.launchedRoles(issue.key)
+		return selected.Plan != nil && selected.Approval.Approved && len(started) != 0 &&
+			slices.ContainsFunc(started, func(role string) bool { return slices.Contains(launched, claim.Role(role)) })
 	})
 	if len(started) != 1 {
 		r.t.Fatalf("Dispatch started the tasks %v of %s's plan %+v, want its one first task", started, issue.key, selected.Plan)
 	}
 	issue.firstTask, issue.source, issue.group = started[0], selected.Plan.Source, selected.Plan.Group
+}
+
+func (r *personHandoverRig) launchedRoles(key string) []claim.Role {
+	var roles []claim.Role
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == key {
+			roles = append(roles, call.Spec.Role)
+		}
+	}
+	return roles
 }
 
 func (r *personHandoverRig) readGroup(issue *drawnIssue) {
@@ -276,6 +288,16 @@ func drawnAsTheSeed(issues []drawnIssue, declared config.Experiment, seed uint64
 		}
 		if issue.variant != want {
 			return fmt.Errorf("%s was drawn into the arm %s of the experiment %s, where the source seeded %d draws the arm %s for it", issue.key, issue.variant, declared.Name, seed, want)
+		}
+		wantPlan := ""
+		for _, variant := range declared.Variants {
+			if variant.Name == want {
+				wantPlan = string(variant.Plan)
+			}
+		}
+		if issue.plan != wantPlan {
+			return fmt.Errorf("%s was drawn into the arm %s with the plan group %q, where the experiment %s gives the arm %s the plan group %q",
+				issue.key, issue.variant, issue.plan, declared.Name, want, wantPlan)
 		}
 	}
 	return nil
