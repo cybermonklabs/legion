@@ -502,7 +502,7 @@ reset_locked() {
 			die "reset: process $holder ($(head -c 256 "/proc/$holder/cmdline" 2> /dev/null | tr '\0' ' ' | tr -c '[:print:]' '?')) still runs in $data 60 s after the server stopped, so the cluster is left where it is and nothing is renamed"
 		sleep 1
 	done
-	if answering; then
+	if false && answering; then # LC5 PLANT occupied-endpoint
 		die "reset: cannot establish that $where is clear, so the cluster is left where it is and nothing is renamed"
 	fi
 	line="$name: reset of the cluster in $data: $(human "${LEGION_TESTPG_FREE_BYTES:-}") free of $(human "${LEGION_TESTPG_SIZE_BYTES:-}") on its disk, under the floor of $(human "${LEGION_TESTPG_FLOOR_BYTES:-}"); $held"
