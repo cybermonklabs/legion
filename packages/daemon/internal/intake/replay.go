@@ -75,6 +75,7 @@ const (
 	ReplayApplied        = ReplayOutcome(record.IntakeApplied)
 	ReplayAlreadyApplied = ReplayOutcome(record.IntakeAlreadyApplied)
 	ReplayNoFact         = ReplayOutcome(record.IntakeNoFact)
+	ReplayReconciled     = ReplayOutcome(record.IntakeReconciled)
 	ReplayFailed         = ReplayOutcome("failed")
 )
 
@@ -130,6 +131,9 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if decoded.IssueKey != "" && g.held != nil && g.held(decoded.IssueKey) {
 		return g.failed(ctx, replayed, &ReplayHeldError{Issue: decoded.IssueKey})
 	}
+	if issue, ok := decoded.Fact.(DispatchIssue); ok && g.reconcilesIssue(issue.Key) {
+		return g.reconcile(ctx, replayed, issue.Key, caller)
+	}
 	log := func(level slog.Level, line string, attributes ...any) {
 		g.spec.Logger.Log(context.Background(), level, line,
 			append(attributes, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq, "replay", given.ID)...)
@@ -166,6 +170,26 @@ func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
 		}
 	}
 	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project, g.spec.RankWatch)
+}
+
+// reconcilesIssue reports whether the replay of an event of key reads the issue's current facts
+// instead of applying the event. Under native custody the consumer hands each event of a project
+// issue to the issue worker, which reads the issue's current workflow (handoffIssue), and the
+// give-up of such an event wakes the issue's reconcile (wakeOnGiveUps). The daemon recovers a missed
+// notification from current facts, without replay (R53), so the replay of the event applies nothing
+// of it either: an old notice does not decide what runs.
+func (g *GiveUps) reconcilesIssue(key string) bool {
+	return g.spec.HandoffIssue != nil && g.spec.DispatchGivenUp != nil && projectIssueKey(key, g.spec.Project)
+}
+
+// reconcile closes the give-up as reconciled, then wakes the reconcile of issue, which reads
+// Dispatch's current facts of it. The replay applies no fact, so its answer never says applied.
+func (g *GiveUps) reconcile(ctx context.Context, replayed ReplayedGiveUp, issue, caller string) ReplayedGiveUp {
+	replayed = g.closeAlone(ctx, replayed, record.IntakeReconciled, caller)
+	if replayed.Outcome == ReplayReconciled {
+		g.spec.DispatchGivenUp(issue)
+	}
+	return replayed
 }
 
 func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {

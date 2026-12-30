@@ -40,7 +40,10 @@ const (
 	IntakeApplied        IntakeClosedHow = "applied"
 	IntakeAlreadyApplied IntakeClosedHow = "already applied"
 	IntakeNoFact         IntakeClosedHow = "no fact"
-	IntakeDiscarded      IntakeClosedHow = "discarded"
+	// IntakeReconciled closes the replay of a project issue's event under native custody: the replay
+	// applied no fact and woke the issue's reconcile, which reads Dispatch's current facts (R53).
+	IntakeReconciled IntakeClosedHow = "reconciled"
+	IntakeDiscarded  IntakeClosedHow = "discarded"
 )
 
 type IntakeMessage struct {
@@ -672,7 +675,7 @@ func (s *Postgres) ClaimIntakeReplay(ctx context.Context, tx pgx.Tx, project str
 
 func (s *Postgres) CloseIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, id int64, how IntakeClosedHow, by string, now time.Time) (bool, error) {
 	switch how {
-	case IntakeApplied, IntakeAlreadyApplied, IntakeNoFact:
+	case IntakeApplied, IntakeAlreadyApplied, IntakeNoFact, IntakeReconciled:
 	default:
 		return false, fmt.Errorf("close give-up %d: %q is no close a replay makes", id, how)
 	}
