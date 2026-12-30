@@ -37,7 +37,7 @@ func passLogger(t *testing.T) *slog.Logger {
 
 func passOnce(t *testing.T, db *store.Store, limits versions.PassLimits) versions.PassReport {
 	t.Helper()
-	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, limits, passLogger(t))
+	report, err := versions.Pass(context.Background(), db.Pool, noProcessLacks, store.ExecLockWait, limits, passLogger(t))
 	if err != nil {
 		t.Fatalf("versions.Pass: %v", err)
 	}
@@ -524,7 +524,7 @@ func TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms(t *testing.T)
 	lacking := func(context.Context, versions.Querier) ([]string, error) {
 		return []string{"commit before instance 1"}, nil
 	}
-	report, err := versions.Pass(ctx, db.Pool, lacking, versions.DefaultPassLimits, passLogger(t))
+	report, err := versions.Pass(ctx, db.Pool, lacking, store.ExecLockWait, versions.DefaultPassLimits, passLogger(t))
 	if err != nil {
 		t.Fatalf("versions.Pass: %v", err)
 	}
@@ -692,7 +692,7 @@ func TestThePassWaitsForTheIssuesSlotWithTheRoomFree(t *testing.T) {
 	passed := make(chan outcome, 1)
 	logger := passLogger(t)
 	go func() {
-		report, err := versions.Pass(ctx, db.Pool, noProcessLacks, versions.DefaultPassLimits, logger)
+		report, err := versions.Pass(ctx, db.Pool, noProcessLacks, store.ExecLockWait, versions.DefaultPassLimits, logger)
 		passed <- outcome{report, err}
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)

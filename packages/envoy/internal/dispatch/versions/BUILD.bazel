@@ -31,6 +31,7 @@ go_test(
     srcs = [
         "export_hooks_test.go",
         "export_test.go",
+        "lock_waits_test.go",
         "pass_hooks_test.go",
         "pass_test.go",
         "plan_test.go",
