@@ -1,0 +1,111 @@
+package store
+
+import (
+	"fmt"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+type turnWatch struct {
+	report  func(TurnSighting)
+	openers sync.Map
+}
+
+// TurnSighting is a transaction that waited for an owner's lock without the owner's turn, or for an
+// advisory lock while its opening ran, or, where InTurn, one that BeginInTurn opened
+// (WatchOwnerLocksForTest). Opener is the function that opened the transaction, as package path, a
+// dot and the function's name.
+type TurnSighting struct {
+	Database string
+	Opener   string
+	What     string
+	InTurn   bool
+}
+
+type turnOpening struct {
+	opener string
+	test   bool
+}
+
+var watchedTurns atomic.Pointer[turnWatch]
+
+func (w *turnWatch) opened(conn *pgconn.PgConn) (forget func()) {
+	opening := new(turnOpening)
+	opening.opener, opening.test = turnOpener()
+	w.openers.Store(conn, opening)
+	return func() { w.openers.CompareAndDelete(conn, opening) }
+}
+
+func (w *turnWatch) locks(q any, owners []Owner) {
+	turn := turnOf(q)
+	for _, owner := range owners {
+		if turn == nil {
+			w.fault(q, "locks "+owner.LockKey()+" outside the queue")
+		} else if !turn.writer.queue.holds(turn.writer.turn, turnLock{owner: owner}) {
+			w.fault(q, "locks "+owner.LockKey()+", which its opening did not lock")
+		}
+	}
+}
+
+func (w *turnWatch) waits(q any, sql string) {
+	if openingTurn(q) != nil && strings.Contains(sql, "pg_advisory") {
+		w.fault(q, "waits in its opening for "+sql)
+	}
+}
+
+func (w *turnWatch) inTurn(database string) {
+	if opener, test := turnOpener(); !test {
+		w.report(TurnSighting{Database: database, Opener: opener, InTurn: true})
+	}
+}
+
+func (w *turnWatch) fault(q any, what string) {
+	tx, ok := q.(pgx.Tx)
+	if !ok {
+		return
+	}
+	conn := pgxConnOf(tx)
+	if conn == nil {
+		return
+	}
+	known, ok := w.openers.Load(conn.PgConn())
+	if !ok || known.(*turnOpening).test {
+		return
+	}
+	w.report(TurnSighting{Database: conn.Config().Database, Opener: known.(*turnOpening).opener, What: what})
+}
+
+func (q *turnQueue) holds(t *turn, lock turnLock) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return t.claims[lock] != 0
+}
+
+var (
+	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn)$)`)
+	turnClosure = regexp.MustCompile(`(\.func\d+|\.gowrap\d+|\.\d+|-range\d+|-fm)+$`)
+)
+
+var turnTestCode = regexp.MustCompile(`_test\.go$|test/[^/]+\.go$|/(storetest|apitest)/`)
+
+func turnOpener() (opener string, test bool) {
+	callers := make([]uintptr, 64)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	for {
+		frame, more := frames.Next()
+		name, ours := strings.CutPrefix(frame.Function, "github.com/sjawhar/envoy/")
+		name = turnClosure.ReplaceAllString(name, "")
+		if test := turnTestCode.MatchString(frame.File); test || ours && !turnFrames.MatchString(name) {
+			return name, test
+		}
+		if !more {
+			return fmt.Sprintf("a function outside the module (%s)", frame.Function), false
+		}
+	}
+}

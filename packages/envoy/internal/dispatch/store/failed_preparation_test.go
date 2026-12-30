@@ -468,14 +468,15 @@ func TestAFailedPreparationsCleanupEndsAtItsBound(t *testing.T) {
 }
 
 //nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
-func TestADescribeThatTimesOutAsItsClientLeavesClosesItsConnection(t *testing.T) {
+func TestADescribeThatTimesOutAsItsClientLeavesKeepsItsBackend(t *testing.T) {
 	database := openEmptyTestStore(t)
 	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
-	pool, faults, _ := failedPreparationPool(t, database, proxy.Carries(1))
+	pool, faults, wire := failedPreparationPool(t, database, proxy.Carries(1))
+	prepareOther(t, pool.pool)
 	if _, err := pool.pool.Exec(context.Background(), `set statement_timeout = '1s'`); err != nil {
 		t.Fatalf("bound the session's statements: %v", err)
 	}
-	dialed := pool.pool.Stat().NewConnsCount()
+	sameBackend := requireOneBackend(t, pool.pool)
 	faults.answerDescribeWith(t, sleepingPreparation()...)
 	request := aborttest.Serve(t, func(ctx context.Context) error {
 		var answer int
@@ -487,11 +488,7 @@ func TestADescribeThatTimesOutAsItsClientLeavesClosesItsConnection(t *testing.T)
 	awaitIdle(t, database.Pool, held.PID)
 	proxy.Forward(t, held)
 	requireFailedDescribe(t, request.Answer(t, "the statement whose Describe timed out"), "57014", "due to statement timeout")
-	aborttest.RequireBackendGone(t, database.Pool, held.PID)
-	batchTheFailedText(t, "next", pool.pool.SendBatch)
-	if next, dials := backendRunning(t, pool.pool), pool.pool.Stat().NewConnsCount(); next == held.PID || dials != dialed+1 {
-		t.Errorf("the next batch ran on backend %d after %d dials, want another than %d after %d", next, dials, held.PID, dialed+1)
-	}
+	requirePreparationsUsable(t, pool.pool, wire, sameBackend)
 }
 
 //nolint:paralleltest // the probe must return at its 250 ms deadline, before the detached cleanup's 3 s bound.
@@ -560,7 +557,7 @@ func (c *preparationTLSShutdown) Close() error {
 func TestARefusedPreparationCloseCannotWaitForTLSShutdown(t *testing.T) {
 	database := openEmptyTestStore(t)
 	serverTLS, roots := abortTestCertificates(t)
-	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, serverTLS, AbortedStatementBound)
+	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, serverTLS, AbortedStatementBound)
 	faults, _ := newPreparationFaults()
 	var transport *preparationTLSShutdown
 	pool := abortPool(t, database, func(config *pgxpool.Config) {

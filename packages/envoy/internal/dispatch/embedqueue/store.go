@@ -245,10 +245,18 @@ func vectorHoldsQueuedText(identity string) string {
 	return `e.embedding is not null and e.embedded_hash = q.content_hash and e.model = ` + identity
 }
 
+var settledQueueRow = `(q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead
+	  and e.kind = q.kind and e.id = q.id and ` + vectorHoldsQueuedText("$4")
+
+var restoreSettledText = `update embeddings e set text_snapshot = q.text_snapshot, content_hash = q.content_hash,
+	covers = q.covers, project_key = q.project_key, pending_since = q.pending_since
+	from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash), embedding_queue q
+	where (e.text_snapshot, e.content_hash, e.covers) is distinct from (q.text_snapshot, q.content_hash, q.covers)
+	  and ` + settledQueueRow
+
 var settleStoredQueueRows = `delete from embedding_queue q
 	using unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash), embeddings e
-	where (q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead
-	  and e.kind = q.kind and e.id = q.id and ` + vectorHoldsQueuedText("$4")
+	where ` + settledQueueRow
 
 func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, int, error) {
 	if !slices.ContainsFunc(rows, func(row pendingRow) bool { return row.stored }) {
@@ -268,7 +276,11 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, settleStoredQueueRows, kinds, ids, hashes, deps.Embedder.Identity())
+		identity := deps.Embedder.Identity()
+		if _, err := tx.Exec(ctx, restoreSettledText, kinds, ids, hashes, identity); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, settleStoredQueueRows, kinds, ids, hashes, identity)
 		settled = tag.RowsAffected()
 		return err
 	})

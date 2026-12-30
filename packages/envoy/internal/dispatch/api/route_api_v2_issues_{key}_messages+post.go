@@ -28,6 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals: core.MessageWriteRefusals(core.IssueMissingRefusal, core.RecoveryUnreadableRefusal),
+		Refusals: core.MessageWriteRefusals(core.IssueMissingRefusal, core.OwnerBusyRefusal, core.RecoveryUnreadableRefusal),
 	}
 })

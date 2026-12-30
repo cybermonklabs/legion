@@ -47,10 +47,10 @@ func WithAttempt(ctx context.Context) (context.Context, *Attempt) {
 }
 
 // WithoutAttempt is ctx for work that outlives the attempt: it records nothing on it, its transactions
-// take none of the request's steps but the Legion fence's, and a document room that it fails holds no
-// later attempt.
+// take none of the request's steps but the Legion fence's, their waits for a turn have no limit
+// (WithoutTurnRequest), and a document room that it fails holds no later attempt.
 func WithoutAttempt(ctx context.Context) context.Context {
-	return context.WithValue(withoutCommitSteps(ctx), attemptKey{}, attemptUse{})
+	return context.WithValue(outsideRequest(ctx), attemptKey{}, attemptUse{})
 }
 
 func asideFromAttempt(ctx context.Context) context.Context {

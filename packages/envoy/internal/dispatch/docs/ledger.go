@@ -665,6 +665,7 @@ func (l *Ledger) Commit(ctx context.Context) error {
 
 // CommitReading is Commit with a last read of the written transaction before it commits.
 func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
+	defer store.HoldTurn(l.tx)()
 	if err := l.writes.CommitReading(ctx, read); err != nil {
 		return err
 	}

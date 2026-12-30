@@ -15,6 +15,8 @@ REQUEST_ROLE_TESTS = [
     "TestAReadOfWhetherAnIssueIsHeldNeedsItsOwnerRule",
     "TestARequestCannotTellWhichHiddenBlockerHoldsAnIssue",
     "TestAWorkersRequestPoolHoldsRowSecurity",
+    "TestAWriterOnTheRequestPoolKeepsItsViewerAndWaitsInTheServersOrder",
+    "TestAnOwnerRuleInATurnRunsAsTheOwnerAndGivesTheRequestBack",
     "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
     "TestEveryViewReadsAsItsCaller",
     "TestIndependentTransactionViewersAndImportedSnapshots",

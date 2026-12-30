@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -134,6 +133,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		} else {
 			boot.ClosePullRequests = true
 		}
+	}
+	switch strings.TrimSpace(env.get("DISPATCH_SESSION_COPY_FORM")) {
+	case "":
+	case "on":
+		boot.SessionCopyForm = true
+	default:
+		problems.invalid("DISPATCH_SESSION_COPY_FORM", errors.New("DISPATCH_SESSION_COPY_FORM is neither on nor unset"))
 	}
 	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
 		switch step {

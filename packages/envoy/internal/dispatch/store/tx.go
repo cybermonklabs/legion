@@ -112,15 +112,16 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // Its transactions take none of the request's steps but the Legion fence's (WithFenceStep), so such a
 // write of a deposed daemon is refused too. It can commit before the request's own: if it marked the
 // request's key, a crash between the two would answer the repeat KEY_COMMITTED for a write nobody
-// made. A transaction that keeps the request's own books alone needs no such context, since its record
-// holds no write. The write records nothing on the request's attempt, so a new attempt can make it
-// again; a document room that it fails still holds that attempt (AwaitRoom).
+// made. Nor does it end the limit on the request's waits for its turn (WithTurnRequest). A transaction
+// that keeps the request's own books alone needs no such context, since its record holds no write. The
+// write records nothing on the request's attempt, so a new attempt can make it again; a document room
+// that it fails still holds that attempt (AwaitRoom).
 func AsideFromRequest(ctx context.Context) context.Context {
-	return asideFromAttempt(withoutCommitSteps(ctx))
+	return asideFromAttempt(outsideRequest(ctx))
 }
 
-func withoutCommitSteps(ctx context.Context) context.Context {
-	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+func outsideRequest(ctx context.Context) context.Context {
+	ctx = context.WithValue(WithoutTurnRequest(ctx), beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
@@ -148,6 +149,8 @@ type transactionState struct {
 	conflict      transactionConflict
 	fenceStep     BeforeCommit
 	beforeCommit  BeforeCommit
+	turnRequest   *turnRequest
+	forget        func()
 	release       func()
 	releaseConn   func()
 	readOnly      bool
@@ -204,6 +207,9 @@ func (s *transactionState) send() (sent func()) {
 
 func (s *transactionState) end() {
 	s.root.closed = true
+	if s.forget != nil {
+		s.forget()
+	}
 	s.release()
 	s.releaseConn()
 }
@@ -219,10 +225,14 @@ func (s *transactionState) commit(ctx context.Context, wrote bool) error {
 
 func (s *transactionState) committed(err error, wrote bool) {
 	s.attempt.refused(err, AtCommit)
+	noAnswer := CommitHadNoAnswer(err)
+	if wrote && s.turnRequest != nil && (err == nil || noAnswer) {
+		s.turnRequest.noteCommit()
+	}
 	switch {
 	case err == nil && wrote:
 		s.attempt.RecordDurable("a transaction that wrote committed")
-	case CommitHadNoAnswer(err):
+	case noAnswer:
 		s.attempt.RecordDurable("a COMMIT had no answer")
 	}
 }
@@ -279,8 +289,25 @@ func (t *classedTx) Commit(ctx context.Context) error {
 			return &BeforeCommitError{Err: err}
 		}
 	}
+	if err := t.readyToCommit(ctx); err != nil {
+		_ = t.Rollback(ctx)
+		return &CommitNotSentError{Err: err}
+	}
 	err := t.state.commit(ctx, wrote)
 	t.state.end()
+	return err
+}
+
+// readyToCommit clears what the transaction's statements left on the connection (ClearArguments), which
+// pgx would do just before the COMMIT, and then refuses the COMMIT once ctx has ended canceled. pgx sends
+// none on an ended context and closes the connection for its open transaction, so a statement that ended
+// with its result as its client left would cost the connection that its cancel left usable. A cancellation
+// after that answers pgx's own error, which alone does not say whether COMMIT reached the server.
+func (t *classedTx) readyToCommit(ctx context.Context) error {
+	err := clearConnection(ctx, t.inner.Conn(), 'T')
+	if ctx.Err() == context.Canceled {
+		return ctx.Err()
+	}
 	return err
 }
 

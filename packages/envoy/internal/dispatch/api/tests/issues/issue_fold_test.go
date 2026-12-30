@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
@@ -462,16 +460,9 @@ func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testi
 	token := "token." + caller.Jkt
 	rig.Broker.Says(token, testserver.LiveDaemonToken(caller.Jkt))
 	deps := *api.ServerDepsForTest(rig.Served)
-	served, handler, pid := testserver.OneConnectionServerOn(t, deps, deps.System.Pool.Config())
+	_, handler, pid := testserver.OneConnectionServerOn(t, deps, deps.System.Pool.Config())
 	for round := 1; round <= 3; round++ {
 		unborn := apitest.NextIssueKey(t, rig.Database, apitest.BrokerTestProject)
-		exists := make(chan struct{})
-		beginNextRun := sync.OnceFunc(func() { close(exists) })
-		testcleanup.Add(t, beginNextRun)
-		(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration {
-			<-exists
-			return 0
-		}
 		gate, err := rig.Database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -487,6 +478,9 @@ func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testi
 		if early, answered := storetest.WaitForQueuedBehind(t, gate, pid, fold); answered {
 			t.Fatalf("the fold answered %d %s before it waited for the owner lock of %s", early.Code, early.Body, child)
 		}
+		if created := rig.Issue(t, nil, "", ""); created != unborn {
+			t.Fatalf("the project's next issue is %s, want %s", created, unborn)
+		}
 		locked := make(chan error, 1)
 		go func() {
 			locked <- core.LockProjectIssueDependenciesForTest(ctx, gate, apitest.BrokerTestProject)
@@ -501,10 +495,6 @@ func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testi
 			t.Logf("round %d: Postgres broke the cycle in the test's transaction; running again", round)
 			continue
 		}
-		if created := rig.Issue(t, nil, "", ""); created != unborn {
-			t.Fatalf("the project's next issue is %s, want %s", created, unborn)
-		}
-		beginNextRun()
 		if err := gate.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}

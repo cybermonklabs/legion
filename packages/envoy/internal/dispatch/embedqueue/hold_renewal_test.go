@@ -456,6 +456,12 @@ func TestTheRecountLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 			select kind, id, text_snapshot, content_hash, covers, project_key from embeddings where kind = 'document_block' and id = $1
 			on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash`, window)
 	}
+	mustExec(t, database.Pool, `update embeddings set text_snapshot = 'The text between',
+		content_hash = `+contentHash("'The text between'")+`, covers = array['old-block']
+		where kind = 'document_block' and id = $1`, free)
+	mustExec(t, database.Pool, `update embedding_queue set covers = array['new-block']
+		where kind = 'document_block' and id = $1`, free)
+	before := vectorVersions(t, database)
 	var activated time.Time
 	if err := database.Pool.QueryRow(ctx, `select activated_at from search_upkeep_state where id`).Scan(&activated); err != nil {
 		t.Fatalf("read the activation time: %v", err)
@@ -511,6 +517,16 @@ func TestTheRecountLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 	}
 	if queued(free) || !queued(held) {
 		t.Fatalf("after the repair the repaired window is queued %t and the held one %t, want the first settled and the second left", queued(free), queued(held))
+	}
+	var restored bool
+	if err := database.Pool.QueryRow(ctx, `select text_snapshot = $2 and content_hash = `+contentHash("$2::text")+`
+		and covers = array['new-block'] from embeddings where kind = 'document_block' and id = $1`,
+		free, "The text of "+free).Scan(&restored); err != nil || !restored {
+		t.Fatalf("the recount did not restore the settled window's text, hash and new blocks: %v", err)
+	}
+	after := vectorVersions(t, database)
+	if before["document_block/"+free] == after["document_block/"+free] || before["document_block/"+held] != after["document_block/"+held] {
+		t.Fatal("the recount did not limit its vector-row write to the changed settled window")
 	}
 
 	if err := pass.Rollback(ctx); err != nil {

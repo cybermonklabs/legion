@@ -13,7 +13,7 @@ type ServerWriteState struct {
 	AfterControllerAdmitted                                func(ctx context.Context)             `json:"-" dispatch:"private"`
 	InboxStatementBound                                    time.Duration                         `json:"-" dispatch:"private"`
 	ClaimWalkStatement                                     string                                `json:"-" dispatch:"private"`
-	ClaimWalkBound                                         time.Duration                         `json:"-" dispatch:"private"`
+	ClaimWalkBound, GoingTurnLimit                         time.Duration                         `json:"-" dispatch:"private"`
 	RequestKeyLease, RequestKeyRenewal, RequestKeyRunLimit time.Duration                         `json:"-" dispatch:"private"`
 	Receiving                                              ReceivingBodies                       `json:"-" dispatch:"private"`
 	RepeatFoundInFlight                                    func()                                `json:"-" dispatch:"private"`

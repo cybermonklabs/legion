@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist"
@@ -49,22 +51,25 @@ func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 func TestAFunctionMadeByAnExecuteDiffersFromTheList(t *testing.T) {
 	t.Parallel()
 	db := openMigratedTestStore(t, latestVersion)
-	for _, row := range []struct{ name, create, want string }{
+	for _, row := range []struct{ name, function, create, want string }{
 		{
-			name: "a reading function replaced by a writing one",
+			name:     "a reading function replaced by a writing one",
+			function: "request_keys_wire_answer",
 			create: `create or replace function request_keys_wire_answer() returns trigger language plpgsql as $f$
 				begin insert into request_key_steps values (new.login); return new; end $f$`,
 			want: "request_keys_wire_answer: the list says Read, the database Write",
 		},
 		{
-			name:   "a writing overload of a reading function",
-			create: `create function request_keys_wire_answer(n int) returns int language sql as $f$delete from things returning n$f$`,
-			want:   "request_keys_wire_answer: the list says Read, the database Write",
+			name:     "a writing overload of a reading function",
+			function: "request_keys_wire_answer",
+			create:   `create function request_keys_wire_answer(n int) returns int language sql as $f$delete from things returning n$f$`,
+			want:     "request_keys_wire_answer: the list says Read, the database Write",
 		},
 		{
-			name:   "a function that the list lacks",
-			create: `create function fixture_unlisted() returns int language sql as $f$select 1$f$`,
-			want:   "fixture_unlisted: the list lacks it, the database Read",
+			name:     "a function that the list lacks",
+			function: "fixture_unlisted",
+			create:   `create function fixture_unlisted() returns int language sql as $f$select 1$f$`,
+			want:     "fixture_unlisted: the list lacks it, the database Read",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -77,19 +82,20 @@ func TestAFunctionMadeByAnExecuteDiffersFromTheList(t *testing.T) {
 			if _, err := pgxConnOf(tx).Exec(t.Context(), fixture); err != nil {
 				t.Fatal(err)
 			}
-			if got := functionListDifferences(t, tx, migrationFunctions(t, fixture)); !slices.Equal(got, []string{row.want}) {
+			if got := functionListDifferences(t, tx, migrationFunctions(t, fixture), row.function); !slices.Equal(got, []string{row.want}) {
 				t.Errorf("differences %q, want %q", got, row.want)
 			}
 		})
 	}
 }
 
-func functionListDifferences(t *testing.T, db Queryer, list map[string]Class) []string {
+func functionListDifferences(t *testing.T, db Queryer, list map[string]Class, only ...string) []string {
 	t.Helper()
 	rows, err := db.Query(t.Context(), `
 		select proname::text as name, pg_get_functiondef(oid) as definition from pg_proc
 		where pronamespace = 'public'::regnamespace and prokind in ('f', 'p')
-		  and not exists (select from pg_depend where classid = 'pg_proc'::regclass and objid = pg_proc.oid and deptype = 'e')`)
+		  and (cardinality($1::text[]) = 0 or proname = any($1))
+		  and not exists (select from pg_depend where classid = 'pg_proc'::regclass and objid = pg_proc.oid and deptype = 'e')`, append([]string{}, only...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +103,25 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class) []
 	if err != nil {
 		t.Fatal(err)
 	}
+	classes := make([]Class, len(functions))
+	var reading errgroup.Group
+	reading.SetLimit(runtime.GOMAXPROCS(0))
+	for i, function := range functions {
+		reading.Go(func() error {
+			class, err := definitionClass(function.Definition, list)
+			if err != nil {
+				return fmt.Errorf("read %s: %w", function.Name, err)
+			}
+			classes[i] = class
+			return nil
+		})
+	}
+	if err := reading.Wait(); err != nil {
+		t.Fatal(err)
+	}
 	database := make(map[string]Class)
-	for _, function := range functions {
-		class, err := definitionClass(function.Definition, list)
-		if err != nil {
-			t.Fatalf("read %s: %v", function.Name, err)
-		}
-		database[function.Name] = max(database[function.Name], class)
+	for i, function := range functions {
+		database[function.Name] = max(database[function.Name], classes[i])
 	}
 	var differences []string
 	for name, class := range database {
@@ -114,7 +132,7 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class) []
 		}
 	}
 	for name, listed := range list {
-		if _, held := database[name]; !held {
+		if _, held := database[name]; !held && (len(only) == 0 || slices.Contains(only, name)) {
 			differences = append(differences, fmt.Sprintf("%s: the list says %v, the database lacks it", name, listed))
 		}
 	}

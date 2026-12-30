@@ -12,12 +12,14 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -197,6 +199,82 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	_, after := scrape()
 	if after["dispatch_db_pool_in_use_conns"]["requests"] != 0 {
 		t.Errorf(`after release, dispatch_db_pool_in_use_conns{pool="requests"} = %d, want 0`, after["dispatch_db_pool_in_use_conns"]["requests"])
+	}
+}
+
+// TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool: a client's end and another session's
+// cancel each raise their own series of the pool whose statement they ended, and no other. The
+// pools whose connections close as their context ends have no series.
+func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	watcher := storetest.Open(t)
+	url := watcher.Pool.Config().ConnString()
+	server, err := openServerStore(ctx, bootConfig{DatabaseURL: url, Roles: roles.All, PoolBudget: serverPoolBudget(t, url)},
+		store.NewLeaseCallers(roles.All), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Pool.Close)
+	if _, err := server.Pool.Healthy(ctx); err != nil {
+		t.Fatalf("open the health pool: %v", err)
+	}
+	rooms, err := server.Pool.Rooms()
+	if err != nil {
+		t.Fatalf("open the rooms pool: %v", err)
+	}
+	registry := metrics.New()
+	registerPoolMetrics(registry, server.Pool, nil)
+	sleeping := func(marker string, query func(ctx context.Context, sql string, args ...any) pgx.Row) (*aborttest.Request, uint32) {
+		t.Helper()
+		request := aborttest.Serve(t, func(ctx context.Context) error {
+			return query(ctx, "select pg_sleep(30) /* "+marker+" */").Scan(nil)
+		})
+		pid := testwait.Until(t, "the sleep "+marker+" to run", func() (uint32, bool) {
+			var pid uint32
+			err := watcher.Pool.QueryRow(ctx, `select coalesce(max(pid), 0) from pg_stat_activity where datname = current_database() and state = 'active' and query like '%pg_sleep(30) /* ' || $1 || ' */'`, marker).Scan(&pid)
+			return pid, err == nil && pid != 0
+		})
+		return request, pid
+	}
+
+	left, _ := sleeping("client leaves", server.Pool.QueryRow)
+	left.End()
+	if err := left.Answer(t, "the sleep whose client left"); err == nil {
+		t.Fatal("the sleep whose client left answered no error")
+	}
+	cancelled, pid := sleeping("cancelled elsewhere", rooms.QueryRow)
+	if _, err := watcher.Pool.Exec(ctx, `select pg_cancel_backend($1)`, pid); err != nil {
+		t.Fatalf("cancel backend %d from another session: %v", pid, err)
+	}
+	if err := cancelled.Answer(t, "the sleep another session cancelled"); err == nil {
+		t.Fatal("the sleep another session cancelled answered no error")
+	}
+
+	rec := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	var got []string
+	for line := range strings.Lines(rec.Body.String()) {
+		if strings.HasPrefix(line, "dispatch_db_dropped_statements_total") || strings.HasPrefix(line, "dispatch_db_foreign_cancels_total") {
+			got = append(got, strings.TrimSpace(line))
+		}
+	}
+	want := []string{
+		`dispatch_db_dropped_statements_total{pool="rooms",outcome="cancel_refused"} 0`,
+		`dispatch_db_dropped_statements_total{pool="rooms",outcome="cancel_undelivered"} 0`,
+		`dispatch_db_dropped_statements_total{pool="rooms",outcome="connection_lost"} 0`,
+		`dispatch_db_dropped_statements_total{pool="rooms",outcome="kept"} 0`,
+		`dispatch_db_dropped_statements_total{pool="rooms",outcome="past_bound"} 0`,
+		`dispatch_db_dropped_statements_total{pool="system",outcome="cancel_refused"} 0`,
+		`dispatch_db_dropped_statements_total{pool="system",outcome="cancel_undelivered"} 0`,
+		`dispatch_db_dropped_statements_total{pool="system",outcome="connection_lost"} 0`,
+		`dispatch_db_dropped_statements_total{pool="system",outcome="kept"} 1`,
+		`dispatch_db_dropped_statements_total{pool="system",outcome="past_bound"} 0`,
+		`dispatch_db_foreign_cancels_total{pool="rooms"} 1`,
+		`dispatch_db_foreign_cancels_total{pool="system"} 0`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("/metrics holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

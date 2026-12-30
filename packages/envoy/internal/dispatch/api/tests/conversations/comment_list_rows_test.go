@@ -148,6 +148,7 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	world, _ := testserver.NewAsOfThreadWorld(t, "KEPTL")
 	handler, served := world.Handler, world.Served
 	database := api.ServerDepsForTest(served).System
+	apitest.SeedExec(t, database, "the mark's right taken from PUBLIC", `revoke execute on function public.comment_list_mark(text, uuid, uuid) from public`)
 	target := apitest.CommentListOf(world.Issue)
 	parent := world.Comment(t, map[string]any{"body": "Alpha & <omega>.\n\nBeta."})
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+world.Issue+"/asks", map[string]any{

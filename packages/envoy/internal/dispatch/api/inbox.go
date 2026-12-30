@@ -69,9 +69,10 @@ func (s *server) readInboxAsks(ctx context.Context, caller, admitted model.Actor
 	at := asof.ElementsOf("")
 	var gates map[string][]displaymodel.ApprovalGateLine
 	uses, waiting := s.AskUses(), asks.Waiting(credential, project, assignee, unassigned)
-	shown, err := uses.Snapshot(ctx, admitted, func(ctx context.Context, tx pgx.Tx, _ model.Viewer, refused error) (asking.Shown, error) {
+	shown, err := uses.Snapshot(ctx, admitted, func(ctx context.Context, tx pgx.Tx, _ model.Viewer, withoutRoutes bool) (asking.Shown, error) {
+		gates = nil
 		return uses.Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, waiting, asking.Showing{
-			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, Refused: refused,
+			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, WithoutRoutes: withoutRoutes,
 			Beside: func(b *pgx.Batch, answer *asks.Answer) {
 				var issueKeys []string
 				for _, ask := range answer.Asks {

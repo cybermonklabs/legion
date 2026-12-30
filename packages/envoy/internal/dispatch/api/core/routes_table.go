@@ -129,14 +129,13 @@ type RouteDecl struct {
 	AnswerHoldsSecret      bool
 	AuthorizeStoredSuccess func(s *Server, w http.ResponseWriter, r *http.Request, stored []byte) bool
 
-	StatusChangeForm    bool
-	AnswersLatency      bool
-	RefusesClosedOwner  bool
-	AbsentFields        []asof.AbsentField
-	Freshness           Freshness
-	Deadline            Deadline
-	DecisionBlockExempt string
-	GoingExempt         string
+	StatusChangeForm   bool
+	AnswersLatency     bool
+	RefusesClosedOwner bool
+	AbsentFields       []asof.AbsentField
+	Freshness          Freshness
+	Deadline           Deadline
+	GoingExempt        string
 }
 
 var RouteDescriptionNumbers = message.NewPrinter(language.English)
