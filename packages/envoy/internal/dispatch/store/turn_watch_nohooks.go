@@ -18,6 +18,6 @@ func watchWait(any, string) {}
 
 type queuedLocks struct{}
 
-func (*queuedLocks) add(Owner) {}
+func (*queuedLocks) add(...Owner) {}
 
 func (*queuedLocks) sent(pgx.Tx) {}

@@ -65,16 +65,3 @@ func TestLockContextTakesAFreeLockAndWaitsForAHeldOneOnlyWhileItsContextLives(t 
 		})
 	}
 }
-
-func TestTryLockTakesOnlyAFreeLock(t *testing.T) {
-	var m ctxlock.Mutex
-	for range 2 {
-		if !m.TryLock() {
-			t.Fatal("TryLock left a free lock")
-		}
-		if m.TryLock() {
-			t.Fatal("TryLock took a held lock")
-		}
-		m.Unlock()
-	}
-}

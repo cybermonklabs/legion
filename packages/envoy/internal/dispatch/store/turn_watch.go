@@ -159,9 +159,9 @@ func watchWait(q any, sql string) {
 
 type queuedLocks struct{ owners []Owner }
 
-func (l *queuedLocks) add(owner Owner) {
+func (l *queuedLocks) add(owners ...Owner) {
 	if watchedTurns.Load() != nil {
-		l.owners = append(l.owners, owner)
+		l.owners = append(l.owners, owners...)
 	}
 }
 
@@ -191,7 +191,7 @@ func (q *turnQueue) holds(t *turn, lock turnLock) bool {
 }
 
 var (
-	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn|BeginInTurnLoading)$)`)
+	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn|BeginInTurnLoading|beginWith)$)`)
 	turnClosure = regexp.MustCompile(`(\.func\d+|\.gowrap\d+|\.\d+|-range\d+|-fm)+$`)
 )
 

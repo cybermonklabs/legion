@@ -8,8 +8,7 @@ add() {
 }
 
 # A target can add dependencies that are not listed for any other platform.
-targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json)
-[ -n "$targets" ] || { echo '::error::.github/envoy-infra-targets.json lists no envoy-infra target'; exit 1; }
+targets=$(.github/scripts/release-push.sh infra-targets)
 for target in $targets; do
   dirs=$(CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go -C "$infra" list -deps \
     -f '{{with .Module}}{{if .Main}}{{$.Dir}}{{end}}{{end}}' ./cmd/...)

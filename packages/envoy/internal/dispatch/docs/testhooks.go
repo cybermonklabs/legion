@@ -53,10 +53,10 @@ func (s *Service) HoldRoomReadForTest(ctx context.Context, room string) (release
 	if instance == nil {
 		return nil, errDocUnloaded
 	}
-	if err := instance.catchUp.LockContext(ctx); err != nil {
+	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
 		return nil, err
 	}
-	return sync.OnceFunc(instance.catchUp.Unlock), nil
+	return sync.OnceFunc(func() { instance.catchUp.Release(1) }), nil
 }
 
 // UnknownElementForTest is the type name of the element InjectUnknownElementForTest writes. No

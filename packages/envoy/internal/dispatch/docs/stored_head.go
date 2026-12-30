@@ -76,6 +76,12 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, wri
 		if outcome == catchUpReplaced {
 			s.catchUps.request(room, catchUpAsked)
 		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			s.log().Warn("dispatch: catch a room up to judge a published write's text, which is read from the stored document instead", "room", room, "error", LoggedError(err))
+		}
 		current := err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		if current {
 			var lost []int
