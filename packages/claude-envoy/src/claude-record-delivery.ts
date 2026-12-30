@@ -94,6 +94,7 @@ import type {
 } from "./envoy-channel-server"
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
+import { hostRecordsProof } from "./host-records-proof"
 import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
@@ -1259,6 +1260,7 @@ export function createClaudeRecordDelivery(
         const written = await guard(async () => {
           start()
           if (isHeld) return undefined
+          await hostRecordsProof("hand-over", { binding: runtime.binding, identity })
           input.deliveryWritten?.(deliveryKey)
           if (input.notifier.card === undefined) {
             return await input.notifier.notification(notification, deliveryKey)

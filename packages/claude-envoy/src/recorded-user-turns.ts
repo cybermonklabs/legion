@@ -33,6 +33,7 @@ import {
 } from "@legion/pi-shared/stop-told"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import { ChangedWordsError } from "./claude-record-delivery"
+import { hostRecordsProof } from "./host-records-proof"
 import { ModRequestUnansweredError } from "./mod-link"
 import { type DeliveredMessage, MessageWithdrawn, NoteRefused, PromptDropped } from "./mod-session"
 import { StartupDeferral } from "./startup-deferral"
@@ -389,6 +390,7 @@ export function createRecordedUserTurns<Effort>(
               }
               let attempted = false
               try {
+                await hostRecordsProof("hand-over", { binding: runtime.binding, identity })
                 const delivered = await mod.deliver({
                   text: acceptedTurn.body,
                   messageId: delivery.id,
