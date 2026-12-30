@@ -181,7 +181,7 @@ snapshot_adopt() {
 }
 
 cmd_snapshot() {
-  parse "namespace run private-projects snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
+  parse "namespace run private-projects public-projects snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
   positional 0 "no positional arguments"
   local name=${OPT[name]:-} said
   if [ -n "${OPT[delete]:-}" ]; then

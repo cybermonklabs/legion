@@ -228,6 +228,18 @@ Private Markdown keeps typed joins, sparse history and delta bases; checkpoints 
 *copy.json* records renamed keys, dump/restore/ready times, the multiple's rule and `rooms_kept`, the replica documents whose text the parser refuses, by refusal: each keeps the room of its source; *copy-steps.json* the restore's stages and each multiply step's end, which REPORT.md's fill section times, not gated.
 Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
 External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-copy` to reuse a finished copy (`start`, `tenfold`); a copy in the pod outlives its run only as a snapshot (`--snapshot`, then `--from-snapshot`).
+The scrub replaces the projects that were private at the recovery point; one that production closed later stands in the copy as it was written.
+So `copy`, `start`, `snapshot` and `tenfold` take `--public-projects FILE` on production's data, with `none` alone for `--private-projects`, and refuse a copy with a project that the file lacks.
+Read the file in production, where every project's row is visible to the login:
+
+```bash
+psql "$PRODUCTION_READ_DSN" -XAtq -v ON_ERROR_STOP=1 -f packages/envoy/loadtest/public-projects.sql >public-projects.json
+```
+
+It holds the time of the reading and the keys of the public projects, never a private one's, and is good for 24 hours; an older, future, empty or unreadable file is refused.
+A project that production made since the recovery point stops nothing, and a made-up seed needs no file.
+The refusal gives the number of closed projects, no key, and the command that deletes the copy: delete it, with its snapshot, and take a newer recovery point, whose dump marks them private. Nothing deletes a copy by itself.
+
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
 Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy`, `snapshot`, `copy --resume` and `tenfold` also hold a finished copy to the projects that are private today, which `--private-projects` names.
@@ -278,7 +290,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
    packages/envoy/loadtest/cluster/cluster.sh run-job \
      --name "$job_name" --namespace dispatch-scratch --image "$loadtest_image" \
      --active-deadline-seconds "$deadline_seconds" -- \
-     tenfold --namespace dispatch-scratch <up's flags> --github-fake "$fake" --webhook-rates "$rates" \
+     tenfold --namespace dispatch-scratch <up's flags> --public-projects public-projects.json --github-fake "$fake" --webhook-rates "$rates" \
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
      --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --dump-stage-gib 500 --private-projects "$private_keys" \
      --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple 10 --registered-session-multiple 1 --mix-hour peak --duration 1h \
