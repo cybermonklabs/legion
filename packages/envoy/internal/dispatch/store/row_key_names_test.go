@@ -22,7 +22,7 @@ func TestARowHoldsTheProjectOfEachItemThatItNames(t *testing.T) {
 					t.Errorf("%s: %s was not read: %s", when, table.Table, table.Unread)
 				}
 				for _, place := range table.Wrong {
-					t.Errorf("%s: WRONG %s %s (%s): %d rows, %s", when, table.Table, place.Place, place.Kind, place.Rows, strings.Join(place.Keys, "; "))
+					t.Errorf("%s: WRONG %s %s (%s): %d rows, %s: %s", when, table.Table, place.Place, place.Kind, place.Rows, strings.Join(place.Keys, "; "), shownRow(t, database, table.Table, place.Keys[0]))
 				}
 			}
 		}
@@ -39,4 +39,21 @@ func TestARowHoldsTheProjectOfEachItemThatItNames(t *testing.T) {
 		}
 	}
 	t.Logf("OPEN %d of %d tables: %s", len(open), len(proven), strings.Join(open, " "))
+}
+
+func shownRow(t *testing.T, database *Store, table, key string) string {
+	t.Helper()
+	catalog, err := readKeyNamesCatalog(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns := catalog[table].primary
+	if len(columns) == 0 {
+		return "no key"
+	}
+	var row string
+	if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(t)::text from public.`+quoted(table)+` t where concat_ws(' ', `+strings.Join(columns, ", ")+`) = $1`, key).Scan(&row); err != nil {
+		return err.Error()
+	}
+	return row
 }

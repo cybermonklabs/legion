@@ -124,13 +124,20 @@ func (t namesTable) keyed() bool {
 
 func (t namesTable) has(column string) bool { return slices.Contains(t.columns, column) }
 
-func (t namesTable) typeOf(column string) string { return t.types[slices.Index(t.columns, column)] }
+func (t namesTable) typeOf(column string) string {
+	if column == "ctid" {
+		return "tid"
+	}
+	return t.types[slices.Index(t.columns, column)]
+}
 
 const keyNamesCatalogSQL = `
 	select c.relname::text, array_agg(a.attname::text order by a.attnum), array_agg(format_type(a.atttypid, null) order by a.attnum),
 		coalesce((select array_agg(k.attname::text order by array_position(i.indkey::int2[], k.attnum))
-			from pg_index i join pg_attribute k on k.attrelid = i.indrelid and k.attnum = any(i.indkey)
-			where i.indrelid = c.oid and i.indisprimary), '{}')
+			from (select i.* from pg_index i where i.indrelid = c.oid and i.indisvalid and i.indisunique and i.indpred is null and i.indexprs is null
+				and not exists (select from pg_attribute n where n.attrelid = c.oid and n.attnum = any(i.indkey) and not n.attnotnull)
+				order by not i.indisprimary, i.indnatts, i.indexrelid limit 1) i
+			join pg_attribute k on k.attrelid = i.indrelid and k.attnum = any(i.indkey)), '{}')
 	from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
 	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and not c.relispartition
 	group by c.oid, c.relname`
@@ -166,12 +173,14 @@ func readKeyNamesCatalog(ctx context.Context, q Queryer) (map[string]namesTable,
 type projectSet int32
 
 // itemNames holds the project of every item that a row can name. A set of no project stands for an item that belongs to
-// persons alone.
+// persons alone. Where items of several tables have one id, ids holds the first and shared the others, and a name means any
+// one of them.
 type itemNames struct {
 	projects      map[string]projectSet
 	issues        map[string]projectSet
 	sessions      map[string]projectSet
 	ids           map[[16]byte]projectSet
+	shared        map[[16]byte][]projectSet
 	pullRequests  map[string]projectSet
 	sets          [][]string
 	numbersOfSets map[string]projectSet
@@ -188,23 +197,17 @@ func (n *itemNames) set(projects ...string) projectSet {
 	return number
 }
 
-func (n *itemNames) join(a, b projectSet) projectSet {
-	if a == b {
-		return a
-	}
-	return n.set(append(slices.Clone(n.sets[a]), n.sets[b]...)...)
-}
-
 func readItemNames(ctx context.Context, q Queryer, catalog map[string]namesTable, page int) (*itemNames, error) {
 	names := &itemNames{projects: map[string]projectSet{}, issues: map[string]projectSet{}, sessions: map[string]projectSet{},
-		ids: map[[16]byte]projectSet{}, pullRequests: map[string]projectSet{}, numbersOfSets: map[string]projectSet{}}
+		ids: map[[16]byte]projectSet{}, shared: map[[16]byte][]projectSet{}, pullRequests: map[string]projectSet{}, numbersOfSets: map[string]projectSet{}}
 	addID := func(id, project string) {
 		if key, ok := parseUUID(id); ok {
 			set := names.set(project)
-			if held, twice := names.ids[key]; twice {
-				set = names.join(held, set)
+			if held, twice := names.ids[key]; !twice {
+				names.ids[key] = set
+			} else if held != set && !slices.Contains(names.shared[key], set) {
+				names.shared[key] = append(names.shared[key], set)
 			}
-			names.ids[key] = set
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(catalog)) {
@@ -273,7 +276,7 @@ const pageTimeout = 25 * time.Second
 
 func readPages(ctx context.Context, q Queryer, table namesTable, selected string, page int, each func(namesRow)) error {
 	if len(table.primary) == 0 {
-		return errors.New("it has no primary key to read it by")
+		table.primary = []string{"ctid"}
 	}
 	key, ordered, bound := make([]string, len(table.primary)), make([]string, len(table.primary)), make([]string, len(table.primary))
 	for index, column := range table.primary {
@@ -399,6 +402,9 @@ func readSuspectsAgain(ctx context.Context, q Queryer, table namesTable, names *
 }
 
 func readRow(ctx context.Context, q Queryer, table namesTable, key []string) (row namesRow, err error) {
+	if len(table.primary) == 0 {
+		table.primary = []string{"ctid"}
+	}
 	matches := make([]string, len(table.primary))
 	for index, column := range table.primary {
 		matches[index] = fmt.Sprintf("t.%s = ($1::text[])[%d]::%s", quoted(column), index+1, table.typeOf(column))
@@ -455,21 +461,26 @@ func lackingNames(row namesRow, found []foundName, names *itemNames) []foundName
 	if row.closed || row.home == NobodyTarget || slices.Contains(row.targets, NobodyTarget) || slices.Contains(row.targets, EveryProjectTarget) {
 		return nil
 	}
+	lacks := func(projects projectSet) bool {
+		return slices.ContainsFunc(names.sets[projects], func(project string) bool { return project != row.home && !slices.Contains(row.targets, project) })
+	}
 	var lacking []foundName
 	for _, name := range found {
-		for _, project := range names.sets[name.projects] {
-			if project != row.home && !slices.Contains(row.targets, project) {
-				lacking = append(lacking, name)
-				break
-			}
+		if lacks(name.projects) && !slices.ContainsFunc(name.others, func(projects projectSet) bool { return !lacks(projects) }) {
+			lacking = append(lacking, name)
 		}
 	}
 	return lacking
 }
 
-type foundName struct {
+type nameAt struct {
 	place, kind string
 	projects    projectSet
+}
+
+type foundName struct {
+	nameAt
+	others []projectSet
 }
 
 var (
@@ -502,11 +513,11 @@ func namesIn(row []byte, names *itemNames) ([]foundName, error) {
 		prefix = "[" + strings.Join(kinds, " ") + "]."
 	}
 	var found []foundName
-	seen := map[foundName]bool{}
-	add := func(place, kind string, projects projectSet) {
-		if name := (foundName{prefix + place, kind, projects}); !seen[name] {
-			seen[name] = true
-			found = append(found, name)
+	seen := map[nameAt]bool{}
+	add := func(place, kind string, projects projectSet, others ...projectSet) {
+		if at := (nameAt{prefix + place, kind, projects}); len(others) != 0 || !seen[at] {
+			seen[at] = true
+			found = append(found, foundName{at, others})
 		}
 	}
 	text := func(place, value string) {
@@ -519,7 +530,7 @@ func namesIn(row []byte, names *itemNames) ([]foundName, error) {
 		for _, id := range idInText.FindAllString(value, -1) {
 			if key, ok := parseUUID(id); ok {
 				if projects, known := names.ids[key]; known {
-					add(place, "id", projects)
+					add(place, "id", projects, names.shared[key]...)
 				}
 			}
 		}
