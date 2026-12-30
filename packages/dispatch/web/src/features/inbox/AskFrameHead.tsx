@@ -283,7 +283,15 @@ export function AskFrameHead({
           },
           flow: "wrap",
           issue: issuePlace,
-          kind: { compact: compactKind, compactInTightHead: !showIssue, kind },
+          kind: {
+            compact: compactKind,
+            compactInTightHead: showIssue
+              ? undefined
+              : actions?.dismissThread === undefined
+                ? "ask"
+                : "thread",
+            kind,
+          },
           mark:
             head.mark === undefined || "kind" in head.mark
               ? head.mark
