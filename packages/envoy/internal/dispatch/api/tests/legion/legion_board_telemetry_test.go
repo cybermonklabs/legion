@@ -5,11 +5,13 @@ package legion_test
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -140,7 +142,39 @@ func answerBoardStatement(t *testing.T) func(statement string) string {
 	}
 }
 
+func answerStatementByIssue(t *testing.T) func(statement string) string {
+	infra := answerBoardStatement(t)
+	return func(statement string) string {
+		answer := infra(statement)
+		switch {
+		case strings.Contains(statement, "project = 'VAULT'"):
+			return strings.ReplaceAll(answer, "INFRA", "VAULT")
+		case strings.Contains(statement, "'INFRA-2'"):
+			return answer + "\n" + strings.ReplaceAll(answer, "INFRA-1", "INFRA-2")
+		default:
+			return answer
+		}
+	}
+}
+
+func seedVaultCard(t *testing.T, database *store.Store) {
+	t.Helper()
+	key := apitest.SeedLegionIssue(t, database, "VAULT", 1, "VAULT's issue", "a", nil, "")
+	apitest.SeedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"implementing"`, time.Date(2026, 12, 21, 2, 0, 0, 0, time.UTC))
+}
+
+func infraBoardFor(t *testing.T, handler http.Handler, version, login string) core.LegionBoardResponseForTest {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s's GET %s board: status=%d body=%s", login, version, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
+}
+
 const privateProjectNote = "This board shows no time per stage and no averages, because the project is private."
+
+const privateCardsNote = "This board shows no time per stage for a card of a private project."
 
 // TestAPrivateProjectsBoardAsksTheEventStoreForNothing: while INFRA is private, its board sends the
 // event store no statement at either version of the route: the stand-in for the store fails the test
@@ -209,9 +243,9 @@ func TestAPublicProjectsBoardShowsTheEventStoresNumbers(t *testing.T) {
 			State:  core.TelemetryConfiguredForTest,
 			Window: numbers.Window,
 			Segments: []telemetry.IssueSegment{{Project: "INFRA", IssueKey: "INFRA-1", IssueType: "bug", Kind: "stage",
-				Segment: "implementer", Segments: 1, Minutes: 60, ComputedAt: computedAt}},
+				Segment: "implementer", Segments: 1, Minutes: new(60.0), ComputedAt: &computedAt}},
 			Stages: []telemetry.IssueStage{{Project: "INFRA", IssueKey: "INFRA-1", IssueType: "bug", Stage: "implementer",
-				Visits: 1, Minutes: 60, ComputedAt: computedAt}},
+				Visits: 1, Minutes: new(60.0), ComputedAt: &computedAt}},
 			StageStats: []telemetry.StageStat{{Project: "INFRA", IssueType: "bug", Kind: "stage", Segment: "implementer",
 				Ended: 2, Hours: new(1.5)}},
 			TypeSummaries: []telemetry.TypeSummary{{Project: "INFRA", IssueType: "bug", Finished: 3, OpenVisits: 1,
@@ -221,6 +255,208 @@ func TestAPublicProjectsBoardShowsTheEventStoresNumbers(t *testing.T) {
 			t.Errorf("%s board: telemetry %+v, want the store's rows %+v", version, numbers, want)
 		}
 	}
+}
+
+// TestAPublicBoardAsksTheEventStoreForNothingOfAPrivateCard: INFRA's board holds VAULT-1, an issue
+// of another project that alice sees, and shows its times while VAULT is public. Once VAULT is
+// private, the board sends the event store no statement on VAULT: the stand-in for the store fails
+// the test on one. The card stays as it was, no row of the answer is VAULT-1's, and telemetry stays
+// configured, with a note that gives the private project as the reason.
+func TestAPublicBoardAsksTheEventStoreForNothingOfAPrivateCard(t *testing.T) {
+	t.Parallel()
+	var private atomic.Bool
+	answer := answerStatementByIssue(t)
+	handler, database, deps := newBoardOnEventStore(t, func(statement string) string {
+		if private.Load() && (strings.Contains(statement, "project = 'VAULT'") || strings.Contains(statement, "'VAULT-")) {
+			t.Errorf("INFRA's board sent the event store a statement on VAULT, a private project: %s", statement)
+		}
+		return answer(statement)
+	})
+	seedVaultCard(t, database)
+	public := infraBoardFor(t, handler, "/api/v2", "alice")
+	if rows := rowsByIssue(public.Telemetry); !maps.Equal(rows, map[string]int{"INFRA-1": 2, "VAULT-1": 2}) || public.Telemetry.Note != nil {
+		t.Fatalf("INFRA's board while VAULT is public: rows %v and note %v, want two rows of each card and no note", rows, public.Telemetry.Note)
+	}
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+	private.Store(true)
+
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		board := infraBoardFor(t, handler, version, "alice")
+		if card, want := testserver.LegionCard(t, board, "VAULT-1"), testserver.LegionCard(t, public, "VAULT-1"); !reflect.DeepEqual(card, want) {
+			t.Errorf("%s board: VAULT-1's card %+v, want it as it was while VAULT was public, %+v", version, card, want)
+		}
+		numbers := board.Telemetry
+		if rows := rowsByIssue(numbers); !maps.Equal(rows, map[string]int{"INFRA-1": 2}) {
+			t.Errorf("%s board: rows %v, want INFRA-1's two and none of VAULT-1", version, rows)
+		}
+		if numbers.State != core.TelemetryConfiguredForTest || numbers.Note == nil || *numbers.Note != privateCardsNote {
+			t.Errorf("%s board: telemetry %+v, want configured with the note %q", version, numbers, privateCardsNote)
+		}
+	}
+}
+
+// TestAPublicProjectsNumbersStayWholeBesideAPrivateCard: INFRA is public and VAULT is private.
+// INFRA's board shows the times of its two cards, its stage stats and its type summaries. A card of
+// VAULT then joins the board, and each of these rows stays as it was, for alice, who sees the card
+// and the note on it, and for bob, who sees neither.
+func TestAPublicProjectsNumbersStayWholeBesideAPrivateCard(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newBoardOnEventStore(t, answerStatementByIssue(t))
+	second := apitest.SeedLegionIssue(t, database, "INFRA", 2, "The second root", "b", nil, "")
+	apitest.SeedLegionObservation(t, database, "INFRA", second, legion.FieldPhase, `"testing"`, time.Date(2026, 12, 21, 2, 0, 0, 0, time.UTC))
+	const bobLogin = "bob@example.com"
+	testserver.SeedMember(t, database, deps, bobLogin, "full", "")
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+	alone := infraBoardFor(t, handler, "/api/v2", "alice").Telemetry
+	if rows := rowsByIssue(alone); alone.State != core.TelemetryConfiguredForTest || alone.Note != nil ||
+		!maps.Equal(rows, map[string]int{"INFRA-1": 2, "INFRA-2": 2}) || len(alone.StageStats) != 1 || len(alone.TypeSummaries) != 1 {
+		t.Fatalf("INFRA's board without a card of VAULT: telemetry %+v, want two rows of each card, one stage stat, one type summary and no note", alone)
+	}
+	seedVaultCard(t, database)
+
+	for login, note := range map[string]*string{"alice": new(privateCardsNote), bobLogin: nil} {
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			board := infraBoardFor(t, handler, version, login)
+			if _, held := testserver.LegionCardHeld(board, "VAULT-1"); held != (note != nil) {
+				t.Errorf("%s board: holds a card of VAULT-1 for %s: %t, want %t: only alice sees VAULT", version, login, held, !held)
+			}
+			want := alone
+			want.Window, want.Note = board.Telemetry.Window, note
+			if !reflect.DeepEqual(board.Telemetry, want) {
+				t.Errorf("%s board: %s's telemetry %+v, want the rows of the board without VAULT's card, %+v", version, login, board.Telemetry, want)
+			}
+		}
+	}
+}
+
+// TestABoardShowsNoZeroForATimeTheEventStoreLeavesOut: the event store answers each of the board's
+// four reads with success and one row whose times are missing, as columns left out or as nulls. The
+// board stays configured, each row keeps what the store gave, and each of its times is null, never
+// 0 and never the zero time.
+func TestABoardShowsNoZeroForATimeTheEventStoreLeavesOut(t *testing.T) {
+	t.Parallel()
+	views := []struct {
+		from, list, row string
+		times           []string
+	}{
+		{"FROM events.issue_segment_figures\n", "segments",
+			`{"project":"INFRA","issue_key":"INFRA-1","issue_type":"bug","kind":"stage","segment":"implementer","segments":1,"open":0`,
+			[]string{"minutes", "computed_at"}},
+		{"FROM events.issue_stage_figures\n", "stages",
+			`{"project":"INFRA","issue_key":"INFRA-1","issue_type":"bug","stage":"implementer","visits":1`,
+			[]string{"minutes", "repeat_minutes", "open_since", "computed_at"}},
+		{"FROM events.stage_stats(", "stage_stats",
+			`{"project":"INFRA","issue_type":"bug","kind":"stage","segment":"implementer","ended":2`,
+			[]string{"p50_minutes", "p90_minutes", "hours", "share"}},
+		{"FROM events.issue_type_summaries(", "type_summaries",
+			`{"project":"INFRA","issue_type":"bug","finished":3,"open_visits":1`,
+			[]string{"p50_hours_to_finish", "p90_hours_to_finish", "oldest_open_visit_minutes", "open_visit_minutes", "largest_share"}},
+	}
+	for name, null := range map[string]bool{"the row leaves its times out": false, "the times of the row are null": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			handler, _, _ := newBoardOnEventStore(t, func(statement string) string {
+				for _, view := range views {
+					if !strings.Contains(statement, view.from) {
+						continue
+					}
+					row := view.row
+					if null {
+						for _, column := range view.times {
+							row += `,"` + column + `":null`
+						}
+					}
+					return row + "}"
+				}
+				t.Errorf("the board sent the event store a statement on none of its four views: %s", statement)
+				return ""
+			})
+			for _, version := range []string{"/api/v1", "/api/v2"} {
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s board: status=%d body=%s", version, response.Code, response.Body.String())
+				}
+				numbers := apitest.DecodeBody[struct {
+					Telemetry map[string]json.RawMessage `json:"telemetry"`
+				}](t, response).Telemetry
+				if state := string(numbers["state"]); state != `"configured"` {
+					t.Errorf("%s board: telemetry state %s, want configured", version, state)
+				}
+				for _, view := range views {
+					var rows []map[string]any
+					if err := json.Unmarshal(numbers[view.list], &rows); err != nil {
+						t.Fatalf("%s board: read %s: %v", version, view.list, err)
+					}
+					if len(rows) != 1 || rows[0]["issue_type"] != "bug" {
+						t.Errorf("%s board: %s holds %s, want the store's one row", version, view.list, numbers[view.list])
+						continue
+					}
+					for _, column := range view.times {
+						if shown := rows[0][column]; shown != nil {
+							t.Errorf("%s board: %s shows %s as %v, want null: the store gave none", version, view.list, column, shown)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestABoardIsNotServedWhenTheVisibilityCannotBeRead: the statement that reads which projects are
+// private fails, because its table is gone. Dispatch then cannot tell whether it may ask the event
+// store about INFRA, so it sends the store nothing and answers the whole board with 500.
+func TestABoardIsNotServedWhenTheVisibilityCannotBeRead(t *testing.T) {
+	t.Parallel()
+	var unreadable atomic.Bool
+	answer := answerBoardStatement(t)
+	handler, database, _ := newBoardOnEventStore(t, func(statement string) string {
+		if unreadable.Load() {
+			t.Errorf("a board whose project's visibility cannot be read sent the event store: %s", statement)
+		}
+		return answer(statement)
+	})
+	infraBoardFor(t, handler, "/api/v2", "alice")
+	apitest.LegionExec(t, database, `alter table legion_settings rename to legion_settings_unreadable`)
+	unreadable.Store(true)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, "alice")
+		if response.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s board: status=%d body=%s, want 500", version, response.Code, response.Body.String())
+		}
+	}
+}
+
+func requireTelemetryAlone(t *testing.T, alice *testserver.SocketClient, when string, want core.LegionBoardTelemetryForTest) {
+	t.Helper()
+	delta := alice.Delta(t, "board")
+	if len(delta.Set) != 1 || len(delta.Items)+len(delta.Maps)+len(delta.Counts) != 0 {
+		t.Fatalf("%s: alice's delta sets %s and changes items %v, maps %v and counts %v, want telemetry alone",
+			when, delta.Set, delta.Items, delta.Maps, delta.Counts)
+	}
+	var numbers core.LegionBoardTelemetryForTest
+	if err := json.Unmarshal(delta.Set["telemetry"], &numbers); err != nil {
+		t.Fatalf("%s: read the telemetry of alice's delta, which sets %s: %v", when, delta.Set, err)
+	}
+	want.Window = numbers.Window
+	if !reflect.DeepEqual(numbers, want) {
+		t.Fatalf("%s: alice's delta sets telemetry %s, want %+v", when, delta.Set["telemetry"], want)
+	}
+}
+
+func requireBothCardsTimes(t *testing.T, alice *testserver.SocketClient) (public, withheld core.LegionBoardTelemetryForTest) {
+	t.Helper()
+	var board core.LegionBoardResponseForTest
+	if err := json.Unmarshal(alice.Snapshot(t, "board").Body, &board); err != nil {
+		t.Fatalf("read the board of alice's snapshot: %v", err)
+	}
+	public = board.Telemetry
+	if public.State != core.TelemetryConfiguredForTest || public.Note != nil || len(public.Segments) != 2 || len(public.Stages) != 2 ||
+		public.Segments[0].IssueKey != "INFRA-1" || public.Stages[0].IssueKey != "INFRA-1" {
+		t.Fatalf("alice's snapshot: telemetry %+v, want configured, with INFRA-1's segment and stage before VAULT-1's", public)
+	}
+	withheld = public
+	withheld.Note, withheld.Segments, withheld.Stages = new(privateCardsNote), public.Segments[:1], public.Stages[:1]
+	return public, withheld
 }
 
 // TestAnOpenLiveBoardFollowsItsProjectsVisibility: alice and bob, two full members, hold live views
@@ -258,26 +494,9 @@ func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 	bob.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("INFRA")))
 	bob.Snapshot(t, "board")
 
-	requireTelemetryAlone := func(when string, want core.LegionBoardTelemetryForTest) {
-		t.Helper()
-		delta := alice.Delta(t, "board")
-		if len(delta.Set) != 1 || len(delta.Items)+len(delta.Maps)+len(delta.Counts) != 0 {
-			t.Fatalf("%s: alice's delta sets %s and changes items %v, maps %v and counts %v, want telemetry alone",
-				when, delta.Set, delta.Items, delta.Maps, delta.Counts)
-		}
-		var numbers core.LegionBoardTelemetryForTest
-		if err := json.Unmarshal(delta.Set["telemetry"], &numbers); err != nil {
-			t.Fatalf("%s: read the telemetry of alice's delta, which sets %s: %v", when, delta.Set, err)
-		}
-		want.Window = numbers.Window
-		if !reflect.DeepEqual(numbers, want) {
-			t.Fatalf("%s: alice's delta sets telemetry %s, want %+v", when, delta.Set["telemetry"], want)
-		}
-	}
-
 	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "INFRA")
 	hub.PassQuiet(t)
-	requireTelemetryAlone("INFRA became private", core.LegionBoardTelemetryForTest{
+	requireTelemetryAlone(t, alice, "INFRA became private", core.LegionBoardTelemetryForTest{
 		State: core.TelemetryNotConfiguredForTest, Note: new(privateProjectNote),
 		Segments: []telemetry.IssueSegment{}, Stages: []telemetry.IssueStage{},
 		StageStats: []telemetry.StageStat{}, TypeSummaries: []telemetry.TypeSummary{},
@@ -289,10 +508,90 @@ func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 		return err
 	})
 	hub.PassQuiet(t)
-	requireTelemetryAlone("INFRA became public again", public)
+	requireTelemetryAlone(t, alice, "INFRA became public again", public)
 	hub.Settle(t)
 	bob.Send(t, api.LiveUnsubscribe{Type: "unsubscribe"})
 	bob.Refusal(t, "", "INVALID_FRAME")
+}
+
+// TestAnOpenLiveBoardFollowsTheVisibilityOfACardsProject: alice holds a live view of INFRA's board,
+// which shows the times of INFRA-1 and of VAULT-1, an issue of another project. VAULT becomes
+// private with alice as its owner, and nothing else changes: her next frame sets the telemetry
+// member alone, without VAULT-1's rows and with the note on private cards. VAULT becomes public
+// again, and her next frame brings the snapshot's telemetry back. The hub owes nothing before each
+// change, so only the change can start the recompute. Control: drop applyEventLocked's call of
+// dirtyBoardsShowingLocked and alice is sent no frame.
+func TestAnOpenLiveBoardFollowsTheVisibilityOfACardsProject(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now().UTC())
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerStatementByIssue(t))}, nil)
+	hub := rig.HubOnClock(clock)
+	seedBoardOnEventStore(t, rig.Handler, rig.Database)
+	seedVaultCard(t, rig.Database)
+
+	alice := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+	alice.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("INFRA")))
+	public, withheld := requireBothCardsTimes(t, alice)
+	hub.SettleConnected(t)
+	hub.SettlePastQuiet(t)
+
+	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "VAULT")
+	hub.PassQuiet(t)
+	requireTelemetryAlone(t, alice, "VAULT became private", withheld)
+
+	apitest.AccessWrite(t, rig.Database, "make VAULT public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, hub.Deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	hub.PassQuiet(t)
+	requireTelemetryAlone(t, alice, "VAULT became public again", public)
+}
+
+// TestALiveBoardHearsACardsProjectTurnPrivateDuringItsRead: alice's live view of INFRA's board is
+// read for the first time, and the stand-in for the event store holds the statement on VAULT-1, a
+// card of another project, so the board has read that VAULT is public and the hub does not yet know
+// its cards. VAULT becomes private, and the hub applies that change before the store answers. The
+// snapshot still shows VAULT-1's times, and her next frame withholds them. Another board, open and
+// settled before, keeps the hub's first connection from marking this one. Control: drop view.reading
+// from dirtyBoardsShowingLocked and alice is sent no second frame.
+func TestALiveBoardHearsACardsProjectTurnPrivateDuringItsRead(t *testing.T) {
+	t.Parallel()
+	reached, released := make(chan struct{}), make(chan struct{})
+	reach, release := sync.OnceFunc(func() { close(reached) }), sync.OnceFunc(func() { close(released) })
+	answer := answerStatementByIssue(t)
+	clock := clocktest.New(time.Now().UTC())
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, func(statement string) string {
+		if strings.Contains(statement, "'VAULT-1'") {
+			reach()
+			<-released
+		}
+		return answer(statement)
+	})}, nil)
+	testcleanup.Add(t, release)
+	hub := rig.HubOnClock(clock)
+	seedBoardOnEventStore(t, rig.Handler, rig.Database)
+	seedVaultCard(t, rig.Database)
+	apitest.SeedLegionProjects(t, rig.Handler, "OTHER")
+	apitest.NameLegionDaemon(t, rig.Handler, "OTHER", "http://legion-other.invalid:13370")
+	other := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+	other.Send(t, testserver.DeliverySubscribe("other", testserver.LegionView("OTHER")))
+	other.Snapshot(t, "other")
+	hub.SettleConnected(t)
+	hub.SettlePastQuiet(t)
+
+	alice := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+	alice.Send(t, testserver.DeliverySubscribe("board", testserver.LegionView("INFRA")))
+	select {
+	case <-reached:
+	case <-time.After(time.Minute):
+		t.Fatal("INFRA's board never asked the event store about VAULT-1")
+	}
+	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "VAULT")
+	hub.WaitForEventCursor(t, apitest.EventHead(t, rig.Database), "VAULT's change of visibility")
+	release()
+	_, withheld := requireBothCardsTimes(t, alice)
+	hub.PassQuiet(t)
+	requireTelemetryAlone(t, alice, "VAULT became private during the board's read", withheld)
 }
 
 // TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors: a restricted member named on INFRA

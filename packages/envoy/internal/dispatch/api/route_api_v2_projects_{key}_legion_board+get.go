@@ -51,6 +51,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with the note \"telemetry not configured\", or while the project is private, when Dispatch sends the store no query and the note gives that reason, " +
 			"and failed when a read failed, with the error in the note; " +
 			"the four lists are then empty and the rest of the board is served. " +
+			"A public project's board can hold a card of a private project: Dispatch sends the store no query about that card's issue, " +
+			"the lists hold no row of it, and the note of the configured state says so. " +
+			"A time that the store's answer leaves out is null, never 0. " +
 			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see.",
 		Handler: (&server{Server: s}).getLegionBoard,
