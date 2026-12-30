@@ -331,7 +331,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err != nil {
 			return err
 		}
-		tree = cmp.Or(recorded, snapshot.Issue)
+		tree = cmp.Or(snapshot.Issue, recorded)
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
 	if err != nil {
