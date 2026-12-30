@@ -17,7 +17,7 @@ use crate::cache::Cache;
 use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::name::{Place, Turn};
-use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
+use crate::own::{Doer, Owned, Owner, Steps, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
 use crate::{Ask, Digest, Fact, Got, Raced, Seen, Settings, Way, mem, net};
@@ -167,6 +167,7 @@ pub struct World {
     mark: Option<Mark>,
     /// How many calls stopped.
     pub calls: AtomicU64,
+    steps: Arc<Steps>,
     /// How many of them asked something that was not asked before.
     pub first: AtomicU64,
     /// Keeps each call of a process that a signal could end for good. Only a kernel that holds the calls needs one.
@@ -209,6 +210,7 @@ impl World {
         };
         state.owned.races.now = state.spans.now.clone();
         Self {
+            steps: state.owned.steps.clone(),
             mark: settings.mark.as_deref().map(Mark::new),
             st: Mutex::new(state),
             cache: Mutex::new(Cache::open(settings.cache.as_deref(), settings.known.clone())),
@@ -502,7 +504,7 @@ impl World {
                 state.use_own(path, &to, who);
                 state.spans.note_own(target, to.clone(), kind);
                 if kind == FILE && state.spans.is_of_a_unit(target) {
-                    state.owned.settles(&to.name);
+                    state.owned.settles(&to.name, tid);
                 }
                 if kind == NAMES {
                     state.owned.lists(&to.name);
@@ -958,6 +960,7 @@ impl World {
             self.close_below(&mut state, &name);
         }
         state.owned.make(&name, who, true, is_link);
+        state.owned.lets(&name, tid);
     }
 
     /// The call changes the file that a path leads to: its content, its mode or its times.
@@ -988,6 +991,7 @@ impl World {
                 }
             }
             state.owned.write(&name, who);
+            state.owned.lets(&name, tid);
         }
     }
 
@@ -1041,6 +1045,7 @@ impl World {
         self.close_listing(&mut state, &name);
         state.moved.remove(&name);
         state.owned.take(&name, who);
+        state.owned.lets(&name, tid);
     }
 
     fn open(&self, tid: i32, path: &[u8], flags: i32) {
@@ -1160,6 +1165,7 @@ impl World {
             state.moved.insert(to.to_vec(), (target, since));
         }
         state.owned.rename(from, to, who, is_new, is_link, is_dir);
+        [from, to].into_iter().for_each(|name| state.owned.lets(name, tid));
     }
 
     /// A program starts: its file, and the files that the kernel opens for it with no call of the process to see, which are
@@ -1498,6 +1504,7 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
+        self.steps.next(call.tid, call.nr as i64);
         crate::span::stops(Some(call.tid));
         self.surely(call, || self.read(call));
         crate::span::stops(None);
@@ -1788,7 +1795,9 @@ impl World {
             // A null path changes the descriptor's own file, whose opening was seen. That need not have been one to write.
             SYS_utimensat | SYS_futimesat if args[1] == 0 => {
                 if let Ok(path) = mem::fd_path(tid, args[0] as i32) {
-                    self.state().owned.unsettles_file(&path);
+                    let mut state = self.state();
+                    state.owned.unsettles_file(&path);
+                    state.owned.lets(&path, tid);
                 }
             }
             SYS_utimensat if !follows(args[3]) => with(args[0], args[1], &|path| {

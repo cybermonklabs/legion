@@ -14,18 +14,61 @@
 //! nobody asks here who came first: [`crate::races`] says who changed what beside whom.
 
 use crate::answer::{self, Stamp};
+use crate::mem;
 use crate::name::{Names, Place, Swapped, Turn};
 use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
 use crate::span::{By, FILE, LINK, SHARED, right};
 use libc::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Who did something.
 #[derive(Clone, Copy)]
 pub struct Doer {
     pub span: usize,
     pub program: By,
+}
+
+/// The last call of each thread that the recorder read, and which one in its row it was. Threads whose numbers are this many apart
+/// share a place. Then a change can count as made too early, and a unit runs again for nothing.
+pub struct Steps(Box<[AtomicU64]>);
+
+impl Default for Steps {
+    fn default() -> Self {
+        Self((0..4096).map(|_| AtomicU64::new(0)).collect())
+    }
+}
+
+impl Steps {
+    fn of(&self, tid: i32) -> &AtomicU64 {
+        &self.0[tid as usize % self.0.len()]
+    }
+
+    pub fn next(&self, tid: i32, call: i64) {
+        let row = self.of(tid).load(Relaxed) >> 16;
+        self.of(tid).store((row + 1) << 16 | call as u64 & 0xffff, Relaxed);
+    }
+}
+
+/// A call that changes what is at a name, and that the recorder let go on.
+struct Going {
+    tid: i32,
+    /// Which call of that thread it is ([`Steps`]).
+    step: u64,
+    /// What was there before.
+    was: Option<Stamp>,
+    /// No other call was to change it until then, and none was since. So what is there is another file only by this one.
+    is_alone: bool,
+}
+
+impl Going {
+    /// Whether the kernel may not have made it yet. `now` is what is there.
+    fn can_come(&self, steps: &Steps, now: Option<Stamp>) -> bool {
+        steps.of(self.tid).load(Relaxed) == self.step
+            && !(self.is_alone && now != self.was)
+            && mem::can_be_in(self.tid, &[(self.step & 0xffff) as i64])
+    }
 }
 
 /// What the work made at a path.
@@ -82,6 +125,9 @@ pub struct Owned {
     /// The files that a unit made or wrote and looked at since, when nobody had them open for writing: their stamps, and how many
     /// units had begun or ended then. The work writes there only after a call that the recorder sees.
     settled: HashMap<Vec<u8>, (Stamp, usize)>,
+    /// By name, and by number where a file has more names: the calls that were to change it since somebody looked there last.
+    going: HashMap<Vec<u8>, Vec<Going>>,
+    pub steps: Arc<Steps>,
     /// The same changes for the units that ran beside each other.
     pub races: Races,
 }
@@ -182,9 +228,47 @@ impl Owned {
         self.names.place(path, follow)
     }
 
-    /// A unit looks at a file of its own.
-    pub fn settles(&mut self, name: &[u8]) {
+    /// The recorder lets a call go on that changes what is at this name. Until the kernel makes it, a look finds what was there
+    /// before.
+    pub fn lets(&mut self, name: &[u8], tid: i32) {
+        let there = answer::stat(name, true).ok();
+        let (step, was) = (self.steps.of(tid).load(Relaxed), there.as_ref().map(answer::stamp));
+        let number = there.filter(|there| there.st_nlink > 1).map(|there| number(&there));
+        self.has_numbers |= number.is_some();
+        for key in std::iter::once(name.to_vec()).chain(number) {
+            let all = self.going.entry(key).or_default();
+            // Who made another call since is done, also with what it had open.
+            all.retain(|one| one.tid != tid && self.steps.of(one.tid).load(Relaxed) == one.step);
+            all.iter_mut().for_each(|one| one.is_alone = false);
+            all.push(Going { tid, step, was, is_alone: all.is_empty() });
+        }
+    }
+
+    /// Whether another thread's call can still change what is at this name, though the recorder let it go on already.
+    fn is_going(&mut self, name: &[u8], tid: i32) -> bool {
+        if !self.has_numbers && !self.going.contains_key(name) {
+            return false;
+        }
+        let there = answer::stat(name, true).ok();
+        let now = there.as_ref().map(answer::stamp);
+        let number = there.filter(|there| there.st_nlink > 1).map(|there| number(&there));
+        let mut is_going = false;
+        for key in std::iter::once(name.to_vec()).chain(number) {
+            let Some(all) = self.going.get_mut(&key) else { continue };
+            all.retain(|one| one.tid != tid && one.can_come(&self.steps, now));
+            if all.is_empty() {
+                self.going.remove(&key);
+            } else {
+                is_going = true;
+            }
+        }
+        is_going
+    }
+
+    /// A thread of a unit looks at a file of its own.
+    pub fn settles(&mut self, name: &[u8], tid: i32) {
         if !self.settled.contains_key(name)
+            && !self.is_going(name, tid)
             && let Some(stamp) = answer::settled(name)
         {
             self.settled.insert(name.to_vec(), (stamp, self.races.now.load(Relaxed)));

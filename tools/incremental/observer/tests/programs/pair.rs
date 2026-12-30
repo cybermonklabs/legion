@@ -183,6 +183,48 @@ fn does(order: &str, held: &mut Open) -> String {
             },
         ),
         // Opens it and keeps it open, to write to it later. No call of that stops.
+        // The same with one that takes it away and one that puts another one there.
+        "swarm" => {
+            std::thread::scope(|all| {
+                for which in 0..8 {
+                    all.spawn(move || {
+                        for turn in 0..100 {
+                            let other = format!("{path}.{which}");
+                            let at = if turn % 3 == 2 { &other } else { path };
+                            if let Ok(file) = open(at, libc::O_RDWR | libc::O_CREAT) {
+                                unsafe { libc::write(file, b"mine".as_ptr().cast(), 4) };
+                                close(file);
+                            }
+                            match turn % 3 {
+                                0 => unsafe {
+                                    libc::utimensat(libc::AT_FDCWD, text(path).as_ptr(), std::ptr::null(), 0)
+                                },
+                                1 => unsafe { libc::unlink(text(path).as_ptr()) },
+                                _ => unsafe { libc::rename(text(&other).as_ptr(), text(path).as_ptr()) },
+                            };
+                        }
+                    });
+                }
+            });
+            "ok".to_owned()
+        }
+        // Eight threads that write to one file and give it a new time, as commands do that share a cache.
+        "crowd" => {
+            std::thread::scope(|all| {
+                for _ in 0..8 {
+                    all.spawn(|| {
+                        for _ in 0..100 {
+                            if let Ok(file) = open(path, libc::O_RDWR | libc::O_CREAT) {
+                                unsafe { libc::write(file, b"mine".as_ptr().cast(), 4) };
+                                close(file);
+                            }
+                            unsafe { libc::utimensat(libc::AT_FDCWD, text(path).as_ptr(), std::ptr::null(), 0) };
+                        }
+                    });
+                }
+            });
+            "ok".to_owned()
+        }
         // A new time for the file, by a descriptor that is not for writing.
         "touch" => match open(path, libc::O_RDONLY) {
             Ok(file) => {

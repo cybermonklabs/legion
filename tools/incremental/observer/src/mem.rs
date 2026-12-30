@@ -119,9 +119,9 @@ pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
 const DONE_WITHIN: Duration = Duration::from_millis(20);
 const OPENS: [c_long; 5] = [SYS_open, SYS_openat, SYS_openat2, SYS_creat, SYS_open_by_handle_at];
 
-/// Whether a thread can be in the middle of a call that opens a file. The recorder let that call go on, so the file can be
-/// open a moment from now though it is not yet.
-fn is_opening(tid: i32) -> bool {
+/// Whether a thread can be in the middle of one of these calls. The recorder let that call go on, so what it does, such as to open
+/// a file, can come a moment from now though it is not there yet.
+pub fn can_be_in(tid: i32, calls: &[c_long]) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{tid}/stat")) else { return false };
     let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next();
     // It has ended or is ending, or it is stopped, and then it waits for the tracer with a call that nobody has read yet.
@@ -132,9 +132,9 @@ fn is_opening(tid: i32) -> bool {
         // Where it runs, no number is there, and nothing says whether it does so inside a call.
         Ok(now) => {
             let call = now.split_ascii_whitespace().next().and_then(|word| word.parse().ok());
-            call.is_none_or(|call: c_long| OPENS.contains(&call))
+            call.is_none_or(|call: c_long| calls.contains(&call))
         }
-        // gVisor has no such file. There a thread that sleeps is in a call that waits for something, and to open is none.
+        // gVisor has no such file. There a thread that sleeps is in a call that waits for something, and these do not.
         Err(error) if error.raw_os_error() == Some(ENOENT) => state != Some('S'),
         Err(_) => true,
     }
@@ -182,7 +182,7 @@ fn add_mapped(tid: i32, maps: &[u8], held: &mut Files) -> Option<()> {
 fn add_held(pid: i32, by: Instant, held: &mut Files) -> Option<()> {
     let threads: Vec<i32> = threads(pid).collect();
     for tid in &threads {
-        while is_opening(*tid) {
+        while can_be_in(*tid, &OPENS) {
             if Instant::now() > by {
                 return None;
             }
