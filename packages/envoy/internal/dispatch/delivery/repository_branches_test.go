@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -176,13 +177,16 @@ func TestARepositoryWhoseWriteFailsLeavesTheNextPassToTheOthers(t *testing.T) {
 	const failing, following = "acme/a-failing", "acme/b-following"
 	for what, written := range map[string]string{
 		"its branch":    `select from repository_default_branches where repo = '` + failing + `' and xmin = pg_current_xact_id()::xid`,
-		"its GitHub id": `select from project_repository_ids where repo = '` + failing + `'`,
+		"its GitHub id": `select from project_repository_ids where repo = '` + failing + `' and xmin = pg_current_xact_id()::xid`,
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			seedProjectRepository(t, ctx, pool, "FAIL", "A repository whose write fails", failing)
 			seedProjectRepository(t, ctx, pool, "NEXT", "The repository after it", following)
+			if _, err := pool.Exec(ctx, `delete from project_repository_ids`); err != nil {
+				t.Fatal(err)
+			}
 			fake := newFakeGitHub(t)
 			reads := map[string]*atomic.Int32{failing: {}, following: {}}
 			for repo, count := range reads {
@@ -203,7 +207,17 @@ func TestARepositoryWhoseWriteFailsLeavesTheNextPassToTheOthers(t *testing.T) {
 			if first, second := reads[failing].Load(), reads[following].Load(); first != 1 || second != 1 {
 				t.Errorf("two passes read %s %d times and %s %d times, want each once", failing, first, following, second)
 			}
+			if err := recordRepositoryBranch(ctx, pool, broker, failing, "main", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			var waits bool
+			if err := pool.QueryRow(ctx, `select exists (select from repository_default_branch_read_retries where repo = $1 and retry_at > now())`, failing).Scan(&waits); err != nil || !waits {
+				t.Errorf("after another writer recorded the branch, %s waits for its retry: %t, %v, want its wait kept", failing, waits, err)
+			}
 			if _, err := pool.Exec(ctx, `update repository_default_branch_read_retries set retry_at = now() - interval '1 minute'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '2 hours'`); err != nil {
 				t.Fatal(err)
 			}
 			if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
@@ -279,6 +293,198 @@ func TestFailingRepositoriesLeaveATurnToTheRepositoriesAfterThem(t *testing.T) {
 			t.Errorf("no pass read %s, although each repository could fail once before it: %v", good, passes)
 		})
 	}
+}
+
+// A healthy repository whose write needs most of a pass is cut where failing ones used up the time
+// before it. It keeps its place then, and is the first of a later pass.
+func TestARepositoryCutByTheEndOfAPassKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	const good = "acme/z-good"
+	pool, ctx := deliveryTestPool(t)
+	fake := newFakeGitHub(t)
+	var read []string
+	var endPass context.CancelFunc
+	for i, repo := range []string{"acme/a-failing-1", "acme/a-failing-2", "acme/a-failing-3", good} {
+		seedProjectRepository(t, ctx, pool, fmt.Sprintf("REPO%c", 'A'+i), "A repository", repo)
+		fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+			read = append(read, repo)
+			fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
+		})
+	}
+	refusal := errors.New("refuse a failing repository's branch")
+	writes := refuseCommitsThatWrite(ctx, `select from repository_default_branches where repo like 'acme/a-failing-%'`, func() error { return refusal })
+	writes = refuseCommitsThatWrite(writes, `select from repository_default_branches where repo = '`+good+`'`, func() error {
+		if len(read) == 1 {
+			return nil
+		}
+		endPass()
+		return context.Canceled
+	})
+	client, broker := fake.newTestClient(), events.NewBroker()
+	var passes [][]string
+	for range 4 {
+		var pass context.Context
+		pass, endPass = context.WithCancel(writes)
+		read = nil
+		_ = refreshRepositoryBranchesIn(writes, pass, pool, broker, client, "")
+		endPass()
+		passes = append(passes, read)
+		var recorded bool
+		if err := pool.QueryRow(ctx, `select exists (select from repository_default_branches where repo = $1)`, good).Scan(&recorded); err != nil {
+			t.Fatal(err)
+		}
+		if recorded {
+			return
+		}
+		if _, err := pool.Exec(ctx, `update repository_default_branch_read_retries set retry_at = retry_at - $1::interval`, repositoryBranchRetryAfter+time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Errorf("no pass recorded the branch of %s, although it fits into a pass of its own: %v", good, passes)
+}
+
+func TestARepositoryWithoutItsGitHubIDGoesBeforeOneWithAnOldBranch(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	fake := newFakeGitHub(t)
+	var read []string
+	for i, repo := range []string{"acme/a-old-branch", "acme/b-no-id"} {
+		seedProjectRepository(t, ctx, pool, fmt.Sprintf("REPO%c", 'A'+i), "A repository", repo)
+		fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+			read = append(read, repo)
+			fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","id":%d}`, repo, testRepositoryID(repo))
+		})
+	}
+	if _, err := pool.Exec(ctx, `
+		with unrecorded as (delete from project_repository_ids where repo = 'acme/b-no-id')
+		insert into repository_default_branches (repo, default_branch, read_at) values
+			('acme/a-old-branch', 'main', now() - interval '2 hours'), ('acme/b-no-id', 'main', now())`); err != nil {
+		t.Fatal(err)
+	}
+	if err := RefreshRepositoryBranches(ctx, pool, events.NewBroker(), fake.newTestClient()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"acme/b-no-id", "acme/a-old-branch"}; !slices.Equal(read, want) {
+		t.Errorf("the pass read %v, want %v", read, want)
+	}
+}
+
+// A new default branch corrects the finished pull requests of its repository in batches. The pass goes
+// on where the last batch ended, and in the end each pull request's newest event has the answer of the
+// branch that stands, with one event for each change of that answer.
+func TestADefaultBranchCorrectsItsFinishedPullRequestsInBatches(t *testing.T) {
+	t.Parallel()
+	const repo, pulls = "acme/widgets", repositoryBranchCorrectionBatch + 60
+	previousRelease := func(ctx context.Context, pool *store.Pool, broker *events.Broker, branch string) error {
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `update repository_default_branches set default_branch = $2, read_at = now() where repo = $1`, repo, branch); err != nil {
+				return err
+			}
+			_, err := appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, repo, 0, pulls)
+			return err
+		})
+	}
+	record := func(ctx context.Context, pool *store.Pool, broker *events.Broker, branch string) error {
+		return recordRepositoryBranch(ctx, pool, broker, repo, branch, time.Now())
+	}
+	for name, tc := range map[string]struct {
+		change      func(context.Context, *store.Pool, *events.Broker, string) error
+		branch      string
+		protected   bool
+		first, rest int
+	}{
+		"one change":                                     {branch: "main", protected: true, first: 2, rest: 2},
+		"the branch changes back in the middle":          {change: record, branch: "trunk", first: 3, rest: 1},
+		"the release before changes it in the middle":    {change: previousRelease, branch: "trunk", first: 3, rest: 1},
+		"another writer records the same branch between": {change: record, branch: "main", protected: true, first: 2, rest: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 195)
+			seedProjectRepository(t, ctx, pool, "BATCH", "A repository with many finished pull requests", repo)
+			if _, err := pool.Exec(ctx, `insert into pull_request_heads
+				(repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key, attribution_complete, attribution_source)
+				select $1, n, md5(n::text), 'work-' || n, 'main', 'merged', md5('merge ' || n), $2, true, 'branch' from generate_series(1, $3::int) n`,
+				repo, issue, pulls); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `insert into events (issue_key, seq, type, actor, payload, notify)
+				select issue_key, (select coalesce(max(seq), 0) from events where issue_key = $1) + number, $2, '{"kind":"system","id":"test"}',
+					jsonb_build_object('repository', repo, 'number', number, 'state', state, 'protected', false), false
+				from pull_request_heads`, issue, FinalizedEventType); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `update issues set last_seq = (select max(seq) from events where issue_key = key) where key = $1`, issue); err != nil {
+				t.Fatal(err)
+			}
+			wantPlace := func(when string, want *int) {
+				t.Helper()
+				var after *int
+				if err := pool.QueryRow(ctx, `select corrections_after from repository_default_branches where repo = $1`, repo).Scan(&after); err != nil {
+					t.Fatal(err)
+				}
+				if after == nil && want == nil || after != nil && want != nil && *after == *want {
+					return
+				}
+				t.Errorf("%s the corrections stand at %s, want %s", when, placeText(after), placeText(want))
+			}
+			broker := events.NewBroker()
+			if err := record(ctx, pool, broker, "main"); err != nil {
+				t.Fatal(err)
+			}
+			wantPlace("after the first batch", new(repositoryBranchCorrectionBatch))
+			if tc.change != nil {
+				if err := tc.change(ctx, pool, broker, tc.branch); err != nil {
+					t.Fatal(err)
+				}
+				wantPlace("after the second write", new(repositoryBranchCorrectionBatch))
+			}
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, repo, tc.branch)
+			})
+			for range 2 {
+				if err := RefreshRepositoryBranches(ctx, pool, events.NewBroker(), fake.newTestClient()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantPlace("after the passes", nil)
+			rows, err := pool.Query(ctx, `select (payload->>'number')::int, count(*), (array_agg((payload->>'protected')::bool order by seq desc))[1]
+				from events where issue_key = $1 and type = $2 group by 1 order by 1`, issue, FinalizedEventType)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen, wrong := 0, 0
+			var number, held int
+			var protected bool
+			if _, err := pgx.ForEachRow(rows, []any{&number, &held, &protected}, func() error {
+				seen++
+				want := tc.rest
+				if number <= repositoryBranchCorrectionBatch {
+					want = tc.first
+				}
+				if protected != tc.protected || held != want {
+					if wrong++; wrong <= 3 {
+						t.Errorf("pull request %d ends protected %t after %d events, want %t after %d", number, protected, held, tc.protected, want)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if seen != pulls {
+				t.Errorf("%d pull requests hold an event, want %d", seen, pulls)
+			}
+		})
+	}
+}
+
+func placeText(place *int) string {
+	if place == nil {
+		return "none"
+	}
+	return strconv.Itoa(*place)
 }
 
 func TestAServerWithoutItsLeaseStoresNoWaitOfARepository(t *testing.T) {

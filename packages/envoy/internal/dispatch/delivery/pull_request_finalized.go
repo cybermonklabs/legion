@@ -48,11 +48,9 @@ const finalizedOrder = ` order by h.repo collate "C", h.number`
 const finalizedWrittenHeads = finalizedRowsQuery + `
 	and (h.repo, h.number) in (select * from unnest($1::text[], $2::int[]))` + finalizedOrder
 
-const finalizedCorrections = `
-	select distinct on (lower(repo), number, issue_key, state) *
-	from (` + finalizedRowsQuery + `
-		and lower(h.repo) = lower($1) and previous.protected is not null) corrections
-	order by lower(repo), number, issue_key, state, repo collate "C"`
+const finalizedCorrections = finalizedRowsQuery + `
+		and lower(h.repo) = lower($1) and h.number > $2 and h.number <= $3 and previous.protected is not null
+	order by h.number`
 
 func finalizedEvents(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) ([]model.Event, error) {
 	return readFinalizedEvents(ctx, tx, finalizedWrittenHeads, repos, numbers)
