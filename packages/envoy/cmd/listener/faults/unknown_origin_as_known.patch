@@ -4,8 +4,8 @@
  }
  
  func privateListVerdict(originFamily string, present func() bool) frameVerdict {
--	if originFamily != eventline.OtherFamily && !present() {
-+	if originFamily == eventline.SlackFamily && !present() {
+-	if originFamily != otherOrigin && !present() {
++	if originFamily == slackOrigin && !present() {
  		return frameGivesBack()
  	}
  	return framePasses()
