@@ -25,8 +25,9 @@ import (
 // person's sign-in cookie, the deployment's shared bearer token and a person's own tokens, so
 // neither the declaration nor GET /api/v1 can describe a route the server refuses (or admits)
 // differently. Every rule but callerNone refuses the anonymous request, and each kind is held to
-// what its caller gate does (gateCallerScopes, gateCallerRule, gateCallerRuleLate), each refusal
-// of a caller of a kind the rule does not admit under the rule's own code (callerRuleRefusalCode):
+// what its caller gate does (gateCallerScopes, gateCallerRule, gateCallerRuleLate and, for
+// callerFenceRaiser, fenceDaemonWrites), each refusal of a caller of a kind the rule does not admit
+// under the rule's own code (callerRuleRefusalCode):
 //
 //   - callerNone admits the anonymous request.
 //   - callerSignedIn and callerOwnSession admit the cookie, the shared token and a token holding

@@ -90,7 +90,7 @@ func (e *StaleEpochError) Error() string {
 // read committed, where the fence's check cannot hold: its read of the fence would read the
 // transaction's snapshot, which can be older than a raise that committed while it waited for the
 // gate. A FenceIsolationError, which names the level, is it (errors.Is). The API answers it 500
-// where it reaches the handler.
+// where it reaches the handler as the write's own refusal.
 var ErrFenceIsolation = errors.New("a Legion daemon's write wrote in a transaction at an isolation level other than read committed, where the fence's check cannot hold")
 
 // FenceIsolationError is ErrFenceIsolation for one transaction: the project whose fence refused it
@@ -181,8 +181,9 @@ const (
 //
 //   - at an isolation level other than read committed it is refused (*FenceIsolationError, which
 //     is ErrFenceIsolation), counted OutcomeIsolation, whatever its epoch, and logged with the
-//     project, the write's epoch, the fence and the level: where it reaches the handler, the API
-//     answers it 500 and logs nothing of it, since a handler's error can carry a caller's words;
+//     project, the write's epoch, the fence and the level: where it reaches the handler as the
+//     write's own refusal, the API answers it 500 and logs nothing of it, since a handler's error
+//     can carry a caller's words;
 //   - below the fence it is refused (*StaleEpochError), counted OutcomeStaleEpoch and handed to
 //     count with that refusal, whose project, epoch and fence the API's refusal line names;
 //   - at or above it, it is counted OutcomePassed, and testAfterGate, when not nil, runs then,

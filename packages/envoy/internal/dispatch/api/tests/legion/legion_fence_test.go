@@ -1429,12 +1429,13 @@ type fenceRouteWrite struct {
 	reads   bool
 }
 
-// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write of the Legion daemon's client
-// that a route serves, which the table here lists and a new one joins, a write of FENCEA's daemon
-// at FENCEA/2 that would store something passes the first check under fence 2 and is held
-// there (AfterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is raised
-// to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
-// DatabaseFingerprint reads, request_keys among them, is as it stood once the raise had answered.
+// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write that the table here lists, a
+// write of FENCEA's daemon at FENCEA/2 that would store something passes the first check under
+// fence 2 and is held there (AfterFenceCheck), before its first transaction asks for the gate;
+// FENCEA's fence is raised to 3; released, the write answers 409 STALE_EPOCH and stores nothing of
+// its own: every row DatabaseFingerprint reads, request_keys among them, is as it stood once the
+// raise had answered. The table leaves out the /api/v2 close, plan, task, run and workflow writes
+// of the daemon's client.
 // The extra scenarios retain the per-role publication at /api/v1, reply in a comment's thread
 // (reply_to) beside the primary's reply on an ask (ask_id), comment with a mention of a role, join
 // an open outage and end it, its document settled first so that the end is one transaction, beside
@@ -1442,8 +1443,8 @@ type fenceRouteWrite struct {
 // publication and a message POST at /api/v2 under keys that keep no row, write a new text of a
 // document whose approval is asked, and upload a file, which leaves at most its object in the file
 // store, which no row names. The marked status write at /api/v2 also runs under a key, with a fresh
-// write_id and the issue's current sequence, as the daemon sends it. The outage join and the
-// handoff write also run under an Idempotency-Key, which keeps no row either. The delivery rank's
+// write_id and the issue's current sequence. The outage join and the handoff write also run under
+// an Idempotency-Key, which keeps no row either. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
 // stores nothing, its read-only transaction counted nowhere. Each other write moves the request
 // counter's passed and the transaction counter's stale_epoch by one: its one transaction that wrote

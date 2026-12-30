@@ -2183,7 +2183,7 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // of the request's write and no part of that write, so its transaction must not take the step
 // that marks the request's key committed.
 // The records of a write's related checks and suggestions (api's insertRelatedChecks and
-// persistSuggestions), of a going run's posts and of each search (api's execRecord) take it too.
+// persistSuggestions), of a going run's posts and of each search (api's ExecRecord) take it too.
 // It leaves the fence's step (WithFenceStep): the conditional-edit queue's and the records'
 // transactions still commit for the request, so a daemon write's transaction of each kind checks
 // the Legion fence before it commits. The writing-check log uses a detached context without the

@@ -10,8 +10,9 @@ body: |-
   `400 EPOCH_INPUT`; no header while the fence is 0 passes unfenced; and non-daemon writes ignore
   the header. A keyed write that the check before `COMMIT` refuses answers `409 STALE_EPOCH`, and its
   `Idempotency-Key` does not keep that answer: a repeat runs again where no part of the write had
-  marked the key, a status change's repeat runs the steps it owes, and another write that had marked
-  its key answers from its recovery point or `409 KEY_COMMITTED`. A writing transaction at an
+  marked the key, a status change's repeat runs the steps it owes, an architecture sync's repeat
+  runs again and imports what is left, and another write that had marked its key answers from its
+  recovery point or `409 KEY_COMMITTED`. A writing transaction at an
   isolation level other than read committed rolls back and
   answers `500 INTERNAL`; a document write refused before `COMMIT` rolls back without failing a
   live room.

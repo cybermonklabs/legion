@@ -488,8 +488,8 @@ type KeyedAnswer struct {
 	Recipients *model.WriteRecipients `json:"-" dispatch:"private"`
 }
 
-// RefusalCode is the code of the refusal a holds, "" for an answer that is no refusal. An answer
-// too long to keep has the code its first bytes named.
+// RefusalCode is the code that a refusal's body states, "" where it states none. Of a refusal too
+// long to keep it is "" too, unless the write that passed the limit completed the body.
 func (a *KeyedAnswer) RefusalCode() string {
 	if a.Passed {
 		return a.passedCode

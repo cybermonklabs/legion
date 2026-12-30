@@ -44,7 +44,7 @@ A refused commit can fail a document room, which then reloads the stored documen
 ## The same write from the next leader
 
 `409 STALE_EPOCH` is not stored under an `Idempotency-Key`, because it holds for the refused write's epoch alone: a later leader sends the same write under the same key at the fence's epoch, and it runs.
-Where a part of the refused write had committed and marked the key, the repeat of a status change runs the steps it still owes, and the repeat of any other write is answered from its recovery point or `409 KEY_COMMITTED`.
+Where a part of the refused write had committed and marked the key, the repeat of a status change runs the steps it still owes, the repeat of an architecture sync runs again and imports what is left, and the repeat of any other write is answered from its recovery point or `409 KEY_COMMITTED`.
 
 ## The role-holder set's revision
 
