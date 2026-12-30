@@ -6,7 +6,7 @@ get() { curl -fsSL --retry 3 --max-time 180 -o "$2" "$1" && echo "$3  $2" | sha2
 get https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64 "$work/quint" 97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39
 get https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz "$work/ev.tgz" 774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51
 chmod +x "$work/quint"
-export QUINT_HOME="$work/home"
+export QUINT_HOME="$work/home" DENO_V8_FLAGS=--max-old-space-size=${HEAP:-8000}
 mkdir -p "$QUINT_HOME/rust-evaluator-v0.8.0" && tar -xzf "$work/ev.tgz" -C "$QUINT_HOME/rust-evaluator-v0.8.0" || exit 70
 export q="$work/quint" work d=tests/models/way-a
 m=$d/way_a.qnt; rc=0
@@ -14,7 +14,7 @@ sha256sum "$m" "$d"/*.tsv 2>/dev/null
 "$q" --version
 
 # step NAME COMMAND...: the whole log stays in $work/NAME.log, and its head goes out.
-step() { local name=$1; shift; local t=$SECONDS; echo "=== $name"; "$@" > "$work/$name.log" 2>&1; local e=$?; cut -c1-600 "$work/$name.log" | head -${HEAD:-400}; echo "=== $name exit=$e seconds=$((SECONDS-t)) lines=$(wc -l < "$work/$name.log")"; return $e; }
+step() { local name=$1; shift; local t=$SECONDS; echo "=== $name"; "$@" > "$work/$name.log" 2>&1; local e=$?; cut -c1-600 "$work/$name.log" | head -${HEAD:-900}; echo "=== $name exit=$e seconds=$((SECONDS-t)) lines=$(wc -l < "$work/$name.log")"; return $e; }
 # variant NAME SED FILE: a copy in which the edit changes exactly one line.
 variant() { mkdir -p "$work/v/$1" && sed "$2" "$3" > "$work/v/$1/way_a.qnt"; [ "$(diff "$3" "$work/v/$1/way_a.qnt" | grep -c '^>')" = 1 ] || { echo "variant $1 changed another number of lines"; return 1; }; }
 export -f variant
@@ -26,36 +26,46 @@ export LIMIT=${LIMIT:-1500}
 one() { timeout -k 10 "$LIMIT" "$q" test "$1" --main "$2" --match "$3" --seed 0x91 --max-samples "${N:-1}" 2>&1 || { local e=$?; [ $e -lt 124 ] || echo "STOPPED after $LIMIT seconds"; return $e; }; }
 export -f one
 
-# Each line of a table: fault, run, "red" or "green", module. The run must be red or green on the fault's copy.
-# One call takes all runs of a fault and module, since each call reads and checks the whole file again.
-group() {
-  IFS=$'\t' read -r f mod <<< "$1"
-  fault "$f" "$M" || { echo "BAD $f no copy"; return; }
-  rows=$(awk -F'\t' -v f="$f" -v m="$mod" '$1 == f && ($4 == "" ? "wayAReadService" : $4) == m {print $2 "\t" $3}' "$R")
-  out=$(one "$work/v/$f/way_a.qnt" "$mod" "^($(cut -f1 <<< "$rows" | paste -sd '|'))\$")
-  while IFS=$'\t' read -r run want; do
-    if grep -qE "^ *[0-9]+\) $run failed" <<< "$out"; then got=red
-    elif grep -qE "ok $run passed" <<< "$out"; then got=green
-    else got=none; fi
-    [ "$got" = "$want" ] && echo "OK $f $run $got" || echo "WRONG $f $run want=$want got=$got"
-  done <<< "$rows"
-  grep -oE '(QNT[0-9]+).{0,110}' <<< "$out" | sort | uniq -c | sed "s/^/ERRORS $f /" | head -4
+# Work items are lines "FILE<tab>MODULE<tab>TAG<tab>name|name|...". Many runs in one call exhaust the checker's
+# memory, and each call reads and checks the whole file again, so a call takes a few names.
+item() {
+  IFS=$'\t' read -r file mod tag names <<< "$1"
+  local out t=$SECONDS; out=$(one "$file" "$mod" "^($names)\$"); local e=$?
+  printf '%s\n' "$out" > "$(mktemp "$work/out/$tag.$mod.XXXXXX")"
+  tr '|' '\n' <<< "$names" | while read -r run; do
+    if grep -qE "^ *[0-9]+\) $run failed" <<< "$out"; then echo "$tag $mod $run red"
+    elif grep -qE "ok $run passed" <<< "$out"; then echo "$tag $mod $run green"
+    else echo "$tag $mod $run none"; fi
+  done
+  echo "# $tag $mod exit=$e seconds=$((SECONDS-t))"
 }
-export -f group
-table() { export M=$1 R=$2; awk -F'\t' '{print $1 "\t" ($4 == "" ? "wayAReadService" : $4)}' "$2" | sort -u | xargs -d '\n' -P "${P:-6}" -I{} bash -c 'group "$1"' _ {} > "$work/table.out" 2>&1; sort "$work/table.out"; echo "rows=$(wc -l < "$2") ok=$(grep -c '^OK' "$work/table.out") wrong=$(grep -cE '^(WRONG|BAD)' "$work/table.out")"; [ "$(grep -c '^OK' "$work/table.out")" = "$(wc -l < "$2")" ]; }
+export -f item
+mkdir -p "$work/out"
+# items FILE TAG MODULE REGEX: the runs of a module by name, in groups.
+items() { awk -v m="$3" -v re="$4" '/^module /{on = ($2 == m)} on && /^ +run /{sub(/=.*/, "", $2); sub(/\(.*/, "", $2); if ($2 ~ re) print $2}' "$1" |
+  xargs -n "${B:-20}" | while read -r l; do printf '%s\t%s\t%s\t%s\n' "$1" "$3" "$2" "${l// /|}"; done; }
+work_off() { xargs -d '\n' -P "${P:-6}" -I{} bash -c 'item "$1"' _ {}; }
+# The errors of the failed runs of a tag.
+why() { cat "$work"/out/"$1".* 2>/dev/null | awk '/^ +[0-9]+ (passing|failed)/{next} /^ +[0-9]+\) .*:$/{on = 1} on' | head -"${WHY:-160}"; }
 
-rig() { # FILE: the other modules' literal cases
-  local bad=0 mod
-  for mod in $(awk '/^module /{m=$2} /^ +run /{print m}' "$1" | uniq | grep -vE 'wayAReadService|wayATiny'); do
-    echo "--- $mod"; one "$1" "$mod" '(CaseTest|Case(Behind|Row|Stays|Rec))$' || bad=1
-  done; return $bad; }
-tiny() { # FILE: cases that need one session
-  local bad=0 mod; variant one 's/^  pure val SESSIONS = Set("s1", "s2")$/  pure val SESSIONS = Set("s1")/' "$1" || return 1
-  for mod in wayATinyLossRuns wayATinyLostRuns; do echo "--- $mod"; one "$work/v/one/way_a.qnt" $mod 'CaseTest$' || bad=1; done; return $bad; }
-single() { # FILE: cases of the two modes of single writes
-  local bad=0 mode
-  for mode in single single-own; do variant $mode "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" "$1" || return 1
-    echo "--- $mode"; one "$work/v/$mode/way_a.qnt" wayARuns 'CaseSingle$' || bad=1; done; return $bad; }
+all_green() { # TAG, items on stdin: each run must pass
+  work_off > "$work/$1.got" 2>&1; sort "$work/$1.got"
+  echo "$1: green=$(grep -c ' green$' "$work/$1.got") red=$(grep -c ' red$' "$work/$1.got") none=$(grep -c ' none$' "$work/$1.got")"
+  grep -qE ' (red|none)$' "$work/$1.got" && { why "$1"; return 1; }; return 0; }
+cases() { items "$m" cases wayAReadService '^rs.*CaseTest$' | all_green cases; }
+rig() { # FILE TAG: the literal cases of the other modules, then those of one session and of the single writes
+  local mod mode
+  { for mod in $(awk '/^module /{m=$2} /^ +run /{print m}' "$1" | uniq | grep -vE 'wayAReadService|wayATiny'); do items "$1" "$2" "$mod" '(CaseTest|Case(Behind|Row|Stays|Rec))$'; done
+    variant "$2-one" 's/^  pure val SESSIONS = Set("s1", "s2")$/  pure val SESSIONS = Set("s1")/' "$1" >&2 &&
+      for mod in wayATinyLossRuns wayATinyLostRuns; do items "$work/v/$2-one/way_a.qnt" "$2" $mod 'CaseTest$'; done
+    for mode in single single-own; do variant "$2-$mode" "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" "$1" >&2 &&
+      items "$work/v/$2-$mode/way_a.qnt" "$2.$mode" wayARuns 'CaseSingle$'; done; } | all_green "$2"; }
+# Each line of a table: fault, run, "red" or "green", module. The run must be red or green on the fault's copy.
+table() { # FILE TABLE
+  local f mod; cut -f1 "$2" | sort -u | while read -r f; do fault "$f" "$1" || echo "BAD $f no copy"; done
+  awk -F'\t' '{k = $1 "\t" ($4 == "" ? "wayAReadService" : $4); a[k] = a[k] (a[k] == "" ? "" : "|") $2} END {for (k in a) print k "\t" a[k]}' "$2" | sort |
+    while IFS=$'\t' read -r f mod names; do printf '%s\t%s\t%s\t%s\n' "$work/v/$f/way_a.qnt" "$mod" "$f" "$names"; done | work_off > "$work/table.got" 2>&1
+  awk -F'\t' 'NR == FNR {split($0, g, " "); got[g[1], g[3]] = g[4]; next} {v = got[$1, $2]; w = v == $3; print (w ? "OK" : "WRONG"), $1, $2, "want=" $3, "got=" v; n += w; bad += !w} END {print "rows=" n + bad, "ok=" n, "wrong=" bad; exit bad > 0}' "$work/table.got" "$2"; }
 search() { local main=$1 inv=$2; shift 2; timeout -k 10 "$LIMIT" "$q" run "$m" --main "$main" --invariant "$inv" --max-steps "${STEPS:-40}" --max-samples "${SAMPLES:-10000}" --seed "${SEED:-0x91}" "$@"; }
 
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
@@ -65,15 +75,16 @@ for want in "$@"; do
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $want exit=not-started seconds=0"; rc=1; continue; }
   case $want in
     new) step new one "$m" wayAReadService "$new" || rc=1 ;;
-    cases) step cases one "$m" wayAReadService '^rs.*CaseTest$' || rc=1 ;;
-    rig) step rig rig "$m" || rc=1; step tiny tiny "$m" || rc=1; step single single "$m" || rc=1 ;;
-    rigbase) step rigbase rig $d/base.qnt; step tinybase tiny $d/base.qnt; step singlebase single $d/base.qnt ;;
+    cases) step cases cases || rc=1 ;;
+    rig) step rig rig "$m" rig || rc=1 ;;
+    rigbase) step rigbase rig $d/base.qnt rigbase ;;
     controls) step controls one "$m" wayAReadService '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed)FaultControl$' ;;
     faults) step faults table "$m" $d/faults-new.tsv || rc=1 ;;
     oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
     list) step list search wayAListSim checks "${seen[@]}" || rc=1 ;;
     service) step service search wayAReadServiceSim checks "${seen[@]}" || rc=1 ;;
     joined) step joined search wayASim wayAChecks || rc=1 ;;
+    help) step help "$q" test --help ;;
     *) step extra-"${want%%=*}" bash -c "${want#*=}" || rc=1 ;;
   esac
 done
