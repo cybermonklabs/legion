@@ -66,6 +66,12 @@ const RoleTopicPrefix = "notifications.role."
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
 
+// DispatchRecordTopicPrefix begins each issue's plan and step records.
+const DispatchRecordTopicPrefix = "notifications.dispatch.record."
+
+// PrivatePrefix begins a private project's physical subject wrapper.
+const PrivatePrefix = "private."
+
 const DispatchServerStartedSubject = "notifications.dispatch.server.started"
 
 // NoProject is the project token of a message name that belongs to no project: an agent message
@@ -534,6 +540,7 @@ var DispatchEventTypes = []string{
 	"message.delivery",
 	"message.edited",
 	"message.withdrawn",
+	"node.changed",
 	"plan.recorded",
 	"priority.updated",
 	"project.access_changed",
