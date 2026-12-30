@@ -204,6 +204,7 @@ export function AgentConversationPage({
     conversation,
     hasReplayOrCommands,
     history,
+    pictureReports,
     replayedIds,
     replays,
     responding,
@@ -553,6 +554,7 @@ export function AgentConversationPage({
           front={threadFront}
           history={history}
           lineHold={lineHold}
+          pictureReports={pictureReports}
           modes={modes}
           notice={texts?.notice}
           onPickMode={setPicked}
