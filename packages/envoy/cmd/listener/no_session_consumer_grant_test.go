@@ -523,12 +523,16 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 		walks bool
 		cfg   config.Service
 	}{
-		{"beside envoy-dispatch", false, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: true}},
-		{"under a shared listener's grant", true, config.Service{MachineID: grantedListenerMachine, NATSURLs: []string{grantedListenerURL}}},
+		{"beside envoy-dispatch", false, config.Service{MachineID: besideDispatchMachine, NoSessionConsumerGrant: true}},
+		{"under a shared listener's grant", true, config.Service{MachineID: grantedListenerMachine}},
 	} {
 		t.Run("a pass of the expiry walk "+walker.name, func(t *testing.T) {
 			const old = 49 * time.Hour
 			ctx := testwait.Context(t)
+			granted, adminURL, url, listenerURL := grantedHub(t)
+			if walker.walks {
+				url = listenerURL
+			}
 			own := relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, adminURL), adminURL), adminURL, relayPauseFirst, relayPauseMax, nil)
 			known := openKnownSessionsOn(t, own.harness.client.Conn, time.Now)
 			own.deps.known, own.deps.delivery.known, own.relays.cfg.known = known, known, known
@@ -550,7 +554,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				t.Fatalf("take the settled position off the record of %s: %v", stopped, err)
 			}
 
-			server := testnats.StartUnansweredRelayOn(t, walker.cfg.NATSURLs[0], "expiry.unused")
+			server := testnats.StartUnansweredRelayOn(t, url, "expiry.unused")
 			cfg := walker.cfg
 			cfg.NATSURLs = []string{server.URL()}
 			l := startGrantedListenerWithRoutes(t, adminURL, cfg, time.Now)
