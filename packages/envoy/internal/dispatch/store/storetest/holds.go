@@ -26,6 +26,15 @@ func LetSitIdle(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// HoldUpkeepSlot takes in tx the search upkeep slot of owner's items of kind, as a write of one of them does, and holds
+// it until tx ends.
+func HoldUpkeepSlot(t testing.TB, tx pgx.Tx, kind, owner string) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `select public.search_upkeep_touch_slots(array[public.search_upkeep_slot($1, $2)])`, kind, owner); err != nil {
+		t.Fatalf("take the search upkeep slot of %s %s: %v", kind, owner, err)
+	}
+}
+
 var storesSitIdle bool
 
 // LetStoresSitIdle takes store.IdleTransactionTimeout off the sessions of each store that this package gives a test, for a
