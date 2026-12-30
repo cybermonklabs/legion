@@ -59,6 +59,9 @@ STOPPED = "::error title=Expired build not repeated::"
 REPORTED = "::warning title=Expired build not stopped (report only)::"
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z")
 CLOSED = re.compile(r"##\[error\]Process completed with exit code (\d+)\.")
+# The runner's exit line when a mask matches the exit code. A test's output can register one: the runner reads workflow
+# commands in Bazel's stdout, where a failed test's output is. The exit code is then unknown, so the re-run builds.
+MASKED = "##[error]Process completed with exit code ***."
 TIMED_OUT = re.compile(r"##\[error\]The action '(.*)' has timed out after \d+ minutes\.")
 CANCELED = "##[error]The operation was canceled."
 HEADER_END = "##[endgroup]"
@@ -148,6 +151,8 @@ def ending(log, seconds=None):
     while lines and (CLOSED.fullmatch(lines[-1]) or TIMED_OUT.fullmatch(lines[-1]) or lines[-1] == CANCELED):
         closing.insert(0, lines.pop())
     if not closing:
+        if lines and lines[-1] == MASKED:
+            raise Unreadable("the runner masked the step's exit code")
         raise Unreadable("its log has no closing line from the runner")
     header = lines.index(HEADER_END) + 1 if HEADER_END in lines else 0
     budget = next((int(match.group(1)) for match in map(PREPARE.fullmatch, lines[:header]) if match), None)

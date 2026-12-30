@@ -754,6 +754,15 @@ class DecisionTest(unittest.TestCase):
                 self.assertFalse(given.stop)
                 self.assertTrue(given.message.startswith("::warning::UNKNOWN: "), given.message)
 
+    def test_a_masked_exit_code_lets_the_re_run_build_and_says_so(self):
+        # Review round 2 of this pull request: a test's output can register "124" as a mask, and the runner then writes
+        # "***" in its exit line. The exit code is unknown, so the re-run builds, and the verdict says why.
+        jobs, attempt, _, _ = CASES["exit 124 when the tests ran out of time"]
+        given = gate.decide(jobs, attempt, RUNNER, read_from({1: step_log("***", "[1 / 2] Compiling")}))
+        self.assertFalse(given.stop)
+        self.assertTrue(given.message.startswith("::warning::UNKNOWN: "), given.message)
+        self.assertIn("could not be judged: the runner masked the step's exit code", given.message)
+
     def test_an_error_while_judging_names_its_class_and_prints_no_text_of_the_log(self):
         # Review round 19: no text of the log, which a pull request's tests can write, reaches the output.
         jobs, attempt, logs, _ = CASES["exit 124 when the tests ran out of time"]
