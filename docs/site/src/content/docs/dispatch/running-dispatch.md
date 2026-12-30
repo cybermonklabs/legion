@@ -1453,6 +1453,48 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 
 The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
+### GitHub authorization rollout
+
+Deploy the readers before the workers that record pending GitHub authorization revocations.
+On a combined deployment, first split `api,rooms` and `worker` onto separate workloads using the
+currently serving image. The delivery intake and its authority replay run in the `worker` role.
+
+1. Apply the new schema using `envoy-dispatch migrate` with the release image and the target
+   database's normal migration settings. Keep worker images pinned to the previous release.
+2. Roll the `api,rooms` Deployment on its own. On Kubernetes, set the `envoy-dispatch` container
+   image on that Deployment and wait for `kubectl rollout status deployment/<api-deployment>`.
+   Verify the stamped `commit` from `GET /healthz` on each serving API replica. Wait for the old
+   API processes to finish draining before advancing.
+3. Stop every worker on the previous release before starting any worker on the new image.
+   For Kubernetes, scale each worker Deployment to zero and wait for its pods to exit.
+   An old worker that receives a parked revocation again can end a link created after the park.
+   JetStream retains raw deliveries during the worker hand-off within normal stream retention.
+   For `gcp:Dispatch`, advance the shared `envoyImage` after the API check and worker drain.
+   Restore the intended replica count after updating the image, including on autoscaled workers.
+
+A snippet request that passed its last authority check before the marker was recorded can still finish.
+A new park takes effect when its marker commits. The user's private snippet waits for replay.
+
+Parked revocations are due for replay immediately. A failed replay of an individual revocation
+starts at ten minutes of backoff, doubling to a maximum of one hour. After a worker's preceding
+pass finishes, including GitHub App reconciliation when configured, its next timer waits at
+most five minutes. A due revocation still needs an available lease and room in the batch.
+A database outage or a backlog can delay settlement further.
+
+For rollback, keep the gate-aware API serving and let the gate-aware workers drain pending
+revocations and owed GitHub authority envelopes. Stop those workers and verify that both
+populations are empty after the workers have drained. If work remains, restart the gate-aware
+workers and repeat the drain. Start the earlier workers only after that check, then return the API
+replicas to the earlier image.
+
+```sql
+select
+    (select count(*) from github_revocations_pending) as pending_revocations,
+    (select count(*) from delivery_owed_envelopes
+     where kind in ('repository', 'installation', 'installation_repositories', 'github_app_authorization'))
+        as owed_authority_envelopes;
+```
+
 ### Delivery-rank cutover
 
 The release that ranks the issues of every project by one board order across projects reads no
