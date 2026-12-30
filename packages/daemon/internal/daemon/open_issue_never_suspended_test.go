@@ -212,10 +212,31 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	apply("backward", intake.BackwardMove{Issue: backward, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"})
 	assertOpen("ordinary forward and backward transitions")
 
-	apply("running-reentry", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 20, Type: "issue.updated", Status: "todo", Title: "running", Parent: root, Rank: "D"})
-	apply("check-reentry", intake.DispatchIssue{Key: checking, ResolvedRepo: "acme/widgets", Seq: 21, Type: "issue.updated", Status: "todo", Title: "checking", Parent: root, Rank: "E"})
-	if got := readProductionCheck(t, pool, records, checking); got.Open() || got.Outcome != record.CheckNotRun {
-		t.Fatalf("production check after the merged child's request = %+v, want closed not_run", got)
+	if rows := outboxClaimRequests(t, pool, checking, "retire_look"); len(rows) != 0 {
+		t.Fatalf("production check retirements before re-entry = %+v, want none", rows)
+	}
+	reenter := func(id string, issue record.Issue, seq int64) {
+		t.Helper()
+		apply(id, asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: issue.Key, ResolvedRepo: issue.Repo,
+			Seq: seq, Type: "issue.updated", Status: "todo", Title: issue.Title, Parent: root, Rank: issue.Rank}))
+		if got := readIssue(t, pool, issue.Key); got == nil || got.Generation != issue.Generation+1 || got.ReadmittedSeq != seq {
+			t.Fatalf("issue %s after todo move %d = %+v, want readmission at generation %d", issue.Key, seq, got, issue.Generation+1)
+		}
+	}
+	reenter("running-reentry", runningIssue, 20)
+	reenter("check-reentry", issues[4], 21)
+	if got := readCheckOpenedAt(t, pool, records, check); !got.Open() || !got.LookOpen ||
+		got.MergeSHA != check.MergeSHA || got.OpenedGeneration != check.OpenedGeneration ||
+		got.Looks != check.Looks || got.CurrentLookID() != check.LookID {
+		t.Fatalf("production check after the merged child's request = %+v, want the prior check and look kept", got)
+	}
+	rows := outboxClaimRequests(t, pool, checking, "retire_look")
+	if len(rows) != 1 || rows[0].Role != check.Role || rows[0].CheckLook != check.Looks ||
+		!rows[0].CheckOpenedAt.Equal(check.OpenedAt) || rows[0].Reported {
+		t.Fatalf("production check retirements after re-entry = %+v, want the unreported look of the prior check retired", rows)
+	}
+	if retired, err := rows[0].ClaimOf("legion", checking); err != nil || retired != implementer {
+		t.Fatalf("the retired look belongs to %s, %v, want %s", retired, err, implementer)
 	}
 	assertOpen("child re-entry")
 
