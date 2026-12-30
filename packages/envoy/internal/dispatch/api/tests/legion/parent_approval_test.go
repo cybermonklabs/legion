@@ -41,7 +41,7 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 		}
 		if want, ok := wantVersions[payload.ArtifactID]; !ok || payload.Version != want ||
 			payload.Kind != "parent_owner" || payload.Actor.Kind != "session" || payload.Actor.ID != apitest.BrokerTestSession ||
-			payload.ContentSHA256 == nil || payload.ParentIssueKey == nil || *payload.ParentIssueKey != f.Parent.Key {
+			payload.ContentSHA256.Value == nil || payload.ParentIssueKey == nil || *payload.ParentIssueKey != f.Parent.Key {
 			t.Fatalf("unexpected approval event: %s", event.Payload)
 		}
 		delete(wantVersions, payload.ArtifactID)
@@ -398,7 +398,10 @@ func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {
 
 func TestParentApprovalOpenAPIDescribesItsRequiredShape(t *testing.T) {
 	t.Parallel()
-	schema := testserver.NewTourContract(t).SchemaAt(t, "components", "schemas", "ParentApprovalInput")
+	schema, err := testserver.NewTourContract(t).CompileAt("components", "schemas", "ParentApprovalInput")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		body string
 		want bool

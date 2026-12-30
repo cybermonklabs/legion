@@ -4,9 +4,9 @@
 # must fail: TestTheStepReadChecksTheExpectedRender/without-a-level
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -391,7 +391,7 @@
+@@ -384,7 +384,7 @@
  	if err != nil {
- 		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
+ 		return invalidExpectedRender(path, err)
  	}
 -	if level >= needed {
 +	if level >= 0 {

@@ -585,7 +585,6 @@
 ["TestDeleteSessionHandler_RefusesAMomentThatIsNotMilliseconds"]	270
 ["TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer"]	270
 ["TestDeregistrationOfTheSessionsOwnInstanceDeletesItsConsumer"]	270
-["TestDispatchClientSendFrameModeIsGuardedEndToEnd"]	270
 ["TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp"]	270
 ["TestDurableConsumerSurvivesUnsubscribe"]	270
 ["TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing"]	270
@@ -690,7 +689,6 @@
 ["TestPublishHandler_ReportsRoleHolderOnlyWhenLive"]	270
 ["TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise"]	270
 ["TestRaisingTheStreamMovesTheListenersDurableToThreeCopies"]	270
-["TestReachesProjectReadsEachFamilyAProjectIsNamedIn"]	270
 ["TestRebuildingALostDurableConsumerReplacesItsSubscription"]	270
 ["TestReconnectHandOverFailureNamesItsCause"]	270
 ["TestReconnectRouteBudgetsFitTheClientAttempt"]	270
@@ -814,7 +812,6 @@
 ["TestTheInterestListAnswersTheRowsThatFollowASubject"]	270
 ["TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget"]	270
 ["TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests"]	270
-["TestTheKeptDeliveryRetentionsHourIsTheKeepWindow"]	270
 ["TestTheKeptLaneSweepHandsACopyToAHolderWhileTheSessionsCopyIsBehind"]	270
 ["TestTheLastDeliveryAfterAnUnansweredRecordReadOffersTheHandoff"]	270
 ["TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux"]	270
