@@ -386,8 +386,6 @@ export interface ApprovalChipProps {
   keepActionsTogether?: boolean;
   size?: "compact" | "default";
   onReviewed?(): void;
-  onReviewSent?(): void;
-  onReviewFailed?(): void;
 }
 
 interface DocumentReview {
@@ -403,8 +401,6 @@ export function ApprovalChip({
   artifact,
   keepActionsTogether = false,
   layout = "inline",
-  onReviewFailed,
-  onReviewSent,
   onReviewed,
   size = "default",
   variant = "list",
@@ -446,7 +442,6 @@ export function ApprovalChip({
           press: at,
         });
       }
-      onReviewFailed?.();
     },
     onKeptError: (error, write) => {
       const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions);
@@ -671,7 +666,6 @@ export function ApprovalChip({
                   setKeptRefusal(null);
                   setFormRefusal(formRefusalKey, undefined);
                   if (page !== null) sendWatched("approved");
-                  onReviewSent?.();
                   const chip = chipRef.current;
                   review.mutate({
                     artifact,
@@ -749,7 +743,6 @@ export function ApprovalChip({
             submitGuard.guard(() => {
               setKeptRefusal(null);
               sendWatched("changes_requested");
-              onReviewSent?.();
               review.mutate({
                 artifact,
                 input: { reason, state: "changes_requested" },

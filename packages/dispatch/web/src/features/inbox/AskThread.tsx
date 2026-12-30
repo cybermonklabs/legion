@@ -484,7 +484,6 @@ export interface AskThreadProps {
   order: ThreadOrder;
   quote?: { readonly key: MutationKey; readonly ref: QuoteRef };
   unread?: ReadonlySet<string>;
-  repliesWhileOpen?: boolean;
   framed?: boolean;
   threadOn?: OpenAskOwner | null;
 }
@@ -501,7 +500,6 @@ export function AskThread({
   order,
   quote,
   unread,
-  repliesWhileOpen = false,
   threadOn,
   framed = false,
 }: AskThreadProps): ReactNode {
@@ -557,7 +555,7 @@ export function AskThread({
     />
   );
   const unsentReply = useUnsentReply(ask);
-  const composer = !showComposer ? null : repliesWhileOpen || takesReply(ask) ? (
+  const composer = !showComposer ? null : takesReply(ask) ? (
     <AskReplyComposer ask={ask} quoteKey={quote?.key} uploadOwner={uploadOwner} />
   ) : unsentReply === "" ? null : (
     <UnsentReply text={unsentReply} />
