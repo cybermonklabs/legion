@@ -515,7 +515,7 @@ The three share one module, which pins their dependency versions, and one image;
   A write locks the revision of each project that its search of the links found, whatever the project's visibility, in key order, because a visibility switch that commits while the write waits changes which of them count the issue.
   A switch or a delivery searches again once it holds them, and where the set grew it gives back every revision before it waits for the larger set, so it holds none while it waits for a lower one.
   An issue write does the same with the owner locks of those projects, and after them the set stands, because a write of a link holds the owners of the projects at both its ends.
-  It judges the order by the revision it read as well as by the keys, since a switch takes no owner lock and can commit during the write.
+  It judges the order by the revision it read as well as by the keys, since a switch takes no owner lock of the other projects whose order it moves and can commit during the write.
   The search refuses every isolation but READ COMMITTED with SQLSTATE `55000`, also where nothing competes, because a fixed snapshot misses a link that another write commits meanwhile.
   The trigger on `projects` raises, in the switch's own transaction, the revision of each project that counts the switched issues while they are public, so a switch by SQL cannot change an order that keeps its revision.
   It runs once for a statement, so one `UPDATE` of several projects takes one set of locks.
