@@ -15,6 +15,17 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test_part
 def listener_test_parts(name, cases, parts, services = None, case_caps = None):
     for index in range(parts):
         label = name if index == 0 else "%s_shard_%d" % (name, index + 1)
+        if label == "listener_group1_test_shard_8":
+            # wip/bdlc-flake8 repeat: one case, 50 runs in one process.
+            go_test_part(
+                name = label,
+                of = "listener_test",
+                args = ["-test.run", anchored(["TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule"]), "-test.count=50", "-test.v"],
+                deadline = 840,
+                services = services,
+                shared = True,
+            )
+            continue
         go_test_part(
             name = label,
             case_caps = case_caps,
