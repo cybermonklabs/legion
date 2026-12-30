@@ -53,7 +53,7 @@ type slot struct {
 // is added to the next.
 type Lines struct {
 	out      io.Writer
-	warn     *slog.Logger
+	warn     slog.Handler
 	outcomes *metrics.Counter
 	maxLines int
 	maxBytes int
@@ -94,7 +94,7 @@ func NewLineCounter(registry *metrics.Registry, name, lines string) *metrics.Cou
 // buffers it holds, including queued, in-flight and recycled buffers, add up to at most 3*maxBytes,
 // and to at most maxBytes+maxBytes/maxLines while no line is queued or in a Write: it keeps no
 // buffer larger than maxBytes/maxLines. The caller closes it (Close).
-func NewLines(out io.Writer, warn *slog.Logger, outcomes *metrics.Counter, maxLines, maxBytes int) *Lines {
+func NewLines(out io.Writer, warn slog.Handler, outcomes *metrics.Counter, maxLines, maxBytes int) *Lines {
 	l := &Lines{
 		out:      out,
 		warn:     warn,
@@ -219,7 +219,7 @@ func (l *Lines) writeLine(s *slot) {
 func (l *Lines) writeWarn(dropped int64) {
 	record := slog.NewRecord(time.Now(), slog.LevelWarn, "dispatch: a full queue dropped log writes", 0)
 	record.AddAttrs(slog.Int64("dropped", dropped))
-	if err := l.warn.Handler().Handle(context.Background(), record); err != nil {
+	if err := l.warn.Handle(context.Background(), record); err != nil {
 		l.mu.Lock()
 		l.dropped += dropped
 		l.mu.Unlock()
@@ -229,9 +229,9 @@ func (l *Lines) writeWarn(dropped int64) {
 // Close stops taking lines (a line offered after it is dropped), waits for the writer to write
 // the queued ones, and the WARN of the drops before it, for at most bound, then counts each line
 // still queued or held in a Write abandoned and returns their number, whatever the output is doing:
-// a blocked output is left blocked, in a goroutine nothing waits for, a Write that returns after
-// the bound counts nothing, and no WARN starts after it. A second Close waits for the first and
-// returns 0. Close of a nil *Lines does nothing.
+// a blocked output is left blocked, in a goroutine nothing waits for, and a Write that returns after
+// the bound counts nothing. A second Close waits for the first and returns 0. Close of a nil *Lines
+// does nothing.
 func (l *Lines) Close(bound time.Duration) (abandoned int) {
 	if l == nil {
 		return 0

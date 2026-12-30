@@ -39,7 +39,7 @@ import (
 
 func (state *startupState) startAccessLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
-	warn := slog.New(logging.NewCloudHandler(os.Stderr)).With("queue", "access")
+	warn := logging.NewCloudHandler(os.Stderr).WithAttrs([]slog.Attr{slog.String("queue", "access")})
 	state.accessLines = accesslog.NewLines(os.Stderr, warn, outcomes, queuedWriteCap, queuedByteCap)
 	accesslog.SetOutput(state.accessLines)
 	return func() { closeAccessLines(state.accessLines, accessDrainBound) }

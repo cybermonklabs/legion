@@ -101,9 +101,11 @@ func (s *switchedLines) Write(lines []byte) (int, error) {
 
 func (state *startupState) startLogLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, diagnosticLinesMetric, diagnosticLinesHelp)
-	warn := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	state.diagnostics = accesslog.NewLines(os.Stderr, warn.With("queue", "diagnostic"), outcomes, queuedWriteCap, queuedByteCap)
-	state.stopReport = accesslog.NewLines(os.Stderr, warn.With("queue", "stop-report"), outcomes, queuedWriteCap, queuedByteCap)
+	queueNamed := func(name string) *accesslog.Lines {
+		warn := slog.NewTextHandler(os.Stderr, nil).WithAttrs([]slog.Attr{slog.String("queue", name)})
+		return accesslog.NewLines(os.Stderr, warn, outcomes, queuedWriteCap, queuedByteCap)
+	}
+	state.diagnostics, state.stopReport = queueNamed("diagnostic"), queueNamed("stop-report")
 	state.log.queue.Store(state.diagnostics)
 	return state.closeLogLines
 }

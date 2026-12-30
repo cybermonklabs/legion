@@ -171,16 +171,16 @@ var lineTime = regexp.MustCompile(`^(?:\{"time":"[^"]*",|time=\S+ )`)
 
 func untimed(line string) string { return lineTime.ReplaceAllString(line, "") }
 
-func accessWarner(out io.Writer) *slog.Logger {
-	return slog.New(logging.NewCloudHandler(out)).With("queue", "access")
+func accessWarner(out io.Writer) slog.Handler {
+	return logging.NewCloudHandler(out).WithAttrs([]slog.Attr{slog.String("queue", "access")})
 }
 
 func accessWarn(dropped int) string {
 	return fmt.Sprintf(`"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"access","dropped":%d}`+"\n", dropped)
 }
 
-func diagnosticWarner(out io.Writer) *slog.Logger {
-	return slog.New(slog.NewTextHandler(out, nil)).With("queue", "diagnostic")
+func diagnosticWarner(out io.Writer) slog.Handler {
+	return slog.NewTextHandler(out, nil).WithAttrs([]slog.Attr{slog.String("queue", "diagnostic")})
 }
 
 func diagnosticWarn(dropped int) string {
@@ -413,7 +413,7 @@ func TestLinesAllocatesNoBufferPerLine(t *testing.T) {
 	lines := NewLines(writerFunc(func(p []byte) (int, error) {
 		written <- struct{}{}
 		return len(p), nil
-	}), slog.New(slog.DiscardHandler), nil, 8, 16<<10)
+	}), slog.DiscardHandler, nil, 8, 16<<10)
 	t.Cleanup(func() { lines.Close(time.Minute) })
 	line := []byte(strings.Repeat("x", 512) + "\n")
 	allocs := testing.AllocsPerRun(200, func() {
@@ -450,7 +450,7 @@ func TestLinesBoundsTheBuffersItHolds(t *testing.T) {
 			<-gate
 			got = append(got, len(p))
 			return len(p), nil
-		}), slog.New(slog.DiscardHandler), nil, maxLines, maxBytes)
+		}), slog.DiscardHandler, nil, maxLines, maxBytes)
 		defer lines.Close(time.Minute)
 
 		full, drained := 0, 0
@@ -496,7 +496,7 @@ func TestLinesReleasesAbandonedBuffersAfterALateWrite(t *testing.T) {
 		lines := NewLines(writerFunc(func(p []byte) (int, error) {
 			<-gate
 			return len(p), nil
-		}), slog.New(slog.DiscardHandler), nil, maxLines, maxBytes)
+		}), slog.DiscardHandler, nil, maxLines, maxBytes)
 		defer func() {
 			if gate != nil {
 				close(gate)
@@ -539,7 +539,7 @@ type steppedRig struct {
 	release chan error
 }
 
-func newSteppedRig(t *testing.T, warner func(io.Writer) *slog.Logger, maxLines int) *steppedRig {
+func newSteppedRig(t *testing.T, warner func(io.Writer) slog.Handler, maxLines int) *steppedRig {
 	t.Helper()
 	rig := &steppedRig{linesRig: linesRig{registry: metrics.New()}, entered: make(chan string, 16), release: make(chan error, 1)}
 	output := writerFunc(func(p []byte) (int, error) {
@@ -583,7 +583,7 @@ func TestLinesWarnsOfItsDropsBetweenQueuedLines(t *testing.T) {
 	t.Parallel()
 	for _, queue := range []struct {
 		name   string
-		warner func(io.Writer) *slog.Logger
+		warner func(io.Writer) slog.Handler
 		warn   func(dropped int) string
 	}{
 		{"diagnostic", diagnosticWarner, diagnosticWarn},

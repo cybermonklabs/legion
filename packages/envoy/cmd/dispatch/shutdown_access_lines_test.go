@@ -56,7 +56,7 @@ func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 	log := &logtest.Buffer{}
 	stderr := &gatedWriter{gate: make(chan struct{}), log: log}
 	outcomes := accesslog.NewLineCounter(registry, accesslog.LinesMetric, "Access lines")
-	lines := accesslog.NewLines(stderr, slog.New(logging.NewCloudHandler(stderr)), outcomes, queuedWriteCap, queuedByteCap)
+	lines := accesslog.NewLines(stderr, logging.NewCloudHandler(stderr), outcomes, queuedWriteCap, queuedByteCap)
 	t.Cleanup(func() {
 		stderr.open()
 		lines.Close(accessDrainBound)
@@ -201,7 +201,6 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	result := encodedBody(t, map[string]string{"check": "c-pipe", "verdict": "fail", "commit": strings.Repeat("c", 40)})
 	answered, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
-	dropped := diagnosticLinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
 	dryRuns := func(phase string) {
 		t.Helper()
 		t.Logf("dry-run round: %s", phase)
@@ -220,8 +219,8 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 		}
 	}
 	dryRuns("with the pipe full, before any notification")
-	for batch := 1; metricSample(t, scrapeMetrics(t, p), dropped) == 0; batch++ {
-		if _, err := database.Pool.Exec(answered, `select pg_notify('dispatch_test_hooks', n::text) from generate_series(1, 1024) n`); err != nil {
+	for batch := 1; metricSample(t, scrapeMetrics(t, p), droppedDiagnosticLines) == 0; batch++ {
+		if _, err := database.Pool.Exec(answered, sendNotificationsDispatchLogs); err != nil {
 			t.Fatalf("send Dispatch notifications it logs: %v", err)
 		}
 		dryRuns(fmt.Sprintf("after notification batch %d", batch))
@@ -280,7 +279,7 @@ func TestABlockedLogPipeHoldsNoGitHubCall(t *testing.T) {
 		permissions: map[string]string{"contents": "read", "metadata": "read"}})
 	stderr := &gatedWriter{gate: make(chan struct{}), log: &logtest.Buffer{}}
 	t.Cleanup(stderr.open)
-	state := &startupState{diagnostics: accesslog.NewLines(stderr, slog.New(slog.NewTextHandler(stderr, nil)), nil, queuedWriteCap, queuedByteCap)}
+	state := &startupState{diagnostics: accesslog.NewLines(stderr, slog.NewTextHandler(stderr, nil), nil, queuedWriteCap, queuedByteCap)}
 	counter := state.countGitHubCalls()
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
 	testwait.Returns(t, "GitHub calls behind a checkpoint, with standard error held", func() {
@@ -348,7 +347,7 @@ func TestAStopPastItsExitBudgetWaitsForNoBlockedLogLine(t *testing.T) {
 				defer stderr.open()
 				registry := metrics.New()
 				outcomes := accesslog.NewLineCounter(registry, diagnosticLinesMetric, diagnosticLinesHelp)
-				warn := slog.New(slog.NewTextHandler(stderr, nil))
+				warn := slog.NewTextHandler(stderr, nil)
 				began := time.Now()
 				state := &startupState{
 					log:          &switchedLines{},

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -24,7 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const droppedDiagnosticLines = diagnosticLinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
+const (
+	droppedDiagnosticLines        = diagnosticLinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
+	sendNotificationsDispatchLogs = `select pg_notify('dispatch_test_hooks', n::text) from generate_series(1, 1024) n`
+)
 
 func refuseEveryNewProject(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -43,8 +45,8 @@ type offeredWrites struct {
 
 func (o *offeredWrites) Write(text []byte) (int, error) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.texts = append(o.texts, string(text))
+	o.mu.Unlock()
 	return o.log.Write(text)
 }
 
@@ -66,11 +68,10 @@ func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 	registry := metrics.New()
 	reader, stderr := io.Pipe()
 	outcomes := accesslog.NewLineCounter(registry, diagnosticLinesMetric, diagnosticLinesHelp)
-	lines := accesslog.NewLines(stderr, slog.New(slog.NewTextHandler(stderr, nil)), outcomes, queued, queuedByteCap)
+	lines := accesslog.NewLines(stderr, slog.NewTextHandler(stderr, nil), outcomes, queued, queuedByteCap)
 	log := &switchedLines{direct: stderr}
 	log.queue.Store(lines)
 	offered := &offeredWrites{log: log}
-	logtest.SetDefault(t, slog.NewTextHandler(offered, nil))
 	t.Cleanup(accesslog.SetOutput(io.Discard))
 
 	mux := http.NewServeMux()
@@ -90,16 +91,14 @@ func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 		_ = reader.Close()
 		lines.Close(time.Minute)
 	})
-	client := server.Client()
-	client.Timeout = 30 * time.Second
-	send := func(method, path, body string) (status int, err error) {
-		request, err := http.NewRequestWithContext(t.Context(), method, server.URL+path, strings.NewReader(body))
+	send := func(ctx context.Context, method, path, body string) (status int, err error) {
+		request, err := http.NewRequestWithContext(ctx, method, server.URL+path, strings.NewReader(body))
 		if err != nil {
 			return 0, err
 		}
 		request.Header = asUser(dispatchTestLogin)
 		request.Header.Set("Content-Type", "application/json")
-		response, err := client.Do(request)
+		response, err := server.Client().Do(request)
 		if err != nil {
 			return 0, err
 		}
@@ -107,10 +106,11 @@ func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 		_, err = io.Copy(io.Discard, response.Body)
 		return response.StatusCode, err
 	}
-	if status, err := send(http.MethodPost, "/api/v1/projects", `{"key":"FULL","name":"A full log queue"}`); err != nil || status != http.StatusCreated {
+	if status, err := send(testwait.Context(t), http.MethodPost, "/api/v1/projects", `{"key":"FULL","name":"A full log queue"}`); err != nil || status != http.StatusCreated {
 		t.Fatalf("create the project of the searchable write: %d, %v", status, err)
 	}
 	refuseEveryNewProject(t, database)
+	logtest.SetDefault(t, slog.NewTextHandler(offered, nil))
 
 	_, _ = io.WriteString(lines, "the write that the blocked output holds\n")
 	if _, err := io.ReadFull(reader, make([]byte, 1)); err != nil {
@@ -121,7 +121,7 @@ func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 	}
 	before, droppedBefore := offered.read(t, registry)
 
-	client.Timeout = time.Second
+	const within = time.Second
 	for _, request := range []struct {
 		name, method, path, body string
 		status                   int
@@ -133,27 +133,28 @@ func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 		{"a panic after the header", http.MethodGet, "/committed-panic", "", http.StatusAccepted, true, `level=ERROR msg="dispatch: a handler panicked"`},
 		{"a searchable write", http.MethodPost, "/api/v1/issues", `{"project":"FULL","title":"A write that logs its commit"}`, http.StatusCreated, false, store.SearchWriteCommittedLine},
 	} {
-		earlier, _ := offered.read(t, registry)
-		type answer struct {
-			status int
-			err    error
-		}
-		read := make(chan answer, 1)
-		go func() {
-			status, err := send(http.MethodGet, "/api/v1/projects", "")
-			read <- answer{status, err}
-		}()
-		status, err := send(request.method, request.path, request.body)
-		if status != request.status || (err != nil) != request.cut || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("%s with the log queue full: status %d, %v; want %d within %s, with its body cut: %t", request.name, status, err, request.status, client.Timeout, request.cut)
-		}
-		if got := testwait.Receive(t, "the read beside "+request.name, read); got.err != nil || got.status != http.StatusOK {
-			t.Fatalf("a read beside %s: status %d, %v; want 200 within %s", request.name, got.status, got.err, client.Timeout)
-		}
-		texts, _ := offered.read(t, registry)
-		if own := strings.Join(texts[len(earlier):], ""); !strings.Contains(own, request.logs) {
-			t.Fatalf("%s offered the default logger %q, want a line with %s", request.name, own, request.logs)
-		}
+		t.Run(request.name, func(t *testing.T) {
+			earlier, _ := offered.read(t, registry)
+			answering, cancel := context.WithTimeout(t.Context(), within)
+			defer cancel()
+			var both sync.WaitGroup
+			both.Go(func() {
+				if status, err := send(answering, http.MethodGet, "/api/v1/projects", ""); err != nil || status != http.StatusOK {
+					t.Errorf("the read beside it: status %d, %v; want 200 within %s", status, err, within)
+				}
+			})
+			both.Go(func() {
+				status, err := send(answering, request.method, request.path, request.body)
+				if status != request.status || (err != nil) != request.cut || answering.Err() != nil {
+					t.Errorf("with the log queue full: status %d, %v; want %d within %s, with its body cut: %t", status, err, request.status, within, request.cut)
+				}
+			})
+			both.Wait()
+			texts, _ := offered.read(t, registry)
+			if own := strings.Join(texts[len(earlier):], ""); !strings.Contains(own, request.logs) {
+				t.Errorf("it offered the default logger %q, want a line with %s", own, request.logs)
+			}
+		})
 	}
 
 	after, droppedAfter := offered.read(t, registry)
@@ -178,8 +179,10 @@ func TestEachLogQueueNamesItselfInItsWarn(t *testing.T) {
 	state := &startupState{met: metrics.New(), log: &switchedLines{direct: io.Discard}}
 	closeLogLines, closeAccessLines := state.startLogLines(), state.startAccessLines()
 	tooLong := make([]byte, queuedByteCap+1)
-	for _, lines := range []*accesslog.Lines{state.diagnostics, state.stopReport, state.accessLines} {
-		_, _ = lines.Write(tooLong)
+	for i, lines := range []*accesslog.Lines{state.diagnostics, state.stopReport, state.accessLines} {
+		for range i + 1 {
+			_, _ = lines.Write(tooLong)
+		}
 	}
 	closeAccessLines()
 	closeLogLines()
@@ -190,8 +193,8 @@ func TestEachLogQueueNamesItselfInItsWarn(t *testing.T) {
 	}
 	for _, want := range []string{
 		` level=WARN msg="dispatch: a full queue dropped log writes" queue=diagnostic dropped=1` + "\n",
-		` level=WARN msg="dispatch: a full queue dropped log writes" queue=stop-report dropped=1` + "\n",
-		`,"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"access","dropped":1}` + "\n",
+		` level=WARN msg="dispatch: a full queue dropped log writes" queue=stop-report dropped=2` + "\n",
+		`,"severity":"WARNING","message":"dispatch: a full queue dropped log writes","queue":"access","dropped":3}` + "\n",
 	} {
 		if strings.Count(string(written), want) != 1 {
 			t.Errorf("standard error lacks one line that ends with %q:\n%s", want, written)
@@ -220,8 +223,9 @@ func TestAFullLogPipeHoldsNoFailedWrite(t *testing.T) {
 	defer cancelFilling()
 	dropped := func() float64 { return metricSample(t, scrapeMetrics(t, p), droppedDiagnosticLines) }
 	for dropped() == 0 {
-		if _, err := database.Pool.Exec(filling, `select pg_notify('dispatch_test_hooks', n::text) from generate_series(1, 1024) n`); err != nil {
-			t.Fatalf("send Dispatch notifications it logs, until its log queue drops one: %v", err)
+		if _, err := database.Pool.Exec(filling, sendNotificationsDispatchLogs); err != nil {
+			t.Errorf("send Dispatch notifications it logs, until its log queue drops one: %v", err)
+			break
 		}
 	}
 	last := 0.0
