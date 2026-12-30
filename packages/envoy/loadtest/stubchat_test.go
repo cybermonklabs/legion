@@ -42,14 +42,14 @@ func stubChatAsk(t *testing.T, server, key, words string) (*going.Outcome, agent
 	if err != nil {
 		t.Fatal(err)
 	}
-	pacer := modelpace.New(modelpace.Config{Quotas: map[string]int{"grok-4.7": 1_000_000}}).Join(modelpace.Share{
-		Deployment:      modelpace.Deployment{Kind: "anthropic", Host: endpoint.Host, Name: "grok-4.7"},
-		TokensPerMinute: 1_000_000,
+	pacer := modelpace.New(modelpace.Config{}).Join(modelpace.Share{
+		Deployment:      modelpace.Deployment{Kind: "anthropic", Host: endpoint.Host, Name: "claude-opus-5-5"},
+		TokensPerMinute: 200_000,
 	})
 	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: agentloop.Model{
 		Endpoint: agentloop.Endpoint{Kind: agentloop.AnthropicMessages, BaseURL: endpoint.String(),
 			Token: func(context.Context) (string, error) { return key, nil }},
-		ID: "grok-4.7", Effort: "off",
+		ID: "claude-opus-5-5", Effort: "off",
 	}, Pace: pacer})
 	if err != nil {
 		t.Fatal(err)
@@ -345,7 +345,7 @@ func TestStubChatServesHTTPSOnItsCertificate(t *testing.T) {
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}}
 	base := "https://" + stub.ln.Addr().String()
 	post := func(path, input string) *http.Response {
-		body, _ := json.Marshal(map[string]any{"model": "grok-4.7", "max_tokens": 100,
+		body, _ := json.Marshal(map[string]any{"model": "claude-opus-5-5", "max_tokens": 100,
 			"messages": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": input}}}}})
 		request, _ := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(body))
 		request.Header.Set("X-Api-Key", stubChatTestToken)
