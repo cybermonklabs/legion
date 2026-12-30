@@ -1,7 +1,6 @@
 # Rollback files
 
 Each store migration carries its own way back, the last paragraph of its file's header, and [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says how an operator prints and runs the ways back a rollback needs.
-Before rolling an Envoy listener back below the release that asks Dispatch who may receive an item, follow its [rollback procedure](sections/rolling-back-dispatch-session-access.md): no listener goes back while the stored privacy answer is `restricted`.
 
 ## What a new migration adds
 

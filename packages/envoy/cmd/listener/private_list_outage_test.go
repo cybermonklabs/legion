@@ -760,7 +760,7 @@ func TestARequestRefusedInAnOutageLeavesTheStoredCredentialToJudge(t *testing.T)
 			mustGrantEpochRole(t, rig.deps.registry, privIntruder, holdingProcess, role)
 			requireStatus(t, register(person), http.StatusOK, "the heartbeat before the outage")
 			before, claim := stored(), epochLeaderClaim(t, rig.deps.registry, role)
-			testwait.Eventually(t, "a later millisecond than the entry's", func() bool { return time.Now().UnixMilli() > before.UpdatedAt })
+			rig.harness.sessionClock.Advance(time.Millisecond)
 			blind()
 
 			requirePrivateListOutage(t, register(rig.namedToken(privIntruder, "INFRA")), "the heartbeat under a token held to one project")
