@@ -141,7 +141,9 @@ func TestAToolOfARunNamesOnlyAnIssueItsPersonSees(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve the caller of %s's run: %v", login, err)
 		}
-		answer, err := api.ServerGoingCandidateReadForTest(rig.Served, t.Context(), asOwner, *core.ResolvedCallerActorForTest(&caller), "dispatch_read", json.RawMessage(`{"issue":"`+issue+`"}`))
+		reader := *core.ResolvedCallerActorForTest(&caller)
+		ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(rig.Served, t.Context()), reader)
+		answer, err := api.ServerGoingCandidateReadForTest(rig.Served, ctx, asOwner, reader, "dispatch_read", json.RawMessage(`{"issue":"`+issue+`"}`))
 		if err != nil || answer.Status != want {
 			t.Errorf("a tool of %s's run names the issue: %d %s, %v, want %d", login, answer.Status, answer.Body, err, want)
 		}
