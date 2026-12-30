@@ -80,7 +80,7 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 				if err := runner.execute(ctx, row); err != nil {
 					t.Fatal(err)
 				}
-				if err := runner.finish(ctx, row); err != nil {
+				if err := runner.finish(ctx, row, nil); err != nil {
 					t.Fatal(err)
 				}
 				held := machine.Claim()
