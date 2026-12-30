@@ -6,12 +6,14 @@ import { AppDialog } from "./AppDialog";
 export function ModalForm({
   children,
   initialFocusRef,
+  noValidate,
   onCancel,
   onSubmit,
   title,
 }: {
   children: ReactNode;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  noValidate?: boolean;
   onCancel: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   title: string;
@@ -24,7 +26,7 @@ export function ModalForm({
       label={title}
       onClose={onCancel}
       placement="top"
-      render={<form onSubmit={onSubmit} />}
+      render={<form noValidate={noValidate} onSubmit={onSubmit} />}
       width="lg"
     >
       {/* biome-ignore lint/plugin: the titles of the app's dialogs are 16 px, a step the scale does not have */}
