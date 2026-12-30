@@ -60,14 +60,16 @@ func (r Request) Text() string {
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
 // Code's own result, as when it died. CostUSD is what this turn cost. Then is a turn that the agent
-// starts itself right after this one, before it takes another prompt.
+// starts itself right after this one, before it takes another prompt. Subagent says that a subagent
+// still runs: Claude Code then says neither that it is idle, nor that it runs when the next turn begins.
 type Outcome struct {
-	Stop    acp.StopReason
-	Error   *acp.RequestError
-	Status  int
-	Silent  bool
-	CostUSD float64
-	Then    func(*Turn) Outcome
+	Stop     acp.StopReason
+	Error    *acp.RequestError
+	Status   int
+	Silent   bool
+	CostUSD  float64
+	Then     func(*Turn) Outcome
+	Subagent bool
 }
 
 // Overloaded is the outcome of a turn after Claude Code has given up on an overloaded model.
@@ -114,6 +116,14 @@ func (a *Agent) Send(update map[string]any) {
 	served := a.live
 	a.mu.Unlock()
 	served.update(update)
+}
+
+// SendFrom sends this session/update of a subagent, which has a session of its own.
+func (a *Agent) SendFrom(subagent string, update map[string]any) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.updateOf(subagent, update)
 }
 
 // Serve speaks ACP on conn until its input ends, and returns when each turn has ended with it.
@@ -166,6 +176,7 @@ type live struct {
 	total float64
 	turn  *Turn
 	idle  chan struct{}
+	busy  bool
 }
 
 func (l *live) send(message map[string]any) {
@@ -187,9 +198,11 @@ func (l *live) refuse(id json.RawMessage, refusal *acp.RequestError) {
 	l.send(map[string]any{"id": id, "error": refusal})
 }
 
-func (l *live) update(update map[string]any) {
+func (l *live) update(update map[string]any) { l.updateOf(l.store.conversation, update) }
+
+func (l *live) updateOf(session string, update map[string]any) {
 	l.send(map[string]any{"method": acp.ClientMethodSessionUpdate, "params": map[string]any{
-		"sessionId": l.store.conversation, "update": update,
+		"sessionId": session, "update": update,
 	}})
 }
 
@@ -370,7 +383,9 @@ func (l *live) newTurn(origin string, prompt []acp.ContentBlock) *Turn {
 
 func (t *Turn) run(play func(*Turn) Outcome) {
 	for play != nil {
-		t.live.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"})
+		if !t.live.busy {
+			t.live.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "running"})
+		}
 		if t.Prompt != nil {
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "queued"})
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "started"})
@@ -550,7 +565,9 @@ func (t *Turn) end(outcome Outcome) {
 	default:
 		l.reply(t.answer, map[string]any{"stopReason": acp.StopReasonEndTurn})
 	}
-	l.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+	if l.busy = outcome.Subagent; !l.busy {
+		l.raw(map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+	}
 }
 
 func textOf(blocks []acp.ContentBlock) string {

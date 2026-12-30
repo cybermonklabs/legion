@@ -57,6 +57,9 @@ func (r result) prompt() string {
 
 // Update reads the model of the turn, and whether Claude Code works.
 func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
+	if c.Nested(update) {
+		return agentrun.Signal{}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch update.Kind {
@@ -77,9 +80,15 @@ func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
 	return agentrun.Signal{}
 }
 
-// Nested says whether the adapter marks the update as one of a subagent, with the tool call that
-// started it.
+// Nested says whether the update is one of a subagent: it comes on a session of its own, or the adapter
+// marks it with the tool call that started the subagent.
 func (c *Claude) Nested(update acpclient.Update) bool {
+	c.mu.Lock()
+	own := c.session
+	c.mu.Unlock()
+	if own != "" && update.SessionID != own {
+		return true
+	}
 	var params struct {
 		Update struct {
 			Meta struct {

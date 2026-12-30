@@ -265,7 +265,7 @@ func TestCostAndModelAreThoseOfTheTurn(t *testing.T) {
 	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), conversation); err != nil {
 		t.Fatal(err)
 	}
-	claude.Update(acpclient.Update{Kind: "usage_update", Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"usage_update","used":18149,"size":1000000,"_meta":{"_claude/model":"anthropic/claude-haiku-5-5"}}}`)})
+	claude.Update(acpclient.Update{SessionID: conversation, Kind: "usage_update", Raw: json.RawMessage(`{"sessionId":"` + conversation + `","update":{"sessionUpdate":"usage_update","used":18149,"size":1000000,"_meta":{"_claude/model":"anthropic/claude-haiku-5-5"}}}`)})
 	for i, tc := range []struct {
 		total string
 		cost  float64
@@ -448,5 +448,29 @@ func TestUpdateOfASubagentIsNested(t *testing.T) {
 		if got := new(claudecode.Claude).Nested(acpclient.Update{Raw: json.RawMessage(raw)}); got != want {
 			t.Errorf("Nested(%s) = %t, want %t", raw, got, want)
 		}
+	}
+}
+
+func TestAnUpdateOnASubagentsSessionIsNoWorkOfTheAgent(t *testing.T) {
+	t.Parallel()
+	for name, id := range map[string]string{"in a new conversation": "", "in an old conversation": conversation} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, settings := prepare(t)
+			agent := &agentruntest.Agent{ConfigDir: settings.ConfigDir}
+			if id != "" {
+				agent.Put(id, "an old message")
+			}
+			session, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for from, own := range map[acp.SessionId]bool{session.ID(): true, "a2db4d4e510b4de55": false} {
+				update := acpclient.Update{SessionID: from, Kind: "tool_call", Raw: json.RawMessage(`{"update":{"sessionUpdate":"tool_call"}}`)}
+				if nested, signal := claude.Nested(update), claude.Update(update); nested == own || signal.Working != own {
+					t.Errorf("a tool call on the session %s: nested %t, working %t, want it to be the agent's own: %t", from, nested, signal.Working, own)
+				}
+			}
+		})
 	}
 }

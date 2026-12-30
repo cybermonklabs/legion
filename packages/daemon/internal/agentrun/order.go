@@ -126,6 +126,9 @@ func (r *runner) resulted() {
 		r.unread = append(r.unread, t)
 	}
 	r.readResults()
+	if t.kind == journal.KindProgram {
+		r.leave()
+	}
 }
 
 func (r *runner) readResults() {
@@ -147,6 +150,9 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEarly(t)
+	if t.resulted && r.work == t {
+		r.work = nil
+	}
 	t.ending, t.reason = r.ending(t, response, failure), response.StopReason
 	if !t.resulted && t.ending.Reason != launcherwire.EndReasonInterrupted {
 		r.calls = nil

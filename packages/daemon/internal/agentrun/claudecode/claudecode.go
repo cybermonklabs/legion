@@ -57,10 +57,11 @@ type Claude struct {
 	settings Settings
 	roleText string
 
-	mu    sync.Mutex
-	turn  turn
-	over  []turn
-	spent float64
+	mu      sync.Mutex
+	session acp.SessionId
+	turn    turn
+	over    []turn
+	spent   float64
 
 	reading sync.Mutex
 	kept    conversation
@@ -80,8 +81,12 @@ func (c *Claude) Skills() (host, directory string) {
 	return "claude", filepath.Join(c.settings.ConfigDir, "skills")
 }
 
-// Capabilities declare nothing beyond ACP's defaults.
-func (c *Claude) Capabilities() acp.ClientCapabilities { return acp.ClientCapabilities{} }
+// Capabilities let the adapter answer a prompt at its own result while a subagent still runs. Without
+// subagents it holds that answer back until Claude Code has worked on the subagent's end. Each update of a
+// subagent then comes on a session of its own.
+func (c *Claude) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}}
+}
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
@@ -124,6 +129,9 @@ func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*ac
 	if err != nil {
 		return nil, err
 	}
+	c.mu.Lock()
+	c.session = session.ID()
+	c.mu.Unlock()
 	if err := session.SetOption(ctx, modeOption, modeAllowed); err != nil {
 		return nil, fmt.Errorf("let Claude Code use its tools without a question: %w", err)
 	}

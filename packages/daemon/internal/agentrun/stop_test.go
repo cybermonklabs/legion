@@ -231,6 +231,7 @@ func TestLateResultOfAStoppedTurnBelongsToThatTurn(t *testing.T) {
 					<-turn.Done()
 					turn.Dismiss()
 					turn.Show()
+					turn.Say("I stop.")
 					<-late
 					return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "interrupted"}}
 				}

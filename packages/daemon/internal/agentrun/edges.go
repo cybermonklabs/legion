@@ -202,8 +202,9 @@ type Program interface {
 // prompt: when it takes that prompt, and again with the result that answers it. From then on the
 // program has the prompt in its memory for as long as it lives, also when the conversation on the disk
 // does not show it, so the runner never gives it the same prompt again. Result says that the
-// program gave the result of the turn that runs. What follows before Idle is a late message of that
-// turn, unless it begins another turn. A stop can end a turn before its result comes: when Took named
+// program gave the result of the turn that runs. It ends a turn that the program started itself. The turn of a
+// prompt ends with the program's answer, and what comes between the two belongs to that turn. A piece of work
+// after that begins a turn of the program. A stop can end a turn before its result comes: when Took named
 // the prompt before that end, the result belongs to that turn, and changes and begins nothing.
 //
 // Ended are background jobs of the agent that ended after the turn that started them, where the program
