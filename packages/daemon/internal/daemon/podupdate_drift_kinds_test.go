@@ -661,8 +661,10 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 				t.Fatalf("the launch replaced the round's pod %d times, want %d", got, tc.replaced)
 			}
 			if tc.controller {
-				if c := rig.claimOf(claim.RoleTester); runtime.Breaks(c.UpdateReasons) {
-					t.Fatalf("the controller's round records reasons %q after the launch, want none marked as breaking the pod", c.UpdateReasons)
+				rig.settleAll()
+				if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound || c.UpdateReasons != requestedPodUpdateReasons {
+					t.Fatalf("the controller's round records round %q with reasons %q after the launch, want round %s with the reasons the controller asked for, %q, not marked as breaking the pod",
+						c.UpdateRound, c.UpdateReasons, podUpdateRound, requestedPodUpdateReasons)
 				}
 				return
 			}
