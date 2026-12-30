@@ -48,7 +48,7 @@ func TestASaveAndADeliveryThatNamesWhatItStoresDoNotDeadlock(t *testing.T) {
 				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 				ctx := testwait.Context(t)
 				issue := testserver.CreateTestIssue(t, handler, "GDGT", "The work")
-				links := linksWhoseLocksAreInTheOtherOrder(t, ctx, database, repo)
+				links := linksGivenAgainstTheirOrder(t, ctx, database, repo)
 
 				trigger := `create trigger zz_hold before insert on ` + save.table
 				switch held {
@@ -113,7 +113,7 @@ func TestASaveAndADeliveryThatNamesWhatItStoresDoNotDeadlock(t *testing.T) {
 	}
 }
 
-func linksWhoseLocksAreInTheOtherOrder(t *testing.T, ctx context.Context, database *store.Store, repo string) []string {
+func linksGivenAgainstTheirOrder(t *testing.T, ctx context.Context, database *store.Store, repo string) []string {
 	t.Helper()
 	const first = 9001
 	links := make([]string, 0, 64)
@@ -124,9 +124,9 @@ func linksWhoseLocksAreInTheOtherOrder(t *testing.T, ctx context.Context, databa
 	var second string
 	if err := database.Pool.QueryRow(ctx, `select url from unnest($1::text[]) url
 		where url > $2 and `+key("url")+` < `+key("$2::text")+` order by url limit 1`, links, links[0]).Scan(&second); err != nil {
-		t.Fatalf("find an address whose lock comes before that of %s: %v", links[0], err)
+		t.Fatalf("find an address after %s whose lock has a lower key: %v", links[0], err)
 	}
-	return []string{links[0], second}
+	return []string{second, links[0]}
 }
 
 func crossingWaits(ctx context.Context, database *store.Store, want int) func() (int, bool) {

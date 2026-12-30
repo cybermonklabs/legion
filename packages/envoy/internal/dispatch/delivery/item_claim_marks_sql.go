@@ -1,6 +1,9 @@
 package delivery
 
-import "github.com/sjawhar/envoy/internal/dispatch/refs"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 func itemClaimMarksSQL() string {
 	return `create table public.pull_request_item_claim_marks (
@@ -44,6 +47,7 @@ declare
     v_repo text := lower(p_repo);
     v_seen_ids bigint[];
     v_writes jsonb;
+    v_left text[];
 begin
     perform pg_advisory_xact_lock(` + refs.PullRequestHeadLockKeyOf("v_repo") + `) from (values (p_number)) pr(number);
     select array_agg(m.id), coalesce(jsonb_agg(to_jsonb(m)), '[]'::jsonb) || p_writes into v_seen_ids, v_writes
@@ -56,6 +60,19 @@ begin
     perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
     perform 1 from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
         order by d.repo for no key update;
+    -- The first settlement of a new item reads none of the keys that p_writes leaves, and can lock an address. Every key is
+    -- locked before an address.
+    v_left := array(
+        select named.key
+        from jsonb_to_recordset(p_writes) w(own_issue_keys text[])
+        cross join lateral unnest(w.own_issue_keys) named(key)
+        where not exists (select from public.issues i where i.key = named.key)
+            and not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number)
+    );
+    if v_left <> '{}' then
+        v_left := v_left || (select c.unfound_issue_keys from public.pull_request_item_claims(v_repo, p_number) c);
+        ` + store.SharedValueLocksSQL("issues", "v_left") + `
+    end if;
     -- A new item takes its claims with its first keys. A later update of them would stamp every row about the pull request.
     -- A link or an issue can bring the first settlement. It gives the stored rows their claims, and the fill then passes
     -- over them, so it makes their item too.

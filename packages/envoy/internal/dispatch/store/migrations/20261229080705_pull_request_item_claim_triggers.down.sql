@@ -1,4 +1,14 @@
 set local lock_timeout = '500ms';
+lock table "public"."delivery_pull_requests",
+  "public"."issue_external_links",
+  "public"."issues",
+  "public"."projects",
+  "public"."pull_request_former_heads",
+  "public"."pull_request_heads",
+  "public"."pull_request_item_claim_marks",
+  "public"."pull_request_items",
+  "public"."workflow_task_pull_requests"
+  in access exclusive mode nowait;
 drop trigger if exists pull_request_items_item_heads on public.pull_request_items;
 drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;
 drop trigger if exists issue_external_links_value_lock on public.issue_external_links;

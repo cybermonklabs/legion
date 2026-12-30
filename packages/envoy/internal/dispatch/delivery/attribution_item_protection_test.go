@@ -39,9 +39,7 @@ func newItemProtectionRig(t *testing.T) *itemProtectionRig {
 	seedProjectRepositoryID(t, rig.ctx, rig.pool, "HIDE", gadgetsRepo, testRepositoryID(gadgetsRepo))
 	rig.outsider = rig.as(deliveryProject, "GDGT")
 	rig.both = rig.as(deliveryProject, "GDGT", "HIDE")
-	rig.everyone = store.WithViewer(rig.as(deliveryProject, "GDGT", "HIDE", "SEALED"), store.Viewer{
-		Person: "reader@example.com", Sees: []string{store.EveryProjectTarget, deliveryProject, "GDGT", "HIDE", "SEALED"}, Open: true,
-	})
+	rig.everyone = rig.as(deliveryProject, "GDGT", "HIDE", "SEALED")
 	for _, reader := range []context.Context{rig.outsider, rig.both, rig.everyone} {
 		var role string
 		if err := rig.requests.QueryRow(reader, `select current_user::text`).Scan(&role); err != nil {
@@ -322,7 +320,7 @@ func TestAStoredPullRequestsUnreadWordsAreNotReadAsNamingNobody(t *testing.T) {
 		if _, got := rig.admits(t, rig.outsider, empty); !slices.Equal(got, []string{"GDGT"}) {
 			t.Errorf("#%d is of the projects %q, want GDGT alone", empty, got)
 		}
-		rig.requireAdmitted(t, "a reader of every project", rig.everyone, unread, true, "GDGT")
+		rig.requireAdmitted(t, "a reader of every project", rig.everyone, unread, true, store.EveryProjectTarget, "GDGT")
 	})
 
 	t.Run("a head row whose link decided before its commits were read", func(t *testing.T) {
@@ -354,7 +352,8 @@ func TestAStoredPullRequestsUnreadWordsAreNotReadAsNamingNobody(t *testing.T) {
 		}
 
 		rig.requireAdmitted(t, "an outsider to the hidden project", rig.outsider, number, false)
-		known := []string{"GDGT"}
+		rig.requireAdmitted(t, "a reader who misses one private project", rig.both, number, false)
+		known := []string{store.EveryProjectTarget, "GDGT"}
 		if holds {
 			known = append(known, "HIDE")
 		}

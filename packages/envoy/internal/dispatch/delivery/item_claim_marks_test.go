@@ -141,6 +141,58 @@ func TestTheKeyFillDatesUnreadWordsFromTheStoredHead(t *testing.T) {
 	}
 }
 
+// A row can name an issue that nobody has made yet. Once the row is removed, only the item knows what it named.
+func TestAnIssueClaimsThePullRequestThatARemovedRowNamed(t *testing.T) {
+	t.Parallel()
+	const repo, number = "acme/removed", 931
+	for _, row := range []struct{ table, statement string }{
+		{"pull_request_heads", `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source)
+			values ($1::text, $2, 'removed-head', 'legion/' || $4::text, 'main', 'open', $3::text || ': work', $4::text, 'branch')`},
+		{"delivery_pull_requests", `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
+				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
+				attribution_title_only_keys, attribution_head_repo)
+			values ($1::text, $2, $3::text || ': work', 'https://github.com/acme/removed/pull/931', 'octocat', array[$3::text], '{}',
+				array[$4::text], '{}', '{}', '{}', '{}', $1::text)`},
+	} {
+		for _, settled := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, its removal settled before the issue %t", row.table, settled), func(t *testing.T) {
+				t.Parallel()
+				rig := newItemProtectionRig(t)
+				requireClaims := func(when string, claims, unfound []string) {
+					t.Helper()
+					var gotClaims, gotUnfound []string
+					if err := rig.pool.QueryRow(rig.ctx, `select item_claim_issue_keys, unfound_issue_keys from pull_request_items where repo = $1 and number = $2`,
+						repo, number).Scan(&gotClaims, &gotUnfound); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(gotClaims, claims) || !slices.Equal(gotUnfound, unfound) {
+						t.Errorf("%s, the item is claimed by %q and names %q, which no issue has; want %q and %q", when, gotClaims, gotUnfound, claims, unfound)
+					}
+				}
+				claimMarkExec(t, rig.pool, row.statement, repo, number, hiddenIssueKey, rig.own)
+				rig.settle(t)
+				requireClaims("while the row stands", []string{rig.own}, []string{hiddenIssueKey})
+				rig.requireSpelledAdmission(t, "while the row stands", repo, number, true, true)
+
+				claimMarkExec(t, rig.pool, `delete from `+row.table+` where repo = $1 and number = $2`, repo, number)
+				if settled {
+					rig.settle(t)
+					requireClaims("with the row removed", []string{rig.own}, []string{hiddenIssueKey})
+				}
+				rig.requireSpelledAdmission(t, "with the row removed", repo, number, true, true)
+
+				if err := creatingIssue.run(rig.ctx, rig.pool); err != nil {
+					t.Fatal(err)
+				}
+				rig.requireSpelledAdmission(t, "with the issue made", repo, number, false, true)
+				rig.settle(t)
+				requireClaims("with the issue's marks settled", []string{rig.own, hiddenIssueKey}, nil)
+				rig.requireSpelledAdmission(t, "with the issue's marks settled", repo, number, false, true)
+			})
+		}
+	}
+}
+
 func TestItemClaimMarksSkipLockedRowsWithoutPartialMutation(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

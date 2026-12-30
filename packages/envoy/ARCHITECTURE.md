@@ -586,7 +586,7 @@ The three share one module, which pins their dependency versions, and one image;
   The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`), so the later of the two sees the other's row.
   So a new issue whose key an open head write names waits for that write.
   A save waits for at most 2 seconds (`store.SaveLockWait`), then writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
-  Every writer takes the locks on issue keys before those on addresses, each in the order of the lock's key, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
+  Every writer takes the locks on issue keys before those on addresses, each in the order of their text, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
   Before locking those rows, a finalizing head write, stored-credit pass or task-plan binding locks every event owner it predicts, including dependents notified by a protected or joined merge.
   An observed-word write uses that complete prepared set after locking its rows and takes no new owner there.

@@ -71,7 +71,7 @@ returns table (repo text, number integer, admitted boolean, target_project_keys 
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
 set plan_cache_mode = force_generic_plan as $$
 with viewer as materialized (
-	select seen.projects, '*' = any(seen.projects) as every_project, public.dispatch_viewer_open() as open,
+	select seen.projects, public.dispatch_projects_cover_all(seen.projects) as every_project, public.dispatch_viewer_open() as open,
 		coalesce(current_setting('dispatch.viewer_open', true) in ('true', 'false'), false) as bound
 	from (select public.dispatch_viewer_projects() as projects offset 0) seen
 ), listed as materialized (

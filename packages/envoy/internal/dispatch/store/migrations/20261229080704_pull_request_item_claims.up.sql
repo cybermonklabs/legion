@@ -107,6 +107,7 @@ declare
     v_repo text := lower(p_repo);
     v_seen_ids bigint[];
     v_writes jsonb;
+    v_left text[];
 begin
     perform pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower(v_repo) || '#' || number::text, 0)) from (values (p_number)) pr(number);
     select array_agg(m.id), coalesce(jsonb_agg(to_jsonb(m)), '[]'::jsonb) || p_writes into v_seen_ids, v_writes
@@ -119,6 +120,19 @@ begin
     perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
     perform 1 from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
         order by d.repo for no key update;
+    -- The first settlement of a new item reads none of the keys that p_writes leaves, and can lock an address. Every key is
+    -- locked before an address.
+    v_left := array(
+        select named.key
+        from jsonb_to_recordset(p_writes) w(own_issue_keys text[])
+        cross join lateral unnest(w.own_issue_keys) named(key)
+        where not exists (select from public.issues i where i.key = named.key)
+            and not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number)
+    );
+    if v_left <> '{}' then
+        v_left := v_left || (select c.unfound_issue_keys from public.pull_request_item_claims(v_repo, p_number) c);
+        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select hashtext('issues ' || nullif(value, '')) as key from (select distinct value from unnest(v_left) value) held order by value) named;
+    end if;
     -- A new item takes its claims with its first keys. A later update of them would stamp every row about the pull request.
     -- A link or an issue can bring the first settlement. It gives the stored rows their claims, and the fill then passes
     -- over them, so it makes their item too.
@@ -561,8 +575,8 @@ begin
     -- An issue or a link that is being stored finds the keys and the addresses that the item stores. It cannot find one that
     -- this transaction is about to store.
     if v_unstored <> '{}' or v_uncited <> '{}' then
-        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct hashtext('issues ' || nullif(value, '')) as key from unnest(v_unstored) value order by key) named;
-        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct hashtext('issue_external_links ' || nullif(value, '')) as key from unnest(v_uncited) value order by key) named;
+        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select hashtext('issues ' || nullif(value, '')) as key from (select distinct value from unnest(v_unstored) value) held order by value) named;
+        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select hashtext('issue_external_links ' || nullif(value, '')) as key from (select distinct value from unnest(v_uncited) value) held order by value) named;
         if exists (select from public.issues i where i.key = any(v_unstored))
                 or exists (select from public.issue_external_links l where lower(l.url) = any(v_uncited)) then
             select * into c from public.pull_request_item_claims(p_repo, p_number);
@@ -592,8 +606,8 @@ begin
             where not exists (select from public.pull_request_items i
                 where i.repo = claimed.repo and i.number = claimed.number and url = any(i.cited_addresses)))
     into v_unstored, v_uncited;
-    perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct hashtext('issues ' || nullif(value, '')) as key from unnest(v_unstored) value order by key) named;
-    perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct hashtext('issue_external_links ' || nullif(value, '')) as key from unnest(v_uncited) value order by key) named;
+    perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select hashtext('issues ' || nullif(value, '')) as key from (select distinct value from unnest(v_unstored) value) held order by value) named;
+    perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select hashtext('issue_external_links ' || nullif(value, '')) as key from (select distinct value from unnest(v_uncited) value) held order by value) named;
 end $$;
 
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
@@ -695,15 +709,14 @@ begin
         v_writes := coalesce(v_writes, '[]'::jsonb) || (
         select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(h.repo), '\.git$', ''), 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via) || jsonb_build_object(
             'own_issue_keys', array(
-                select distinct i.key
+                select distinct k.key
                 from public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
                     || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
                 ) k(key)
-                join public.issues i on i.key = k.key
-                order by i.key
+                order by k.key
             ),
             -- A complete attribution without an issue proves nothing here: it passes over a key that it cannot hold, and reads no
             -- commit where no project recorded GitHub's id of the repository.
@@ -837,14 +850,13 @@ begin
             'repo', n.repo, 'number', d.number, 'head_sha', '',
             'own_issue_keys', case when not n.unread then
                 array(
-                    select distinct i.key
+                    select distinct k.key
                     from unnest(
                         coalesce(d.attribution_title_keys, '{}'::text[]) || coalesce(d.attribution_branch_keys, '{}'::text[])
                         || coalesce(d.attribution_commit_keys, '{}'::text[]) || coalesce(d.attribution_body_trailer_keys, '{}'::text[])
                         || coalesce(d.attribution_commit_trailer_keys, '{}'::text[]) || coalesce(d.attribution_title_only_keys, '{}'::text[])
                     ) k(key)
-                    join public.issues i on i.key = k.key
-                    order by i.key
+                    order by k.key
                 )
                 else '{}'::text[] end,
             'own_unread', n.unread or (coalesce(cardinality(d.attribution_cited_issues), 0) > 0
@@ -1092,7 +1104,7 @@ returns table (repo text, number integer, admitted boolean, target_project_keys 
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
 set plan_cache_mode = force_generic_plan as $$
 with viewer as materialized (
-	select seen.projects, '*' = any(seen.projects) as every_project, public.dispatch_viewer_open() as open,
+	select seen.projects, public.dispatch_projects_cover_all(seen.projects) as every_project, public.dispatch_viewer_open() as open,
 		coalesce(current_setting('dispatch.viewer_open', true) in ('true', 'false'), false) as bound
 	from (select public.dispatch_viewer_projects() as projects offset 0) seen
 ), listed as materialized (
