@@ -602,11 +602,14 @@ function activeRows(native: JsonlIndex<NativeRow>, inFileOrder = false): NativeR
   const chain: NativeRow[] = []
   const visited = new Set<string>()
   const seenResults = new Set<string>()
+  let byTime: readonly TimedRow[] | undefined
   let leaf = resumedLeaf(native)
   while (leaf !== undefined) {
-    const row =
-      (visited.has(leaf) ? undefined : native.rows.get(leaf)) ??
-      parentByTime(native, chain.at(-1), visited)
+    let row = visited.has(leaf) ? undefined : native.rows.get(leaf)
+    if (row === undefined) {
+      byTime ??= rowsByTime(native)
+      row = parentByTime(byTime, chain.at(-1), visited)
+    }
     if (row === undefined) break
     visited.add(row.uuid)
     chain.push(row)
@@ -678,18 +681,34 @@ function resumedLeaf({ leaf, rows }: JsonlIndex<NativeRow>): string | undefined 
 
 const PARENT_BY_TIME_MS = 5_000
 
+type TimedRow = NativeRow & { readonly time: number }
+
+function rowsByTime({ rows }: JsonlIndex<NativeRow>): TimedRow[] {
+  return [...rows.values()]
+    .filter((row): row is TimedRow => row.time !== undefined)
+    .sort((left, right) => left.time - right.time)
+}
+
 function parentByTime(
-  { rows }: JsonlIndex<NativeRow>,
+  byTime: readonly TimedRow[],
   child: NativeRow | undefined,
   walked: ReadonlySet<string>,
 ): NativeRow | undefined {
   const time = child?.time
   if (time === undefined) return undefined
-  let closest: NativeRow | undefined
-  for (const row of rows.values()) {
-    if (walked.has(row.uuid) || row.time === undefined || row.time > time) continue
-    if (time - row.time > PARENT_BY_TIME_MS) continue
-    if (closest?.time === undefined || row.time > closest.time) closest = row
+  let low = 0
+  let high = byTime.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if ((byTime[middle]?.time ?? time) <= time) low = middle + 1
+    else high = middle
+  }
+  let closest: TimedRow | undefined
+  for (let index = low - 1; index >= 0; index--) {
+    const row = byTime[index]
+    if (row === undefined || time - row.time > PARENT_BY_TIME_MS) break
+    if (closest !== undefined && row.time < closest.time) break
+    if (!walked.has(row.uuid)) closest = row
   }
   return closest
 }
