@@ -3,12 +3,14 @@ package docs
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -27,6 +29,7 @@ func init() {
 		lockRow{name: "5b", batches: true, cites: mostCitingBlocks, run: func(h *lockHolds, t *testing.T, run int) {
 			h.smallVersionsOfMuchIndex(t, run)
 			h.mostIndexOfAWrite(t, run)
+			h.aBlockAboveTheMost(t, run)
 		}},
 	)
 }
@@ -58,7 +61,7 @@ func (h *lockHolds) smallVersionsOfMuchIndex(t *testing.T, run int) {
 }
 
 // mostIndexOfAWrite makes the most rows and links that a settlement (4,000) and an edit (500) write themselves. The
-// edit comes once below 2,000 blocks and once above them: a row that only moves counts for none, and there all of them do.
+// edit comes once below 2,000 blocks, and once above as many as it moves itself.
 func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 	for _, written := range []struct {
 		slug, what string
@@ -89,14 +92,14 @@ func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 		h.forget(t, document)
 
 		for _, place := range []struct {
-			slug, what string
-			edit       model.EditOp
-			moved      int
+			slug, what   string
+			edit         model.EditOp
+			stood, moved int
 		}{
-			{"below", "below 2,000 blocks", model.EditOp{Op: "insert", After: "end"}, 0},
-			{"above", "above 2,000 blocks", model.EditOp{Op: "insert", Before: "start"}, deferBlockIndexBlocks},
+			{"below", "below 2,000 blocks", model.EditOp{Op: "insert", After: "end"}, deferBlockIndexBlocks, 0},
+			{"above", "above 3,000 blocks", model.EditOp{Op: "insert", Before: "start"}, mostMovedBlocks, mostMovedBlocks},
 		} {
-			document := h.indexed(t, h.service, fmt.Sprintf("most-%s-%s-%d", written.slug, place.slug, run), blocks(deferBlockIndexBlocks/written.rows, "Old"))
+			document := h.indexed(t, h.service, fmt.Sprintf("most-%s-%s-%d", written.slug, place.slug, run), blocks(place.stood/written.rows, "Old"))
 			stood := h.positions(t, document)
 			place.edit.Markdown = blocks(deferBlockIndexBlocks/8, "More")
 			what := fmt.Sprintf("an agent's edit that writes the largest index itself %s, %s", written.what, place.what)
@@ -108,12 +111,27 @@ func (h *lockHolds) mostIndexOfAWrite(t *testing.T, run int) {
 					moved++
 				}
 			}
-			if len(stood) != deferBlockIndexBlocks || moved != place.moved {
-				t.Fatalf("%s moved %d of %d blocks, want %d of %d", what, moved, len(stood), place.moved, deferBlockIndexBlocks)
+			if len(stood) != place.stood || moved != place.moved {
+				t.Fatalf("%s moved %d of %d blocks, want %d of %d", what, moved, len(stood), place.moved, place.stood)
 			}
 			h.forget(t, document)
 		}
 	}
+}
+
+func (h *lockHolds) aBlockAboveTheMost(t *testing.T, run int) {
+	const added = "One block more."
+	below := func(count int) string { return "The first.\n\n" + strings.Repeat("---\n\n", count) }
+	document := h.indexed(t, h.service, fmt.Sprintf("most-moved-%d", run), below(most(pmdoc.MaxDocumentElements/3, func(count int) string {
+		return added + "\n\n" + below(count)
+	})))
+	const of = " of one block above the most blocks"
+	h.measureEdit(t, lockMeasurement{row: "5b", run: run, what: "an agent's edit" + of, limit: editHoldLimit}, document,
+		model.EditOp{Op: "insert", Before: "start", Markdown: added})
+	if owed, err := h.service.owesBlockIndex(context.Background(), h.database.Pool, document); err != nil || !owed {
+		t.Fatalf("the edit%s left the index owed: %t (%v), want it left to the pass", of, owed, err)
+	}
+	h.passAlone(t, h.service, lockMeasurement{row: "5b", run: run, what: "the pass" + of, limit: lockHoldLimit}, document)
 }
 
 func (h *lockHolds) positions(t *testing.T, document string) map[string]int {

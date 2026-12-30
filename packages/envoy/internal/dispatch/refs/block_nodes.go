@@ -214,6 +214,27 @@ func (b *BlockIndexing) planBlockNodes(
 
 type blockFarEnd struct{ kind, id string }
 
+// MovedBlocks is how many rows of the document would get another position from an index of blocks (planBlockParents).
+func MovedBlocks(ctx context.Context, q store.Queryer, artifactID string, blocks []pmdoc.BlockOffset) (int, error) {
+	nodes := versionNodes{blocks: blocks, repeated: repeatedBlockIDs(blocks)}
+	ids := make([]string, 0, len(blocks))
+	for position := range blocks {
+		if nodes.node(position) {
+			ids = append(ids, nodes.id(position))
+		}
+	}
+	var moved int
+	if err := q.QueryRow(ctx, `
+		select count(*) from unnest($2::text[]) with ordinality as block (id, ordinal)
+		join document_blocks d on d.artifact_id = $1::uuid and d.block_id = block.id
+		join artifacts a on a.id = d.artifact_id
+		where d.position is distinct from block.ordinal - 1 and octet_length(a.ref_key || '#' || block.id) <= $3
+	`, artifactID, ids, MaxBlockNodeBytes).Scan(&moved); err != nil {
+		return 0, fmt.Errorf("count the blocks of %s that move: %w", artifactID, err)
+	}
+	return moved, nil
+}
+
 func (b *BlockIndexing) planBlockParents(
 	ctx context.Context,
 	q store.Queryer,

@@ -168,6 +168,7 @@ type Service struct {
 	buildCommit                 string
 	markingRule                 int
 	blockIndexBound             int
+	mostMovedBlocks             int
 	blockBatchSize              int
 	blockPassRun                time.Duration
 	lockedReadBound             time.Duration
@@ -693,6 +694,7 @@ func New(deps Deps) *Service {
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,
+		mostMovedBlocks:   mostMovedBlocks,
 		reads:             newDocumentReads(readBudget),
 		readsBehind:       make(chan struct{}, readsBehind),
 		roomCap:           roomCap,

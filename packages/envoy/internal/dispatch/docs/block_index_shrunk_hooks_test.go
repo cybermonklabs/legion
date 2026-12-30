@@ -141,6 +141,24 @@ func TestAnEditThatChangesMoreThanAWriteIndexesLeavesTheIndexToThePass(t *testin
 	}
 }
 
+func TestAnEditThatMovesMoreBlocksThanAnEditMovesItselfLeavesTheIndexToThePass(t *testing.T) {
+	t.Parallel()
+	const most = shrunkBlocks / 2
+	d := newLargeDocument(t, "moved", citingShrunkBlocks())
+	d.writer.blockIndexBound, d.writer.mostMovedBlocks = shrunkBlocks, most
+	insertAbove := func(moved int) {
+		t.Helper()
+		blocks := d.newest().tree.Children
+		d.editByAgent(t, model.EditOp{Op: "insert", Before: blocks[len(blocks)-moved].ID(), Markdown: "One more.\n\nAnd one.\n\nAnd another."})
+	}
+	insertAbove(most)
+	d.requireIndexed(t, "the edit that moves as many blocks as an edit moves itself")
+	stood := d.newest()
+	insertAbove(most + 1)
+	d.requireLeft(t, "the edit that moves one block more", stood)
+	d.requirePassInBatches(t)
+}
+
 func TestTheSettlementOfADocumentThatShrinksLinksTheBlocksThatCiteTheQuestionItOpens(t *testing.T) {
 	t.Parallel()
 	d := newLargeDocument(t, "shrunk-question", citingShrunkBlocks())

@@ -963,7 +963,11 @@ func (h *lockHolds) writer(service *Service, document string, pause time.Duratio
 var lockHoldsAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 
 func editAsAgent(service *Service, document string, op model.EditOp, stores storeVersion) (backend uint32, err error) {
-	ctx := context.Background()
+	ctx, release, err := service.LoadBeforeLock(context.Background(), document, false)
+	if err != nil {
+		return 0, fmt.Errorf("load the document before the lock: %w", err)
+	}
+	defer release()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin the edit: %w", err)

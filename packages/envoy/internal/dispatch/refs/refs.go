@@ -61,11 +61,10 @@ func replaceRefs(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found 
 
 type Replacement struct {
 	fromKind, fromID string
-	kinds, ids       []string
 	insertedAt       *time.Time
-	stored           map[Target]struct{}
 	changed          []Target
 	dropped          []Target
+	added            []Target
 	held             []Target
 	forms            bool
 }
@@ -118,12 +117,13 @@ func PlanReplaceFrom(held []Target, fromKind, fromID string, found []text.Ref, i
 		}
 	}
 	dropped := slices.Clone(changed)
+	var added []Target
 	for _, target := range after {
 		if _, kept := stored[target]; !kept {
-			changed = append(changed, target)
+			added = append(added, target)
 		}
 	}
-	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, dropped: dropped, held: after}
+	return Replacement{fromKind: fromKind, fromID: fromID, insertedAt: insertedAt, changed: append(changed, added...), dropped: dropped, added: added, held: after}
 }
 
 func (r Replacement) Changed() []Target {
@@ -139,9 +139,17 @@ func (r Replacement) SettlingForms() Replacement {
 	return r
 }
 
+// Queue sends no reference that the source already held: the plan read those under the lock of the
+// source's owner, as each delete of them runs, and a large document holds thousands.
 func (r Replacement) Queue(b *store.WriteBatch) {
 	r.queueDropped(b)
-	r.queueInsert(b, r.kinds, r.ids)
+	if len(r.added) > 0 {
+		kinds, ids := make([]string, len(r.added)), make([]string, len(r.added))
+		for index, target := range r.added {
+			kinds[index], ids[index] = target.Kind, target.ID
+		}
+		b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, kinds, ids, r.insertedAt)
+	}
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
 
@@ -153,25 +161,20 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
 		r.Queue(b)
 		return
 	}
-	var keptKinds, keptIDs, newKinds, newIDs []string
+	var kinds, ids []string
 	var blockIDs, texts []*string
-	for _, target := range r.held {
-		if _, kept := r.stored[target]; kept {
-			keptKinds, keptIDs = append(keptKinds, target.Kind), append(keptIDs, target.ID)
-			continue
-		}
+	for _, target := range r.added {
 		var blockID, excerptText *string
 		if excerpt, found := excerpts[target]; found {
 			blockID, excerptText = &excerpt.BlockID, &excerpt.Text
 		}
-		newKinds, newIDs = append(newKinds, target.Kind), append(newIDs, target.ID)
+		kinds, ids = append(kinds, target.Kind), append(ids, target.ID)
 		blockIDs, texts = append(blockIDs, blockID), append(texts, excerptText)
 	}
 	r.queueDropped(b)
-	r.queueInsert(b, keptKinds, keptIDs)
-	if len(newKinds) > 0 {
+	if len(kinds) > 0 {
 		b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
-			r.fromKind, r.fromID, newKinds, newIDs, r.insertedAt, version, blockIDs, texts)
+			r.fromKind, r.fromID, kinds, ids, r.insertedAt, version, blockIDs, texts)
 	}
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
@@ -189,12 +192,6 @@ const insertReferencesWithExcerptsStatement = `
 	from unnest($3::text[], $4::text[], $7::text[], $8::text[]) as target(kind, id, block_id, text)
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
-
-func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
-	if len(kinds) > 0 {
-		b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, kinds, ids, r.insertedAt)
-	}
-}
 
 // queueDropped sends one statement for each kind of target, because a join on the list of targets
 // is a nested loop that reads the list again for each stored reference: a source holds so few

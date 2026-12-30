@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type preloadedEdit struct {
@@ -15,6 +19,14 @@ type preloadedEdit struct {
 }
 
 type preloadedEditKey struct{}
+
+type citedIssuesKey struct{}
+
+// citedIssues is the issues that a document cited before the edit took the lock.
+type citedIssues struct {
+	artifactID string
+	keys       []string
+}
 
 // LoadBeforeLock takes artifactID's edit turn and loads the stored document before the request
 // opens its transaction. Conditional edits count toward the shared queue; unconditional edits
@@ -47,8 +59,22 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 		}
 		ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded, foldFirst: loaded.Doc == nil})
 	}
+	cited, err := refs.CitedIssues(ctx, s.store.Pool, "artifact", artifactID)
+	if err != nil {
+		return nil, nil, editLoadError(clientEndedLoad(ctx, err))
+	}
+	ctx = context.WithValue(ctx, citedIssuesKey{}, citedIssues{artifactID: artifactID, keys: cited})
 	callerOwns = true
 	return ctx, release, nil
+}
+
+// mentionReader reads the mentions of a version of the document that tx writes.
+func (s *Service) mentionReader(ctx context.Context, tx pgx.Tx, writer model.Actor, artifactID string) *refs.Reader {
+	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
+	if cited, ok := ctx.Value(citedIssuesKey{}).(citedIssues); ok && cited.artifactID == artifactID {
+		reader.Exist(cited.keys)
+	}
+	return reader
 }
 
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocument, error) {

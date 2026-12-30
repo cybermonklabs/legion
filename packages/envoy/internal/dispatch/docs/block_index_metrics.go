@@ -18,6 +18,7 @@ const (
 const (
 	leftLarge       = "large_document"
 	leftMuchChanged = "many_changes"
+	leftMuchMoved   = "many_moves"
 	leftOwed        = "already_owed"
 	leftUnrendered  = "unrendered"
 )
@@ -76,7 +77,7 @@ func (m *blockIndexMetrics) register(registry *metrics.Registry) {
 	m.left = registry.NewCounter(blockIndexLeftCounter,
 		"Document versions whose write left their block index to the background pass, by the write, its reason and the kind of actor that wrote")
 	for write, reasons := range map[string][]string{
-		leftByEdit:       {leftMuchChanged, leftOwed, leftUnrendered},
+		leftByEdit:       {leftMuchChanged, leftMuchMoved, leftOwed, leftUnrendered},
 		leftByUpload:     {leftLarge, leftMuchChanged, leftUnrendered},
 		leftBySettlement: {leftLarge, leftMuchChanged, leftUnrendered},
 	} {

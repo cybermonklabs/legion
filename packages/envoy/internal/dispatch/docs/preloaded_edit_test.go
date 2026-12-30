@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -242,6 +243,103 @@ func TestAColdEditLoadsItsDocumentOnceAndNotUnderTheLock(t *testing.T) {
 			}
 			requireEditStored(t, database, artifactID, outcome, row.want)
 		})
+	}
+}
+
+// sentStatements holds each statement that asks which issues exist or that writes references, with its targets.
+type sentStatements struct {
+	mu             sync.Mutex
+	asked, written [][]string
+}
+
+func (s *sentStatements) sent(statement string, args []any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.Contains(statement, "from issues where key = any($1)") {
+		s.asked = append(s.asked, args[0].([]string))
+	}
+	if strings.Contains(statement, "insert into refs (from_kind") {
+		if targets, several := args[3].([]string); several {
+			s.written = append(s.written, targets)
+		}
+	}
+}
+
+func (s *sentStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.sent(data.SQL, data.Args)
+	return ctx
+}
+
+func (*sentStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (s *sentStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		s.sent(queued.SQL, queued.Arguments)
+	}
+	return ctx
+}
+
+func (*sentStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*sentStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func TestAnEditAsksAndWritesUnderTheLockOnlyWhatItsDocumentDidNotCite(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	for number := 2; number <= 4; number++ {
+		createIssueDocument(t, database, number, "# Cited")
+	}
+	statements := &sentStatements{}
+	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = statements })
+	service := newPreloadServiceOn(t, traced, NewPgVersioned(traced), nil)
+	seedServiceText(t, service, artifactID, "Alpha cites DOC-2, DOC-3 and dispatch://DOC-9.\n\nBravo paragraph.\n")
+	cites := func() []string {
+		t.Helper()
+		rows, err := database.Pool.Query(context.Background(), `
+			select to_id from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' order by to_id
+		`, artifactID)
+		if err != nil {
+			t.Fatalf("read the issues that the document cites: %v", err)
+		}
+		cited, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the issues that the document cites: %v", err)
+		}
+		return cited
+	}
+	edit := func(find, with string) {
+		t.Helper()
+		loaded, release, err := service.LoadBeforeLock(context.Background(), artifactID, false)
+		if err != nil {
+			t.Fatalf("the load before the lock: %v", err)
+		}
+		defer release()
+		statements.mu.Lock()
+		statements.asked, statements.written = nil, nil
+		statements.mu.Unlock()
+		if _, _, err := applyLoadedEdit(service, loaded, artifactID, replaceOp(find, with), nil, func() {}); err != nil {
+			t.Fatalf("edit the document: %v", err)
+		}
+	}
+	edit("Alpha cites", "Alpha still cites")
+	if before := cites(); !slices.Equal(before, []string{"DOC-2", "DOC-3", "DOC-9"}) {
+		t.Fatalf("the document cites %q, want DOC-2, DOC-3 and DOC-9, which does not exist", before)
+	}
+
+	edit("Bravo paragraph", "Bravo cites DOC-4 and DOC-8")
+
+	if after := cites(); !slices.Equal(after, []string{"DOC-2", "DOC-3", "DOC-4", "DOC-9"}) {
+		t.Fatalf("after the edit the document cites %q, want DOC-4 added and not DOC-8, which does not exist", after)
+	}
+	statements.mu.Lock()
+	defer statements.mu.Unlock()
+	asked := slices.Concat(statements.asked...)
+	if !slices.Contains(asked, "DOC-4") || !slices.Contains(asked, "DOC-8") || slices.Contains(asked, "DOC-2") || slices.Contains(asked, "DOC-3") {
+		t.Errorf("under the lock the edit asked whether %q exist, want DOC-4 and DOC-8 and none that the document cited", asked)
+	}
+	if written := slices.Concat(statements.written...); !slices.Equal(written, []string{"DOC-4"}) {
+		t.Errorf("the edit wrote references to %q, want DOC-4 alone", written)
 	}
 }
 

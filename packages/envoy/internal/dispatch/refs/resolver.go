@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -121,6 +123,33 @@ func inAnswerSpan(spans []pmdoc.AnswerSpan, offset int) bool {
 		return 0
 	})
 	return found
+}
+
+// CitedIssues is the issues that the references of a source name and that exist. No issue is ever deleted, so each still
+// exists when the caller later takes a lock (Reader.Exist).
+func CitedIssues(ctx context.Context, q store.Queryer, fromKind, fromID string) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		select i.key from refs r join issues i on i.key = r.to_id
+		where r.from_kind = $1 and r.from_id = $2 and r.to_kind = 'issue'
+	`, fromKind, fromID)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues that %s %s cites: %w", fromKind, fromID, err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the issues that %s %s cites: %w", fromKind, fromID, err)
+	}
+	return keys, nil
+}
+
+// Exist tells the reader of issues that CitedIssues found, so that it asks for the others alone.
+func (r *Reader) Exist(issues []string) {
+	if r.source.issues == nil {
+		r.source.issues = make(map[string]bool, len(issues))
+	}
+	for _, key := range issues {
+		r.source.issues[key] = true
+	}
 }
 
 func (r *Reader) Issues(keys []string) (map[string]bool, error) {

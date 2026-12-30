@@ -76,6 +76,12 @@ func TestAWriteThatLeavesItsIndexWakesThePassThatCompletesIt(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"an agent's edit that moves many blocks", `{write="edit",reason="many_moves",actor="session"} 1`, func(t *testing.T, service *Service, document string) {
+			service.mostMovedBlocks = 2
+			if _, err := editAsAgent(service, document, model.EditOp{Op: "insert", Markdown: "Zero.", Before: "start"}, storedByAgent); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"an upload", `{write="upload",reason="large_document",actor="user"} 1`, func(t *testing.T, service *Service, document string) {
 			uploadDocumentVersion(t, service.store, service, document, markdown+"\nFour.\n")
 		}},

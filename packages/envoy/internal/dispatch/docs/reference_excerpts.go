@@ -76,7 +76,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, decisions.Queue); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
+	reader := s.mentionReader(ctx, tx, record.Writer, artifactID)
 	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -98,7 +98,13 @@ const (
 	// indexNone is for an edit of a large document whose index is owed: it would write what the versions
 	// before it left.
 	indexNone
+	// indexNoneMoved is for an edit that gives over mostMovedBlocks a new position.
+	indexNoneMoved
 )
+
+// mostMovedBlocks is how many blocks an edit gives a new position itself. Each costs up to 0.05 ms under the owner's lock,
+// which an agent's edit is to hold for at most 1 s.
+const mostMovedBlocks = 3_000
 
 // mostIndexWrites is how many rows and links of the block index a write makes before it leaves them all.
 func (s *Service) mostIndexWrites(part indexPart) int {
@@ -146,6 +152,8 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	switch {
 	case part == indexNone:
 		return leave(leftOwed, "it is an edit of a large document whose index was already owed")
+	case part == indexNoneMoved:
+		return leave(leftMuchMoved, "it is an edit that gives more blocks a new position than an edit moves in its own request")
 	case part == indexUnlessLarge && len(rendered.offsets) > s.blockIndexBound:
 		return leave(leftLarge, "it holds more blocks than a write indexes in its own request")
 	}
@@ -164,10 +172,23 @@ func (s *Service) indexPartOfEdit(ctx context.Context, tx pgx.Tx, artifactID str
 		return indexUnlessMuchChanged, nil
 	}
 	owed, err := s.owesBlockIndex(ctx, tx, artifactID)
-	if err != nil || !owed {
-		return indexUnlessMuchChanged, err
+	if err != nil {
+		return 0, err
 	}
-	return indexNone, nil
+	if owed {
+		return indexNone, nil
+	}
+	if len(blocks) <= s.mostMovedBlocks {
+		return indexUnlessMuchChanged, nil
+	}
+	moved, err := refs.MovedBlocks(ctx, tx, artifactID, blocks)
+	if err != nil {
+		return 0, err
+	}
+	if moved > s.mostMovedBlocks {
+		return indexNoneMoved, nil
+	}
+	return indexUnlessMuchChanged, nil
 }
 
 func (s *Service) owesBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (bool, error) {
@@ -270,7 +291,7 @@ func (s *Service) versionBlocks(ctx context.Context, tx pgx.Tx, version rendered
 	if err != nil {
 		return refs.VersionBlocks{}, err
 	}
-	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(version.markdown)
+	located := s.mentionReader(ctx, tx, record.Writer, artifactID).Mentions(version.markdown)
 	pointers := blockPointers(blocks, tree)
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, version.settled))
 	if err != nil {
@@ -355,7 +376,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 		return model.ReferenceChanges{}, err
 	}
 	left.countAtCommit(ctx, writer)
-	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
+	reader := s.mentionReader(ctx, tx, writer, artifactID)
 	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
 	if err != nil {
 		return model.ReferenceChanges{}, err

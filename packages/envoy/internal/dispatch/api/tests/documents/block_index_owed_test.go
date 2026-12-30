@@ -107,6 +107,26 @@ func TestANewBlockOfASpecThatShrankAnswersOnceThePassRan(t *testing.T) {
 	apitest.WantStatus(t, "proposed on it once the pass ran", propose(), http.StatusOK)
 }
 
+func TestABlockAddedAboveMoreBlocksThanAnEditMovesAnswersOnceThePassRan(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOwedSpecRig(t)
+	rig.Owed = apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "spec.md",
+		strings.Repeat("- x\n", 2*apitest.ItemsOverTheBlockBound)).Version.Number
+	rig.Reconcile()
+	apitest.WantStatus(t, "an edit that adds a requirement above the whole spec",
+		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+rig.SpecID+"/edits", map[string]any{
+			"ops": []map[string]any{{"op": "insert", "before": "start", "markdown": ":::requirement{#r8}\nEvery read names its version.\n:::\n"}},
+		}, "alice"), http.StatusOK)
+	rig.Owed++
+	propose := func() *httptest.ResponseRecorder {
+		return apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Address("r8"), graphstore.StateProposed, "alice")
+	}
+	rig.RequireOwed("proposed on the requirement that the edit added", propose())
+
+	rig.Reconcile()
+	apitest.WantStatus(t, "proposed on it once the pass ran", propose(), http.StatusOK)
+}
+
 func TestAnOwedSpecsBlockIsNotFoundForACallerWhoMayNotSeeIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
