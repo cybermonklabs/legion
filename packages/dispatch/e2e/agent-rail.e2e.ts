@@ -310,7 +310,7 @@ test("the rail lists the pinned agents oldest pin first", async ({ browser }) =>
 });
 
 // SLOW(>=2s): the Agents page and one live view, each narrowed step by step and then pressed all over.
-test("on a touch screen 1440 px wide, a press on a control over or under the pin lands on that control, in a row of the Agents page and in a live view's header", async ({
+test("on a touch screen 1440 px wide, a press on a control over or under the pin lands on that control, in a row of the Agents page and in a live view's header, whose pin takes every press on its 44 px square", async ({
   browser,
 }) => {
   await setLiveSessions(railSessions());
@@ -336,9 +336,15 @@ test("on a touch screen 1440 px wide, a press on a control over or under the pin
     await openLiveViewFromAgentsPage(page, ALPHA, "Alpha");
     const header = page.getByTestId("agent-view-header");
     await expect(header.getByRole("button", { name: /^Close/ })).toBeVisible();
-    expect(await narrowUntilTheLineBreaksAtThePin(header, liveViewPin(page, "Pin Alpha"))).toBe(
-      true
-    );
+    const pin = liveViewPin(page, "Pin Alpha");
+    const pinRoot = '[data-testid="agent-view-header"] [aria-label="Pin Alpha"]';
+    expect
+      .soft(await designFindings(page, pinRoot, "presses"), "with the header on one line")
+      .toEqual([]);
+    expect(await narrowUntilTheLineBreaksAtThePin(header, pin)).toBe(true);
+    expect
+      .soft(await designFindings(page, pinRoot, "presses"), "with the header on more lines")
+      .toEqual([]);
     const live = await designFindings(page, '[data-testid="agent-view-header"]', "presses");
     expect.soft(live.filter((line) => !line.endsWith("px square miss it"))).toEqual([]);
   } finally {
