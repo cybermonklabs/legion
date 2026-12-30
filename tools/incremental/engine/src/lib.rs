@@ -24,6 +24,7 @@ pub mod plugin;
 pub mod profile;
 pub mod races;
 pub mod reads;
+pub mod reason;
 pub mod say;
 pub mod start;
 pub mod stays;

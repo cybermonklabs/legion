@@ -240,6 +240,9 @@ fn where_the_load_program_does_not_start_or_ends_at_once_no_unit_is_kept_on_the_
             "ran: its record is not used: it rests on the load of the project, which does not hold in this run: {said}"
         );
         assert!(again.units["a"].starts_with(&why), "{command}: {:?} {}", again.units, again.errors);
+        let told = project.scratch.read("state/why.log");
+        let told: serde_json::Value = serde_json::from_str(told.lines().last().unwrap()).unwrap();
+        assert_eq!(told["excluded"]["kind"], "load", "{command}: {told}");
         assert_eq!(project.loads(), 0, "{command}: {}", again.errors);
     }
 }

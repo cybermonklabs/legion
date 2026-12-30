@@ -27,7 +27,7 @@
 //!
 //! Where `apart.txt` is there, nothing that is asked of a unit rests on the load, only which units there are. A unit
 //! `loose_<unit>` says that its record may miss something, and a unit `fails_<unit>` fails. Each start of a unit adds its
-//! name to `state/ran.log`.
+//! name to `state/ran.log`, and why it was started to `state/why.log`.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -214,8 +214,11 @@ fn main() {
         for unit in request["run"]["units"].as_array().into_iter().flatten() {
             let name = unit["unit"].as_str().expect("its name");
             std::fs::create_dir_all("state").expect("its state");
-            let log = std::fs::OpenOptions::new().create(true).append(true).open("state/ran.log");
-            writeln!(log.expect("its log"), "{name}").expect("its log");
+            for (log, line) in [("state/ran.log", &json!(name)), ("state/why.log", &unit["why"])] {
+                let log = std::fs::OpenOptions::new().create(true).append(true).open(log);
+                let line = line.as_str().map_or_else(|| line.to_string(), str::to_owned);
+                writeln!(log.expect("its log"), "{line}").expect("its log");
+            }
             if name == "touch" {
                 touch();
             }
