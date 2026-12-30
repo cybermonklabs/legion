@@ -10,7 +10,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { ErrorBoundary } from "../features/shell/ErrorBoundary";
-import { appKeymap, PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
+import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { card } from "../theme/shell-classes";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
@@ -99,7 +99,6 @@ export function WaitingPanel({
       if (event.key !== "Escape" || inputMethodKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      appKeymap.suppressRepeatsFor(event);
       (returnFocusRef?.current ?? anchorRef.current)?.focus();
       close.current();
     };
