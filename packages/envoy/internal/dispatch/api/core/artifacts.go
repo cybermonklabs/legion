@@ -592,10 +592,8 @@ func (s *Server) storeArtifact(
 		}
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
-	if kind == "doc" && s.Deps.TestHooksEnabled {
-		if found, err := LookupArtifactByNameOrSlug(r.Context(), s.Deps.Store.Pool, target, input.name); err == nil {
-			s.PauseContentWrite(r.Context(), found.ID)
-		}
+	if kind == "doc" {
+		s.pauseUploadWrite(r.Context(), target, input.name)
 	}
 	if target.IssueKey != nil {
 		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
@@ -1687,14 +1685,14 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			const answerType = "text/markdown; charset=utf-8"
 			if RequestAPIVersion(r) == ApiV2 {
 				tag := versionETag(markdown, filename, answerType)
-				if versionNotModified(w, r, tag, downloadCacheControl) {
+				if versionNotModified(w, r, tag) {
 					return
 				}
 				w.Header().Set("ETag", tag)
 			}
 			w.Header().Set("Content-Type", answerType)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
-			w.Header().Set("Cache-Control", downloadCacheControl)
+			w.Header().Set("Cache-Control", TaggedAnswerCacheControl)
 			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.WriteString(w, markdown)
@@ -1756,7 +1754,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, options.Download, content, contentType, sha, size)
+	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
 }
 
 const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`
