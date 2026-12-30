@@ -57,13 +57,16 @@ fn the_plug_in_hears_once_which_units_the_next_run_starts_and_the_engine_says_no
         let why = "its record may miss something: other changed r/x while it ran, where it looked once more after it had changed \
                    that itself";
         assert_eq!(serde_json::to_value(one).unwrap(), json!({"unit": name, "why": {"excluded": why}}));
-        let line = format!("{name}: its record is not used: {why}, and nothing starts twice in one run for that: the next run starts it");
+        let line = format!(
+            "{name}: its record is not used: {why}, and nothing starts twice in one run for that: the next run starts it"
+        );
         assert_eq!(told_of(name), if tells { vec![] } else { vec![line] });
         // The next run gives the unit out with the same reason.
-        let mut plugin = Closures::new(vec![unit(name), unit("other")], |_, asked| yes(asked), |unit| done(unit, Vec::new()));
+        let mut plugin =
+            Closures::new(vec![unit(name), unit("other")], |_, asked| yes(asked), |unit| done(unit, Vec::new()));
         scratch.drive(&mut plugin);
         let started: Vec<Why> = plugin.started.borrow().iter().flatten().map(|one| one.why.clone()).collect();
-        assert_eq!(started, [one.why.clone()]);
+        assert_eq!(started, std::slice::from_ref(&one.why));
     }
 }
 
@@ -82,7 +85,8 @@ fn a_unit_of_which_an_earlier_result_holds_is_told_by_the_engine_alone() {
     assert!(calls.is_empty(), "{calls:?}");
     let told = told_of("again");
     assert!(told.len() == 1 && told[0].ends_with(": the next run puts back what an earlier run made"), "{told:?}");
-    let mut plugin = Closures::new(vec![unit("again"), unit("other")], |_, asked| yes(asked), |unit| done(unit, Vec::new()));
+    let mut plugin =
+        Closures::new(vec![unit("again"), unit("other")], |_, asked| yes(asked), |unit| done(unit, Vec::new()));
     scratch.drive(&mut plugin);
     assert_eq!(plugin.started.borrow().len(), 0);
 }

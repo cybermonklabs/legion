@@ -104,6 +104,9 @@ type PutWith<'a> = Box<dyn FnMut(&str, &[ToPut]) -> Vec<PutAnswer> + 'a>;
 /// came before.
 pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize);
 
+/// What a plug-in does with the units that the next run starts.
+pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
+
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
     pub version: &'a str,
@@ -145,7 +148,7 @@ pub struct Closures<'a> {
     /// Each unit that the engine claimed or let go, in turn.
     pub claims: RefCell<Vec<String>>,
     /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
-    pub hears_later: Option<Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>>,
+    pub hears_later: Option<HearsLater<'a>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
