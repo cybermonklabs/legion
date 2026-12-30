@@ -63,7 +63,8 @@ func missedLimits(start missedStart, missed []string, lastStop int) []missedLimi
 			free = free && closed
 		case "the removal of the label", "a person's todo without the label":
 			free = false
-		case "a person's park", "a person's park under another parent", "the daemon's own park", "a stop notice", "another source's stop notice":
+		case "a person's park", "a person's park under another parent", "the daemon's own park", "a stop notice", "another source's stop notice",
+			"a stop notice with no source":
 			free = free && closed
 		}
 		if reopens {
@@ -71,7 +72,7 @@ func missedLimits(start missedStart, missed []string, lastStop int) []missedLimi
 		}
 	}
 	var limits []missedLimit
-	if missed[lastStop] == "a stop notice" || missed[lastStop] == "another source's stop notice" {
+	if strings.Contains(missed[lastStop], "stop notice") {
 		if parked {
 			limits = append(limits, missedLimit{name: "a session's missed park before the stop that was taken first", takenFirst: true})
 		}
@@ -225,8 +226,11 @@ func missedKinds() []missedKind {
 			}
 			after := at
 			after.notices++
-			return issueEvent(writeChild, seq, intake.StopReachedEventType, person,
-				map[string]any{"by": source, "by_seq": first + at.notices, "cause": "backlog"}), after, true
+			payload := map[string]any{"cause": "backlog"}
+			if source != "" {
+				payload["by"], payload["by_seq"] = source, first+at.notices
+			}
+			return issueEvent(writeChild, seq, intake.StopReachedEventType, person, payload), after, true
 		}}
 	}
 	stops := func(kind missedKind) missedKind {
@@ -258,6 +262,7 @@ func missedKinds() []missedKind {
 		stops(patch("the removal of the label", person, nil, unlabel)),
 		notice("a stop notice", listedProofSource, 9),
 		notice("another source's stop notice", "CAPTURE-861", 5),
+		notice("a stop notice with no source", "", 0),
 		closing("a verified close", daemon, map[string]any{"disposition": "verified", "request_id": request}, verify),
 		closing("a fold", manager, map[string]any{"disposition": "cancelled", "folded_into": writeRoot, "request_id": nil,
 			"reason": "The parent carries the remaining work.", "actor": map[string]any{"kind": manager.Kind, "id": manager.ID, "proven": true}}, cancel),
@@ -319,6 +324,9 @@ var (
 	}}
 	missedPeriodSet = missedSet{least: 2, most: 4, kinds: []string{
 		"a person's todo", "a verified close", "a failed check", "a person's park", "a stop notice", "another source's stop notice",
+	}}
+	missedHiddenSet = missedSet{least: 1, most: 3, kinds: []string{
+		"a person's todo", "another session's todo", "a verified close", "a person's park", "a stop notice", "a stop notice with no source",
 	}}
 	missedWideSet = missedSet{least: 2, most: 2, everyTail: true}
 )
@@ -429,5 +437,6 @@ func TestAMissedHistoryBeyondEachKnownLimitStartsNoWork(t *testing.T) {
 
 func TestEachShortMissedHistorySettlesAsItsEventsDoInOrder(t *testing.T) {
 	t.Parallel()
-	requireEachOrderSettlesAlike(t, missedSample(slices.Concat(missedShortSet.histories(), missedCoreSet.histories(), missedPeriodSet.histories()), 40))
+	requireEachOrderSettlesAlike(t, missedSample(slices.Concat(missedShortSet.histories(), missedCoreSet.histories(), missedPeriodSet.histories(),
+		missedHiddenSet.histories()), 40))
 }
