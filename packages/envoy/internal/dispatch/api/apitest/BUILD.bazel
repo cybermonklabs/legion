@@ -470,6 +470,7 @@ go_library(
         "routes_v2_tour_snippets.go",
         "routes_v2_tour_steps.go",
         "safe_delete_mark.go",
+        "schema_overtook.go",
         "schema_repair.go",
         "scoped_read_cost.go",
         "search.go",

@@ -53,7 +53,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:       referenceTargetsV2Query{},
 		List:        core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ReferenceTarget]{}},
-		Refusals:    core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal),
+		Refusals:    core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal, core.DocumentServiceDownRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })

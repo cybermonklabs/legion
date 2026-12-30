@@ -44,7 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.VerificationDocumentMissing, Code: apicode.NoVerificationDocument},
 			{Condition: apicode.ApprovalOfPlan, Code: apicode.PlanApprovedByReview},
 			{Condition: apicode.SummaryBlank, Code: apicode.SummaryInput},
-			core.SpecFormBrokenRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
+			core.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 		}...),
 		RefusalForm: core.RefusalProblem,
 	}

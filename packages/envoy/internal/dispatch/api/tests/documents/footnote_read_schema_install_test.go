@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -39,13 +38,8 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 	`, notes.ID); err != nil {
 		t.Fatalf("leave the document's text to its checked resident read: %v", err)
 	}
-	target := "/api/v1/references?" + url.Values{
-		"to": {refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+notes.Slug, paragraphID)}, "view": {"node"},
-	}.Encode()
-	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
-		t.Fatalf("invalidate the resident entry before the footnote read: %v", err)
-	}
-	read := func() *httptest.ResponseRecorder {
+	block := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+notes.Slug, paragraphID)
+	read := func(target string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, target, nil)
 		request.Header.Set("X-Dispatch-User", "alice")
@@ -54,37 +48,47 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	builds := 0
-	service.OnResidentBuildForTest(func(room string) {
-		if room != notes.ID {
-			return
-		}
-		builds++
-		since := pmdoc.BuiltSchemaVersion() + 1
-		if builds%2 == 0 {
-			since = 1
-		}
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
-			t.Errorf("install during footnote document read %d: %v", builds, err)
-		}
-	})
 	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
-	response := read()
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), docs.ErrSchemaChangedDuringRead.Error()) {
-		t.Fatalf("the footnote document read two installs overtook answered %d %q, want the retryable read 503, never a partial 200", response.Code, response.Body.String())
+	for _, row := range []struct {
+		target, tree string
+	}{
+		{"/api/v1/references?" + url.Values{"to": {block}, "view": {"node"}}.Encode(), "node.text_tree"},
+		{"/api/v2/references?" + url.Values{"to": {block}}.Encode(), "node.text_tree"},
+		{"/api/v2/reference-targets?" + url.Values{"ref": {block}}.Encode(), "items.0.text_tree"},
+	} {
+		t.Run(row.target, func(t *testing.T) {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Fatalf("invalidate the resident entry before the footnote read: %v", err)
+			}
+			builds := 0
+			service.OnResidentBuildForTest(func(room string) {
+				if room != notes.ID {
+					return
+				}
+				builds++
+				since := pmdoc.BuiltSchemaVersion() + 1
+				if builds%2 == 0 {
+					since = 1
+				}
+				if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+					t.Errorf("install during footnote document read %d: %v", builds, err)
+				}
+			})
+			apitest.RequireSchemaOvertook(t, "the footnote document read", read(row.target), docs.ErrSchemaChangedDuringRead)
+			if builds != 2 {
+				t.Fatalf("the footnote document read built %d times, want its two schema attempts", builds)
+			}
+			service.OnResidentBuildForTest(nil)
+			response := read(row.target)
+			if response.Code != http.StatusOK {
+				t.Fatalf("the same footnote read with no install answered %d %s, want 200", response.Code, response.Body.String())
+			}
+			tree, held := apitest.ValueAt(t, response, row.tree)
+			if !held {
+				t.Fatalf("the successful read carries no %s: %s", row.tree, response.Body.String())
+			}
+			apitest.RequireFootnotedTree(t, "the unchanged retry's "+row.tree, tree,
+				&apitest.FootnotedReference{Label: "k1", Follows: "A plain paragraph reads the note"}, "A plain paragraph reads the note", " too.")
+		})
 	}
-	if builds != 2 {
-		t.Fatalf("the footnote document read built %d times, want its two schema attempts", builds)
-	}
-	service.OnResidentBuildForTest(nil)
-	response = read()
-	if response.Code != http.StatusOK {
-		t.Fatalf("the same footnote read with no install answered %d %s, want 200", response.Code, response.Body.String())
-	}
-	tree, held := apitest.ValueAt(t, response, "node.text_tree")
-	if !held {
-		t.Fatal("the successful read carries no node.text_tree")
-	}
-	apitest.RequireFootnotedTree(t, "the unchanged retry's node.text_tree", tree,
-		&apitest.FootnotedReference{Label: "k1", Follows: "A plain paragraph reads the note"}, "A plain paragraph reads the note", " too.")
 }
