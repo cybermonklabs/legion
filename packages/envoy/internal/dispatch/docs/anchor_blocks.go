@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -70,19 +71,30 @@ func (s *Service) anchorBlockCandidates(ctx context.Context) ([]string, error) {
 }
 
 func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, skipped bool, err error) {
-	tx, err := s.store.Pool.Begin(ctx)
+	var found bool
+	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "anchor-block-backfill", Subject: id, Hold: -1, OutsidePlaces: true,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if found, err = refs.LockItemOwner(ctx, tx, refs.ItemComment, id); err != nil {
+				return fmt.Errorf("lock the owner of comment anchor %s: %w", id, err)
+			}
+			return nil
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if !found {
+				return tx.Rollback(ctx)
+			}
+			updated, skipped, err = s.pinAnchorBlock(ctx, tx, id)
+			return err
+		},
+	})
 	if err != nil {
-		return false, false, fmt.Errorf("begin the comment anchor %s backfill: %w", id, err)
+		return false, false, err
 	}
-	defer tx.Rollback(ctx)
+	return updated, skipped, nil
+}
 
-	switch found, err := refs.LockItemOwner(ctx, tx, refs.ItemComment, id); {
-	case err != nil:
-		return false, false, fmt.Errorf("lock the owner of comment anchor %s: %w", id, err)
-	case !found:
-		return false, false, nil
-	}
-
+func (s *Service) pinAnchorBlock(ctx context.Context, tx pgx.Tx, id string) (updated, skipped bool, err error) {
 	var encoded []byte
 	switch err := tx.QueryRow(ctx, `
 		select anchor
@@ -105,11 +117,11 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 	var ambiguous *pmdoc.ErrTargetAmbiguous
 	switch {
 	case errors.Is(err, pmdoc.ErrTargetNotFound), errors.As(err, &ambiguous):
-		return false, true, nil
+		return false, true, tx.Rollback(ctx)
 	case err != nil:
 		return false, false, fmt.Errorf("resolve comment anchor %s: %w", id, err)
 	case blockID == "":
-		return false, true, nil
+		return false, true, tx.Rollback(ctx)
 	}
 
 	command, err := tx.Exec(ctx, `

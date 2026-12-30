@@ -343,61 +343,31 @@ func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate,
 }
 
 func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (bool, error) {
-	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return false, fmt.Errorf("open the move of %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	failed := func(err error) error {
-		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
-	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return false, failed(err)
-	}
-	for _, key := range []string{row.repo, row.urlRepo} {
-		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
-			return false, failed(err)
-		}
-	}
-	var urlRepo *string
-	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
-		row.repo, row.number).Scan(&urlRepo)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, failed(err)
-	}
-	if urlRepo == nil || !strings.EqualFold(*urlRepo, row.urlRepo) {
-		return false, nil
-	}
-	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
-		return false, failed(err)
-	}
+	var found bool
 	var survivor string
-	err = tx.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
-		row.urlRepo, row.number).Scan(&survivor)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, failed(err)
-	}
 	var moves []model.Event
-	if survivor == "" {
-		if _, err := tx.Exec(ctx, `update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`,
-			row.repo, row.number, row.urlRepo); err != nil {
-			return false, failed(err)
-		}
-	} else {
-		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
-			return false, failed(err)
-		}
-		if _, err := tx.Exec(ctx, `
-			update pull_request_heads set read_via = $3 where repo = $1 and number = $2 and read_via is null
-		`, survivor, row.number, row.repo); err != nil {
-			return false, failed(err)
-		}
-		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {
-			return false, failed(err)
-		}
+	err := r.pool.InBackground(ctx, store.BackgroundStep{
+		Name: "parent-pull-requests", Subject: refs.PullRequestHeadLockArg(row.repo, row.number),
+		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			found, survivor, moves, err = r.moveParentRowInTx(ctx, tx, row)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if !found {
+				return tx.Rollback(ctx)
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		return false, fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, failed(err)
+	if !found {
+		return false, nil
 	}
 	for _, event := range moves {
 		r.events.Publish(event)
@@ -408,4 +378,47 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	}
 	r.logger().Info("dispatch delivery: a parent's pull request moved to its own repository", attributes...)
 	return true, nil
+}
+
+func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parentRowCandidate) (found bool, survivor string, moves []model.Event, err error) {
+	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+		return false, "", nil, err
+	}
+	for _, key := range []string{row.repo, row.urlRepo} {
+		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
+			return false, "", nil, err
+		}
+	}
+	var urlRepo *string
+	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
+		row.repo, row.number).Scan(&urlRepo)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, "", nil, err
+	}
+	if urlRepo == nil || !strings.EqualFold(*urlRepo, row.urlRepo) {
+		return false, "", nil, nil
+	}
+	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
+		return false, "", nil, err
+	}
+	err = tx.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
+		row.urlRepo, row.number).Scan(&survivor)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, "", nil, err
+	}
+	if survivor == "" {
+		_, err := tx.Exec(ctx, `update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`,
+			row.repo, row.number, row.urlRepo)
+		return true, "", nil, err
+	}
+	if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
+		return false, "", nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		update pull_request_heads set read_via = $3 where repo = $1 and number = $2 and read_via is null
+	`, survivor, row.number, row.repo); err != nil {
+		return false, "", nil, err
+	}
+	_, err = tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number)
+	return true, survivor, moves, err
 }
