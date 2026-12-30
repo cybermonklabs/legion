@@ -314,12 +314,7 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 				if errors.Is(err, errSourceMoved) || errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed) {
 					return grantRelease{}, m.endGrant(ctx, tx, grantID, err)
 				}
-				if !errors.As(err, new(RequesterGroupUnread)) {
-					return grantRelease{}, err
-				}
-				if paused == nil {
-					paused = err
-				}
+				return grantRelease{}, err
 			}
 			// A max-grant added or lowered since the request was decided ends this grant for
 			// good, as a raise later must not bring it back: the version covers the tag, so
@@ -2308,10 +2303,6 @@ candidates:
 					return "", nil
 				case errors.Is(err, ErrGrantNotLive):
 					return "", nil
-				case errors.As(err, new(RequesterGroupUnread)):
-					if candidatePaused == nil {
-						candidatePaused = err
-					}
 				case err != nil:
 					return "", err
 				}
