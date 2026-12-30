@@ -359,6 +359,7 @@ that machine's own listener credential, as above. The old listener can run meanw
 is deleted. The new consumer takes one thing from the old one, its position. Copy no other setting: another listener can have changed one, such as `headers_only`,
 and the new listener's start corrects only its own consumer policy. The deliver subject is a new
 one too, since the old listener holds the old one and would get the new consumer's messages.
+For an edge machine, `inbox` starts with the prefix that `--inbox-prefix` takes, not `_INBOX`.
 
 ```bash
 old='listener-<machine id>~<22 characters>'
@@ -376,8 +377,6 @@ jq -n --arg d "$d" --arg inbox "$inbox" --argjson start "$start" '{name: $d, dur
   nats consumer add ENVOY_NOTIFICATIONS --config new.json
 ```
 
-For an edge machine, `inbox` starts with the prefix that `--inbox-prefix` takes, not `_INBOX`.
-
 Then stop the old listener, and start the first listener of this build only once the old one has ended.
 The two read through different consumers, so this build does not wait for the old one, as it does for an old build that is bound to `listener-<machine id>`.
 Beside an old build without the delivery lease, or without the grant for it, both deliver each message and both relay each session.
@@ -390,9 +389,14 @@ by hand, or leave it: NATS removes it after 7 days with no listener bound to it.
 
 If `listener-<machine id>` exists too, the new listener goes on at that consumer's own place.
 That skips nothing, and delivers again what the old listener has acknowledged since the change to fresh names.
-To start at the old listener's place instead, set `start` and run the last block above without its last line, which writes and checks `new.json`.
-Then delete `listener-<machine id>` with that machine's own listener credential, and run that last line.
-That gives up each message that it still owes from before the change to fresh names: the fresh-named consumer was made at new messages then, so no other consumer owes them.
+To start at the old listener's place instead, go through the same two blocks with that machine's own listener credential, and put this line before the last line of the second:
+
+```bash
+  nats consumer rm ENVOY_NOTIFICATIONS "$d" -f &&
+```
+
+Where that `rm` worked and the last line did not, go on as "Recreating a listener's durable" says.
+The delete gives up each message that `listener-<machine id>` still owes from before the change to fresh names: the fresh-named consumer was made at new messages then, so no other consumer owes them.
 
 A listener that goes back to an earlier build with `ENVOY_CONSUMER_NAMES=fresh` reads through its old consumer again, and delivers again what this build acknowledged meanwhile.
 Where that consumer is gone, it makes one at new messages, and skips what this build had not acknowledged.
