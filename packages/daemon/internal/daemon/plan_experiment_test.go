@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,10 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -138,15 +140,19 @@ var experimentTitles = [...]string{
 	"Profiles show avatar thumbnails",
 }
 
-const ownersPlan = ":::plan_task{#a steps=\"implementer reviewer\"}\nBuild the widget.\n:::\n"
+func ownersPlan(issue string) string {
+	built := "dispatch://" + issue + "/artifact/plan-md#b-a"
+	return ":::plan_task{#a role=\"implementer\"}\nBuild the widget.\n:::\n\n" +
+		":::plan_task{#b role=\"reviewer\" needs=\"" + built + "\" attests=\"" + built + "\"}\nReview the widget.\n:::\n"
+}
 
 type drawnIssue struct {
 	key           string
 	drawn         bool
 	variant, plan string
 	answers       []planAnswer
-	firstStep     phase.Phase
-	source        string
+	firstTask     string
+	source, group string
 	records       []string
 }
 
@@ -177,16 +183,10 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 		issues[i].key = created[i].Key
 	}
 	for i, issue := range created {
-		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan)
+		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
 		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
 		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
 		r.approve(issue.PrimaryArtifactID)
-	}
-	for _, issue := range created {
-		settled(t, r.d, "start the first step of "+issue.Key, func(s api.State) bool {
-			started := s.Issues[issue.Key].Phase
-			return started != "" && started != phase.Admitted
-		})
 	}
 	for i := range issues {
 		r.readDrawn(&issues[i])
@@ -240,18 +240,24 @@ func (r *personHandoverRig) givePlan(key, document string, grant func() string) 
 
 func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 	r.t.Helper()
-	ctx := r.t.Context()
 	r.readGroup(issue)
-	var step string
-	if err := r.pool.QueryRow(ctx, `select phase from issues where key = $1`, issue.key).Scan(&step); err != nil {
-		r.t.Fatalf("read the phase of %s: %v", issue.key, err)
+	var selected dispatch.WorkflowSnapshot
+	var started []string
+	testwait.Eventually(r.t, "Dispatch to start the first task of "+issue.key+"'s plan under its approved basis", func() bool {
+		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.key+"/workflow", nil, &selected)
+		started = nil
+		for _, slot := range selected.Tasks {
+			if slot.LaunchReady || slot.Attempt != "" {
+				started = append(started, slot.Role)
+			}
+		}
+		return selected.Plan != nil && selected.Approval.Approved && len(started) != 0
+	})
+	if len(started) != 1 {
+		r.t.Fatalf("Dispatch started the tasks %v of %s's plan %+v, want its one first task", started, issue.key, selected.Plan)
 	}
-	issue.firstStep = phase.Phase(step)
-	if err := r.pool.QueryRow(ctx, `select source from issue_plans
-		where issue = $1 and generation = (select generation from issues where key = $1)
-		order by version desc limit 1`, issue.key).Scan(&issue.source); err != nil {
-		r.t.Fatalf("read the source of the plan of %s: %v", issue.key, err)
-	}
+	issue.firstTask, issue.source, issue.group = started[0], selected.Plan.Source, selected.Plan.Group
+	r.t.Logf("DIAG %s workflow plan=%+v tasks=%+v", issue.key, *selected.Plan, selected.Tasks)
 }
 
 func (r *personHandoverRig) readGroup(issue *drawnIssue) {
@@ -296,6 +302,7 @@ func (r *personHandoverRig) readRecords(issue *drawnIssue) {
 			issue.records = append(issue.records, named)
 		}
 	}
+	r.t.Logf("DIAG %s steps=%q", issue.key, issue.records)
 }
 
 func drawnAsTheSeed(issues []drawnIssue, declared config.Experiment, seed uint64) error {
@@ -317,16 +324,17 @@ func drawnAsTheSeed(issues []drawnIssue, declared config.Experiment, seed uint64
 
 func ranAsTheirGroups(issues []drawnIssue) error {
 	for _, issue := range issues {
-		wantStep, wantSource := phase.Implementing, record.PlanSourceOwner
+		wantTask, wantSource := string(claim.RoleImplementer), record.PlanSourceOwner
 		want := planAnswer{status: http.StatusOK}
 		if issue.plan == string(config.PlanGroupDefault) {
-			wantStep, wantSource = phase.Planning, record.PlanSourceDefault
+			wantTask, wantSource = string(claim.RolePlanner), record.PlanSourceDefault
 			refusal := intake.PlanNotTaken(issue.key, record.Assignment{Experiment: "planning", Variant: issue.variant, Plan: issue.plan})
 			want = planAnswer{status: refusal.Status, failure: api.Failure{Code: refusal.Code, Error: refusal.Message}}
 		}
-		if issue.firstStep != wantStep || issue.source != wantSource {
-			return fmt.Errorf("%s, of the group %q, started at %s on a plan of the source %s; want %s on a plan of the source %s",
-				issue.key, issue.plan, issue.firstStep, issue.source, wantStep, wantSource)
+		wantGroup := cmp.Or(issue.plan, string(config.PlanGroupOwner))
+		if issue.firstTask != wantTask || issue.source != wantSource || issue.group != wantGroup {
+			return fmt.Errorf("%s, of the group %q, started its %s task on a plan of the source %s and the group %q; want its %s task on a plan of the source %s and the group %q",
+				issue.key, issue.plan, issue.firstTask, issue.source, issue.group, wantTask, wantSource, wantGroup)
 		}
 		if !slices.Equal(issue.answers, []planAnswer{want, want}) {
 			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, want)
