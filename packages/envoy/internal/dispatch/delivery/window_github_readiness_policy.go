@@ -33,11 +33,15 @@ type windowReadinessPolicy struct {
 // nothing replaces a deletion: GitHub gives a deleted ruleset's id to no other ruleset, so an edit
 // delivered after the deletion is older than it, whatever revision it names. A witness of the same
 // revision replaces it only where it carries the ruleset, not its id alone, and carries its rules
-// where the stored witness does.
+// where the stored witness does. Where both carry the ruleset with its rules at the same revision,
+// and they differ, the copy keeps the ruleset's id alone: whole-second revisions cannot order two
+// edits in one second, and deliveries can come out of order, so the next pass reads the rulesets
+// again and settles it.
 //
-// A ruleset the copy holds no row of is one the latest read at a server start did not list, or one
-// GitHub made since. Against the copy's boundary (recordWindowRulesRead), the read that began at
-// updated_at and whose list had come back by listed_until, its event is:
+// A ruleset the copy does not hold whole (no row, or its id alone) is one the latest read at a
+// server start did not list, one GitHub made since, or one an event named without what it requires.
+// Against the copy's boundary (recordWindowRulesRead), the read that began at updated_at and whose
+// list had come back by listed_until, an event that carries such a ruleset is:
 //
 //   - older than the second that read began in: not written. The read's list came after it and did
 //     not hold the ruleset, so GitHub had deleted it or applied it to no branch by then;
@@ -46,7 +50,8 @@ type windowReadinessPolicy struct {
 //     came before or after it, and the id alone leaves the copy unable to say what the rules require,
 //     so the next pass reads the rulesets again and settles it.
 //
-// A deletion, and a witness of the ruleset's id alone, are written whatever their revision.
+// A deletion, and a witness of the ruleset's id alone, are written whatever their revision. A
+// ruleset that the copy holds whole is written as above, over an earlier revision.
 func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	witness := rulesetWitness(source)
 	if witness.ID <= 0 {
@@ -55,24 +60,31 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 	if err := lockReadinessPolicy(ctx, tx, source.repo); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
+	_, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences as f (repo, ruleset_id, recorded_at, witness)
 		select $1, $2, clock_timestamp(),
 			case when not e.loose and not e.held and b.since is not null and e.revision <= coalesce(b.until, '-infinity')
 				then $3::jsonb - 'enforcement' - 'rules' else $3::jsonb end
 		from (select $3::jsonb->>'action' = 'deleted' or coalesce($3::jsonb->>'enforcement', '') = '' as loose,
-				exists (select from merge_window_readiness_policy_fences s where s.repo = $1 and s.ruleset_id = $2) as held,
+				exists (select from merge_window_readiness_policy_fences s where s.repo = $1 and s.ruleset_id = $2
+					and coalesce(s.witness->>'enforcement', '') <> '') as held,
 				($3::jsonb->>'updated_at')::timestamptz as revision) e
 		left join lateral (select (m.witness->>'updated_at')::timestamptz as since, (m.witness->>'listed_until')::timestamptz as until
 			from merge_window_readiness_policy_fences m where m.repo = $1 and m.ruleset_id = $4) b on true
 		where e.loose or e.held or b.since is null or e.revision >= date_trunc('second', b.since)
-		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at, witness = excluded.witness
+		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at,
+			witness = case when excluded.witness->>'action' is distinct from 'deleted'
+					and (f.witness->>'updated_at')::timestamptz = (excluded.witness->>'updated_at')::timestamptz
+					and coalesce(f.witness->>'enforcement', '') <> '' and coalesce(jsonb_typeof(f.witness->'rules'), 'null') <> 'null'
+					and coalesce(jsonb_typeof(excluded.witness->'rules'), 'null') <> 'null'
+					and f.witness - 'action' <> excluded.witness - 'action'
+				then excluded.witness - 'enforcement' - 'rules' else excluded.witness end
 		where excluded.witness->>'action' = 'deleted'
-			or merge_window_readiness_policy_fences.witness->>'action' is distinct from 'deleted' and (
-				(merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz < (excluded.witness->>'updated_at')::timestamptz
-				or (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz = (excluded.witness->>'updated_at')::timestamptz
+			or f.witness->>'action' is distinct from 'deleted' and (
+				(f.witness->>'updated_at')::timestamptz < (excluded.witness->>'updated_at')::timestamptz
+				or (f.witness->>'updated_at')::timestamptz = (excluded.witness->>'updated_at')::timestamptz
 					and coalesce(excluded.witness->>'enforcement', '') <> ''
 					and (coalesce(jsonb_typeof(excluded.witness->'rules'), 'null') <> 'null'
-						or coalesce(jsonb_typeof(merge_window_readiness_policy_fences.witness->'rules'), 'null') = 'null'))`,
+						or coalesce(jsonb_typeof(f.witness->'rules'), 'null') = 'null'))`,
 		source.repo, witness.ID, witness, windowRulesReadID)
 	return err
 }

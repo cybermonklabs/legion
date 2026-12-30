@@ -31,12 +31,14 @@ import (
 //     requires, which recovers a ruleset an event named that no read has given.
 //
 // Row windowRulesReadID records that a read at a server start wrote the copy: a repository without
-// it, or whose row says the read at a start failed (windowRulesUnreadAction), has no copy that can
-// say what its rules require, and its rules are not read. Its updated_at and listed_until are the
-// boundary of the copy: when the latest read at a server start that succeeded began, and when its
-// list of the rulesets had come back (recordWindowRulesRead). The rule columns of
-// merge_window_repositories are written from the copy alone (refreshWindowRepositoryRules and
-// readRepository), and the merge bot and the window read them there.
+// it, or whose row says the read at a start failed or a read is owed (windowRulesUnreadAction), has
+// no copy that can say what its rules require, and its rules are not read. Its updated_at and
+// listed_until are the boundary of the copy: when the latest read at a server start that succeeded
+// began, and when its list of the rulesets had come back (recordWindowRulesRead). Its owed_at is when
+// an event of the rulesets that the copy could not take owed a read (oweWindowRulesRead): only a read
+// that began after it settles it. The rule columns of merge_window_repositories are written from the
+// copy alone (refreshWindowRepositoryRules and readRepository), and the merge bot and the window read
+// them there.
 const (
 	windowRulesReadID       = 0
 	windowRulesReadAction   = "read"
@@ -48,6 +50,7 @@ var errWindowRulesNotRead = errors.New("no read of the rulesets at a server star
 type windowRulesCopy struct {
 	read     bool
 	boundary time.Time
+	owedAt   time.Time
 	rulesets []windowReadinessPolicy
 	recorded map[int64]time.Time
 	policyAt time.Time
@@ -58,8 +61,8 @@ type windowQueryer interface {
 }
 
 func readWindowRulesCopy(ctx context.Context, q windowQueryer, repo string) (windowRulesCopy, error) {
-	rows, err := q.Query(ctx, `select ruleset_id, witness, recorded_at from merge_window_readiness_policy_fences
-		where repo = $1 order by ruleset_id`, repo)
+	rows, err := q.Query(ctx, `select ruleset_id, witness, recorded_at, (witness->>'owed_at')::timestamptz
+		from merge_window_readiness_policy_fences where repo = $1 order by ruleset_id`, repo)
 	if err != nil {
 		return windowRulesCopy{}, err
 	}
@@ -69,7 +72,8 @@ func readWindowRulesCopy(ctx context.Context, q windowQueryer, repo string) (win
 		var id int64
 		var witness windowReadinessPolicy
 		var at time.Time
-		if err := rows.Scan(&id, &witness, &at); err != nil {
+		var owed *time.Time
+		if err := rows.Scan(&id, &witness, &at, &owed); err != nil {
 			return windowRulesCopy{}, err
 		}
 		c.recorded[id] = at
@@ -79,6 +83,9 @@ func readWindowRulesCopy(ctx context.Context, q windowQueryer, repo string) (win
 		if id == windowRulesReadID {
 			c.read = witness.Action == windowRulesReadAction
 			c.boundary = witness.UpdatedAt
+			if owed != nil {
+				c.owedAt = *owed
+			}
 			continue
 		}
 		witness.ID = id
@@ -154,8 +161,11 @@ func sameRuleset(a, b windowReadinessPolicy) bool {
 // copy, and this read's list is older than that one's. Of the rows of the copy:
 //
 //   - a ruleset the read gave stays as it is where it is the same version, a deletion, or a newer
-//     revision (an event the read did not see), so its recorded_at does not move; else the read's
-//     version is written;
+//     revision (an event the read did not see), so its recorded_at does not move. Where an event
+//     recorded it since the read began at the revision the read gives, with other rules, the copy
+//     keeps the ruleset's id alone: whole-second revisions cannot say whether the read's answer came
+//     before or after that edit, so the next pass reads the rulesets again and settles it. Else the
+//     read's version is written;
 //   - a deletion the read did not give stays, so that a late edit finds it (recordReadinessPolicy);
 //   - a row of a ruleset the read did not give, recorded by an event since the read began, stays
 //     where it is a ruleset's id alone or its revision is later than the list: the list may not show
@@ -166,8 +176,10 @@ func sameRuleset(a, b windowReadinessPolicy) bool {
 // The copy's boundary becomes [started, listed], so that an older event of a ruleset the read did
 // not give does not bring it back either (recordReadinessPolicy). It moves without the copy's version
 // (policyAt) where the rules did not change. Where the copy changed, or a read at a start had failed
-// before, row windowRulesReadID takes the time of the write, so the copy's version moves on. It
-// reports whether the copy changed.
+// before, row windowRulesReadID takes the time of the write, so the copy's version moves on. A read
+// owed since started (oweWindowRulesRead) stands: this read writes its rulesets, but row
+// windowRulesReadID still owes a read, since this read's list can be older than the change that owed
+// it. It reports whether the copy changed.
 func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started, listed time.Time, rulesets []githubapp.BranchRulesetSnapshot) (bool, error) {
 	if err := lockReadinessPolicy(ctx, tx, repo); err != nil {
 		return false, err
@@ -189,8 +201,13 @@ func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started,
 		since := !stored.recorded[p.ID].Before(started)
 		switch {
 		case found:
-			if sameRuleset(p, next) || p.Action == "deleted" || p.UpdatedAt.After(next.UpdatedAt) {
+			switch {
+			case sameRuleset(p, next) || p.Action == "deleted" || p.UpdatedAt.After(next.UpdatedAt):
 				delete(want, p.ID)
+			case since && p.UpdatedAt.Equal(next.UpdatedAt) && p.Enforcement == "":
+				delete(want, p.ID) // the copy holds its id alone already
+			case since && p.UpdatedAt.Equal(next.UpdatedAt):
+				want[p.ID] = windowReadinessPolicy{Action: p.Action, BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{ID: p.ID, UpdatedAt: p.UpdatedAt}}
 			}
 		case p.Action == "deleted" || since && (p.Enforcement == "" || p.UpdatedAt.After(listed)):
 			// stays
@@ -216,6 +233,9 @@ func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started,
 			return false, err
 		}
 		changed = true
+	}
+	if !stored.owedAt.IsZero() && !started.After(stored.owedAt) {
+		return true, nil
 	}
 	marker := windowReadinessPolicy{Action: windowRulesReadAction, BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{UpdatedAt: started}}
 	if !changed {
@@ -369,19 +389,23 @@ func (r *WindowReconcile) unreadWindowRules(ctx context.Context, repo windowRepo
 	return tx.Commit(ctx)
 }
 
-// oweWindowRulesRead records that an event of repo's rulesets was not applied: it was parked, or its
-// envelope did not decode. Row windowRulesReadID no longer says that a read wrote the copy, so the
-// copy cannot say what the rules require until the next pass reads the rulesets again
-// (readRulesOnce); the rule columns leave the rules unread, and the readiness of the repository's
-// pull requests goes, as for a repository_ruleset event.
+// oweWindowRulesRead records that the copy of repo's rulesets owes a read: an event of them was not
+// applied (it was parked, or its envelope did not decode), or it was an organization's, which does
+// not say which repositories its ruleset applies to. Row windowRulesReadID no longer says that a read
+// wrote the copy, and its owed_at is the time of this write, so the copy cannot say what the rules
+// require until a read that began after it (readRulesOnce, recordWindowRulesRead): a read already
+// under way can hold a list older than the change. A copy with no row windowRulesReadID gets one. The
+// rule columns leave the rules unread, and the readiness of the repository's pull requests goes, as
+// for a repository_ruleset event.
 func oweWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string) error {
 	if err := lockReadinessPolicy(ctx, tx, repo); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `update merge_window_readiness_policy_fences
-		set recorded_at = clock_timestamp(), witness = jsonb_set(witness, '{action}', to_jsonb($3::text))
-		where repo = $1 and ruleset_id = $2 and witness->>'action' = $4`,
-		repo, windowRulesReadID, windowRulesUnreadAction, windowRulesReadAction); err != nil {
+	if _, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences as f (repo, ruleset_id, recorded_at, witness)
+		values ($1, $2, clock_timestamp(), jsonb_build_object('action', $3::text, 'owed_at', clock_timestamp()))
+		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at,
+			witness = f.witness || jsonb_build_object('action', $3::text, 'owed_at', excluded.witness->'owed_at')`,
+		repo, windowRulesReadID, windowRulesUnreadAction); err != nil {
 		return err
 	}
 	if err := refreshWindowRepositoryRules(ctx, tx, repo); err != nil {

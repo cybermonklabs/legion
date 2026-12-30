@@ -76,10 +76,14 @@ type windowSource struct {
 	// orgRepos are the window's repositories of the organization whose own ruleset a
 	// repository_ruleset event names (windowOrganizationSource); repo is empty then.
 	orgRepos []string
+	// owesRulesRead is whether writing the source owes its repository's copy of the rulesets a read
+	// (oweWindowRulesRead): an organization's ruleset event, other than a deletion.
+	owesRulesRead bool
 }
 
 // each is the sources that a delivery of s writes: s, or, for an event of an organization's ruleset,
-// one event of that ruleset for each of the organization's repositories.
+// one event of that ruleset for each of the organization's repositories, which owes that
+// repository's copy a read unless it is a deletion.
 func (s windowSource) each() []windowSource {
 	if s.orgRepos == nil {
 		return []windowSource{s}
@@ -87,7 +91,7 @@ func (s windowSource) each() []windowSource {
 	each := make([]windowSource, len(s.orgRepos))
 	for i, repo := range s.orgRepos {
 		each[i] = windowSource{repo: repo, p: map[string]string{"kind": "policy", "repo": repo, "action": s.p["action"]},
-			readinessPolicy: s.readinessPolicy}
+			readinessPolicy: s.readinessPolicy, owesRulesRead: s.p["action"] != "deleted"}
 	}
 	return each
 }
@@ -135,7 +139,11 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	}
 	malformed := func(err error) (windowSource, error) {
 		repo, number, _ := windowSubjectOf(repos, envelope.Topic)
-		return windowSource{repo: repo, number: number}, fmt.Errorf("%w: %w", errWindowMalformed, err)
+		source := windowSource{repo: repo, number: number}
+		if envelope.GithubEvent == "repository_ruleset" || payload["kind"] == "policy" {
+			source.p = map[string]string{"kind": "policy"} // its park owes the copy a read (parkWindowEvent)
+		}
+		return source, fmt.Errorf("%w: %w", errWindowMalformed, err)
 	}
 	body, err := githubbody.Of(*envelope)
 	switch {
@@ -194,9 +202,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			Ruleset githubapp.BranchRulesetSnapshot `json:"repository_ruleset"`
 		}
 		if err := json.Unmarshal(body.Raw, &event); err != nil || event.Ruleset.ID <= 0 {
-			source, err := malformed(errors.New("a ruleset delivery names no ruleset"))
-			source.p = map[string]string{"kind": "policy"} // its park owes the copy a read (parkWindowEvent)
-			return source, err
+			return malformed(errors.New("a ruleset delivery names no ruleset"))
 		}
 		if event.Ruleset.Target != "branch" {
 			return windowSource{}, nil
@@ -248,11 +254,14 @@ func windowOrganizationOf(repos []string, subject string) (string, []string, boo
 // ruleset, delivered on the organization's readiness subject, for owned, the window's repositories of
 // that organization. GitHub's event does not say which of them the ruleset applies to: its
 // conditions can name repositories by name or by property, which the copy does not read. So each
-// repository's copy takes the ruleset's id alone, which leaves the copy unable to say what the rules
-// require, and the next pass reads that repository's rulesets again, those of its organization
-// included (readRulesOnce); a deletion is written as it is, since a deleted ruleset applies nowhere.
+// repository's copy takes the ruleset's id alone and owes a read (oweWindowRulesRead), which leaves
+// the copy unable to say what the rules require until a read that began after the event lists that
+// repository's rulesets again, those of its organization included (readRulesOnce). The debt holds
+// where the id alone cannot replace the copy's ruleset, as at the revision the copy holds. A deletion
+// is written as it is and owes nothing, since a deleted ruleset applies nowhere. A malformed delivery
+// is a policy source too, so that its park owes the reads.
 func windowOrganizationSource(org string, owned []string, payload map[string]string) (windowSource, error) {
-	source := windowSource{orgRepos: owned}
+	source := windowSource{orgRepos: owned, p: map[string]string{"kind": "policy"}}
 	id, err := strconv.ParseInt(payload["ruleset_id"], 10, 64)
 	if payload["kind"] != "policy" || !strings.EqualFold(contracts.SanitizeSubjectSegment(payload["org"]), org) || err != nil || id <= 0 {
 		return source, fmt.Errorf("%w: the delivery on the readiness subject of organization %s names no ruleset of it", errWindowMalformed, org)
@@ -494,6 +503,9 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, log *slog.L
 		}
 		if source.owes != "" {
 			return oweWindowRepair(ctx, tx, source.repo, source.number, source.owes)
+		}
+		if source.owesRulesRead {
+			return oweWindowRulesRead(ctx, tx, source.repo)
 		}
 		return nil
 	}
