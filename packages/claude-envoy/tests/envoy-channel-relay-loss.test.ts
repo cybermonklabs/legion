@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { unwatchFile } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -647,6 +648,7 @@ async function inSessionOfRefusingStore(
       },
     }),
   )
+  unwatchFile(handoff)
   const fileTurn = async (): Promise<void> => {
     await readFile(handoff)
   }
