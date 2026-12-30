@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -220,6 +222,70 @@ func TestAServerCountsTheSearchUpkeepOfACopy(t *testing.T) {
 				if got := searchUpkeepRead(t, database, counted.query); got != counted.want {
 					t.Errorf("%s: the count on the copy leaves %q, want %q", counted.what, got, counted.want)
 				}
+			}
+		})
+	}
+}
+
+const textsThatWaitByKind = `select coalesce(string_agg(kind || ' ' || n, ', ' order by kind), '') from (
+	select kind, count(*) * %d as n from %s group by kind) waiting`
+
+// TestAServerEmbedsNoReplicaWhoseSourceIsCurrentAgain copies four issues whose texts name an issue or
+// an issue's address, so each replica's text differs from its source's. Three hold the vector of
+// their present text and the fourth owes one. Once the server counted the copy and compared each
+// issue's hash with its text, only what the source owed waits, once for each multiple. The second copy
+// stops as the replicas get their hashes, and is resumed.
+func TestAServerEmbedsNoReplicaWhoseSourceIsCurrentAgain(t *testing.T) {
+	t.Parallel()
+	const multiple = 3
+	for _, stop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped and resumed %t", stop), func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			writeSmallCopySource(t, database, "OPEN", 4)
+			embedder := embed.NewDev()
+			if _, err := database.Pool.Exec(t.Context(), `update embeddings set embedding = array_fill(0.5::real, array[1536])::vector, model = $1,
+				embedded_hash = content_hash, embedded_at = now() where not (kind = 'issue' and id = 'OPEN-4')`, embedder.Identity()); err != nil {
+				t.Fatal(err)
+			}
+			searchUpkeepExec(t, database,
+				`update issues set title = case key when 'OPEN-1' then 'Follow OPEN-2' when 'OPEN-2' then 'Read https://dispatch.example.test/issues/OPEN-3'
+					when 'OPEN-3' then 'See dispatch://OPEN-1' else 'Follow OPEN-1' end`,
+				`update embeddings e set text_snapshot = own.text, content_hash = own.hash, embedded_hash = case when e.embedding is not null then own.hash end
+					from (select key, text, encode(sha256(convert_to(text, 'UTF8')), 'hex') as hash
+						from (select key, issue_embedding_text(title, issue_embedding_spec(key)) as text from issues) texts) own
+					where e.kind = 'issue' and e.id = own.key`,
+				`delete from embedding_queue q using embeddings e where (e.kind, e.id) = (q.kind, q.id) and e.embedded_hash = e.content_hash`)
+			owed := searchUpkeepRead(t, database, fmt.Sprintf(textsThatWaitByKind, multiple, `(select kind from embeddings where embedded_hash is distinct from content_hash
+				union all select kind from embedding_queue q where not exists (select from embeddings e where (e.kind, e.id) = (q.kind, q.id))) source`))
+			if !strings.Contains(owed, fmt.Sprintf("issue %d", multiple)) {
+				t.Fatalf("premise: the source owes %q for each multiple, want one issue among them", owed)
+			}
+			opts := copyOptions{CopyID: "issue-hashes", Multiple: multiple, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}
+			if stop {
+				searchUpkeepExec(t, database,
+					`create function loadtest_stop_hashes() returns trigger language plpgsql as $$ begin raise exception 'stop at the hashes'; end $$`,
+					`create trigger loadtest_stop_hashes before update of content_hash on embeddings for each row
+						when (old.embedded_hash is distinct from new.embedded_hash and old.kind = 'issue') execute function loadtest_stop_hashes()`)
+				if _, err := copyDatabase(t.Context(), newStoreTestCopyTarget(t, database), opts); err == nil || !strings.Contains(err.Error(), "stop at the hashes") {
+					t.Fatalf("the copy that the trigger stops answered %v", err)
+				}
+				searchUpkeepExec(t, database, `drop trigger loadtest_stop_hashes on embeddings`, `drop function loadtest_stop_hashes()`)
+			}
+			if _, err := copyDatabase(t.Context(), newStoreTestCopyTarget(t, database), opts); err != nil {
+				t.Fatalf("copyDatabase: %v", err)
+			}
+			countSearchUpkeep(t, database)
+			if err := embedqueue.Cover(t.Context(), heldEmbeddingQueue(t, database, embedder)); err != nil {
+				t.Fatal(err)
+			}
+			if waiting := searchUpkeepRead(t, database, fmt.Sprintf(textsThatWaitByKind, 1, "embedding_queue")); waiting != owed {
+				t.Errorf("the server embeds %q on the copy, want what the source owed, %q", waiting, owed)
+			}
+			if own := searchUpkeepRead(t, database, `select concat_ws(' ', count(*), count(distinct e.text_snapshot)) from issues i join embeddings e on e.kind = 'issue' and e.id = i.key
+				where e.embedded_hash = encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')
+					and e.text_snapshot = issue_embedding_text(i.title, issue_embedding_spec(i.key))`); own != "9 9" {
+				t.Errorf("issues that hold the vector and the text of their own words, and those texts: %q, want 9 and 9", own)
 			}
 		})
 	}
