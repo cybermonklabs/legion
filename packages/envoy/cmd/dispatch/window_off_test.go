@@ -280,10 +280,18 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		if _, err := database.Pool.Exec(t.Context(), `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			values ('ACME-2', 'ACME', 2, 'Queued peer', '{"kind":"user","id":"alice"}', 'T');
-			insert into workflow_task_slots (issue_key, task_key, task_id) values ('ACME-1', 'default/work', 'work');
-			insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-			values ('acme/window', 7, 'ACME-1', 'default/work')`); err != nil {
-			t.Fatalf("seed the issue for the queued peer and the task that names pull #7: %v", err)
+			with slot as (
+				insert into workflow_task_slots (issue_key, task_key, task_id, attempt)
+				values ('ACME-1', 'default/check', 'check', gen_random_uuid()) returning issue_key, task_key, task_id, attempt
+			), attempt as (
+				insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+				select issue_key, attempt, task_key, task_id, gen_random_uuid(), 'ACME', gen_random_uuid(), 1,
+					'{"id":"check","role":"reviewer"}' from slot returning issue_key, id
+			)
+			insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+			select issue_key, id, 1, id::text, 'task', 0, 1, 'session-check', gen_random_uuid(),
+				'{"workspace":"pod","repository":"acme/window","pull_request":7}' from attempt`); err != nil {
+			t.Fatalf("seed the issue for the queued peer and the running review of pull #7: %v", err)
 		}
 	}
 	_, natsURL := testnats.Start(t)
