@@ -15,6 +15,7 @@ import yaml
 
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
+REPO = SCRIPT.parents[2]
 
 
 def load_tests(loader, tests, pattern):
@@ -370,19 +371,22 @@ sh_test rule //pkg/nested:unit
         self.write('gazelle', json.dumps({'type': 'RULE', 'rule': {'name': '//:gazelle_test', 'ruleClass': 'workspace_gazelle_test'}}))
         self.write('pkg/lib.go', 'package pkg\n\nimport "fmt"\n')
         self.write('pkg/README.md')
+        self.write('pkg/go.sum')
         self.write('pkg/testdata/fixture.go', 'package fixture\n')
         self.write('gen/testdata/wrapped/BUILD.bazel')
         self.write('gen/testdata/wrapped/case_test.go', 'package wrapped\n')
         self.write('patches/gazelle-order-importpaths.patch')
+        self.write('patches/rules_go-sdk-package-list.patch')
         base = self.base = self.commit()
         cases = (
             ('pkg/lib.go', 'package pkg\n\nimport "strings"\n', '//pkg:BUILD.bazel', True),
-            ('pkg/go.sum', '', '//pkg:BUILD.bazel', True),
+            ('pkg/go.sum', 'changed', '//pkg:BUILD.bazel', True),
             ('pkg/static/page.html', '', '//pkg:BUILD.bazel', True),
             ('pkg/old', None, '//pkg:BUILD.bazel', True),
             ('gen/testdata/wrapped/case_test.go', 'package wrapped\n\nimport "testing"\n',
              '//gen/testdata/wrapped:BUILD.bazel', True),
             ('patches/gazelle-order-importpaths.patch', 'changed', '//:BUILD.bazel', True),
+            ('patches/rules_go-sdk-package-list.patch', 'changed', '//:BUILD.bazel', True),
             ('pkg/README.md', 'changed', '//pkg:BUILD.bazel', False),
             ('pkg/testdata/fixture.go', 'package fixture\n\nimport "os"\n', '//pkg:BUILD.bazel', False),
             ('pkg/nested/notes.md', '', '//pkg/nested:BUILD', False),
@@ -578,6 +582,39 @@ service_test rule //packages/envoy/sub:smoke
                           '//packages/envoy/sub:smoke', '//packages/envoy:go_vet_darwin',
                           '//packages/envoy:go_vet_linux'],
                          result.stdout.splitlines())
+
+
+class GazelleInputsTest(unittest.TestCase):
+    def named(self, paths):
+        inputs = runpy.run_path(str(SCRIPT))['GAZELLE_INPUTS']
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+        with tempfile.TemporaryDirectory() as work:
+            for path in paths:
+                Path(work, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(work, path).touch()
+            for args in (('init', '-q'), ('add', '-A')):
+                subprocess.run(['git', '-C', work, *args], env=env, check=True)
+            listed = subprocess.check_output(['git', '-C', work, 'ls-files', '-z', '--', *inputs], env=env, text=True)
+        return set(paths) & set(listed.split('\0'))
+
+    def test_gazelle_inputs_name_each_patch_of_gazelle_and_rules_go(self):
+        patches = {}
+        for block in re.findall(r'single_version_override\((.*?)\n\)', (REPO / 'MODULE.bazel').read_text(), re.S):
+            labels = re.findall(r'"//([^":]*):([^"]+)"', re.search(r'patches = \[(.*?)\]', block, re.S)[1])
+            patches[re.search(r'module_name = "([^"]+)"', block)[1]] = [f'{package}/{name}'.lstrip('/') for package, name in labels]
+        paths = patches['gazelle'] + patches['rules_go']
+        self.assertTrue(patches['gazelle'] and patches['rules_go'])
+        self.assertEqual(set(paths), self.named(paths))
+
+    def test_gazelle_inputs_name_each_file_type_of_gazelle_files(self):
+        rule = (REPO / 'bazel/go/all_files.bzl').read_text().partition('name = "gazelle_files",')[2]
+        globs = re.search(r'glob\(\s*\[(.*?)\],\s*exclude = \[(.*?)\]', rule, re.S).groups()
+        include, exclude = (re.findall(r'"([^"]+)"', part) for part in globs)
+        self.assertEqual(['**/testdata/**/*.go'], exclude)
+        elsewhere = {'**/*.go', '**/BUILD', '**/BUILD.bazel'}
+        self.assertLess(elsewhere, set(include))
+        paths = [glob.replace('**/', prefix).replace('*', 'name') for glob in set(include) - elsewhere for prefix in ('', 'deep/dir/')]
+        self.assertEqual(set(paths), self.named(paths))
 
 
 class NativeVetTest(RequiredFixture):
