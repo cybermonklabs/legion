@@ -194,11 +194,15 @@ func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL strin
 	connect := func(ctx context.Context) (*pgx.Conn, error) {
 		return connectSource(ctx, sourceURL, connectFor, repackConnectWait, errOut)
 	}
+	return dispatchversions.RepackCheck(ctx, connect, scratch, options, repackPass(database.Pool, errOut))
+}
+
+func repackPass(db dispatchversions.DB, errOut io.Writer) func(context.Context) (dispatchversions.PassReport, error) {
 	logger := slog.New(logging.NewCloudHandler(errOut))
 	noGate := func(context.Context, dispatchversions.Querier) ([]string, error) { return nil, nil }
-	return dispatchversions.RepackCheck(ctx, connect, scratch, options, func(ctx context.Context) (dispatchversions.PassReport, error) {
-		return dispatchversions.Pass(ctx, database.Pool, noGate, dispatchversions.DefaultPassLimits, logger)
-	})
+	return func(ctx context.Context) (dispatchversions.PassReport, error) {
+		return dispatchversions.Pass(ctx, db, noGate, dispatchversions.DefaultPassLimits, logger)
+	}
 }
 
 const repackConnectWait = 30 * time.Second

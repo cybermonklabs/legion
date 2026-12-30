@@ -519,7 +519,7 @@ func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 	}
 }
 
-var outboxDialFailedLine = logLine("dispatch: connect the outbox's reply path")
+var outboxDialFailedLine = logLine(outboxDialFailedMessage)
 
 // A starting Dispatch whose inbox the server refuses never answers ready, even while the refusal's
 // callback has not been delivered: with every refusal callback held, the reply path's first probe

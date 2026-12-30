@@ -582,8 +582,12 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	if len(refused) != 1 {
 		t.Fatalf("the process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
-	if cause, _ := refused[0].Field("error"); !strings.HasPrefix(cause, "text_trees is not partitioned") || !strings.HasSuffix(cause, ", run: "+store.TextTreesRecoveryCommand) {
+	const causeBegins = "text_trees is not partitioned (relkind "
+	if cause, _ := refused[0].Field("error"); !strings.HasPrefix(cause, causeBegins) || !strings.HasSuffix(cause, ", run: "+store.TextTreesRecoveryCommand) {
 		t.Errorf("the refusal's error is\n%s\nwant it to end with the command as written:\n%s", cause, store.TextTreesRecoveryCommand)
+	}
+	if written := strings.Count(process.Output.String(), causeBegins); written != 1 {
+		t.Errorf("the process wrote the refusal's cause %d times, want it in the log line alone:\n%s", written, process.Output.String())
 	}
 	var kind string
 	if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {
