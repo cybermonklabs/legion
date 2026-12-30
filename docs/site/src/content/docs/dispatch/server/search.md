@@ -242,8 +242,8 @@ The scoped count and the condition-word function set `work_mem` to 16 MB because
 The measured scoped counts do not improve at 32 or 64 MB over 16 MB; 8 MB is unmeasured.
 Measurements of the meaning statements of 16 searches that name a project, at 4 and 16 MB, return the same pages, in the same order and time, so they do not justify raising the meaning statements' budget.
 The count of a search by an author takes the 16 MB as well, with a custom plan, so that PostgreSQL meets the author's index (`search_items_author`) with the words' index before it reads a row.
-On a copy with 1.19 million items, that took the count of one author's comments with a common word from 9,956 heap pages to 1,037, and the count of four common words by an author with few items from 11.8 s to 0.14 s.
-That index holds the author's id alone: PostgreSQL did not meet it with the words' index where both test the kind, so a read of the author's first 1,001 matches took 9,578 heap pages with the kind before the author, against 998 without it.
+On a test database of 1.19 million generated items, that took the count of one author's comments with a common word from 9,956 heap pages to 1,037, and the count of four common words by an author with few items from 11.8 s to 0.14 s.
+That index holds the author's id alone: PostgreSQL did not meet it with the words' index where both test the kind, so on that database a read of the author's first 1,001 matches took 9,578 heap pages with the kind before the author, against 998 without it.
 Measure any other all-project count that is filtered, or whose reader sees few projects, before extending the 16 MB to it.
 An unfiltered count for a reader of most projects reaches its cap early when its words are common and no condition narrows it, so it needs no higher budget.
 The count runs after the BM25 read ends, or before it starts for a search by an author, so that one read transaction holds one of the two large bitmaps at a time.
