@@ -1508,9 +1508,10 @@ function ReferenceLists(): ReactNode {
   );
 }
 
-test("another person signed in from another tab with no 401 draws none of the references the person before read", async () => {
+test("the references opened in the same client after a sign-out show nothing that the person before read, nor their failed page", async () => {
   const user = userEvent.setup();
   let login = "alice";
+  let signedIn = true;
   const aliceRows = comments(1, 45);
   const bobRows = comments(101, 103);
   const document = graphNode({
@@ -1527,9 +1528,10 @@ test("another person signed in from another tab with no 401 draws none of the re
   const reads = [
     spyOn(api, "getReferencedByPage").mockImplementation((query) => {
       pageReads.push(`${login} ${query.surface} ${query.offset ?? 0}`);
-      return login === "alice"
-        ? Promise.resolve(referencedByPageAt(ISSUE, aliceRows, query.offset))
-        : bobPage.promise;
+      if (login === "bob") return bobPage.promise;
+      return query.offset === 40
+        ? Promise.reject(new Error("the last page is down"))
+        : Promise.resolve(referencedByPageAt(ISSUE, aliceRows, query.offset));
     }),
     spyOn(api, "getReferencedByCount").mockImplementation(() =>
       login === "alice" ? Promise.resolve({ count: 45 }) : bobCount.promise
@@ -1546,9 +1548,15 @@ test("another person signed in from another tab with no 401 draws none of the re
   });
   const app = renderApp({
     queryClient,
-    whoAmI: async () => ({ event_head: "0", kind: "user", login }),
+    logout: async () => {
+      signedIn = false;
+      return { ok: true };
+    },
+    whoAmI: async () => {
+      if (!signedIn) throw new ApiError(401, { code: "NO_IDENTITY", error: "unauthorized" });
+      return { event_head: "0", kind: "user", login: "alice" };
+    },
   });
-  const tab = new BroadcastChannel("dispatch-sign-in");
   const lists = (open: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={app.queryClient}>
@@ -1565,13 +1573,15 @@ test("another person signed in from another tab with no 401 draws none of the re
     view.rerender(lists(true));
     for (const surface of ["header", "details"]) {
       await waitFor(() => expect(rows(surface)).toHaveLength(20));
-      await user.click(
+      const more = () =>
         within(panel(surface)).getByRole("button", {
           name: surface === "details" ? SHOW_MORE : "Show more",
-        })
-      );
+        });
+      await user.click(more());
       await waitFor(() => expect(rows(surface)).toHaveLength(40));
       expect(panel(surface)).toHaveTextContent("Comment 21 cites the issue.");
+      await user.click(more());
+      await within(panel(surface)).findByRole("button", { name: "Retry" });
     }
     await waitFor(() => expect(panel("document")).toHaveTextContent("Comment 1 cites the issue."));
     await waitFor(() =>
@@ -1581,15 +1591,17 @@ test("another person signed in from another tab with no 401 draws none of the re
         })
       ).toBe(0)
     );
-    view.rerender(lists(false));
 
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    view.rerender(lists(false));
     login = "bob";
-    act(() => tab.postMessage("bob"));
-    await pageLoadedAgainFor("bob");
     view.rerender(lists(true));
+    expect(app.queryClient).toBe(queryClient);
     for (const surface of ["header", "details", "document"]) {
       expect(within(panel(surface)).getByText("Loading references…")).toBeInTheDocument();
       expect(panel(surface)).not.toHaveTextContent("cites the issue.");
+      expect(within(panel(surface)).queryByRole("button")).toBeNull();
     }
     expect(panel("details")).not.toHaveTextContent("Referenced by (45)");
 
@@ -1610,14 +1622,15 @@ test("another person signed in from another tab with no 401 draws none of the re
     expect([...pageReads].sort()).toEqual([
       "alice details 0",
       "alice details 20",
+      "alice details 40",
       "alice header 0",
       "alice header 20",
+      "alice header 40",
       "bob details 0",
       "bob header 0",
     ]);
   } finally {
     view.unmount();
-    tab.close();
     app.teardown();
     queryClient.clear();
     for (const read of reads) read.mockRestore();

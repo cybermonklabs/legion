@@ -9,7 +9,7 @@ import { markCorrectedPost } from "../../api/corrected-post";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
-import { showMoreName } from "../issue-page/show-more-fixture";
+import { loadingMoreName, showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { POST_MARK_WORDS } from "./post-marks";
 import {
@@ -573,8 +573,16 @@ for (const again of [45, 46]) {
     expect(controlOf(DETAILS).textContent).toBe(showMoreName(1));
     expect(listedCount()).toBe("46");
 
-    await user.click(controlOf(DETAILS));
+    const last = reads.hold(40);
+    const pressed = controlOf(DETAILS);
+    await user.click(pressed);
     await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]));
+    await waitFor(() => expect(listedCount()).toBe(String(again)));
+    expect(pressed).toHaveFocus();
+    expect(pressed.textContent).toBe(again === 46 ? loadingMoreName(1) : "Loading more");
+    expect(pressed).toHaveAttribute("aria-disabled", "true");
+
+    await act(async () => last.resolve(referencedByPageAt(ISSUE, reads.rows, 40)));
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     expect(control(DETAILS)).toBeNull();
     expect(rows()).toHaveLength(45);
@@ -916,10 +924,21 @@ for (const form of [DETAILS, HEADER]) {
     expect(control(form)).toBeNull();
     expect(rows()).toHaveLength(20);
 
+    const second = reads.hold(20);
     await user.click(retry);
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 0, 0, 20]));
+    expect(rowWords()[0]).toBe("Block b0");
+    expect(retry).toHaveFocus();
+    expect(retry.textContent).toBe("Retrying…");
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+
+    await act(async () => second.resolve(referencedByPageAt(ISSUE, reads.rows, 20)));
     await waitFor(() => expect(rows()).toHaveLength(40));
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
     expect(reads.offsets()).toEqual([0, 0, 0, 20]);
+    expect(rows()[20]?.closest("[data-reference-card]")).toContainElement(
+      document.activeElement as HTMLElement
+    );
     expect(rowWords()[0]).toBe("Block b0");
     expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
   });

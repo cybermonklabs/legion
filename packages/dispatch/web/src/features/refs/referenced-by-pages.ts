@@ -195,9 +195,11 @@ export interface ReferencedByReadState {
   readonly refreshFailed: boolean;
 }
 
+export type ReferencedByControl = "more" | "retry";
+
 export interface ReferencedByListState extends ReferencedByReadState {
   readonly window: number;
-  readonly pressing: boolean;
+  readonly pressing: ReferencedByControl | undefined;
 }
 
 export interface ReferencedByList {
@@ -396,15 +398,23 @@ class ReferencedByReads implements ReferencedByRead {
   list(window: number, keep?: (window: number) => void): ReferencedByList {
     const drawn = keep === undefined ? { keep, window } : this.#keeper(window, keep);
     const list = { drawn };
-    let pressing: Promise<boolean> | undefined;
+    let pressing: { control: ReferencedByControl; covered: Promise<boolean> } | undefined;
     let seen = this.#state;
-    let state: ReferencedByListState = { ...seen, pressing: false, window: drawn.window };
+    let state: ReferencedByListState = {
+      ...seen,
+      pressing: undefined,
+      window: drawn.window,
+    };
     const changed = () => {
       for (const listener of this.#listeners) listener();
     };
-    const out = (reach: number, ask: (resolve: (covered: boolean) => void) => void) => {
+    const out = (
+      control: ReferencedByControl,
+      reach: number,
+      ask: (resolve: (covered: boolean) => void) => void
+    ) => {
       const { promise, resolve } = Promise.withResolvers<boolean>();
-      pressing = promise;
+      pressing = { control, covered: promise };
       changed();
       ask((covered) => {
         pressing = undefined;
@@ -447,24 +457,26 @@ class ReferencedByReads implements ReferencedByRead {
         };
       },
       press: () =>
-        pressing ??
-        out(drawn.window + REFERENCED_BY_PAGE_ROWS, (resolve) =>
+        pressing?.covered ??
+        out("more", drawn.window + REFERENCED_BY_PAGE_ROWS, (resolve) =>
           this.#press(drawn.window, resolve)
         ),
       retry: () => {
         const { failed } = this.#state;
         if (failed !== undefined) {
-          return pressing ?? out(failed.window, (resolve) => this.#retry(resolve));
+          return (
+            pressing?.covered ?? out("retry", failed.window, (resolve) => this.#retry(resolve))
+          );
         }
         const { promise, resolve } = Promise.withResolvers<boolean>();
         this.#retry(resolve);
         return promise;
       },
       state: () => {
-        const busy = pressing !== undefined;
-        if (seen !== this.#state || state.window !== drawn.window || state.pressing !== busy) {
+        const control = pressing?.control;
+        if (seen !== this.#state || state.window !== drawn.window || state.pressing !== control) {
           seen = this.#state;
-          state = { ...seen, pressing: busy, window: drawn.window };
+          state = { ...seen, pressing: control, window: drawn.window };
         }
         return state;
       },

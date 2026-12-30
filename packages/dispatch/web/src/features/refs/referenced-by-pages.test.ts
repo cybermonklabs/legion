@@ -59,21 +59,21 @@ test("the owner widens a list's window by a page when its press's read answers, 
   const list = referencedByRead(client, REFERENCE, "header").list(20);
   stops.push(list.open());
   await waitFor(() => expect(client.isFetching()).toBe(0));
-  expect(list.state()).toMatchObject({ pressing: false, window: 20 });
+  expect(list.state()).toMatchObject({ pressing: undefined, window: 20 });
 
   const page = reads.hold(20);
   const pressed = list.press();
-  expect(list.state()).toMatchObject({ pressing: true, window: 20 });
+  expect(list.state()).toMatchObject({ pressing: "more", window: 20 });
   page.resolve(referencedByPageAt(ISSUE, LIST, 20));
   expect(await pressed).toBe(true);
-  expect(list.state()).toMatchObject({ pressing: false, window: 40 });
+  expect(list.state()).toMatchObject({ pressing: undefined, window: 40 });
 
   reads.page.mockRejectedValueOnce(new Error("the pages are down"));
   expect(await list.press()).toBe(false);
-  expect(list.state()).toMatchObject({ failed: { window: 60 }, pressing: false, window: 40 });
+  expect(list.state()).toMatchObject({ failed: { window: 60 }, pressing: undefined, window: 40 });
 
   expect(await list.retry()).toBe(true);
-  expect(list.state()).toMatchObject({ failed: undefined, pressing: false, window: 60 });
+  expect(list.state()).toMatchObject({ failed: undefined, pressing: undefined, window: 60 });
   expect(reads.offsets()).toEqual([0, 20, 40, 40]);
 });
 
@@ -128,7 +128,7 @@ test("the owner takes a page read that fails while the Retry of a refresh's fail
   own.reject(new Error("the pages are down"));
   expect(await retried).toBe(false);
   await waitFor(() => expect(reads.offsets()).toEqual([0, 0, 0, 0, 0]));
-  expect(list.state()).toMatchObject({ failed: { window: 20 }, pressing: false, window: 20 });
+  expect(list.state()).toMatchObject({ failed: { window: 20 }, pressing: undefined, window: 20 });
 });
 
 test("a list that Details opens again with the same keeper while its press is out draws the window that press widens", async () => {

@@ -852,6 +852,7 @@ test("Show more says + while an older page is unread, and a press that would lea
     ).toHaveLength(PAGE_SIZE);
     await waitFor(() => expect(olderReads()).toBe(1));
     expect(more.getAttribute("aria-busy")).toBe("true");
+    expect(more.getAttribute("aria-disabled")).toBe("true");
     expect(more.textContent).toBe("Loading older");
 
     await act(async () => older.resolve([...olderPage]));
@@ -866,6 +867,7 @@ test("Show more says + while an older page is unread, and a press that would lea
       "the first entry drawn from the page read is not its newest"
     ).toBe("100");
     expect(left()).toBe("15");
+    expect(more.getAttribute("aria-disabled")).toBeNull();
     expect(olderReads()).toBe(1);
 
     await userEvent.click(more);

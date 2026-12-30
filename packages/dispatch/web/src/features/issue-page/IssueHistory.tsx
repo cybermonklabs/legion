@@ -568,6 +568,7 @@ export function IssueHistory({
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
         <button
           aria-busy={readsPage || undefined}
+          aria-disabled={readsPage || undefined}
           className={`${SHOW_MORE_CONTROL} self-start`}
           onClick={(event) => {
             const control = event.currentTarget;

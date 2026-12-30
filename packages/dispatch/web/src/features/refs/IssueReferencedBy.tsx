@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 
-import { ownRead, readOut } from "../../components/read-button";
+import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { ListDrawing, type ReferencedByProps, type RowAt } from "./ReferencedBy";
 import { useNewIssuePageFreshness } from "./reference-target";
@@ -29,16 +29,7 @@ export function IssueReferencedBy({
   const { list, state } = useReferencedByList(reference, surface, paged);
   const count = useQuery({ ...referencedByCountQuery(reference, surface), ...freshness });
   const { press } = usePressAndFocus();
-  const drawn = referencedByDrawing({
-    count: count.data,
-    pages: query.data,
-    read: {
-      errorUpdateCount: query.errorUpdateCount,
-      isFetching: readOut(query),
-      isPending: query.isPending,
-    },
-    state,
-  });
+  const drawn = referencedByDrawing({ count: count.data, pages: query.data, read: query, state });
   const nextRetry = useRef<HTMLButtonElement>(null);
 
   const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) =>
@@ -47,7 +38,10 @@ export function IssueReferencedBy({
         if (answer === false) return nextRetry.current;
         return answer === true ? rowAt(drawn.rows) : undefined;
       },
-      read,
+      read: () => {
+        const ended = pressWriteOut(pressOfWrite());
+        return read().finally(ended);
+      },
     });
   return (
     <ListDrawing
@@ -86,11 +80,7 @@ export function IssueReferencedBy({
           onFetch: onMore,
         };
       }}
-      unavailable={
-        drawn.unavailable === undefined
-          ? undefined
-          : ownRead(drawn.unavailable.retrying, query.error)
-      }
+      unavailable={drawn.unavailable === undefined ? undefined : query}
     />
   );
 }

@@ -1,10 +1,13 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, test } from "bun:test";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { precedes } from "../../__tests__/document-order";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { loadingMoreName, showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -329,4 +332,42 @@ for (const form of FORMS) {
     expect(reads.offsets()).toEqual([0, 20, 40]);
     expect(control(form)).toBeNull();
   });
+}
+
+for (const form of FORMS) {
+  for (const retried of [false, true]) {
+    test(`${form.name}: a last page that takes longer than a press lasts, asked for with ${retried ? "Retry" : "Show more"}, moves the focus to its first row`, async () => {
+      jest.useFakeTimers();
+      const stopFixup = emulateChromiumFocusFixup();
+      const user = userOnFakeClock();
+      const reads = stubReads(comments(1, 25));
+      openList(form, reads);
+      try {
+        await tick(300, 100);
+        act(() => controlOf(form).focus());
+        if (retried) {
+          reads.page.mockRejectedValueOnce(new Error("the next page is down"));
+          await user.keyboard("{Enter}");
+          await tick(300, 100);
+          expect(within(panel()).getByRole("button", { name: "Retry" })).toHaveFocus();
+        }
+        const pressed = document.activeElement;
+        const last = reads.hold(20);
+        await user.keyboard("{Enter}");
+        await tick(2 * ACTION_BOUND_MS, 1_000);
+        expect(document.activeElement).toBe(pressed);
+        expect(pressed).toHaveAttribute("aria-disabled", "true");
+
+        await act(async () => last.resolve(referencedByPageAt(ISSUE, reads.rows, 20)));
+        await tick(300, 100);
+        expect(rows()).toHaveLength(25);
+        expect(control(form)).toBeNull();
+        expect(document.activeElement).toBe(linkOfRow(20) ?? null);
+      } finally {
+        closeList();
+        stopFixup();
+        realClock();
+      }
+    });
+  }
 }

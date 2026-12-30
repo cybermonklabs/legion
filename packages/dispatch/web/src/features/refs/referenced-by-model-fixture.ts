@@ -252,6 +252,7 @@ interface End {
 
 interface Press {
   readonly retry: boolean;
+  readonly stays: boolean;
   readonly rowsBefore: number;
   readonly target: number;
   readonly again: boolean;
@@ -792,6 +793,7 @@ export class Model {
       retry: kind === "retry",
       rowsBefore: rows,
       seqBefore: before.sent.length,
+      stays: kind === "press" || before.observed.failedAt === "footer",
       target: kind === "retry" ? (this.#failure?.target ?? this.#window) : this.#window + ROWS,
     };
   }
@@ -1009,7 +1011,9 @@ export class Model {
     const end = this.#end !== undefined;
     const details = this.setup.form === DETAILS;
     const control = details ? "the margin" : "the header's control";
-    const pressing = this.#press !== undefined && !this.#press.gone;
+    const press = this.#press?.gone === true ? undefined : this.#press;
+    const pressing = press !== undefined;
+    const retrying = press?.stays === true && press.retry;
 
     if (this.driver.wholeReadTouched()) {
       fail("R8", "the whole read's query cache entry was written");
@@ -1041,6 +1045,30 @@ export class Model {
           "I1",
           `with nothing in flight and no failure the rows drawn are [${observed.rows.join(",")}], not the first ${expected.length} of the server's list [${expected.join(",")}] (window ${this.#window})`
         );
+      }
+    }
+
+    if (observed.open && press?.stays === true) {
+      const held = retrying
+        ? observed.failedAt === "footer" && observed.retry?.busy === true
+        : observed.more?.disabled === true;
+      if (!held) {
+        fail(
+          "held",
+          `${retrying ? "Retry in Show more's place" : "Show more"} was pressed, its press is out, and it does not stand held`
+        );
+      }
+    }
+
+    if (observed.open && pageReads(pending).length === 0) {
+      const standing =
+        observed.more?.disabled === true
+          ? "Show more"
+          : observed.retry?.busy === true
+            ? "Retry"
+            : undefined;
+      if (standing !== undefined) {
+        fail("ends", `${standing} stands held, and no page read is out`);
       }
     }
 
@@ -1092,7 +1120,7 @@ export class Model {
       fail("header", `the header's Show more names ${observed.more.left}`);
     }
 
-    if (details && observed.open && pages !== undefined && !end && !loud) {
+    if (details && observed.open && pages !== undefined && !end && !loud && !retrying) {
       if (answered !== undefined && answered > rows) {
         if (observed.more?.left !== answered - rows) {
           fail(
@@ -1158,7 +1186,7 @@ export class Model {
       );
     }
 
-    if (observed.open && pages !== undefined && pages.rows.length > rows && !loud) {
+    if (observed.open && pages !== undefined && pages.rows.length > rows && !loud && !retrying) {
       if (observed.more === undefined) {
         fail(
           "I11",
@@ -1173,7 +1201,7 @@ export class Model {
       }
     }
 
-    if (details && observed.open && pages !== undefined && !end && !loud) {
+    if (details && observed.open && pages !== undefined && !end && !loud && !retrying) {
       const follows = pages.rows.length > rows || pages.follows;
       if (follows && (answered === undefined || answered <= rows)) {
         if (observed.more === undefined) {
@@ -1282,6 +1310,7 @@ export class Model {
         ? null
         : [
             press.retry,
+            press.stays,
             press.rowsBefore,
             press.target,
             press.again,

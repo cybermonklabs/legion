@@ -47,7 +47,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
 
-- Reader queries: at sign-out, `removeReaderReads` in `api/query-client.ts` removes the reader's queries, and the read state that a module keeps beside them (`onRemoveReaderReads`).
+- Reader queries: when a session ends, `removeReaderReads` in `api/query-client.ts` removes the reader's queries, and the read state that a module keeps beside them (`onRemoveReaderReads`).
   When another person signs in, the page loads again instead.
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
