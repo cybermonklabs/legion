@@ -120,12 +120,13 @@ func DelegatedCaller(r *http.Request) (bool, error) {
 	}
 	return caller.Credential != nil && caller.Credential.Delegated, nil
 }
-func DelegationRefusal(reason string) *ApiError {
+
+func DelegationRefusal(reason string) *apicode.Refused {
 	return Errorf(apicode.DelegationOnlyToken,
 		"this credential is a delegation-only token: it may read as its session and write only text answers and thread resolutions in its own project, or reply to its own delivered conversation; %s", reason)
 }
 
-func OutsideScopeRefusal(callerProject string, delegatedWrite bool) *ApiError {
+func OutsideScopeRefusal(callerProject string, delegatedWrite bool) *apicode.Refused {
 	if delegatedWrite {
 		return DelegationRefusal("this write does not resolve within the delegated project")
 	}

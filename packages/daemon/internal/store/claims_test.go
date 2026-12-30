@@ -819,7 +819,9 @@ func TestAQueuedClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsIt
 			t.Fatalf("%s cleared answered_model; the case needs the stale model still stored", name)
 		}
 		sameClaim(t, onlyClaim(t, restarted), want)
-		want = answered
+		restored := answered
+		restored.Generation = want.Generation
+		want = restored
 		if _, err := st.PutClaim(ctx, want); err != nil {
 			t.Fatal(err)
 		}

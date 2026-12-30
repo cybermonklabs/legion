@@ -2,6 +2,7 @@
 # package: ./internal/cipher/logindb/
 # must fail: TestADialToTheLoginsDatabaseEndsInTime/the-pool-that-makes-the-tables
 # must fail: TestADialToTheLoginsDatabaseEndsInTime/a-pool-of-a-login
+# must fail: TestADialToTheLoginsDatabaseEndsInTime/a-pool-to-the-brokers-own-database
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
 @@ -183,7 +183,6 @@
@@ -9,15 +10,14 @@
  
  const (
 -	dialLimit         = 2 * time.Second
+ 	unansweredLimit   = 25 * time.Second
  	idleInTransaction = time.Minute
  )
- 
-@@ -197,7 +196,7 @@
- // the dead connection, where after a failover nobody may answer, and the pool waits for it.
+@@ -200,7 +199,6 @@
  func leaveDeadConnections(config *pgxpool.Config) {
  	config.BeforeClose = closeUnanswered
--	dialer := &net.Dialer{Timeout: dialLimit, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3}}
-+	dialer := &net.Dialer{KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3}}
- 	config.ConnConfig.DialFunc = dialer.DialContext
- }
- 
+ 	dialer := &net.Dialer{
+-		Timeout:         dialLimit,
+ 		Control:         endUnacknowledged,
+ 		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3},
+ 	}
