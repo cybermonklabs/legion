@@ -12,7 +12,8 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: callerRule{Kind: callerPerson},
 		Sight: sightUntilPrivate,
-		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
+		Description: "Interrupt the turn an agent session is running now, the one named by turn_id, to stop its work, " +
+			"under the same caller rules as sending the session a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
 			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
 			"responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause no_responder, " +

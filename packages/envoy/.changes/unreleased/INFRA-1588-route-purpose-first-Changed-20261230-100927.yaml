@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The first sentence of six /api/v2 routes, and of the /api/v1 result carry, says what each is for, as the command bar's catalogue sums up a route by it: a question ask is a question put to a person, who answers it in Dispatch; a claim is for the caller or their session, never for another person, whom the issue's assignee names; a message on an issue is also one delivered to the agent session that works on it; a comment on an issue also suggests new words for a quote; a result is one result of one check at a commit, a pass or a failure; and a result carry carries a standing pass of a check from an earlier commit of the issue's pull request to a later one.
+  The first sentence of seven /api/v2 routes, and of the /api/v1 result carry and turn interrupt, says what each is for, as the command bar's catalogue sums up a route by it: a question ask is a question put to a person, who answers it in Dispatch; a claim is for the caller or their session, never for another person, whom the issue's assignee names; a message on an issue is also one delivered to the agent session that works on it; a comment on an issue also suggests new words for a quote; a result is one result of one check at a commit, a pass or a failure; and a result carry carries a standing pass of a check from an earlier commit of the issue's pull request to a later one; and an interrupt interrupts the turn an agent session is running now, to stop its work.
 time: 2026-12-30T10:09:27Z
 custom:
   Issue: INFRA-1588
