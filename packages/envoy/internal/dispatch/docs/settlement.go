@@ -250,6 +250,15 @@ func (st *settlement) take(parent context.Context, mayLoad bool) (settleStep, se
 	return settleOn, settleOutcome{}
 }
 
+func (s *Service) settlementLoads(room string) bool {
+	state := s.lockExistingState(room)
+	if state == nil {
+		return false
+	}
+	defer s.unlockState(room, state)
+	return state.settleWarming
+}
+
 func (st *settlement) keep(slot *suppressSlot, update []byte) {
 	if slot != nil {
 		st.slots, st.updates = append(st.slots, slot), append(st.updates, update)
