@@ -63,6 +63,10 @@ func (m *Machine) refusedWrite(method string, err error, more ...any) {
 	}
 	sqlstate, constraint := refusalOf(err)
 	m.refusal = &claimRefusal{store: method, err: err}
+	if superseded := supersededBy(err); superseded != nil {
+		m.logSuperseded(superseded)
+		return
+	}
 	attrs := append([]any{"store", method, "stored", m.rowState, "refused", m.claim.State,
 		"generation", m.claim.Generation, "sqlstate", sqlstate, "constraint", constraint, "error", err}, more...)
 	m.log.Error(RefusedWriteLine, attrs...)

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -167,15 +168,12 @@ func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	queued, ledger := queueWrites(ctx, tx)
-	open, err := OpenApprovalAsk(queued, tx, artifactID)
-	if err != nil || open == nil || open.ID != askID {
-		t.Fatalf("read the open request = %+v, %v; want ask %s", open, err, askID)
-	}
-	if err := answerApprovalAsk(queued, tx, events.NewBroker(), artifactID, open, model.Actor{Kind: "user", ID: "alice"},
-		namedPartiesText, "", testOrigins, func(model.Event) {}); err != nil {
+	alice, words := model.Actor{Kind: "user", ID: "alice"}, namedPartiesText
+	carried := asks.NowCarried(model.AskAnswer{User: alice.ID, Selected: []string{ApprovalOptionApprove}, Text: &words, At: time.Now().UTC()}, alice)
+	if _, err := settleAsk(queued, tx, events.NewBroker(), artifactID, askID, carried); err != nil {
 		t.Fatalf("carry the approval: %v", err)
 	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	if err := ledger.writes.Send(ctx); err != nil {
 		t.Fatalf("write the carry: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

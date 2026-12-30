@@ -47,6 +47,25 @@ export function firstFocusableIn(
   return undefined;
 }
 
+// An element can leave the page before the box around it does. The box then holds it no more, so its
+// place is followed from box to box.
+export function removalOf(
+  element: Node,
+  records: readonly MutationRecord[]
+): MutationRecord | undefined {
+  let left = element;
+  let removal: MutationRecord | undefined;
+  for (const record of records) {
+    for (const removed of record.removedNodes) {
+      if (!removed.contains(element) && !removed.contains(left)) continue;
+      left = record.target;
+      removal = record;
+      break;
+    }
+  }
+  return removal;
+}
+
 export function focusOnMount(element: HTMLElement | null): void {
   element?.focus();
 }
@@ -319,10 +338,11 @@ function rowsAround(element: Element): Element[] {
   return rows;
 }
 
-const MARK = 'input[type="checkbox"]';
+const MARK = 'input[type="checkbox"]:not([aria-hidden="true"]), [role="checkbox"]';
 
-function isRowMark(element: Element): boolean {
-  return element.matches(MARK) && element.closest(ROW_SELECTOR) !== null;
+function rowMarkAt(element: Element): Element | null {
+  const mark = element.closest(MARK);
+  return mark !== null && mark.closest(ROW_SELECTOR) !== null ? mark : null;
 }
 
 const barSelections = new WeakMap<Element, () => readonly Element[]>();
@@ -647,7 +667,7 @@ function inSight(element: Element, boxes: Iterable<Element>): boolean {
   return meets(boxOf(element), sightOf(boxes));
 }
 
-export const CLIPPING_OVERFLOW: Record<string, true> = {
+const CLIPPING_OVERFLOW: Record<string, true> = {
   auto: true,
   clip: true,
   hidden: true,
@@ -792,6 +812,7 @@ function nativePressTarget(target: Element): Element {
 function isPress(event: Event): event is Event & { readonly target: Element } {
   const { target } = event;
   if (!(target instanceof Element)) return false;
+  if (target.matches('input[type="checkbox"][aria-hidden="true"]')) return false;
   if (event.type === "change" || event.type === "input") return !commitsOnBlur(target);
   if (!(event instanceof KeyboardEvent)) return true;
   if (inputMethodKey(event)) return false;
@@ -940,8 +961,8 @@ export function armPickFrom(trigger: Element): void {
 
 export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
   const armOnMark = (event: Event) => {
-    const { target } = event;
-    if (target instanceof Element && isRowMark(target) && accepts(target)) armHandOff(target);
+    const mark = event.target instanceof Element ? rowMarkAt(event.target) : null;
+    if (mark !== null && accepts(mark)) armHandOff(mark);
   };
   document.addEventListener("click", armOnMark, true);
   document.addEventListener("change", armOnMark, true);
@@ -1182,11 +1203,25 @@ export function endPressOnLeaving(): void {
 }
 
 let pressedPath = "";
+const HOLDING_KEYS = ["Enter", " "] as const;
+const refusedRepeats = new Set<string>();
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     if (window.location.pathname !== pressedPath) armed?.end();
   });
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!event.repeat) {
+        refusedRepeats.delete(event.key);
+      } else if (refusedRepeats.has(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    true
+  );
 }
 
 function armPress(
@@ -1562,7 +1597,7 @@ export function pressIsArmedOwn(target: EventTarget | null): boolean {
 }
 
 export function pressOnRowMark(): boolean {
-  return armed?.control.isConnected === true && isRowMark(armed.control);
+  return armed?.control.isConnected === true && rowMarkAt(armed.control) !== null;
 }
 
 export function yieldMarkPressTo(landingOwed: () => boolean): void {
@@ -1640,7 +1675,9 @@ export function controlsLikeRow(row: Element, control: Element, from: Element): 
 
 export function focusNoScroll(target: HTMLElement): boolean {
   target.focus({ preventScroll: true });
-  return document.activeElement === target;
+  const landed = document.activeElement === target;
+  if (landed) for (const key of HOLDING_KEYS) refusedRepeats.add(key);
+  return landed;
 }
 
 export function ownStopOf(region: HTMLElement): HTMLElement {

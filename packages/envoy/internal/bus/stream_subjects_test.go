@@ -2,6 +2,7 @@ package bus
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -34,6 +35,37 @@ func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 	} {
 		if got := subjectsCapture(tc.subjects, tc.topic); got != tc.want {
 			t.Errorf("subjectsCapture(%q, %q) = %t, want %t", tc.subjects, tc.topic, got, tc.want)
+		}
+	}
+}
+
+func TestTokensOverlapAnswersAsSubjectsOverlap(t *testing.T) {
+	t.Parallel()
+	var subjects []string
+	var grow func(prefix string, tokens int)
+	grow = func(prefix string, tokens int) {
+		for _, token := range []string{"", "a", "ab", "*", ">"} {
+			subjects = append(subjects, prefix+token)
+			if tokens > 1 {
+				grow(prefix+token+".", tokens-1)
+			}
+		}
+	}
+	grow("", 3)
+	for _, a := range subjects {
+		for _, b := range subjects {
+			if tokens, whole := tokensOverlap(strings.Split(a, "."), strings.Split(b, ".")), subjectsOverlap(a, b); tokens != whole {
+				t.Fatalf("%q and %q: tokensOverlap = %t, subjectsOverlap = %t; want one answer", a, b, tokens, whole)
+			}
+		}
+	}
+}
+
+func TestNoSubjectOfTheListenersDurableOrStreamReachesAList(t *testing.T) {
+	t.Parallel()
+	for _, subject := range slices.Concat(StreamSubjects(), StreamCarriedSubjects()) {
+		if subjectsOverlap(subject, ListTopicPrefix+">") {
+			t.Errorf("%s reaches the lists under %s, which only the read service and fan-out read", subject, ListTopicPrefix)
 		}
 	}
 }
@@ -77,7 +109,7 @@ func TestTheEnvoyLanesAreFilteredAndNotCarried(t *testing.T) {
 	lanes := []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
 	for _, lane := range lanes {
 		if !slices.Contains(StreamSubjects(), lane) {
-			t.Errorf("StreamSubjects() = %q, want %s among them: every consumer filter names the lane before the stream captures it", StreamSubjects(), lane)
+			t.Errorf("StreamSubjects() = %q, want %s among them before the stream captures it", StreamSubjects(), lane)
 		}
 		if slices.Contains(StreamCarriedSubjects(), lane) {
 			t.Errorf("StreamCarriedSubjects() = %q, want no %s among them: a listener's start would capture it with no read of the consumers", StreamCarriedSubjects(), lane)

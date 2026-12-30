@@ -5,43 +5,38 @@ import (
 )
 
 var (
-	AgentHistoryNoAnswer = both("AGENT_HISTORY_NO_ANSWER", http.StatusConflict)
-	AgentNoAnswer        = both("AGENT_NO_ANSWER", http.StatusConflict)
+	AgentHistoryNoAnswer = both("AGENT_HISTORY_NO_ANSWER", http.StatusConflict, "The agent's session did not answer with a valid page of its conversation history.")
+	AgentNoAnswer        = both("AGENT_NO_ANSWER", http.StatusConflict, "The agent's session was absent, did not answer, or gave an invalid answer to the request to stop its turn.")
 )
 
 var (
-	FrameInput = both("FRAME_INPUT", http.StatusBadRequest)
+	FrameInput = both("FRAME_INPUT", http.StatusBadRequest, "The agent stream test hook's frame or responder body is refused: for example the frame cannot be read or is not UTF-8 text, or the responder body is not JSON that decodes as an object with a boolean responding.")
 )
 
 var (
-	InterruptInput = both("INTERRUPT_INPUT", http.StatusBadRequest)
+	InterruptInput = both("INTERRUPT_INPUT", http.StatusBadRequest, "The turn_id of a request to stop an agent's turn is missing or not within its length limit.")
 )
 
 var (
-	// InvalidSessionID refuses an empty session_id on an agent artifact route, or one containing
-	// /, ?, #, whitespace, a control character or another character that ends a reference
-	// in text. No reference could name what the session owns. Nothing is written.
-	InvalidSessionID = both("INVALID_SESSION_ID", http.StatusBadRequest)
+	// InvalidSessionID prevents an agent artifact owner that no reference could name.
+	InvalidSessionID = both("INVALID_SESSION_ID", http.StatusBadRequest, "The session_id of an agent artifact route or of a read of a session's answers is empty or holds /, ?, #, white space, a control character or another character that ends a reference in text.")
 )
 
 var (
-	NotRemovable = both("NOT_REMOVABLE", http.StatusConflict)
+	NotRemovable = both("NOT_REMOVABLE", http.StatusConflict, "The session is subscribed only through a broader topic, and removing that subscription would affect every other issue and document it covers.")
 )
 
 var (
-	SessionIDInput = both("SESSION_ID_INPUT", http.StatusBadRequest)
+	SessionIDInput = both("SESSION_ID_INPUT", http.StatusBadRequest, "The session_id the request names is missing or is not a session's UUID.")
 )
 
 var (
-	StreamUnavailable  = both("STREAM_UNAVAILABLE", http.StatusServiceUnavailable)
-	SubscriberNotFound = both("SUBSCRIBER_NOT_FOUND", http.StatusNotFound)
+	StreamUnavailable  = both("STREAM_UNAVAILABLE", http.StatusServiceUnavailable, "This deployment has no agent stream relay, or the relay could not carry the request to the agent's session.")
+	SubscriberNotFound = both("SUBSCRIBER_NOT_FOUND", http.StatusNotFound, "The session is not subscribed, so there is no subscription to remove.")
 )
 
 var (
-	// AnswersCursorStale refuses a read of a session's answers after a cursor the event log no
-	// longer holds (sessionanswers.ErrCursorStale): its event is gone or the id names another
-	// event, as it does once the log is reset, or the log's events after it reach back past the
-	// oldest window an answers read renders. The caller reads the whole list again, which answers
-	// a cursor of its own. The ?after= read is one a merge on main added after /api/v2's freeze.
-	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
+	// AnswersCursorStale requires reading the whole list again to obtain a current cursor.
+	AnswersCursorStale         = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
+	UnsubscribeRequestNotFound = v2Only("UNSUBSCRIBE_REQUEST_NOT_FOUND", http.StatusNotFound, "The unsubscribe request's event_id is malformed, unknown, of another session, or not an unsubscribe request.")
 )

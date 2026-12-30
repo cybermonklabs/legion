@@ -11,10 +11,11 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
+import { disarm, pressArms } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -888,6 +889,35 @@ test("the header has one line per source, each with its own commit, check time a
   }
 });
 
+test("while one source refreshes, the other source's Refresh is held: it takes the focus, and a press of it asks for nothing", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(twoSources({}));
+  const answer = Promise.withResolvers<never>();
+  pane.syncArchitectureSource.mockReturnValue(answer.promise);
+  try {
+    await user.click(await screen.findByRole("button", { name: "Refresh acme/infra" }));
+    await screen.findByRole("button", { name: "Refreshing acme/infra…" });
+    const other = screen.getByRole("button", { name: "Refresh legion/legion" });
+    expect(heldNotDisabled(other as HTMLButtonElement, "Refresh legion/legion")).toBe(true);
+    expect(other).not.toHaveAttribute("aria-busy");
+    expect(other).toHaveAccessibleDescription("Another source is refreshing.");
+    expect(screen.getByRole("button", { name: "Refreshing acme/infra…" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+
+    act(() => other.focus());
+    await user.keyboard("{Enter}");
+    await user.click(other);
+    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    expect(other).toHaveFocus();
+    expect(other).toHaveTextContent("Refresh");
+  } finally {
+    await act(async () => answer.reject(new ApiError(409, { error: "Refresh refused" })));
+    pane.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a failed source hatches only its own rows and names its error and commit on its line; the healthy source's rows stay plain", async () => {
   const pane = renderPane(
@@ -1111,6 +1141,84 @@ for (const press of ATTACHMENT_PRESSES) {
   test(`${press[0]} that may have been made hands the focus on once the tree read again takes its row`, () =>
     attachmentWriteHandsOn(press, "may have been made"));
 }
+
+for (const [label, view, list] of [
+  ["Save reason", "unassigned", "unassigned-list"],
+  ["Reconsider", "none", "not-architectural-list"],
+] as const) {
+  test(`a press of ${label} arms the hand-off of the focus`, async () => {
+    const user = userEvent.setup();
+    const pane = renderPane(fixture(), `?view=${view}`);
+    const answer = Promise.withResolvers<never>();
+    pane.patchIssue.mockReturnValue(answer.promise);
+    try {
+      const rows = within(await screen.findByTestId(list));
+      if (label === "Save reason") {
+        await user.click(rows.getByRole("button", { name: "Not architectural…" }));
+        await user.type(
+          rows.getByRole("textbox", { name: "Why CORE-7 is not architectural" }),
+          "Not code"
+        );
+      }
+      const button = rows.getByRole("button", { name: label });
+      expect(await pressArms(() => user.click(button))).toBe(true);
+      expect(pane.patchIssue).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => answer.reject(new ApiError(409, { error: "refused" })));
+      disarm();
+      pane.restore();
+    }
+  });
+}
+
+test("while a reason is saved, Save reason and Not architectural… are held: a press of either sends nothing more and leaves the form open", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?view=unassigned");
+  const answer = Promise.withResolvers<never>();
+  pane.patchIssue.mockReturnValue(answer.promise);
+  try {
+    const list = within(await screen.findByTestId("unassigned-list"));
+    const disclosure = list.getByRole("button", { name: "Not architectural…" });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await user.click(disclosure);
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    const reason = list.getByRole("textbox", { name: "Why CORE-7 is not architectural" });
+    await user.type(reason, "Not code");
+    await pressHeld(user, list.getByRole("button", { name: "Save reason" }), {
+      name: "Save reason",
+      sent: () => pane.patchIssue.mock.calls.length,
+    });
+
+    expect(heldNotDisabled(disclosure as HTMLButtonElement, "Not architectural…")).toBe(true);
+    act(() => disclosure.focus());
+    await user.keyboard("{Enter}");
+    await user.click(disclosure);
+    expect(disclosure).toHaveFocus();
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(reason).toBeInTheDocument();
+    expect(pane.patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => answer.reject(new ApiError(409, { error: "refused" })));
+    pane.restore();
+  }
+});
+
+test("while Reconsider's write is out, Reconsider is held and a second press sends nothing more", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "?view=none");
+  const answer = Promise.withResolvers<never>();
+  pane.patchIssue.mockReturnValue(answer.promise);
+  try {
+    const list = within(await screen.findByTestId("not-architectural-list"));
+    await pressHeld(user, list.getByRole("button", { name: "Reconsider" }), {
+      name: "Reconsider",
+      sent: () => pane.patchIssue.mock.calls.length,
+    });
+  } finally {
+    await act(async () => answer.reject(new ApiError(409, { error: "refused" })));
+    pane.restore();
+  }
+});
 
 test("a write that settles after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();

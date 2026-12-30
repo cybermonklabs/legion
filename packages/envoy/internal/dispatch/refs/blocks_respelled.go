@@ -5,19 +5,18 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type respellCandidate struct {
-	block              model.ArtifactBlock
+	block              pmdoc.BlockOffset
 	body, sum, excerpt string
 	storedAt           int
 }
 
-func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate) []respellCandidate {
+func aloneCandidates(blocks []pmdoc.BlockOffset, candidates []respellCandidate) []respellCandidate {
 	kept := candidates[:0]
 	untypedEnd, next := -1, 0
 	for _, candidate := range candidates {
@@ -45,8 +44,8 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 	rows, err := q.Query(ctx, `
 		select t.block_id, t.text
 		from unnest($2::text[], $3::integer[]) as c (id, version)
-		join document_block_texts t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
-		where t.text is not null
+		join document_block_history t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
+		where t.present
 	`, artifactID, ids, recordedAt)
 	if err != nil {
 		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)

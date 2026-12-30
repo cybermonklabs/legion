@@ -24,6 +24,7 @@ type connectionState struct {
 	admission     *schemaAdmission
 	held          *roomState
 	previousHolds []*roomState
+	received      time.Time
 }
 
 type connectionContextKey struct{}
@@ -289,7 +290,9 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 
 func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
 	s.roomLoads.CompareAndDelete(room, load)
-	s.failRoom(room, cause)
+	if !errors.Is(cause, errLoadTimedOut) {
+		s.failRoom(room, cause)
+	}
 }
 
 var errLoadPanic = errors.New("panic")
@@ -545,6 +548,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 }
 
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
+	applied := false
+	if received := socketReceipt(info.Context); !received.IsZero() {
+		defer func() { s.metered.observeRoundTrip(received, applied) }()
+	}
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
 	}
@@ -567,6 +574,7 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	}
 	err := apply()
 	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
+	applied = stood
 	s.handOffParked(info.Room)
 	return s.refusePageUpdate(info, err)
 }

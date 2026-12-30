@@ -288,7 +288,7 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 	}
 	if boot.IAPAudience != "" {
 		return identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL, oidcGiveUp(boot.OIDCGiveUp))),
+			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL, oidcGiveUp(boot)...)),
 			Rule:     signInRule(boot),
 			People:   people,
 			Cache:    cache,
@@ -302,7 +302,7 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 		cookieIdentity.Principals = principals
 	}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache, Clock: oidcGiveUpClock(boot)}
+		cookieIdentity.Membership = &identity.Membership{People: people, SignIn: signIn, Rule: signInRule(boot), Cache: cache, Clock: oidcGiveUpClock(boot)}
 	} else if recorded, ok := people.(interface {
 		RecordRequest(context.Context, string) error
 	}); ok {

@@ -7,224 +7,152 @@ import (
 var (
 	// AnchorMissing refuses a browser's mark_id that docs.Service.VerifyMark cannot find.
 	// See docs.Service.sweepUnrecordedMarks for when settlement removes unrecorded marks.
-	AnchorMissing = both("ANCHOR_MISSING", http.StatusConflict)
-	// AnchorOrphaned means the operation needs a mark whose anchored text has been deleted.
-	AnchorOrphaned = both("ANCHOR_ORPHANED", http.StatusConflict)
+	AnchorMissing = both("ANCHOR_MISSING", http.StatusConflict, "The mark_id a browser sent names no mark the document holds.")
+
+	AnchorOrphaned = both("ANCHOR_ORPHANED", http.StatusConflict, "The operation needs a mark whose anchored text has been deleted.")
 )
 
 var (
-	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
+	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict, "The approval request already waits on the person, and a different summary or another document would rewrite the card they are reading, so nothing changed. Raise what changed with them first.")
 )
 
 var (
-	ArtifactAgentOwned = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	// ArtifactDeleted refuses a read or a write of a document an earlier build's delete marked, and
-	// an upload under its name or its slug. Which routes that reach the document answer it, and what
-	// each of the others answers, is deletedDocumentAnswers (api's deleted_document_routes_test.go),
-	// which TestEveryRouteKeyedByADocumentHasItsDeletedAnswer holds to the mounted routes. Its body
-	// names who deleted the document and when (deleted_at, deleted_by) beside the code and the
-	// message, which names the document, who deleted it and when, and says that this Dispatch does
-	// not restore documents yet. The answer carries Cache-Control: no-store, since a browser may keep
-	// a 410 that carries no cache header. The document websocket's counterpart is
-	// DOCUMENT_DELETED_CLOSE_CODE (4410).
-	ArtifactDeleted = both("ARTIFACT_DELETED", http.StatusGone)
-	// ArtifactInput refuses malformed multipart syntax in an artifact upload, such as a part header
-	// with a control character, with the parser's reason (api's artifacts.go and body_drain.go
-	// handle body-read failures). A size refusal is [CapExceededTooLarge] (CAP_EXCEEDED in v1,
-	// REQUEST_TOO_LARGE in v2); a file part's failed spool to the temporary directory is logged as
-	// [InternalError]. It also refuses a Markdown document uploaded to an agent conversation:
-	// conversations hold files and images, while a document belongs to an issue or project.
-	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest)
-	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
-	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
-	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
-	// ArtifactNotFound also answers a caller that cannot see a document's project, as do
-	// IssueNotFound and ProjectNotFound for a path that names the document by its issue's or
-	// project's key. A route whose path names a document is sightPath on that row, so the sight
-	// gate is its one rule and answers such a caller before the project check, the body's decoder,
-	// the Idempotency-Key layer or the route reads anything (api's sight.go). The two pairs held
-	// until a project is private (sightUntilPrivate), a person's read state of a document and the
-	// target of a document mark, are held behind the gate by a check of their own, on the viewer
-	// the gate resolved: a route that reads the document by its id runs its handler marked
-	// (markedByID), whose read by id gives the 404 of an id no document has, and the other
-	// is answered from the caller's own spelling of the path (withinSeenDocument,
-	// missingDocumentAnswer, in api's document_project.go). A graph read whose query names a
-	// document answers it the same way, by the access rules of refs. A short id that only such items carry
-	// answers as one that names none, and no candidates list names an item of a project the caller
-	// cannot see.
-	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
-	// ArtifactNotUntouched refuses the removal of a document that holds something or that
-	// something names, of the issue's spec, of a document that plays a role and of an artifact that
-	// is no document, saying which (removeArtifact).
-	ArtifactNotUntouched = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict)
-	ArtifactPrimary      = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
-	// ArtifactProjectDocument refuses the removal of a project's document, which the removal of
-	// an untouched document never takes (removeArtifact).
-	ArtifactProjectDocument    = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest)
-	ArtifactReferenceAmbiguous = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
-	ArtifactRoleName           = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
+	ArtifactAgentOwned = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest, "The artifact belongs to an agent's conversation, which holds files and images only: it has no comments, asks, events or subscribers.")
+	// ArtifactDeleted must carry Cache-Control: no-store because a browser may cache a 410
+	// without an explicit cache header.
+	ArtifactDeleted = both("ARTIFACT_DELETED", http.StatusGone, "The document was deleted. The answer names who deleted it and when, in deleted_by and deleted_at, and carries Cache-Control: no-store.")
+
+	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest, "The input of an artifact write is invalid: for example an upload is neither JSON nor multipart, its multipart syntax is malformed, it sets primary, or it uploads a document to an agent's conversation, which holds files and images only, or a v1 pre-mortem conversion's input is refused.")
+	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest, "The artifact is not of the kind the request needs: for example an upload is of another kind than the artifact its name names, or a restore, a rename or the delete-mark test hook names an artifact that is not a document of an issue or a project.")
+	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest, "The artifact belongs to an issue; reach it through that issue's paths.")
+	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict, "Another document of this owner already has that name; give it another name.")
+
+	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound, "The document the request names was not found, or the caller cannot see its project.")
+
+	ArtifactNotUntouched = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict, "The artifact is not untouched: for example it is no document, it holds something, something names it, a person has read it, it is the issue's spec, or it plays a role. A document is removed only while it holds nothing.")
+	ArtifactPrimary      = both("ARTIFACT_PRIMARY", http.StatusBadRequest, "The document is the issue's spec, and the spec's name does not change.")
+
+	ArtifactProjectDocument    = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest, "The document belongs to a project, and a project's document is not removed.")
+	ArtifactReferenceAmbiguous = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest, "The document reference is no slug and is the filename of several documents of the issue or project; the error lists them, so name one by its slug.")
+	ArtifactRoleName           = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest, "The name gives the slug of one of the issue's role documents, which this document is not, or names a role document that holds Markdown in another type.")
 )
 
 var (
-	DecisionChanged = both("DECISION_CHANGED", http.StatusConflict)
-	// DecisionsAreNodes refuses an upload or a create of a decisions document on an issue, and a
-	// write of new text to an issue's decisions document once it is retired (api's
-	// decisionsAreNodes): a decision is a `decision` block of the spec. It stays for good.
-	DecisionsAreNodes = both("DECISIONS_ARE_NODES", http.StatusConflict)
+	DecisionChanged = both("DECISION_CHANGED", http.StatusConflict, "The decision changed after the caller read it. Read it again and keep what it says now.")
+
+	// DecisionsAreNodes stays for good, because a client can always try to create a decisions document.
+	DecisionsAreNodes = both("DECISIONS_ARE_NODES", http.StatusConflict, "The write names a decisions document of an issue, or writes new text to an issue's retired decisions document. Each decision is a decision block in the issue's spec.")
 )
 
 var (
-	// DocNewerContent means the stored tree holds something this build does not know: a node,
-	// mark or typed block that the schema does not name, an undeclared typed-block attribute
-	// or a value its enum does not list. A newer build may have written it during a release.
-	// This refusal takes precedence over [DocSchema] when the tree also holds a known element
-	// in a broken shape.
-	// Every operation that starts from the tree gets the same message. It names the unknown
-	// element, asks the caller to try again in one minute and warns against replacing or
-	// rebuilding the document, which would lose the element. An upload or replacement over it
-	// is refused without changing the document, and settlement writes no version.
-	// The document websocket upgrades and closes with contracts.DocumentNewerContentCloseCode
-	// and DocumentNewerContentCloseReason before sync. Hocuspocus reconnects with backoff, so
-	// the next connection may reach a build that understands the tree.
-	DocNewerContent = both("DOC_NEWER_CONTENT", http.StatusConflict)
-	// DocServiceUnavailable means a room or store could not serve the document. Retry it;
-	// this is not [DocumentUnloadable] and does not call for a rebuild.
-	DocServiceUnavailable = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
-	// DocumentDeletedSinceRead refuses a write of a document's content made at a count of deletes
-	// other than the document's, from any caller but an earlier page, which EarlierPageRefused
-	// answers (docs.ErrDocumentDeletedSinceRead). Nothing is written.
-	DocumentDeletedSinceRead = both("DOCUMENT_DELETED_SINCE_READ", http.StatusConflict)
-	// DocumentLive refuses a rebuild without deleting anything when a room still holds the
-	// document, another rebuild is running, or the head moved. See docs.Service.holdRoomForRebuild
-	// for room checks and docs.liveRebuildRefusal for the refusal text and advice. A rebuild
-	// already in progress is reported without a saved version or repair advice.
-	DocumentLive = both("DOCUMENT_LIVE", http.StatusConflict)
-	// DocumentLoads refuses a rebuild because the durable history loads. Nothing is deleted.
-	// The message names the latest saved version, says Dispatch only rebuilds a history that
-	// cannot load, and tells the caller to stop and ask a person what to do. It offers no repair.
-	DocumentLoads = both("DOCUMENT_LOADS", http.StatusConflict)
-	// DocumentRetired refuses a write of new text to a retired document that is no decisions
-	// document (api's documentRetiredRefusal).
-	DocumentRetired = both("DOCUMENT_RETIRED", http.StatusConflict)
-	// DocumentUnloadable means a document's stored history cannot load, so Dispatch cannot
-	// read or open it. Rebuilding from the latest saved version discards every edit after that
-	// version (POST /api/v1/artifacts/{id}/rebuild or POST /api/v2/artifacts/{id}/rebuilds).
-	// A person decides whether to do it; this is the only refusal for which the dashboard offers
-	// a rebuild. A room or store failure remains [DocServiceUnavailable] and can be retried.
-	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
+	// DocNewerContent can come from a newer build serving the same database during a release. Retry
+	// in one minute, a keyed write under a new key, or after a rollback serve a build that knows the
+	// element; replacing or rebuilding the document would lose the unknown element. This code wins over
+	// [DocSchema] when a known element also has a broken shape, except where the stored tree is
+	// refused before it is validated. The repair for [DocSchema] deletes the unknown element.
+	DocNewerContent = both("DOC_NEWER_CONTENT", http.StatusConflict, "The stored document holds an element this build does not know, which a newer build may have written during a release. Retry in a minute; replacing or rebuilding the document would lose the element.")
+	// DocServiceUnavailable usually calls for a retry, not the destructive rebuild used for
+	// [DocumentUnloadable].
+	DocServiceUnavailable = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable, "A room or store could not serve the document. Retry; this does not call for a rebuild.")
+
+	DocumentDeletedSinceRead = both("DOCUMENT_DELETED_SINCE_READ", http.StatusConflict, "The document was deleted, and may have been restored, after the text this change was made on was read, so nothing was written. Read the document again.")
+
+	DocumentLive = both("DOCUMENT_LIVE", http.StatusConflict, "The rebuild deletes nothing: a room still holds the document, another rebuild is running, or the head moved.")
+
+	DocumentLoads = both("DOCUMENT_LOADS", http.StatusConflict, "The document's stored history loads, so it is not rebuilt and nothing is deleted: Dispatch rebuilds only a history that cannot load.")
+
+	DocumentRetired = both("DOCUMENT_RETIRED", http.StatusConflict, "The document was retired and takes no new text; its versions stay readable. Write a document of another name.")
+	// DocumentUnloadable can often be repaired from the latest saved version, but that discards every
+	// later edit; a person decides whether to rebuild.
+	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict, "The document's stored history cannot load, so Dispatch cannot read or open it. Rebuilding from the latest saved version discards every later edit, and a person decides whether to do it.")
 )
 
 var (
-	DurationInput = both("DURATION_INPUT", http.StatusBadRequest)
-	// EarlierPageRefused refuses a write of document text from an earlier page, one that names its
-	// build and not the document-delete capability (webcaps), to a document whose count of deletes
-	// is above 0 (docs.ErrEarlierPageRefused); the document socket refuses such a page's upgrade
-	// with it as plain text. Nothing is written.
-	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict)
-	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
-	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
+	DurationInput = both("DURATION_INPUT", http.StatusBadRequest, "The hold-persistence test hook's duration is not a positive Go duration, such as 300ms.")
+
+	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict, "The page predates a capability its write needs: for example it writes to a document deleted since from a build before deletion and restoration, or requests an agent's unsubscription from a page that would report the request as completed. Nothing is written. Reload the page and send the write again.")
+	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict, "The edit lost to a change another writer made at the same time; the answer says what was lost.")
+	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests, "The document's queue of conditional edits is full; retry.")
 )
 
 var (
-	FileMissing = both("FILE_MISSING", http.StatusInternalServerError)
-	// FindCrossesSpan refuses a replace or delete whose find would lose a marked span's
-	// formatting or remove a link under a different URL or title. It also refuses cutting
-	// a link written as its own text, and splits that leave bold or italic markup on a space.
-	// docs.ErrFindCrossesSpan defines the accepted replacement find and the refusal's advice.
-	FindCrossesSpan = both("FIND_CROSSES_SPAN", http.StatusBadRequest)
+	FileMissing = both("FILE_MISSING", http.StatusInternalServerError, "The file's bytes cannot be found in the file store.")
+	// FindCrossesSpan protects formatting and links from an edit that would change more than its
+	// find names. If find spells a link's markup and removes that link whole, give its current URL
+	// and title in find because another writer may have changed them. Replace a bare address whole
+	// so its text cannot disagree with its target. Move boundary spaces out of bold or italic spans
+	// when Markdown cannot represent the remainder.
+	FindCrossesSpan = both("FIND_CROSSES_SPAN", http.StatusBadRequest, "A replace or delete's find would change more than it names: for example it would lose a marked span's formatting, cut part of a link written as its own address, or remove a link whose URL or title differs from what find gives.")
 )
 
 var (
-	// InsertDoesNotFit refuses an insert or move whose destination cannot hold its content
-	// at the chosen anchor. docs.ErrInsertDoesNotFit defines the parent rule and alternative anchor.
-	InsertDoesNotFit = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest)
+	// InsertDoesNotFit may require reading again after the document settles its block IDs:
+	// an anchor cannot safely name a block with no ID or an ID shared by two blocks.
+	InsertDoesNotFit = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest, "The insert or move's destination cannot hold its content at the chosen anchor.")
 )
 
 var (
-	// InvalidAnchor requires a document artifact and exactly one nonempty quote or mark_id.
-	// Only the quote form may carry occurrence.
-	InvalidAnchor = both("INVALID_ANCHOR", http.StatusBadRequest)
+	InvalidAnchor = both("INVALID_ANCHOR", http.StatusBadRequest, "An anchor is invalid: for example it names no document, names another document than the project document it is written on, or does not name exactly one non-empty quote or mark_id; only a quote may carry occurrence.")
 )
 
 var (
-	InvalidArtifact = both("INVALID_ARTIFACT", http.StatusBadRequest)
+	InvalidArtifact = both("INVALID_ARTIFACT", http.StatusBadRequest, "The artifact's name is missing or invalid, its content type cannot be read, or the upload holds no file.")
 )
 
 var (
-	InvalidKeep = both("INVALID_KEEP", http.StatusBadRequest)
+	InvalidKeep = both("INVALID_KEEP", http.StatusBadRequest, "A keep of a decision names no text_sha256, the digest of the decision as it was read.")
 )
 
 var (
-	// InvalidMarkdown refuses caller Markdown that Proof cannot represent, such as a table row
-	// with text outside its delimiter row's width (an unescaped pipe in code or a link can
-	// split a cell). pmdoc.maxNesting counts quotes, lists and list items, typed blocks and
-	// footnote definitions; maxTypedNesting also limits typed blocks independently of any
-	// intervening blocks; maxInlineNesting limits a textblock's marks. A nesting refusal
-	// names the line. A suggestion that fits by itself but makes the resulting document too
-	// deeply nested is [InvalidOp] on replace_with, naming the resulting depth. Malformed
-	// edit replacements also answer [InvalidOp].
-	//
-	// Invalid typed-block attributes are refused with their name and value. A block[] value
-	// uses canonical block references separated by one space. A new pointer to an existing
-	// block of a type its targets do not allow names the source block, attribute, reference,
-	// target type and permitted types. POST /edits instead answers [InvalidOp] on attributes
-	// for that pointer. A browser edit is not refused for a pointer.
-	//
-	// An upload is refused when it leaves an open anchor's quote only where its mark cannot
-	// go: an ask in a code block, or an open ask, comment or suggestion in the front matter.
-	// The message names the anchor, quote and place: move the text or resolve the anchor.
-	// A copy in such a place beside the original is accepted and the anchor stays on the
-	// original.
-	InvalidMarkdown = both("INVALID_MARKDOWN", http.StatusBadRequest)
+	// InvalidMarkdown can result from an unescaped pipe inside a table cell's code or link,
+	// because Markdown reads it as a cell boundary.
+	// If an upload moves an open anchor's only quote into a place that cannot hold its mark,
+	// move the text out or resolve the anchor before uploading.
+	InvalidMarkdown = both("INVALID_MARKDOWN", http.StatusBadRequest, "The Markdown holds something a Dispatch document cannot represent, such as a table row wider than its delimiter row or nesting past its limit, or a typed block's attribute points at a block it may not point at.")
 )
 
 var (
-	// InvalidOp refuses a malformed document edit operation, including an invalid replacement
-	// or a pointer with a disallowed target type (on attributes). It also refuses accepting
-	// a suggestion that makes the document nest past its bound (on replace_with).
-	InvalidOp           = both("INVALID_OP", http.StatusBadRequest)
-	InvalidPrecondition = both("INVALID_PRECONDITION", http.StatusBadRequest)
+	InvalidOp           = both("INVALID_OP", http.StatusBadRequest, "A document edit operation is malformed, such as an invalid replacement or a pointer to a target type it does not take, or a suggestion is refused, for example because accepting or rejecting it would leave a document Dispatch cannot hold or that reads back otherwise, or accepting it would cut part of a link written as its own address.")
+	InvalidPrecondition = both("INVALID_PRECONDITION", http.StatusBadRequest, "An edit's or an upload's precondition is malformed or cannot guard the edit: for example an edit's block precondition leaves out a block an operation names or finds its text in, or names no block that can guard an operation, which then needs the document token.")
 )
 
 var (
-	InvalidReview = both("INVALID_REVIEW", http.StatusBadRequest)
+	InvalidReview = both("INVALID_REVIEW", http.StatusBadRequest, "A review names a version that is not 1 or more, or not a settled version of the plan, or a state other than approved or changes_requested.")
 )
 
 var (
-	InvalidVersion = both("INVALID_VERSION", http.StatusBadRequest)
+	InvalidVersion = both("INVALID_VERSION", http.StatusBadRequest, "A version number is out of range, from is not below to, or a named version has no summary.")
 )
 
 var (
-	NotDocument = both("NOT_DOCUMENT", http.StatusBadRequest)
+	NotDocument = both("NOT_DOCUMENT", http.StatusBadRequest, "The artifact is not a document, or the version named stores a file rather than Markdown.")
 )
 
 var (
-	NotPlanDocument = both("NOT_PLAN_DOCUMENT", http.StatusConflict)
+	NotPlanDocument = both("NOT_PLAN_DOCUMENT", http.StatusConflict, "A plan review approves only an issue's plan document, plan.md, as a document; this artifact is not that, or is a file.")
 )
 
 var (
-	NotSpecDocument        = both("NOT_SPEC_DOCUMENT", http.StatusConflict)
-	NoVerificationDocument = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
-	NoVersion              = both("NO_VERSION", http.StatusConflict)
+	NotSpecDocument        = both("NOT_SPEC_DOCUMENT", http.StatusConflict, "include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec.")
+	NoVerificationDocument = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict, "The issue has no Verification document to approve beside its spec. Write verification.md first, or request approval of the spec alone.")
+	NoVersion              = both("NO_VERSION", http.StatusConflict, "The document has no settled version yet to review, approve or read.")
 )
 
 var (
-	PauseArmed           = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed        = both("PAUSE_NOT_ARMED", http.StatusNotFound)
-	PausePointInput      = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
-	PlanApprovedByReview = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
+	PauseArmed           = both("PAUSE_ARMED", http.StatusConflict, "A test hook's pause is already armed: a live write's, a document socket's or a content write's pause at that document and point, or the task progress worker's pause.")
+	PauseNotArmed        = both("PAUSE_NOT_ARMED", http.StatusNotFound, "A test hook waits for or releases a pause nobody armed.")
+	PausePointInput      = both("PAUSE_POINT_INPUT", http.StatusBadRequest, "A pause test hook names a point the pause does not have; the error lists the points it has.")
+	PlanApprovedByReview = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict, "A plan is approved by its plan review, not by a person's approval request.")
 )
 
 var (
-	ReasonRequired = both("REASON_REQUIRED", http.StatusBadRequest)
+	ReasonRequired = both("REASON_REQUIRED", http.StatusBadRequest, "Requesting changes needs a reason.")
 )
 
 var (
-	// ReplaceFields refuses a replace with missing or null with, or with any member other
-	// than op, find, with and occurrence, whatever its value. Nothing in the batch is written.
-	// An explicit with: "" deletes the match. The refusal names the operation and every
-	// offending member, explaining the effect of omitting with when it is missing.
-	ReplaceFields = both("REPLACE_FIELDS", http.StatusBadRequest)
+	// ReplaceFields requires an explicit with, since omitting it would silently delete the
+	// matched text; with: "" deletes it deliberately.
+	ReplaceFields = both("REPLACE_FIELDS", http.StatusBadRequest, "A replace operation has a missing or null with, or a member other than op, find, with and occurrence, so nothing in the batch is written. A with of empty text deletes the match on purpose.")
 )
 
 var (
@@ -232,96 +160,65 @@ var (
 	// alike, with nothing written, while the restore is withheld: a page of the release before the
 	// delete mark still holding edits typed before a delete would send them into the restored
 	// document (restoreArtifact).
-	RestoreNotAvailable = both("RESTORE_NOT_AVAILABLE", http.StatusConflict)
+	RestoreNotAvailable = both("RESTORE_NOT_AVAILABLE", http.StatusConflict, "This Dispatch does not restore documents yet: every restore, of a deleted or a live document, is refused and nothing is written.")
 )
 
 var (
-	ReviewVersionMoved = both("REVIEW_VERSION_MOVED", http.StatusConflict)
+	ReviewVersionMoved = both("REVIEW_VERSION_MOVED", http.StatusConflict, "The review would record another version of the document than the one the caller read. Read that version and review it.")
+)
+
+var SpecForm = both("SPEC_FORM", http.StatusConflict, "The document of an approval request or an approval breaks the form of The Spec; the answer lists the findings.")
+
+var (
+	SummaryInput = both("SUMMARY_INPUT", http.StatusBadRequest, "The approval request's summary is blank. Say what the person is approving, or omit it.")
+
+	TableWidth = both("TABLE_WIDTH", http.StatusBadRequest, "A table-row fragment has text in a cell beyond the target table's width; blank cells beyond that width are dropped.")
+	// TargetAmbiguous omits candidate ranges for a reply quote because a position inside one
+	// block gives the reply's writer no useful address.
+	TargetAmbiguous = both("TARGET_AMBIGUOUS", http.StatusConflict, "An anchor, edit or reply quote matches several places and names no occurrence. An edit's answer lists the candidate ranges; a reply's names none.")
+
+	TargetNotFound = both("TARGET_NOT_FOUND", http.StatusNotFound, "A target the request names is not there: for example a quote, heading or block that an edit or anchor names is not in the document, a reply's quote is not in its block or its occurrence is past the last match, or a block ask's block is no longer in its document.")
+
+	TargetSpansBlocks = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest, "Every match of an edit quote crosses the boundary between blocks of text.")
+	TestHookFailed    = both("TEST_HOOK_FAILED", http.StatusInternalServerError, "A test hook failed: a document test hook's failure, or a call to every process of the server that one of them could not read or answer.")
+	TestHooksOff      = both("TEST_HOOKS_OFF", http.StatusNotFound, "The server's document service runs without its test hooks, or the server holds no switches of the safe delete.")
 )
 
 var (
-	// SpecForm is an approval request or an approval whose document breaks the form of The Spec
-	// (spec_form.go), written whole with its findings (writeHandlerError).
-	SpecForm = both("SPEC_FORM", http.StatusConflict)
+	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound, "The document has no version of the number the request names.")
+	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest, "A pause test hook's wait is not a positive Go duration, such as 10s.")
 )
 
 var (
-	SummaryInput = both("SUMMARY_INPUT", http.StatusBadRequest)
-	// TableWidth refuses a table-row fragment with text in a cell beyond the target table's
-	// width. Blank cells beyond that width are dropped.
-	TableWidth = both("TABLE_WIDTH", http.StatusBadRequest)
-	// TargetAmbiguous means an anchor or edit quote has several matches with no occurrence.
-	// Edit quotes count only matches contained in one textblock, and return candidate ranges
-	// and context. A reply_to_block or in_reply_to_block quote instead reports no candidates.
-	TargetAmbiguous = both("TARGET_AMBIGUOUS", http.StatusConflict)
-	// TargetNotFound means an anchor or edit quote has no match, or a reply's quote does not
-	// occur in its reply_to_block or in_reply_to_block or the occurrence is past its last match.
-	// The v1 block read also uses this wire name for [BlockNotFound].
-	TargetNotFound = both("TARGET_NOT_FOUND", http.StatusNotFound)
-	// TargetSpansBlocks refuses an edit quote whose every match crosses textblock boundaries.
-	TargetSpansBlocks = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest)
-	TestHookFailed    = both("TEST_HOOK_FAILED", http.StatusInternalServerError)
-	TestHooksOff      = both("TEST_HOOKS_OFF", http.StatusNotFound)
+	DefineNoModel = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable, "This deployment sets no model group for Rewrite and Define, so it does not define words.")
 )
 
 var (
-	// VersionNotFound is a version of a document that it does not have: the 404 of a /api/v2 path
-	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
-	// which /api/v1 answers under the same name, and of the version a Define body names
-	// (definitions.go) in both.
-	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest, "No definition can be made of the Define: for example it names no words, too many or too long selections, neither or both of an ask and a document, an ask or document id that is not a UUID, a version outside 1 to 2147483647, a file, an image or an agent conversation's upload, or a version with an ask that is no decision block's.")
+	// DefinitionNotFound means that the definition asked for is none of the caller's that they can
+	// still see: another person's answers it too, so an id tells nobody whose it is.
+	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound, "The caller has no definition with that id. Another person's definition answers the same, so an id tells nobody whose it is.")
+
+	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict, "The asking session answered a definition's side question after the side question's wait ended.")
 )
 
 var (
-	DefineNoModel = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable)
+	FileStoreUnavailable = both("FILE_STORE_UNAVAILABLE", http.StatusBadGateway, "The file store failed the read or the write asked of it.")
+
+	FileStoreUnconfigured = renamed("FILE_STORE_UNAVAILABLE", http.StatusServiceUnavailable, "FILE_STORE_UNCONFIGURED", "The file's bytes are in a store this server is not configured to read.")
+
+	// DocSchema can often be repaired by uploading Markdown under the same document name. An upload
+	// that omits an open ask's block is refused; one that Dispatch takes discards everything the Markdown omits and
+	// detaches every open comment and suggestion, even from text it keeps, so a person decides whether
+	// to replace the document.
+	DocSchema = both("DOC_SCHEMA", http.StatusConflict, "The stored document is outside Dispatch's document schema. Uploading Markdown under the same name can repair it, but that discards everything the Markdown omits and detaches every open comment and suggestion, so a person decides.")
+
+	// DocSchemaInternal is no reason to replace the document.
+	DocSchemaInternal = renamed("DOC_SCHEMA", http.StatusInternalServerError, "INTERNAL", "A document tree the request itself produced is outside the document schema: a server fault, and no reason to replace the document.")
 )
 
 var (
-	// DefinitionInput refuses a Define no definition can be made of: no words, too many or too
-	// long selections, neither or both of an ask and a document, a document with no words, or a
-	// version with an ask that is no decision block's.
-	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest)
-	// DefinitionNotFound is a definition's {id} that names none of the caller's own definitions:
-	// another person's answers it too, so an id tells nobody whose it is.
-	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound)
-	// DefinitionAnswerLate is the asking session's answer to a definition's side question after
-	// the side question's wait ended.
-	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict)
-)
-
-var (
-	// FileStoreUnavailable is a file store that failed the read or the write asked of it.
-	FileStoreUnavailable = both("FILE_STORE_UNAVAILABLE", http.StatusBadGateway)
-	// FileStoreUnconfigured is a file whose bytes are in a store this server is not configured to
-	// read, which /api/v1 answered under the failing store's code at 503.
-	FileStoreUnconfigured = renamed("FILE_STORE_UNAVAILABLE", http.StatusServiceUnavailable, "FILE_STORE_UNCONFIGURED")
-
-	// DocSchema means the stored tree is outside the Proof schema, for example past
-	// pmdoc.MaxTreeDepth or the node or mark attribute nesting limits (maxNodeAttrNesting and
-	// maxMarkAttrNesting). Settlement writes no version. Operations starting from the stored
-	// tree, including text and block reads, edits and named versions, get the same refusal;
-	// a tree the request itself made is a server fault ([DocSchemaInternal]).
-	// The message explains that replacing the document with Markdown under the same name
-	// discards everything the Markdown omits and a person decides whether to do it. The
-	// upload must preserve every open ask block and satisfy the same ask-content rules as a
-	// new document ([InvalidAskBlock]).
-	// The document websocket upgrades and closes with contracts.DocumentSchemaCloseCode
-	// and DocumentSchemaCloseReason before sync, so the editor never receives a tree it
-	// might normalize and write back.
-	DocSchema = both("DOC_SCHEMA", http.StatusConflict)
-	// DocSchemaInternal is a tree outside the Proof schema that the request itself produced,
-	// not a stored tree ([DocSchema]). This is a server fault: /api/v1 answers DOC_SCHEMA
-	// at 500 and /api/v2 answers INTERNAL.
-	DocSchemaInternal = renamed("DOC_SCHEMA", http.StatusInternalServerError, "INTERNAL")
-)
-
-var (
-	// BlockNotFound is a {block_id} the path's document does not hold, including on
-	// GET /api/v1/artifacts/{id}/blocks/{block_id} and its /api/v2 counterpart. The route's
-	// ID declaration names this refusal. /api/v1 uses the same name as [TargetNotFound];
-	// /api/v2 names the object in the path.
-	BlockNotFound = renamed("TARGET_NOT_FOUND", http.StatusNotFound, "BLOCK_NOT_FOUND")
+	BlockNotFound = renamed("TARGET_NOT_FOUND", http.StatusNotFound, "BLOCK_NOT_FOUND", "The document holds no block, or no decision, with the id the request names.")
 )
 
 var (
@@ -333,8 +230,5 @@ var (
 )
 
 var (
-	// DocSocketCredentialRefused refuses a shared bearer or Kubernetes service-account token
-	// at GET /ws/doc/{room}. A sign-in sent beside either does not change that answer.
-	// This mount beside the API route table uses the /api/v1 refusal format (requestAPIVersion).
 	DocSocketCredentialRefused = v1Only("DOC_SOCKET_CREDENTIAL_REFUSED", http.StatusUnauthorized)
 )

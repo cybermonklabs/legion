@@ -172,6 +172,44 @@ func (r *StatementRecorder) Statements() []string {
 	return append([]string(nil), r.sql...)
 }
 
+// StatementArgsRecorder records every statement run on the pool it traces (Traced), with the
+// arguments bound to it, where StatementRecorder keeps the SQL alone: a test finds the statements
+// the code under test ran by fragments of their SQL (Matching), and explains one with the
+// arguments it ran with, so the plan it reads is the one the code got.
+type StatementArgsRecorder struct {
+	mu         sync.Mutex
+	statements []RecordedStatement
+}
+
+// RecordedStatement is one statement a StatementArgsRecorder recorded.
+type RecordedStatement struct {
+	SQL  string
+	Args []any
+}
+
+func (r *StatementArgsRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statements = append(r.statements, RecordedStatement{SQL: data.SQL, Args: slices.Clone(data.Args)})
+	return ctx
+}
+
+func (r *StatementArgsRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// Matching is every statement r has recorded whose SQL holds each of fragments, in the order they
+// started.
+func (r *StatementArgsRecorder) Matching(fragments ...string) []RecordedStatement {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var found []RecordedStatement
+	for _, statement := range r.statements {
+		if !slices.ContainsFunc(fragments, func(fragment string) bool { return !strings.Contains(statement.SQL, fragment) }) {
+			found = append(found, statement)
+		}
+	}
+	return found
+}
+
 type CommitBetweenReads struct {
 	tables   []string
 	mu       sync.Mutex
@@ -188,7 +226,31 @@ func NewCommitBetweenReads(tables ...string) *CommitBetweenReads {
 type commitsAtEnd struct{}
 
 func (c *CommitBetweenReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !slices.ContainsFunc(c.tables, func(table string) bool { return strings.Contains(data.SQL, table) }) {
+	return c.start(ctx, data.SQL)
+}
+
+func (c *CommitBetweenReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	c.end(ctx)
+}
+
+func (c *CommitBetweenReads) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	statements := make([]string, len(data.Batch.QueuedQueries))
+	for index, query := range data.Batch.QueuedQueries {
+		statements[index] = query.SQL
+	}
+	return c.start(ctx, statements...)
+}
+
+func (c *CommitBetweenReads) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *CommitBetweenReads) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	c.end(ctx)
+}
+
+func (c *CommitBetweenReads) start(ctx context.Context, statements ...string) context.Context {
+	if !slices.ContainsFunc(statements, func(sql string) bool {
+		return slices.ContainsFunc(c.tables, func(table string) bool { return strings.Contains(sql, table) })
+	}) {
 		return ctx
 	}
 	c.mu.Lock()
@@ -207,7 +269,7 @@ func (c *CommitBetweenReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 	return context.WithValue(ctx, commitsAtEnd{}, true)
 }
 
-func (c *CommitBetweenReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+func (c *CommitBetweenReads) end(ctx context.Context) {
 	if ctx.Value(commitsAtEnd{}) == nil {
 		return
 	}

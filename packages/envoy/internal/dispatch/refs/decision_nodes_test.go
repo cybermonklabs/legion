@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -24,7 +23,7 @@ import (
 type typedVersion struct {
 	markdown string
 	tree     *pmdoc.Node
-	blocks   []model.ArtifactBlock
+	blocks   []pmdoc.BlockOffset
 	located  []text.Located
 	pointers []Pointer
 }
@@ -47,7 +46,7 @@ func renderTypedTree(t *testing.T, tree *pmdoc.Node) typedVersion {
 	}
 	version := typedVersion{markdown: rendered, tree: tree, located: text.ExtractAt(rendered, testOrigins)}
 	for _, offset := range offsets {
-		version.blocks = append(version.blocks, model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
+		version.blocks = append(version.blocks, pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
 	}
 	for _, pointer := range pmdoc.BlockPointers(tree) {
 		version.pointers = append(version.pointers, Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: pointer.Attribute, Target: pointer.Target, Targets: pointer.Targets})
@@ -128,7 +127,7 @@ func answeredAsk(t *testing.T, d parentDocument, blockID string, at time.Time) s
 	person := model.Actor{Kind: "user", ID: "bob"}
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.AskNode(id, parentProject("REC"), nil, person, at)}, []graphstore.Tuple{{
 		FromKind: graphstore.KindAsk, FromID: id, Kind: graphstore.TupleAnswerState,
-		ToKind: graphstore.KindValue, ToID: asks.StateAnswered, At: at, Who: person, Asserted: true,
+		ToKind: graphstore.KindValue, ToID: "answered", At: at, Who: person, Asserted: true,
 	}}); err != nil {
 		t.Fatalf("write the ask's node: %v", err)
 	}
@@ -161,7 +160,7 @@ func writerSources(tx pgx.Tx, artifactID string, author model.Actor) TypedSource
 				                 where t.from_kind = $4 and t.from_id = k.id::text and t.kind = $5
 				                 order by t.seq desc limit 1), false)
 				from asks k where k.block_artifact_id = $1 and k.block_id = any($2)
-			`, artifactID, ids, asks.StateAnswered, graphstore.KindAsk, graphstore.TupleAnswerState)
+			`, artifactID, ids, "answered", graphstore.KindAsk, graphstore.TupleAnswerState)
 			if err != nil {
 				return nil, err
 			}
@@ -270,7 +269,7 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 		nodes, _, _ := uniqueBlocks(second.blocks)
 		scope := facts.typedScope()
 		var full []blockPair
-		for _, pair := range facts.pairs(blockPairs(nodes, second.located, facts.withTies(second.pointers))) {
+		for _, pair := range facts.pairs(blockPairs(everyBlock(nodes), second.located, facts.withTies(second.pointers))) {
 			if slices.Contains(scope.kinds, pair.kind) && slices.Contains(scope.blocks, pair.blockID) {
 				full = append(full, pair)
 			}

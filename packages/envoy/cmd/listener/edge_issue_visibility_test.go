@@ -58,6 +58,45 @@ func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
 		len(p.ReferencesChanged) != 1 || p.ReferencesChanged[0].ID != visible {
 		t.Errorf("the event's own fields or public relationships changed: %s", envelope.Payload)
 	}
+	shown := original
+	payload := original.Payload.(model.IssueEventPayload)
+	payload.Parent, payload.PriorityFrom, payload.Cause = nil, nil, nil
+	payload.BlockedBy, payload.Needs, payload.Ancestors = []string{visible}, []string{visible}, []string{visible}
+	payload.ReferencesChanged = payload.ReferencesChanged[1:]
+	payload.Forced = &model.ForcedCreate{Past: []string{visible}}
+	shown.Payload = payload
+	if untouched := routed(t, shown, subject, ""); !bytes.Equal(withoutAccess.data(data), untouched) {
+		t.Errorf("the redacted frame differs from the frame of an event with nothing hidden:\n%s\n%s", withoutAccess.data(data), untouched)
+	}
+}
+
+func TestTheEdgeKeepsAReasonFromAReaderWhoMayNotSeeItsIssue(t *testing.T) {
+	t.Parallel()
+	const reason = "The words of this reason belong to one issue."
+	for _, typ := range []string{"issue.updated", "issue.closed"} {
+		for _, named := range []string{"PRIV-2", "ALPHA-2"} {
+			t.Run(typ+" caused by "+named, func(t *testing.T) {
+				cause := model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: named}
+				original := issueEvent("ALPHA", typ, model.IssueEventPayload{
+					Issue: model.Issue{Key: "ALPHA-1", Title: "The reader's issue", Status: "todo"}, Reason: new(reason), Cause: &cause,
+				})
+				subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", typ)
+				data := routed(t, original, subject, "")
+				verdict := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
+				if verdict.action != framePass {
+					t.Fatalf("the reader of ALPHA did not receive the event: %+v", verdict)
+				}
+				relayed := verdict.data(data)
+				if named == "ALPHA-2" {
+					if !bytes.Equal(relayed, data) || !bytes.Contains(data, []byte(reason)) {
+						t.Fatalf("a reason given on a visible issue changed: %s", relayed)
+					}
+				} else if bytes.Contains(relayed, []byte(reason)) || bytes.Contains(relayed, []byte(named)) || !bytes.Contains(relayed, []byte("The reader's issue")) {
+					t.Fatalf("the event must lose the reason and its private issue, and nothing else: %s", relayed)
+				}
+			})
+		}
+	}
 }
 
 func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {

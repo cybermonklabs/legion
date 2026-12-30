@@ -38,8 +38,13 @@ const ownCIKeptMost = 4096
 
 type ownCIKept struct {
 	mu    sync.Mutex
-	facts map[ownCIKey]mergebot.OwnCI
+	facts map[ownCIKey]ownCIRunRead
 	order []ownCIKey
+}
+
+type ownCIRunRead struct {
+	fact         mergebot.OwnCI
+	draftSkipped bool
 }
 
 type ownCIKey struct {
@@ -50,9 +55,9 @@ type ownCIKey struct {
 	conclusion          string
 }
 
-func (k *ownCIKept) get(key ownCIKey) (mergebot.OwnCI, bool) {
+func (k *ownCIKept) get(key ownCIKey) (ownCIRunRead, bool) {
 	if k == nil {
-		return mergebot.OwnCI{}, false
+		return ownCIRunRead{}, false
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -60,14 +65,14 @@ func (k *ownCIKept) get(key ownCIKey) (mergebot.OwnCI, bool) {
 	return fact, ok
 }
 
-func (k *ownCIKept) keep(key ownCIKey, fact mergebot.OwnCI) {
+func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 	if k == nil {
 		return
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.facts == nil {
-		k.facts = map[ownCIKey]mergebot.OwnCI{}
+		k.facts = map[ownCIKey]ownCIRunRead{}
 	}
 	if _, held := k.facts[key]; !held {
 		k.order = append(k.order, key)
@@ -79,12 +84,12 @@ func (k *ownCIKept) keep(key ownCIKey, fact mergebot.OwnCI) {
 	k.facts[key] = fact
 }
 
-// OwnCI reads the fact on pull request number's own ci at head (mergebot.OwnCIReader, INFRA-7964's
-// R16). The run is the newest run of ci.yaml that a pull_request event started at head, whatever
-// its head branch, and whichever pull request GitHub's pull_requests field names: GitHub keeps one
-// result of ci for a commit, so a pass counts whichever pull request's event started the run, and
-// an older run never counts in place of a newer one. Its newest completed attempt and job ci
-// must agree on the result.
+// OwnCI implements mergebot.OwnCIReader. It reads ci.yaml's pull_request runs at the head from
+// newest to oldest. GitHub keeps ci results at the commit, so the head branch and the pull
+// request named by the run do not limit the read. It passes over a completed skipped run when
+// its attempt has at least one job, every job of that attempt at head is completed and skipped,
+// and none is the ci job. If every run was skipped this way, the newest gives no_ci_job. The
+// first other run decides the fact. Its latest completed attempt and ci job must agree.
 //
 // A failed job ci is a stop at the limit only where every fact holds, each read from that run's
 // own records:
@@ -121,29 +126,48 @@ func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "runs"), err)
 	}
-	run, found, ordered := newestPullRequestRun(runs, head)
-	switch {
-	case !ordered:
+	runs, ordered := pullRequestRunsNewestFirst(runs, head)
+	if !ordered {
 		return ownCIFact(mergebot.OwnCIUnread, 0, "run_order")
-	case !found:
-		return ownCIFact(mergebot.OwnCINotPassed, 0, "no_run")
+	}
+	fallback := ownCIFact(mergebot.OwnCINotPassed, 0, "no_run")
+	for i, run := range runs {
+		read := r.readOwnCIRun(ctx, repo, owner, name, run, number, head, baseRef)
+		if !read.draftSkipped {
+			return read.fact
+		}
+		if i == 0 {
+			fallback = read.fact
+		}
+	}
+	return fallback
+}
+
+func (r Reads) readOwnCIRun(ctx context.Context, repo, owner, name string, run delivery.FetchedRun, number int, head, baseRef string) ownCIRunRead {
+	switch {
 	case run.Status != "completed":
-		return ownCIFact(mergebot.OwnCINotPassed, run.RunID, "unfinished")
+		return ownCIRunRead{fact: ownCIFact(mergebot.OwnCINotPassed, run.RunID, "unfinished")}
 	case run.RunAttempt == nil || *run.RunAttempt < 1:
-		return ownCIFact(mergebot.OwnCIUnread, run.RunID, "attempt")
+		return ownCIRunRead{fact: ownCIFact(mergebot.OwnCIUnread, run.RunID, "attempt")}
 	case run.Conclusion == nil || !cievidence.Conclusion(*run.Conclusion).Ended():
-		return ownCIFact(mergebot.OwnCIUnread, run.RunID, "run_conclusion")
+		return ownCIRunRead{fact: ownCIFact(mergebot.OwnCIUnread, run.RunID, "run_conclusion")}
 	}
 	key := ownCIKey{repo: repo, head: head, baseRef: baseRef, number: number, run: run.RunID, attempt: *run.RunAttempt, conclusion: *run.Conclusion}
 	if fact, kept := r.ownCI.get(key); kept {
 		return fact
 	}
-	fact, err := r.readOwnCI(ctx, owner, name, run, number, head, baseRef)
+	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run.RunID, key.attempt)
 	if err != nil {
-		return r.ownCIReadFailed(ctx, repo, number, head, fact, err)
+		fact := ownCIFact(mergebot.OwnCIUnread, run.RunID, "jobs")
+		return ownCIRunRead{fact: r.ownCIReadFailed(ctx, repo, number, head, fact, err)}
 	}
-	r.ownCI.keep(key, fact)
-	return fact
+	fact, err := r.readOwnCI(ctx, owner, name, run, jobs, number, head, baseRef)
+	if err != nil {
+		return ownCIRunRead{fact: r.ownCIReadFailed(ctx, repo, number, head, fact, err)}
+	}
+	read := ownCIRunRead{fact: fact, draftSkipped: draftSkippedRun(run, jobs)}
+	r.ownCI.keep(key, read)
+	return read
 }
 
 func ownCIFact(state mergebot.OwnCIState, run int64, why string) mergebot.OwnCI {
@@ -160,28 +184,36 @@ func (r Reads) ownCIReadFailed(ctx context.Context, repo string, number int, hea
 	return fact
 }
 
-func newestPullRequestRun(runs []delivery.FetchedRun, head string) (newest delivery.FetchedRun, found, ordered bool) {
+func pullRequestRunsNewestFirst(runs []delivery.FetchedRun, head string) ([]delivery.FetchedRun, bool) {
+	var ordered []delivery.FetchedRun
 	for _, run := range runs {
 		if run.HeadSHA != head || run.Event == nil || *run.Event != ownCIEvent {
 			continue
 		}
 		if run.CreatedAt.IsZero() {
-			return delivery.FetchedRun{}, false, false
+			return nil, false
 		}
-		if !found || cmp.Or(run.CreatedAt.Compare(newest.CreatedAt), cmp.Compare(run.RunID, newest.RunID)) > 0 {
-			newest, found = run, true
-		}
+		ordered = append(ordered, run)
 	}
-	return newest, found, true
+	slices.SortFunc(ordered, func(a, b delivery.FetchedRun) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.RunID, a.RunID))
+	})
+	return ordered, true
 }
 
-func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.FetchedRun, number int, head, baseRef string) (mergebot.OwnCI, error) {
+func draftSkippedRun(run delivery.FetchedRun, jobs []delivery.FetchedJob) bool {
+	if !cievidence.Conclusion(*run.Conclusion).RanNothing() || len(jobs) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(jobs, func(job delivery.FetchedJob) bool {
+		return job.Name == mergebot.CICheck || job.RunAttempt != *run.RunAttempt || job.HeadSHA != run.HeadSHA ||
+			job.Status != "completed" || job.Conclusion == nil || !cievidence.Conclusion(*job.Conclusion).RanNothing()
+	})
+}
+
+func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.FetchedRun, jobs []delivery.FetchedJob, number int, head, baseRef string) (mergebot.OwnCI, error) {
 	attempt := *run.RunAttempt
 	fact := func(state mergebot.OwnCIState, why string) mergebot.OwnCI { return ownCIFact(state, run.RunID, why) }
-	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run.RunID, attempt)
-	if err != nil {
-		return fact(mergebot.OwnCIUnread, "jobs"), err
-	}
 	var ci []delivery.FetchedJob
 	for _, job := range jobs {
 		if job.Name == mergebot.CICheck {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -14,9 +15,10 @@ import (
 )
 
 type recordReader struct {
-	what   string
-	fields map[string]json.RawMessage
-	err    *error
+	what          string
+	fields        map[string]json.RawMessage
+	err           *error
+	ignoreUnknown bool
 }
 
 func readRecord(what string, raw []byte, maxBytes int) *recordReader {
@@ -44,11 +46,15 @@ func readRecord(what string, raw []byte, maxBytes int) *recordReader {
 }
 
 func (r *recordReader) object(what string, value json.RawMessage) *recordReader {
-	sub := &recordReader{what: r.what + " " + what, err: r.err}
+	sub := &recordReader{what: r.what + " " + what, err: r.err, ignoreUnknown: r.ignoreUnknown}
 	if err := json.Unmarshal(value, &sub.fields); err != nil || sub.fields == nil {
 		sub.fail("not a JSON object")
 	}
 	return sub
+}
+
+func (r *recordReader) apart() *recordReader {
+	return &recordReader{what: r.what, fields: r.fields, err: new(error), ignoreUnknown: r.ignoreUnknown}
 }
 
 func (r *recordReader) failed() error {
@@ -69,11 +75,15 @@ func (r *recordReader) keys(required []string, optional ...string) {
 			unknown, found = key, true
 		}
 	}
-	if found {
+	if found && !r.ignoreUnknown {
 		r.fail("unknown field %s", unknown)
 	}
-	for _, key := range required {
-		if _, ok := r.fields[key]; !ok {
+	r.required(required...)
+}
+
+func (r *recordReader) required(keys ...string) {
+	for _, key := range keys {
+		if !r.has(key) {
 			r.fail("missing field %s", key)
 		}
 	}
@@ -82,6 +92,24 @@ func (r *recordReader) keys(required []string, optional ...string) {
 func (r *recordReader) has(key string) bool {
 	_, ok := r.fields[key]
 	return ok
+}
+
+func (r *recordReader) form(what string, forms ...string) string {
+	var present []string
+	for _, form := range forms {
+		if r.has(form) {
+			present = append(present, form)
+		}
+	}
+	switch len(present) {
+	case 1:
+		return present[0]
+	case 0:
+		r.fail("%s of no form", what)
+	default:
+		r.fail("%s of more than one form", what)
+	}
+	return ""
 }
 
 func (r *recordReader) decode(key string, v any, what string) bool {
@@ -207,4 +235,55 @@ func encodeRecord(v any, texts ...string) ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+type markObject struct {
+	out []byte
+}
+
+func newMarkObject() *markObject {
+	return &markObject{out: []byte{'{'}}
+}
+
+func (o *markObject) key(name string) *markObject {
+	if len(o.out) > 1 {
+		o.out = append(o.out, ',')
+	}
+	o.out = append(appendJSONString(o.out, name), ':')
+	return o
+}
+
+func (o *markObject) text(name, value string) *markObject {
+	o.key(name).out = appendJSONString(o.out, value)
+	return o
+}
+
+func (o *markObject) number(name string, value uint64) *markObject {
+	o.key(name).out = strconv.AppendUint(o.out, value, 10)
+	return o
+}
+
+func (o *markObject) boolean(name string, value bool) *markObject {
+	o.key(name).out = strconv.AppendBool(o.out, value)
+	return o
+}
+
+func (o *markObject) raw(name string, value []byte) *markObject {
+	o.key(name).out = append(o.out, value...)
+	return o
+}
+
+func (o *markObject) bytes() []byte {
+	return append(o.out, '}')
+}
+
+func markList[T any](items []T, write func(T) []byte) []byte {
+	out := []byte{'['}
+	for i, item := range items {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = append(out, write(item)...)
+	}
+	return append(out, ']')
 }

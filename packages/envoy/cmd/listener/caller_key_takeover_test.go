@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -246,7 +247,7 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			stored := bus.StoredMessage{Sequence: 9, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true},
 				MsgID: takenFrameMsgID(item.DedupeKey, role, seq)}
 			at := stored.Time.Add(time.Minute)
-			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, keptRoleDrop{reason: deadLetterExpired})
+			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, rolenotice.Drop{Reason: rolenotice.Expired})
 			if letter.SourceDedupeKey != sendersKey {
 				t.Errorf("the expired copy's dead letter names key %q, want the sender's %q", letter.SourceDedupeKey, sendersKey)
 			}

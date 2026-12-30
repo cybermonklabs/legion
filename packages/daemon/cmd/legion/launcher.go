@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -26,13 +28,13 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 
 func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "launcher --connect tcp://host:port --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
+		Use:    "launcher --connect <tcp://host:port|wss://host:port" + transport.Path + "> --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
 		Hidden: true,
 	}
 	clicmd.WordFirst(cmd)
 	flags := cmd.Flags()
-	connect := flags.String("connect", "", "the daemon launcher stream: tcp://host:port")
+	connect := flags.String("connect", "", "daemon worker stream: tcp://host:port or wss://host:port"+transport.Path+" (WSS requires "+transport.CAFileEnv+")")
 	tokenFile := flags.String("token-file", "", "the role-private launcher token file (the controller pod's one role)")
 	sandbox := flags.String("sandbox", "", "the issue Sandbox name")
 	roles := flags.StringArray("role", nil, "a role this launcher serves; repeated with --roles-dir for an issue pod's roles")
@@ -56,7 +58,8 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
-			Stdout: stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace, Pool: *pool,
+			StreamCAFile: os.Getenv(transport.CAFileEnv),
+			Stdout:       stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace, Pool: *pool,
 			TestPostgresDisk: *testPostgresDisk,
 			SessionDatabase: ompsessions.Database{
 				Instance: *sessionInstance, Name: *sessionDatabase, User: *sessionUser, ImpersonateServiceAccount: *sessionAccount,
@@ -104,7 +107,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	return cmd
 }
 
-const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] --status-fd <n> -- <shim argv…>"
+const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] --status-fd <n> -- <shim argv…>"
 
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
@@ -120,6 +123,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	flags := cmd.Flags()
 	cover := launcher.RoleCoverFlags(flags)
 	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	ownHome := flags.Bool(launcher.OwnHomeFlag, false, launcher.OwnHomeFlagUsage)
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
@@ -138,12 +142,16 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		}
 		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
-			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
+			Argv: argv, MicroVM: *microVM, OwnHome: *ownHome, Stdout: stdout, Stderr: stderr,
 		}); errors.Is(err, launcher.ErrRoleLeft) {
 			fmt.Fprintln(own, err)
 			return launcher.RoleLeftExit
 		} else if err != nil {
 			fmt.Fprintln(own, err)
+			var missing runtime.MissingCheckout
+			if errors.As(err, &missing) {
+				return launcher.RoleInitMissingCheckoutExit
+			}
 			return launcher.RoleInitSetupFailedExit
 		}
 		return 0

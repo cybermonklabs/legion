@@ -46,6 +46,19 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	return stamp, err
 }
 
+func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+	if read, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
+		return read, "", nil, false, err
+	}
+	markdown, blocks, hasState, err = s.indexedRead(ctx, artifactID)
+	return read, markdown, blocks, hasState, err
+}
+
+func documentReplaced(ctx context.Context, tx pgx.Tx, artifactID string, read DocumentStamp) (bool, error) {
+	now, err := readDocumentStamp(ctx, tx, artifactID)
+	return now != read, err
+}
+
 const (
 	ColdReadBudgetDefault = 256 << 20
 	ColdReadBudgetDivisor = memorybudget.Divisor
@@ -60,7 +73,58 @@ func readBudgetFor(memoryLimit int64) int64 {
 	return memorybudget.Share(memoryLimit, ColdReadBudgetMin, ColdReadBudgetMax)
 }
 
+// coldReadTimeout is the longest that one load of a stored document takes, its wait for a connection and for a fold slot
+// included. A load that it ends answers ErrServiceUnavailable, and says nothing against the document's room.
 var coldReadTimeout = 60 * time.Second
+
+// errWaitingTransaction is a failure of the transaction that waits for a load, and not of the load or of its document.
+var errWaitingTransaction = errors.New("the transaction that waits for a stored document failed")
+
+var errLoadTimedOut = fmt.Errorf("%w: the load of a stored document reached its limit", ErrServiceUnavailable)
+
+// loadTimedOut makes errLoadTimedOut of store.Within's answer. It drops the deadline inside: that was the load's, and a
+// caller reads one as the end of its own request.
+func loadTimedOut(err error) error {
+	if errors.Is(err, store.ErrLimitReached) {
+		return fmt.Errorf("%w: %v", errLoadTimedOut, err)
+	}
+	return err
+}
+
+// blamesDocument is whether the error of a load says something against the document, so that its room has to fail. The end
+// of the load's limit, of the request and of the transaction that waits do not.
+func blamesDocument(err error) bool {
+	return !errors.Is(err, errLoadTimedOut) && !errors.Is(err, errWaitingTransaction) &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+// whileLoading runs load, a wait for one load of a stored document, which ends within coldReadTimeout. Where ctx carries a
+// write's transaction, that transaction may sit idle meanwhile. It runs on the write's own goroutine: a load that several
+// readers share may not touch the transaction of one of them.
+func whileLoading(ctx context.Context, load func() error) error {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return load()
+	}
+	var loadErr error
+	lost := store.AllowIdleDuring(ctx, tx, coldReadTimeout, func() { loadErr = load() })
+	switch {
+	case loadErr != nil:
+		return loadErr
+	case lost != nil:
+		return fmt.Errorf("%w: %w", errWaitingTransaction, lost)
+	}
+	return nil
+}
+
+// whileRoomLoads runs apply, a call of srv.Apply on room by a caller whose ctx can carry a write's transaction. srv.Apply
+// loads a room that it does not hold.
+func (s *Service) whileRoomLoads(ctx context.Context, room string, apply func() error) error {
+	if s.srv.GetDoc(room) != nil {
+		return apply()
+	}
+	return whileLoading(ctx, apply)
+}
 
 type documentRead struct {
 	artifactID string
@@ -266,7 +330,13 @@ type coldFold struct {
 }
 
 func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
-	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
+	var stamp DocumentStamp
+	err := whileLoading(ctx, func() error {
+		return loadTimedOut(store.Within(ctx, s.log(), coldReadTimeout, "a stored document's head", func(ctx context.Context) (err error) {
+			stamp, err = s.persistence.DocumentStamp(ctx, artifactID)
+			return err
+		}))
+	})
 	return s.coldReadAt(ctx, artifactID, stamp, err)
 }
 
@@ -275,7 +345,9 @@ func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp Docum
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, nil, ctxErr
 		}
-		s.failRoom(artifactID, stampErr)
+		if blamesDocument(stampErr) {
+			s.failRoom(artifactID, stampErr)
+		}
 		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, stampErr)
 	}
 	if stamp.Version == 0 {
@@ -287,24 +359,31 @@ func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp Docum
 	key := artifactID + "@" + strconv.FormatInt(stamp.Version, 10) + "/" + stamp.Row
 	flight := s.reads.flights.DoChan(key, func() (any, error) {
 		fold, err := s.foldDocument(ctx, artifactID)
-		if err != nil {
+		if err != nil && !errors.Is(err, errLoadTimedOut) {
 			s.failRoom(artifactID, err)
 		}
 		return fold, err
 	})
-	select {
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
-	case result := <-flight:
-		if result.Err != nil {
-			if errors.Is(result.Err, ErrDocumentUnloadable) {
-				return nil, nil, result.Err
+	var fold coldFold
+	err := whileLoading(ctx, func() error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case result := <-flight:
+			if result.Err != nil {
+				if errors.Is(result.Err, ErrDocumentUnloadable) {
+					return result.Err
+				}
+				return fmt.Errorf("%w: %w", ErrServiceUnavailable, result.Err)
 			}
-			return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, result.Err)
+			fold = result.Val.(coldFold)
+			return nil
 		}
-		fold := result.Val.(coldFold)
-		return fold.read, fold.tree, fold.treeErr
+	})
+	if err != nil {
+		return nil, nil, err
 	}
+	return fold.read, fold.tree, fold.treeErr
 }
 
 func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold coldFold, err error) {
@@ -314,15 +393,11 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 			s.log().Error("dispatch: cold document read panicked", "room", artifactID, "error", err)
 		}
 	}()
-	foldCtx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), coldReadTimeout)
-	defer cancel()
-	loaded, err := s.persistence.LoadDocument(foldCtx, artifactID)
+	loaded, err := s.persistence.LoadDocument(context.WithoutCancel(ctx), artifactID)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && errors.Is(foldCtx.Err(), context.DeadlineExceeded) {
-			return coldFold{}, fmt.Errorf("cold document read timed out after %s", coldReadTimeout)
-		}
 		return coldFold{}, err
 	}
+	s.requestOlderRoomCatchUp(artifactID, loaded.Generation)
 	fold, _ = foldLoaded(artifactID, loaded)
 	if fold.read != nil {
 		s.reads.put(fold.read)

@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -69,7 +68,11 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	}
 
 	requirePrioritiesReadTheStoredRow(t, builds, current, []string{"", "summary=true"}, "the pair ("+first+", "+q+"), which no source holds,",
-		`insert into priority_members (priority_id, issue_key, own, inherited) values ($1, $2, true, false)`,
+		`insert into priority_members (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
+			last_seq, last_event_at, last_event_at_seq, rank, created_at)
+		select $1::text, i.key, true, false, i.project_key, i.status, i.closed_at, i.claimed_by is not null,
+			i.last_seq, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at
+		from issues i where i.key = $2`,
 		`delete from priority_members where priority_id = $1 and issue_key = $2`, first, q)
 
 	check("the previous build's creates")
@@ -203,10 +206,10 @@ type censusReport interface {
 	Write(io.Writer)
 }
 
-func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, *store.Store) (P, error)) func(*testing.T, *twoBuilds, string) {
+func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, graphcensus.Snapshots) (P, error)) func(*testing.T, *twoBuilds, string) {
 	return func(t *testing.T, builds *twoBuilds, after string) {
 		t.Helper()
-		report, err := census(context.Background(), builds.database)
+		report, err := census(context.Background(), builds.database.Pool)
 		if err != nil {
 			t.Fatalf("take the census of %s after %s: %v", table, after, err)
 		}
@@ -295,8 +298,6 @@ func requirePrioritiesAsThePreviousBuilds(t *testing.T, builds *twoBuilds, previ
 	}
 }
 
-// requirePrioritiesReadTheStoredRow shows that the read answers from priority_members: a read that
-// walked the sources would pass every other comparison of the test.
 func requirePrioritiesReadTheStoredRow(t *testing.T, builds *twoBuilds, current *dispatchProcess, targets []string, planted, plant, restore string, args ...any) {
 	t.Helper()
 	change := func(statement string) {

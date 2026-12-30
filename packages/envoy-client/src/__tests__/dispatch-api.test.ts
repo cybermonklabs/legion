@@ -127,6 +127,44 @@ function stubDispatch(
           return fileVersion(BINARY, "application/octet-stream");
         case "/api/v1/cut":
           return new Response(CUT_JSON, { headers: { "Content-Type": "application/json" } });
+        case "/api/v1/duplicate-top":
+          return new Response('{"kind":"user","kind":"agent"}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-nested":
+          return new Response('{"actors":[{"kind":"user","k\\u0069nd":"agent"}]}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-long":
+          return new Response(`{"label":"${"x".repeat(8 * 1024 * 1024)}","kind":1,"kind":2}`, {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-control":
+          return new Response('{"kind":"agent"}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-scopes":
+          return new Response('{"kind":"agent","actors":[{"kind":"user"},{"kind":"agent"}]}', {
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-proof": {
+          const key = JSON.stringify(request.headers.get("DPoP"));
+          return new Response(`{${key}:1,${key}:2}`, {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        case "/api/v1/duplicate-write":
+          return new Response('{"kind":"user","kind":"agent"}', {
+            status: Number(url.searchParams.get("status")),
+            headers: { "Content-Type": "application/json" },
+          });
+        case "/api/v1/duplicate-escaped-proof": {
+          const proof = JSON.stringify(request.headers.get("DPoP")).replace("e", "\\u0065");
+          return new Response(`{"proof":${proof},"kind":"user","kind":"agent"}`, {
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         case "/api/v1/empty":
           return new Response("", { headers: { "Content-Type": "application/json" } });
         case "/api/v1/accepted":
@@ -293,6 +331,83 @@ describe("a request", () => {
     expect(proof.jti).not.toBe(trade?.proof.jti);
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
   });
+
+  test.each(["top", "nested", "long"])("refuses duplicate JSON keys (%s)", async (scope) => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const ran = await dispatch(
+      ["api", "--path", `/api/v1/duplicate-${scope}`],
+      sessionEnvironment(broker.url, server.url, tempDir())
+    );
+
+    expect(ran.code, ran.stdout.slice(-160)).toBe(1);
+    expect(ran.stdout).toContain('duplicate JSON key "kind"');
+  });
+
+  test("keeps the presented proof out of a duplicate JSON key error", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const ran = await dispatch(
+      ["api", "--path", "/api/v1/duplicate-proof"],
+      sessionEnvironment(broker.url, server.url, tempDir())
+    );
+    const proof = server.sent[0]?.headers.get("DPoP") ?? "";
+
+    expect(proof.length > 0).toBe(true);
+    expect(ran.code).toBe(1);
+    expect(ran.stdout.includes(proof)).toBe(false);
+    expect(ran.stdout).toContain("duplicate JSON key");
+  });
+
+  test.each([200, 500, 503])(
+    "warns that a write may have taken effect after HTTP %i with a duplicate JSON key",
+    async (status) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const ran = await dispatch(
+        ["api", "--method", "POST", "--path", `/api/v1/duplicate-write?status=${status}`],
+        sessionEnvironment(broker.url, server.url, tempDir())
+      );
+
+      expect(ran.code, ran.stdout).toBe(1);
+      expect(ran.stdout).toContain('duplicate JSON key "kind"');
+      expect(ran.stdout).toContain("it may or may not have taken effect");
+      expect(server.sent).toHaveLength(1);
+    }
+  );
+
+  test("reports an escaped credential before a duplicate JSON key in the same response", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const ran = await dispatch(
+      ["api", "--path", "/api/v1/duplicate-escaped-proof"],
+      sessionEnvironment(broker.url, server.url, tempDir())
+    );
+    const proof = server.sent[0]?.headers.get("DPoP") ?? "";
+
+    expect(proof.startsWith("e")).toBe(true);
+    expect(ran.code).toBe(1);
+    expect(ran.stdout.includes(proof)).toBe(false);
+    expect(ran.stdout).toStartWith("CREDENTIAL_ECHOED:");
+  });
+
+  test.each([
+    ["control", { kind: "agent" }],
+    ["scopes", { kind: "agent", actors: [{ kind: "user" }, { kind: "agent" }] }],
+  ] as const)(
+    "accepts the duplicate JSON key %s with one key per object",
+    async (scenario, expected) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const ran = await dispatch(
+        ["api", "--path", `/api/v1/duplicate-${scenario}`],
+        sessionEnvironment(broker.url, server.url, tempDir())
+      );
+
+      expect(ran.code, ran.stdout).toBe(0);
+      expect(JSON.parse(ran.stdout)).toEqual(expected);
+    }
+  );
 
   test.each([400, 429, 201])(
     "a reservation response with status %d cannot disclose its body",
@@ -875,7 +990,8 @@ describe("with no host", () => {
       DISPATCH_STATE_DIR: tempDir(),
     });
     expect(ran.code).toBe(2);
-    expect(ran.stdout).toBe(
+    expect(ran.stdout).toBe("");
+    expect(ran.stderr).toBe(
       "dispatch api was not called: no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)\n"
     );
   });
@@ -1066,7 +1182,11 @@ describe("the session's ledger", () => {
       expect(ran.code).toBe(2);
       expect(server.sent).toHaveLength(0);
       expect(ledgerOf(stateDir, session)).toEqual([
-        { at: expect.any(String), tool: "dispatch_api", error: ran.stdout.trimEnd() },
+        {
+          at: expect.any(String),
+          tool: "dispatch_api",
+          error: `${ran.stdout}${ran.stderr}`.trimEnd(),
+        },
       ]);
     }
   );
@@ -1139,9 +1259,7 @@ describe("each write method", () => {
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {
   const all = await dispatch(["--help"], {});
   expect(all.code).toBe(0);
-  expect(all.stdout).toMatch(
-    /\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/
-  );
+  expect(all.stdout).toMatch(/\n {2}api +Call a Dispatch HTTP API route under \/api\/v1/);
   const api = await dispatch(["api", "--help"], {});
   expect(api.code).toBe(0);
   expect(api.stdout).toStartWith("Usage: dispatch api [flags]\n");

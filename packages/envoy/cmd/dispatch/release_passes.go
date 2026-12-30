@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
@@ -30,8 +32,9 @@ type releasePassEnv struct {
 	Build                string
 	HoldDecisionsStep    bool
 	DecisionStep         *docs.DecisionStep
-	ParentStatusDeps     api.Deps
+	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
+	Events               *events.Broker
 	WebDistDir           string
 	DashboardTimeout     time.Duration
 	FailOnPruneError     bool
@@ -40,6 +43,8 @@ type releasePassEnv struct {
 const (
 	issueLastEventReleasePass = iota
 	versionCountsReleasePass
+	personAnswersReleasePass
+	workflowStepOrderReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -73,6 +78,25 @@ var releasePasses = [...]releasePass{
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
 		},
 	},
+	personAnswersReleasePass: {
+		Name: readiness.PassPersonAnswersFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := store.FillPersonAnswers(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled person_answers for the answers and replies stored before this release", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonAnswersFill, env.Build)
+		},
+	},
+	workflowStepOrderReleasePass: {
+		Name: readiness.PassWorkflowStepOrderFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return env.Database.FillWorkflowStepOrder(ctx)
+		},
+	},
 	decisionsReleasePass: {
 		Name: readiness.PassDecisionsPhase1,
 		Run: func(ctx context.Context, env releasePassEnv) error {
@@ -100,7 +124,7 @@ var releasePasses = [...]releasePass{
 	projectOwnersReleasePass: {
 		Name: readiness.PassProjectOwners,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			return projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), env.Database.Pool, env.ProjectOwnerFallback, giveOwnerlessProject)
+			return projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), env.Database.Pool, env.ProjectOwnerFallback, giveOwnerlessProject(env.Events))
 		},
 	},
 	dashboardReleasePass: {

@@ -30,6 +30,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	settingsWake, legionSettingsWake, deployFanOutWake := wakes.settings, wakes.legionSettings, wakes.deployFanOut
 	cancel := state.cancel
 	hasIntakes := state.startsIntakes()
+	intakeGitHub := state.deliveryGitHubReader()
 	waitIntakes = func() {}
 	returned := false
 	defer func() {
@@ -68,9 +69,13 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	})
 	if hasIntakes {
+		projections := delivery.NewProjectionTimer(state.met)
 		connectIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
-				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+			options, err := dispatchIntakeOptions(boot, env, name)
+			if err != nil {
+				return nil, err
+			}
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
 		}
 		stopIntakes := func() {}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
@@ -79,19 +84,16 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				Connect:      connectIntake,
 				Pool:         database.Pool,
 				Leases:       leases.deliveryIntakes,
-				GitHub:       appCtx.GitHub(),
+				GitHub:       intakeGitHub,
 				Broker:       broker,
 				SettingsWake: settingsWake,
 				Pushes:       appCtx.Architecture(),
 				Attributor:   attributor,
-				WindowRepos:  boot.MergeWindowRepos,
+				WindowRepos:  state.mergeWindow,
 				WindowCI:     state.windowRecords,
 				Cancels:      boot.MergeGroupCancels,
-			},
-				takeDeadline,
-				delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
-			)
+				Projections:  projections,
+			}, append(testHookIntakeOptions(boot), takeDeadline, delivery.WithIntakeRepository(boot.ResultsGitHubRepository))...)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
 				cancel()
@@ -99,7 +101,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				state.exitBoot()
 			}
 			stopIntakes = stop
-			if appCtx.GitHub() != nil {
+			if intakeGitHub != nil {
 				runner.recordJob(jobDeliveryIntakes)
 			}
 		}
@@ -120,9 +122,13 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopCIIntake := func() {}
 		if runner.allows(jobCIIntake) {
 			connectCIIntake := func(name string) (*bus.Client, error) {
-				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
+				credential, err := busCredential(boot.NATSCredential)
+				if err != nil {
+					return nil, err
+				}
+				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName(name))...)
 			}
-			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
+			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID, Projections: projections}
 			stop, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, leases.ciIntake, state.met, window)
 			if err != nil {
 				slog.Error("dispatch: connect the CI intake to NATS", "error", err)
@@ -149,16 +155,35 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	return waitIntakes
 }
 
+func dispatchIntakeOptions(boot bootConfig, env settingValues, name string) ([]bus.ConnectOption, error) {
+	credential, err := busCredential(boot.NATSCredential)
+	if err != nil {
+		return nil, err
+	}
+	return serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName(name),
+		bus.WithWriteDeadline(delivery.IntakeWriteDeadline)), nil
+}
+
 func (state *startupState) startsIntakes() bool {
 	runner := &state.runner
 	return state.natsClient != nil && (runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake))
 }
 
-func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *dispatchenvoy.Client) delivery.PullRequestCloses {
+func (state *startupState) deliveryGitHubReader() *githubapp.Client {
+	if app := state.appCtx.GitHub(); app != nil {
+		return app
+	}
+	if len(state.mergeWindow) != 0 {
+		return state.appCtx.APIDeps().ResultsGitHub
+	}
+	return nil
+}
+
+func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, directory dispatchenvoy.Directory) delivery.PullRequestCloses {
 	if !boot.ClosePullRequests {
 		return nil
 	}
-	return prclose.New(pool, github, broker, attributor, envoyClient)
+	return prclose.New(pool, github, broker, attributor, directory)
 }
 
 func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {

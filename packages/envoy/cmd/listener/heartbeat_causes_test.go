@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -156,6 +158,7 @@ func (r *anotherTaskRow) next(t *testing.T, cause string, rewritten bool, settle
 		r.window.requireCounted(t, "the second listener's rewrites after "+cause, 0)
 	}
 	r.register(t, r.s, "A's heartbeat after "+cause, wantFullPath)
+	r.resumeRelayLoop()
 	requireOnNewestRow(t, r.causeCase, r.s, "after A's full registration that followed "+cause)
 	if settle != nil {
 		settle()
@@ -256,6 +259,8 @@ func anotherTaskAdminRefollow(t *testing.T) {
 		t.Fatalf("the plant did not take: after the administrative refollow the consumer of %s reads %v, want none", r.s.id, err)
 	}
 	answering.Store(true)
+	r.b.rewrites.await(testwait.Context(t))
+	awaitRegistrationMemory(t, r.a, 0, "A's relay, woken by the second listener's rewrite, found no consumer")
 	r.next(t, "an administrative refollow on the second listener that found no consumer", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 

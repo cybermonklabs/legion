@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -19,7 +21,6 @@ import (
 
 var (
 	priorityInFlightStatuses = model.IssueStatusesInFlight
-	priorityBacklogStatuses  = model.IssueStatusesParked
 )
 
 const priorityFaultRows = 50
@@ -42,71 +43,144 @@ const (
 	priorityBacklogListTerm = "backlog_listed"
 )
 
-var priorityStoredFieldTerms = `members as materialized (
-		select m.issue_key as key, m.priority_id as priority, m.own, m.inherited,
-		       m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq
-		from priority_members m
-		where m.priority_id = any($1::text[])
-			and ` + priorityProjectFilterOn("m") + `
+var priorityStoredFaultTerms = `live_priorities as (
+		select unnest($1::text[]) as id
+	), unplaced as (
+		select i.key, i.project_key, i.updated_at
+		from issues i
+		where i.closed_at is null
+			and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
+			and ` + priorityProjectFilter + `
+			and not exists (
+				select 1
+				from live_priorities p
+				cross join lateral (
+					select m.issue_key
+					from priority_members m
+					where m.priority_id = p.id and m.closed_at is null
+						and m.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
+						and ` + priorityProjectFilterOn("m") + `
+					offset 0
+				) placed
+				where placed.issue_key = i.key
+			)
+	), backlog_origins as (
+		select o.issue_key as key, p.id as priority
+		from live_priorities p
+		cross join lateral (
+			select m.issue_key
+			from priority_members m
+			where m.priority_id = p.id and m.own and not m.inherited and m.closed_at is null
+				and m.status in (` + store.QuoteLiterals(core.PriorityBacklogStatuses) + `)
+				and ` + priorityProjectFilterOn("m") + `
+			offset 0
+		) o
 	)`
 
-var priorityStoredOriginTerms = `backlog_origins as (
-		select m.key, m.priority
-		from members m
-		where m.own and not m.inherited
-			and m.closed_at is null
-			and m.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
-	)`
-
-var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityNewestEventTerm + ` as materialized (
+var priorityReadQuery = `with recursive ` + priorityStoredFaultTerms + `, counts_by_state as (
+		select p.id as priority, m.status, count(*) as open, count(*) filter (where m.claimed) as claimed,
+		       coalesce(sum(open_asks.total), 0)::bigint as asks, 0::bigint as closed
+		from live_priorities p
+		cross join lateral (
+			select m.issue_key, m.status, m.claimed
+			from priority_members m
+			where m.priority_id = p.id and m.closed_at is null
+				and ` + priorityProjectFilterOn("m") + `
+			offset 0
+		) m
+		left join (
+			select a.issue_key, count(*) as total
+			from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a
+			where a.row_open
+			group by a.issue_key
+		) open_asks on open_asks.issue_key = m.issue_key
+		group by p.id, m.status
+		union all
+		select p.id, m.status, 0, 0, 0, count(*)
+		from live_priorities p
+		cross join lateral (
+			select m.status
+			from priority_members m
+			where m.priority_id = p.id and m.closed_at >= now() - interval '` + priorityClosedWindow + `'
+				and ` + priorityProjectFilterOn("m") + `
+			offset 0
+		) m
+		group by p.id, m.status
+	), newest_hours as (
+		select p.id as priority, n.project_key, n.newest_event_hour
+		from live_priorities p
+		cross join lateral (
+			select m.project_key, m.newest_event_hour
+			from priority_members m
+			where m.priority_id = p.id and m.newest_event_hour is not null
+			order by m.project_key, m.newest_event_hour desc
+			limit 1
+		) n
+		union all
+		select previous.priority, n.project_key, n.newest_event_hour
+		from newest_hours previous
+		cross join lateral (
+			select m.project_key, m.newest_event_hour
+			from priority_members m
+			where m.priority_id = previous.priority and m.newest_event_hour is not null
+				and m.project_key > previous.project_key
+			order by m.project_key, m.newest_event_hour desc
+			limit 1
+		) n
+	), newest_by_project as (
+		select h.priority, newest.last_event_at
+		from newest_hours h
+		cross join lateral (
+			select max(m.last_event_at) as last_event_at
+			from priority_members m
+			where m.priority_id = h.priority and m.project_key = h.project_key
+				and m.newest_event_hour = h.newest_event_hour
+		) newest
+		where ` + priorityProjectFilterOn("h") + `
+	), member_unpaired as materialized (
+		select p.id as priority, u.issue_key as key, u.last_seq
+		from live_priorities p
+		cross join lateral (
+			select m.issue_key, m.last_seq
+			from priority_members m
+			where m.priority_id = p.id and m.newest_event_hour is null and m.last_seq > 0
+				and ` + priorityProjectFilterOn("m") + `
+			offset 0
+		) u
+	), ` + priorityNewestEventTerm + ` as materialized (
 		select probed.key, probed.last_seq,
 		       (select last_seq_event.created_at
 		        from events last_seq_event
 		        where last_seq_event.issue_key = probed.key and last_seq_event.seq = probed.last_seq) as created_at
 		from (
-			select distinct m.key, m.last_seq
-			from members m
-			where m.last_seq > 0 and m.last_event_at_seq is distinct from m.last_seq
+			select distinct u.key, u.last_seq
+			from member_unpaired u
 		) probed
-	), unplaced as (
-		select i.key, i.project_key, i.updated_at` + priorityUnplacedFrom + `
-	), member_counts as materialized (
-		select m.priority, m.status,
-		       count(*) filter (where m.closed_at is null) as open,
-		       count(*) filter (where m.closed_at is null and m.claimed) as claimed,
-		       coalesce(sum(open_asks.total) filter (where m.closed_at is null), 0)::bigint as asks,
-		       count(*) filter (where m.closed_at >= now() - interval '` + priorityClosedWindow + `') as closed,
-		       max(case when m.last_event_at_seq = m.last_seq then m.last_event_at
-		                else ` + priorityNewestEventTerm + `.created_at
-		           end) filter (where m.last_seq > 0) as newest_at,
-		       bool_or(m.last_seq > 0) as evented
-		from members m
-		left join ` + priorityNewestEventTerm + ` on ` + priorityNewestEventTerm + `.key = m.key
-			and ` + priorityNewestEventTerm + `.last_seq = m.last_seq
-		left join (
-			select a.issue_key, count(*) as total
-			from asks a
-			where a.state = 'open'
-			group by a.issue_key
-		) open_asks on open_asks.issue_key = m.key
-		group by m.priority, m.status
-	), ` + priorityStoredOriginTerms + `, in_backlog as (
+	), in_backlog as (
 		select distinct o.key from backlog_origins o
 	), ` + priorityBacklogListTerm + ` as (
 		select p.key, moved.created_at as moved_at, moved.actor as moved_by
 		from in_backlog p
-		` + backlogMoveLateral("p", "") + `
+		` + core.BacklogMoveLateral("p", "") + `
 		order by moved.created_at desc nulls last, p.key collate "C" asc
 		limit ` + strconv.Itoa(priorityFaultRows) + `
 	), subjects as (
 		select key from backlog_listed
-	), ` + issueAdvancesTerms + priorityReadSelect(
-	`member_counts counted`,
+	), ` + core.IssueAdvancesTerms + priorityReadSelect(
+	`counts_by_state counted`,
 	`
-			select counted.priority, max(counted.newest_at) as newest_at
-			from member_counts counted
-			where counted.evented
-			group by counted.priority`,
+			select dated.priority, max(dated.at) as newest_at
+			from (
+				select n.priority, n.last_event_at as at
+				from newest_by_project n
+				union all
+				select u.priority, `+priorityNewestEventTerm+`.created_at
+				from member_unpaired u
+				join `+priorityNewestEventTerm+` on `+priorityNewestEventTerm+`.key = u.key
+					and `+priorityNewestEventTerm+`.last_seq = u.last_seq
+			) dated
+			where dated.at is not null
+			group by dated.priority`,
 	`(
 			           select listed.key from unplaced listed
 			           order by listed.updated_at desc, listed.key collate "C" asc
@@ -116,13 +190,6 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 	`listed`,
 	`backlog_listed listed
 			         join issues i on i.key = listed.key`)
-
-var priorityUnplacedFrom = `
-		from issues i
-		where i.closed_at is null
-			and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
-			and ` + priorityProjectFilter + `
-			and not exists (select 1 from members m where m.key = i.key)`
 
 func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 	return `
@@ -149,41 +216,18 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 			             group by o.priority
 			           ) counted),
 			'rows', (select coalesce(jsonb_agg(jsonb_build_object(` + priorityFaultRowColumns + `,
-			           'advances', jsonb_build_array(` + issueAdvancesColumns + `),
+			           'advances', jsonb_build_array(` + core.IssueAdvancesColumns + `),
 			           'moved_at', ` + moved + `.moved_at, 'moved_by', ` + moved + `.moved_by)), '[]'::jsonb)
 			         from ` + parked + `
-			         ` + issueAdvancesJoin + `)) as parked`
+			         ` + core.IssueAdvancesJoin + `)) as parked`
 }
 
-var prioritySummaryCounts = `
-	select count(*) filter (where member_key.key is null),
-	       (select count(distinct key) from backlog_origins)
-	from issues i
-	left join (select distinct key from members) member_key on member_key.key = i.key
-	where i.closed_at is null
-		and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
-		and ` + priorityProjectFilter
-
-var prioritySummaryQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityStoredOriginTerms + prioritySummaryCounts
-
-func backlogMoveLateral(issue, gate string) string {
-	if gate != "" {
-		gate += `
-			and `
-	}
-	return `left join lateral (
-			select e.created_at, e.actor
-			from events e
-			where ` + gate + `e.issue_key = ` + issue + `.key and e.type = 'issue.updated'
-				and e.payload->'changed' @> '"status"'::jsonb
-				and e.payload->>'status' in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
-			order by e.seq desc
-			limit 1
-		) moved on true`
-}
+var prioritySummaryQuery = `with ` + priorityStoredFaultTerms + `
+	select (select count(*) from unplaced),
+	       (select count(distinct key) from backlog_origins)`
 
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
-	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
+	nodes, err := prioritystore.List(ctx, s.Deps.Store.Pool)
 	if err != nil {
 		return displaymodel.Priorities{}, 0, err
 	}
@@ -201,14 +245,14 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	}
 
 	if summary {
-		if err := s.deps.Store.Pool.QueryRow(ctx, prioritySummaryQuery, ids, projects).
+		if err := s.Deps.Store.Pool.QueryRow(ctx, prioritySummaryQuery, ids, projects).
 			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
 			return displaymodel.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
 		}
 		return body, len(nodes), nil
 	}
 	var answer priorityReadAnswer
-	if err := s.deps.Store.Pool.SendBatch(ctx, priorityReadBatch(priorityReadQuery, ids, projects, &answer)).Close(); err != nil {
+	if err := s.Deps.Store.Pool.SendBatch(ctx, priorityReadBatch(priorityReadQuery, ids, projects, &answer)).Close(); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	at := make(map[string]int, len(nodes))
@@ -318,14 +362,14 @@ type priorityFaultRow struct {
 	MovedBy   *model.Actor          `json:"moved_by"`
 }
 
-type priorityFaultAdvances advancesScan
+type priorityFaultAdvances core.AdvancesScan
 
 func (a *priorityFaultAdvances) UnmarshalJSON(raw []byte) error {
 	var columns []json.RawMessage
 	if err := json.Unmarshal(raw, &columns); err != nil {
 		return err
 	}
-	targets := (*advancesScan)(a).targets()
+	targets := (*core.AdvancesScan)(a).Targets()
 	if len(columns) != len(targets) {
 		return fmt.Errorf("the advances of a row in backlog or icebox hold %d values, want %d", len(columns), len(targets))
 	}
@@ -345,7 +389,7 @@ func (r priorityFaultRow) resolve() model.PriorityIssue {
 		Status:    r.Status,
 		Assignee:  r.Assignee,
 		ChangedAt: r.ChangedAt.UTC(),
-		Advances:  (*advancesScan)(&r.Advances).resolve(),
+		Advances:  (*core.AdvancesScan)(&r.Advances).Resolve(),
 		MovedAt:   inUTC(r.MovedAt),
 		MovedBy:   r.MovedBy,
 	}

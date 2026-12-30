@@ -213,13 +213,18 @@ export function isEngineAttachment(event: Extract<ModEvent, { kind: "append" }>)
 
 const PLUGIN_PROMPT_FRAME = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
 
-const CARD_HEAD = "envoy:\n"
+export const CARD_HEAD = "envoy:\n"
+
+/** The words that this plugin wrote, without the line that Claude Code can put before them. */
+export function pluginWords(text: string): string {
+  return text.startsWith(PLUGIN_PROMPT_FRAME) ? text.slice(PLUGIN_PROMPT_FRAME.length) : text
+}
 
 export function writtenCardText(content: readonly ModContentBlock[]): string | undefined {
   const [block] = content
   const text = block?.["text"]
   if (content.length !== 1 || block?.type !== "text" || typeof text !== "string") return undefined
-  const card = text.startsWith(PLUGIN_PROMPT_FRAME) ? text.slice(PLUGIN_PROMPT_FRAME.length) : text
+  const card = pluginWords(text)
   return card.startsWith(CARD_HEAD) ? card : undefined
 }
 
@@ -267,12 +272,7 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, claimedC
     return { origin: agentStreamCardOrigin(undefined), content: claimedCard }
   }
   const text = claimedCard ?? blocks.find((block) => block.type === "text")?.["text"]
-  const raw =
-    typeof text === "string"
-      ? prompt && text.startsWith(PLUGIN_PROMPT_FRAME)
-        ? text.slice(PLUGIN_PROMPT_FRAME.length)
-        : text
-      : undefined
+  const raw = typeof text === "string" ? (prompt ? pluginWords(text) : text) : undefined
   const projected = raw === undefined ? undefined : agentStreamCard(raw)
   const shown = projected === undefined ? undefined : (projected.words ?? raw)
   return {

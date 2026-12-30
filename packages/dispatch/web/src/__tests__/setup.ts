@@ -8,9 +8,11 @@ import { configure, getConfig } from "@testing-library/react";
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
+import { resetDispatchClock } from "../api/dispatch-clock";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetTimestampTick } from "../components/list/age";
+import { loadPanelParts } from "../components/panel-parts-store";
 import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
@@ -36,6 +38,8 @@ import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
 
 expect.extend(reportableJestDomMatchers());
+
+await loadPanelParts();
 
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 
@@ -63,6 +67,11 @@ configure({
 
 afterEach(resetRouteAnswers);
 afterEach(forgetTestAnswers);
+afterEach(() => {
+  for (const key of Object.keys(window.localStorage)) {
+    if (key.startsWith("dispatch.inbox.view:")) window.localStorage.removeItem(key);
+  }
+});
 
 class WebSocketStub {
   binaryType = "arraybuffer";
@@ -136,6 +145,7 @@ afterEach(resetPinState);
 afterEach(resetReachability);
 afterEach(resetKnownSessions);
 afterEach(resetPageGoing);
+afterEach(resetDispatchClock);
 afterEach(resetUnsavedInput);
 afterEach(resetOpenedHits);
 afterEach(() => setDispatchOrigins([]));

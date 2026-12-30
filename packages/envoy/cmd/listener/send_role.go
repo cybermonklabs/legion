@@ -88,7 +88,7 @@ func refuseRoleClaimRead(w http.ResponseWriter, record *requestRecord, role stri
 		record.refuseRoleClaimUnreadable(w, role, err)
 		return
 	}
-	record.refuseBusUnavailable(w, err)
+	record.refuseBusUnavailable(w, unresolvedHolder(record.logger, role, err))
 }
 
 func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) string {
@@ -174,7 +174,7 @@ func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord,
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)
-		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))
+		record.refuseBusUnavailable(w, fmt.Errorf("keep the message for role %s's next holder: %w", item.Role, err))
 		return
 	}
 	if kept.repeat {

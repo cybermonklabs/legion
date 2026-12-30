@@ -3,7 +3,6 @@ package daemon
 import (
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -53,8 +52,7 @@ func TestALiveRecoveryReadClearsAnUnchargedEndAfterItsReplacementIsRefused(t *te
 	r := newOnItsWayRig(t)
 	h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
 	before := h.m.Claim()
-	h.handle(supervise.StallBackstop{Claim: before.Token, Bound: time.Minute,
-		Deadline: before.Step.LastStep().Add(time.Minute), Step: before.Step})
+	h.observe(runtime.StaleAddress, nil)
 	h.parked()
 	h.observe(runtime.Gone, nil)
 	dead := h.m.Claim()

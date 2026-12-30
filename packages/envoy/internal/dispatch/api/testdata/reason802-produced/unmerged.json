@@ -1,0 +1,31 @@
+{
+  "team_run": "legion",
+  "import_id": "c0d1b5a0-7b1a-4a23-9b60-0f3b6a4f2d11",
+  "plan": {
+    "id": "4a4565f3-b292-5ec5-8d2b-19ffa150c510",
+    "generation": 4,
+    "source": "default",
+    "plan_group": "",
+    "artifact_id": null,
+    "version": null,
+    "tasks": [
+      {
+        "id": "default",
+        "role": "planner",
+        "needs": null,
+        "merges": true
+      }
+    ]
+  },
+  "attempts": [
+    {
+      "id": "7f6f0a4e-2c91-4c2e-9d3b-1b0c2f5a8e41",
+      "task": "default",
+      "team_run": "legion",
+      "current": true,
+      "role": "planner",
+      "legacy_task": "default",
+      "legacy_place": 1
+    }
+  ]
+}

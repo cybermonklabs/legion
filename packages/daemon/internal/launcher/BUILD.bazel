@@ -1,9 +1,18 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+POOL_WSS_TESTS = [
+    "TestPoolLauncherServesRolesAfterAdoption",
+    "TestPoolLauncherServesRolesAfterAdoptionOverTLS",
+]
 
 go_library(
     name = "launcher",
     srcs = [
+        "agentlogin.go",
+        "agentrun.go",
         "claude.go",
+        "claude_save.go",
         "gitlocks.go",
         "gitpack.go",
         "homelayers.go",
@@ -16,6 +25,7 @@ go_library(
         "pool.go",
         "process.go",
         "process_linux.go",
+        "rolecommands.go",
         "roleinit.go",
         "roleinit_linux.go",
         "roleinit_other.go",
@@ -38,6 +48,9 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/launcher",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/claudecode",
+        "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fault",
@@ -52,20 +65,26 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/vwsclient",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
+        "//packages/envoy/launcherwire",
         "//packages/envoy/tlstimeout",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google/externalaccount",
         "@org_golang_x_sys//unix",
     ] + select({
         "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/ghrepo",
             "//packages/envoy/programfile",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/ghrepo",
             "//packages/envoy/programfile",
         ],
         "//conditions:default": [],
@@ -114,7 +133,25 @@ go_test(
     name = "launcher_test",
     size = "medium",  # keep
     srcs = [
+        "agentanswer_test.go",
+        "agentend_test.go",
+        "agentgone_test.go",
+        "agenthold_test.go",
+        "agentimage_test.go",
+        "agentlive_test.go",
+        "agentlogin_namespace_test.go",
+        "agentlogin_review_test.go",
+        "agentlogin_test.go",
+        "agentprocess_test.go",
+        "agentrun_test.go",
+        "agentstart_test.go",
+        "agentstopped_test.go",
+        "agentturnend_test.go",
         "claude_opening_test.go",
+        "claude_opens_linux_test.go",
+        "claude_orders_test.go",
+        "claude_save_test.go",
+        "claude_start_test.go",
         "claude_test.go",
         "codex_test.go",
         "credential_wait_test.go",
@@ -147,6 +184,9 @@ go_test(
         "readiness_test.go",
         "reaporphans_test.go",
         "redial_test.go",
+        "rolecommands_namespace_test.go",
+        "rolecommands_test.go",
+        "rolecommandsend_test.go",
         "roleinit_admin_test.go",
         "roleinit_fork_test.go",
         "roleinit_group_test.go",
@@ -189,6 +229,10 @@ go_test(
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(POOL_WSS_TESTS),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
@@ -217,6 +261,9 @@ go_test(
         "watchman",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/agentruntest",
+        "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
@@ -231,17 +278,22 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/fixtureenv",
+        "//packages/envoy/launcherwire",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sys//unix",
@@ -250,16 +302,37 @@ go_test(
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
-            "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
-            "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
         ],
         "//conditions:default": [],
     }),
+)
+
+# The warm pod's dial over TLS and its TCP companion need no user namespace, so they run apart from
+# launcher_test, whose requires-userns runs on no CI runner.
+go_test_part(
+    name = "launcher_pool_wss_test",
+    size = "small",
+    timeout = "short",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(POOL_WSS_TESTS),
+    ],
+    deadline = 60,
+    env = {},
+    race = "on",
+    services = [],
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+        "watchman",
+    ],
 )

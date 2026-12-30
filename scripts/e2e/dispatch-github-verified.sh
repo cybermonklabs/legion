@@ -527,7 +527,7 @@ chromium_launch() {
 go_tests() {
   set -uo pipefail
   local status=0
-  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test "$@" || status=$?
+  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test -tags testhooks "$@" || status=$?
   awk -v judge="$dgv_work/judge" '
     /^--- PASS: / { passed++ }
     /^--- FAIL: / { failed++ }
@@ -693,8 +693,16 @@ step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeo
   -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' "${store_tests[@]}"
 step go-store-locale 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v \
   -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/
-step go-api-github c-snippet "$envoy" go_tests -count=1 -v -run GitHub ./internal/dispatch/api/
-step go-api-read-class c-snippet "$envoy" go_tests -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/
+step go-api-github c-snippet "$envoy" go_tests -count=1 -v -run GitHub \
+  ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ \
+  ./internal/dispatch/api/tests/github/ \
+  ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/legion/ \
+  ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/
+step go-api-read-class c-snippet "$envoy" go_tests -count=1 -v -run 'EveryRead|ReadClass' \
+  ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ \
+  ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/documents/ \
+  ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/rest/ \
+  ./internal/dispatch/api/tests/routes/
 step go-githuboauth c-github-account "$envoy" go_tests -count=1 -v ./internal/dispatch/githuboauth/
 step go-routes c-github-account "$envoy" go_tests -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/
 step go-cmd-dispatch c-github-account "$envoy" go_tests -count=1 -v -run 'Settings|README|GitHub' ./cmd/dispatch/

@@ -5,66 +5,51 @@ import (
 )
 
 var (
-	InvalidProject = both("INVALID_PROJECT", http.StatusBadRequest)
+	InvalidProject = both("INVALID_PROJECT", http.StatusBadRequest, "A project key the request names is malformed, or the project's input is invalid.")
 )
 
 var (
-	ProjectExists   = both("PROJECT_EXISTS", http.StatusConflict)
-	ProjectNotFound = both("PROJECT_NOT_FOUND", http.StatusNotFound)
-	// ProjectScope refuses a write the caller's credential does not cover: an object of another
-	// project, or one the scope check could not resolve to the caller's own.
-	ProjectScope = both("PROJECT_SCOPE", http.StatusForbidden)
-	// ProjectScopeDeployment refuses a project-scoped caller a write that belongs to the
-	// deployment rather than to any one project.
-	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
+	ProjectExists   = both("PROJECT_EXISTS", http.StatusConflict, "A project with this key already exists, or a delivery-rank setting is already stored for the key.")
+	ProjectNotFound = both("PROJECT_NOT_FOUND", http.StatusNotFound, "No project has the key the request names, or the caller cannot see it.")
+
+	ProjectScope = both("PROJECT_SCOPE", http.StatusForbidden, "The credential names a project and the request falls outside it: for example the write belongs to a project the credential does not cover or to none, or the request lists Legion admission blocks.")
+
+	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden, "The credential names a project, and the write belongs to the deployment rather than to a project.")
 )
 
 var (
-	// ProjectAccessInput refuses an access write that names neither an owner nor a visibility, a
-	// visibility that is neither public nor private, or a person by no email.
-	ProjectAccessInput = both("PROJECT_ACCESS_INPUT", http.StatusBadRequest)
-	// ProjectOwnerRequired refuses an access write by a caller who sees the project and is neither
-	// an administrator (DISPATCH_ADMINS) nor its owner while a full member.
-	ProjectOwnerRequired = both("PROJECT_OWNER_REQUIRED", http.StatusForbidden)
-	// OwnerNotAllowed refuses a transfer to a new owner who is no full member who has signed in.
-	OwnerNotAllowed = both("OWNER_NOT_ALLOWED", http.StatusBadRequest)
-	// AccessListFull refuses a person added to an access list that names its most already.
-	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict)
-	// MachineLoginApprovalInFlight refuses a removal from an access list that owes the person's
-	// machine logins a revocation while an approval of theirs is being relayed to the secrets
-	// broker (store.ErrMachineLoginApprovalInFlight); the removal is tried again.
-	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict)
-	// AdminRequired refuses a member route to a caller who acts for no administrator.
-	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden)
-	// MemberInput refuses a member write naming a person by no email, or a kind that is neither
-	// full nor restricted.
-	MemberInput = both("MEMBER_INPUT", http.StatusBadRequest)
-	// MemberNotFound is a member write naming an email nobody has signed in with.
-	MemberNotFound = both("MEMBER_NOT_FOUND", http.StatusNotFound)
+	ProjectAccessInput = both("PROJECT_ACCESS_INPUT", http.StatusBadRequest, "An access write names neither an owner nor a visibility, a visibility other than public or private, or a person by no email.")
+
+	ProjectOwnerRequired = both("PROJECT_OWNER_REQUIRED", http.StatusForbidden, "Only the project's owner, as a full member, or an administrator of this Dispatch changes who may see the project.")
+
+	OwnerNotAllowed = both("OWNER_NOT_ALLOWED", http.StatusBadRequest, "The new owner is not a full member who has signed in.")
+
+	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict, "The access list already names as many people as it holds.")
+
+	// MachineLoginApprovalInFlight means the removal could not take the person's machine-login
+	// approval lock. Retry the removal, under a new Idempotency-Key if the request was keyed.
+	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict, "The removal could not take the person's machine-login approval lock, which another write about the same person holds. Retry the removal, under a new Idempotency-Key if it was keyed.")
+
+	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden, "The route is an administrator's, and the caller is not an administrator of this Dispatch signed in as themselves rather than through an agent's credential.")
+
+	MemberInput = both("MEMBER_INPUT", http.StatusBadRequest, "A member write names a person by no email, or a kind other than full or restricted.")
+
+	MemberNotFound = both("MEMBER_NOT_FOUND", http.StatusNotFound, "Nobody has signed in with the email the member write names.")
 	// MemberOwns refuses making a person restricted while they own a project or an access group,
 	// since only a full member owns one.
-	MemberOwns = both("MEMBER_OWNS", http.StatusConflict)
-	// AccessAccountRequired refuses an access answer to a caller that is no verified service
-	// account DISPATCH_ACCESS_ACCOUNTS names.
-	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden)
-	PrivacyStoreRequired  = both("PRIVACY_STORE_REQUIRED", http.StatusForbidden)
-	PrivacyRevisionStale  = both("PRIVACY_REVISION_STALE", http.StatusConflict)
+	MemberOwns = both("MEMBER_OWNS", http.StatusConflict, "The person owns a project or an access group, and only a full member owns one, so they are not made restricted.")
+
+	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden, "Only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers.")
+	PrivacyStoreRequired  = both("PRIVACY_STORE_REQUIRED", http.StatusForbidden, "The caller is not a listed privacy store, or acknowledges for a store other than its own.")
+	PrivacyRevisionStale  = both("PRIVACY_REVISION_STALE", http.StatusConflict, "The revision is not the project's open privacy preparation.")
 )
 
 var (
-	// PrivateSwitchUnavailable refuses every switch of a project to private, which no release
-	// before E6b's makes.
-	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict)
-	// RestrictedMemberUnavailable refuses every making of a person into a restricted member, which
-	// no release before E6b's makes.
-	RestrictedMemberUnavailable = both("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict)
+	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "A switch of a project to private is not available in this release.")
+
+	RestrictedMemberUnavailable = both("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict, "Making a person a restricted member is not available in this release.")
 )
 
 var (
-	// ProjectRepositoryReaderRequired refuses GET /api/v2/access/projects/{key}/repositories, a
-	// row served at /api/v2 alone whose answer names a private project's repositories, to an
-	// authenticated caller other than a verified service-account token whose subject
-	// DISPATCH_PROJECT_REPOSITORY_READERS lists. The rule is the api package's
-	// listsServiceAccount (project_repositories.go).
-	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
+	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden, "Only a verified service-account token whose subject and issuer DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories.")
 )
