@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   After a block schema install that changes how a document renders, Dispatch no longer serves the
-  rendering made under the previous schema: a resident room's reads, the cold-read cache, a
+  rendering made under the previous schema: the texts that a resident room renders, the cold-read cache, a
   version's block texts, the question map's cache and the list answers' and question map's tags
   now name the schema they were made under, and each is rendered again once under the installed
   schema. A read or a write that an install overtakes keeps nothing made under two schemas: a
@@ -21,11 +21,15 @@ body: |-
   comment records renders nothing, and leaves the one rendering under the installed schema to the
   next read. Overtaken index and excerpt work stays owed
   without failure backoff; excerpt work requests another pass at the worker's minimum gap,
-  without needing another wake. A settlement that has stamped ids but written no repairs stores the
-  stamp and the author it chose for each question, and schedules its next pass without closing the
-  room or counting a failure.
-  After repairs, it retries the version stage once more and keeps the ordinary abandon path if
-  that stage is overtaken again. A history
+  without needing another wake. A settlement goes on past one install and stores its version in the
+  installed schema's spelling. Where a second install overtakes that version, or the document's item
+  limit refuses the settlement's repairs after an install, it stores the block ids and the author it
+  chose for each question, and schedules its next pass without closing the room or counting a
+  failure. After repairs, it retries the version stage once more and keeps the ordinary abandon path
+  if that stage is overtaken again. A version whose text is rendered again after an install is stored
+  without a document token, so that the next text read answers a token that a conditional edit takes.
+  A version stored before an install still answers that read in its old spelling, with its old token,
+  until the document's next edit. A history
   or plan preview renders both of its versions under one schema, and an unchanged install renders
   nothing again.
 time: 2026-12-28T23:35:00Z

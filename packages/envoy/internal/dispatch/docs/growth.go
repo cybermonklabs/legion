@@ -247,7 +247,11 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, re
 		log.Drain()
 		schema := pmdoc.ServedSchema()
 		items := 0
-		if _, err := doc.Speculate(doc.ClientID(), nil, rewrite.uncounted, crdt.WithEncodeStructCount(func(count int) { items = count })); err != nil {
+		_, err := doc.Speculate(doc.ClientID(), nil, rewrite.uncounted, crdt.WithEncodeStructCount(func(count int) { items = count }))
+		if schemaMovedFrom(schema) != nil {
+			continue
+		}
+		if err != nil {
 			return err
 		}
 		if items > s.roomItemLimit {
@@ -257,7 +261,7 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, re
 		if s.afterSettleItemsCounted != nil {
 			s.afterSettleItemsCounted()
 		}
-		err := doc.TransactE(func(transaction *crdt.Transaction) error {
+		err = doc.TransactE(func(transaction *crdt.Transaction) error {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("make the server's own write once its items were counted: %w", err)
 			}

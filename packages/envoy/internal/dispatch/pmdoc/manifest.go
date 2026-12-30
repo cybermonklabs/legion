@@ -704,7 +704,8 @@ func bridgesMinutes(element Element) bool {
 // DocumentSince returns the schema version a stored version of doc declares (AdmitDeclared): the
 // highest since among the declared elements a build must read to read doc's text. A node attribute
 // counts for nothing, since a build that does not declare one reads the node without it. An
-// element this build's manifest does not declare counts for nothing either, and a nil doc is 0.
+// element this build's manifest does not declare counts for nothing either, and a nil doc is 0. An
+// attribute that a typed block lacks and the writer gives its default counts, since the text names it.
 func DocumentSince(doc *Node) int {
 	return elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
 }
@@ -736,9 +737,9 @@ func elementsSince(doc *Node, counts func(Element) bool) int {
 }
 
 // eachElement calls yield with each element of m that nodes hold, in document order, until yield
-// returns false: each node, mark and typed block, each attribute a typed block holds a value for,
-// each versioned attribute a node holds a value for, and each enum attribute's value. It reports
-// whether yield never returned false.
+// returns false: each node, mark and typed block, each attribute a typed block holds a value for or
+// the writer gives its default, each versioned attribute a node holds a value for, and each enum
+// attribute's value. It reports whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
 		if node == nil {
@@ -748,17 +749,28 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
-			for name, value := range node.Attrs.Block {
+			attribute := func(name string, value any) bool {
 				if value == nil {
-					continue
+					return true
 				}
 				if !yield(Element{Kind: AttributeElement, Block: node.Type, Name: name}) {
 					return false
 				}
-				if choice, ok := value.(string); ok && typ.Attributes.Get(name).Kind == BlockAttributeEnum {
-					if !yield(Element{Kind: ChoiceElement, Block: node.Type, Attribute: name, Name: choice}) {
-						return false
-					}
+				choice, ok := value.(string)
+				return !ok || typ.Attributes.Get(name).Kind != BlockAttributeEnum ||
+					yield(Element{Kind: ChoiceElement, Block: node.Type, Attribute: name, Name: choice})
+			}
+			for name, value := range node.Attrs.Block {
+				if !attribute(name, value) {
+					return false
+				}
+			}
+			for _, declared := range typ.Attributes {
+				if _, held := node.Attrs.Block[declared.Name]; held {
+					continue
+				}
+				if value, written := writtenDefault(typ, declared); written && !attribute(declared.Name, value) {
+					return false
 				}
 			}
 		} else {

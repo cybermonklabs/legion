@@ -290,13 +290,17 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 		}
 		schema := installedSchema(t)
 		for index := range schema.Types {
-			if schema.Types[index].Name == "callout" {
-				schema.Types[index].Since = schema.Version
-				schema.Types[index].CreatableSince = schema.Version
+			if schema.Types[index].Name != "callout" {
+				continue
+			}
+			for attribute := range schema.Types[index].Attributes {
+				if kind := &schema.Types[index].Attributes[attribute]; kind.Name == "kind" {
+					kind.Since, kind.CreatableSince = schema.Version, schema.Version
+				}
 			}
 		}
 		if err := pmdoc.Install(schema); err != nil {
-			t.Errorf("install the schema that raises the callout's declared minimum: %v", err)
+			t.Errorf("install the schema that writes a callout's kind and raises its declared minimum: %v", err)
 		}
 	})
 	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
@@ -321,8 +325,8 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the checked version after the next install: %v", err)
 	}
-	if checks != 2 || made.since != pmdoc.SchemaVersion() || made.stamp.Token == nil || made.stamp.Renderer == nil {
-		t.Fatalf("the version step made since %d, stamp %+v after %d checks, want the installed minimum and a stamp after two checks", made.since, made.stamp, checks)
+	if checks != 2 || made.since != pmdoc.SchemaVersion() || made.stamp.Token != nil || made.stamp.Renderer == nil {
+		t.Fatalf("the version step made since %d, stamp %+v after %d checks, want the minimum of the kind that its text names, and the renderer with no token, after two checks", made.since, made.stamp, checks)
 	}
 	var declared int
 	var token *string
@@ -333,7 +337,7 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	`, id).Scan(&declared, &token, &renderer); err != nil {
 		t.Fatalf("read the stored version's checked metadata: %v", err)
 	}
-	if declared != made.since || token == nil || renderer == nil || *token != *made.stamp.Token || *renderer != *made.stamp.Renderer {
+	if declared != made.since || token != nil || renderer == nil || *renderer != *made.stamp.Renderer {
 		t.Errorf("the version stored since %d, token %v, renderer %v, want checked since %d and stamp %+v", declared, token, renderer, made.since, made.stamp)
 	}
 }
@@ -403,6 +407,68 @@ func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
 			}
 			if len(held) != 1 || !held[0].Asserted || held[0].ToID != "alice" || held[0].At.Before(between) {
 				t.Errorf("the ask %s holds the removals %+v, want one asserted to alice that the version decided after %s", ask, held, between)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAVersionAnInstallOvertookLeavesATokenThatAnEditTakes(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		check int
+		write func(t *testing.T, service *Service, id string)
+	}{
+		{"a settlement", 1, settleCurrentGeneration},
+		{"a named version", 1, func(t *testing.T, service *Service, id string) {
+			if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+				_, err := service.NamedVersion(ctx, id, "Named across an install", reuseAgent)
+				return err
+			}); err != nil {
+				t.Fatalf("name a version across an install: %v", err)
+			}
+		}},
+		{"a close that writes nothing", 2, func(t *testing.T, service *Service, id string) {
+			if _, err := closeIssue(t, service, id); err != nil {
+				t.Fatalf("close across an install: %v", err)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			service, id := newResidentReadService(t, calloutsDocument)
+			settleNow(service, id)
+			editAsBrowserPeer(t, service, id, 1, reuseBob, appendBlocks(t, "Bob's line.\n"))
+			waitForLandedAppends(t, service, id)
+			if repairs := storedBlockIDRepairs(t, service, id); repairs != 0 {
+				t.Fatalf("the document owes %d block ids before the write, want none, so that the write stores the version alone", repairs)
+			}
+			checks := 0
+			service.OnWriteSchemaCheckForTest(func() {
+				if checks++; checks == test.check {
+					installRespellingSchema(t)
+				}
+			})
+			testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+
+			test.write(t, service, id)
+
+			stored := latestVersionMarkdown(t, service, id)
+			if checks <= test.check || strings.Count(stored, calloutKindDefault) != 2 || strings.Count(stored, "Bob's line.") != 1 {
+				t.Fatalf("after %d schema checks the version holds %q, want the edit with both callouts in the installed schema's spelling", checks, stored)
+			}
+			evictRoomLoadRoom(t, service, id)
+			if err := service.warmLiveDocument(t.Context(), id); err != nil {
+				t.Fatalf("load the room again: %v", err)
+			}
+			markdown, token, err := service.TextWithToken(t.Context(), id)
+			if err != nil || markdown != stored {
+				t.Fatalf("the loaded document reads %q (%v), want its version's text %q", markdown, err, stored)
+			}
+			if _, err := joinedApplyOps(service, id, []model.EditOp{
+				{Op: "replace", Find: "Last paragraph.", With: "Last paragraph, edited by an agent."},
+			}, reuseAgent, &model.EditPrecondition{Document: token}); err != nil {
+				t.Errorf("an edit that names the token of an unchanged document answered %v, want it taken", err)
 			}
 		})
 	}

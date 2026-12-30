@@ -2715,16 +2715,16 @@ func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered 
 				return stagedVersion{}, err
 			}
 		}
-		made := rendered
+		made := stagedVersion{rendered: rendered, since: pmdoc.DocumentSince(rendered.tree)}
 		if again {
-			made = renderedTree{tree: rendered.tree, head: rendered.head}
+			made.rendered, made.stamp = renderedTree{tree: rendered.tree, head: rendered.head}, stampWithoutToken()
 			var err error
-			if made.markdown, made.offsets, err = documentMarkdownWithOffsets(rendered.tree); err != nil {
-				return stagedVersion{}, err
-			}
+			made.rendered.markdown, made.rendered.offsets, err = documentMarkdownWithOffsets(rendered.tree)
+			return made, err
 		}
 		again = true
-		return stagedVersion{rendered: made, stamp: renderStampOf(s.logger, artifactID, made.tree), since: pmdoc.DocumentSince(made.tree)}, nil
+		made.stamp = renderStampOf(s.logger, artifactID, rendered.tree)
+		return made, nil
 	})
 }
 

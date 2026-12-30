@@ -179,16 +179,18 @@ func closePreparationFailure(snapshot CloseSnapshot, err error) error {
 }
 
 type closeStamp struct {
+	schema        pmdoc.Schema
 	read, stamped *pmdoc.Node
 	renamed       []stampedAsk
 }
 
 func (s *Service) stampClose(op *liveOperation, mint func() string) (closeStamp, error) {
+	schema := pmdoc.ServedSchema()
 	valid, err := s.readForkTree(op.fork)
 	if err != nil {
 		return closeStamp{}, err
 	}
-	made := closeStamp{read: valid.Node()}
+	made := closeStamp{schema: schema, read: valid.Node()}
 	_, err = op.change(func() error {
 		var stampErr error
 		made.stamped, _, made.renamed, stampErr = stampBlockIDsWith(op.fork, nil, mint, func(rewrite liveRewrite) error {
@@ -233,8 +235,11 @@ func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp) (closeV
 	}
 	made.staged = stagedVersion{
 		rendered: renderedTree{tree: tree, markdown: markdown, offsets: offsets},
-		stamp:    renderStampOf(s.logger, op.write.artifactID, tree),
+		stamp:    stampWithoutToken(),
 		since:    pmdoc.DocumentSince(tree),
+	}
+	if len(op.updates) > 0 || stamp.schema == schema {
+		made.staged.stamp = renderStampOf(s.logger, op.write.artifactID, tree)
 	}
 	made.rendering = layoutRenderingWith(schema, markdown, offsets, layout)
 	return made, nil
