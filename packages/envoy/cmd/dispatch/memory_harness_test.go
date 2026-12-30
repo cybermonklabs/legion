@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,8 +28,9 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -43,6 +43,8 @@ import (
 
 const memoryTestToken = "memory-test-token"
 const memoryTestSigningKey = "memory-test-signing-key"
+
+func init() { testHooksOff = os.Getenv(memoryTestServeEnv) == "1" }
 
 type memoryHarness struct {
 	database      *store.Store
@@ -700,26 +702,16 @@ func noBlockIndexPass(window string, opened time.Time) error {
 
 func blockIndexPassIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
-	for _, line := range strings.Split(window, "\n") {
-		if !strings.Contains(line, "dispatch: block index") {
+	for _, line := range dispatchlog.EmbeddedServerLines(window) {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") {
 			continue
 		}
-		if stamp, ok := logLineTime(line); ok && stamp.Before(since) {
+		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {
 			continue
 		}
-		return line, true
+		return line.Raw, true
 	}
 	return "", false
-}
-
-func logLineTime(line string) (time.Time, bool) {
-	value, ok := strings.CutPrefix(line, "time=")
-	if !ok {
-		return time.Time{}, false
-	}
-	value, _, _ = strings.Cut(value, " ")
-	stamp, err := time.Parse(time.RFC3339Nano, value)
-	return stamp, err == nil
 }
 
 func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
@@ -951,23 +943,18 @@ func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 	if err := connection.Close(); err != nil {
 		return fmt.Errorf("close the connection: %w", err)
 	}
-	return p.tryWaitForRequestLine(written, "route=/ws/doc/{room}", "path=/ws/doc/"+artifactID)
+	return p.tryWaitForRequestLine(written, logLine(accesslog.Message, "route", "/ws/doc/{room}", "path", "/ws/doc/"+artifactID))
 }
 
-func (p *memoryServer) tryWaitForRequestLine(offset int, fields ...string) error {
-	return waitForMemory(p.waitCtx, p.testName, fmt.Sprintf("the server to log the request %q", fields), func() (string, bool, error) {
+func (p *memoryServer) tryWaitForRequestLine(offset int, want lineWant) error {
+	return waitForMemory(p.waitCtx, p.testName, "the server to log the request "+want.String(), func() (string, bool, error) {
 		logged := p.outputFrom(offset)
-		for _, line := range accesslogtest.Lines(logged) {
-			if !slices.ContainsFunc(fields, func(field string) bool {
-				key, value, _ := strings.Cut(field, "=")
-				return accesslogtest.Field(line, key) != value
-			}) {
-				return "", true, nil
-			}
+		if want.in(logged) {
+			return "", true, nil
 		}
 		select {
 		case <-p.exited:
-			return "", false, fmt.Errorf("the server exited before it logged the request %q:\n%s", fields, p.outputTail())
+			return "", false, fmt.Errorf("the server exited before it logged the request %s:\n%s", want, p.outputTail())
 		default:
 		}
 		return "what the server wrote since the request began: " + tailOf(logged), false, nil
