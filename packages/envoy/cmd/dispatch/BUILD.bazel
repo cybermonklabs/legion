@@ -151,6 +151,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asof",
@@ -821,6 +822,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/continuation",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -915,6 +917,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mergestate",

@@ -311,7 +311,7 @@ go_binary(
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/cmd/envoy-probe:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//scripts:__pkg__",
     ],
 )
@@ -1398,6 +1398,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",
@@ -1873,21 +1874,37 @@ go_test_part(
     ],
 )
 
+_EXPIRY_JOIN_PARTS = [
+    "listener_expiry_join_test_part_1",
+    "listener_expiry_join_test_part_2",
+]
+
 # keep
-go_test_part(
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "listener_test",
+        args = [
+            "-test.parallel=1",
+            "-test.run",
+            anchored(_EXPIRY_JOIN[index::len(_EXPIRY_JOIN_PARTS)]),
+        ],
+        deadline = 60,
+        services = [],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    )
+    for index, name in enumerate(_EXPIRY_JOIN_PARTS)
+]
+
+test_suite(
     name = "listener_expiry_join_test",
-    of = "listener_test",
-    args = [
-        "-test.parallel=1",
-        "-test.run",
-        anchored(_EXPIRY_JOIN),
-    ],
-    services = [],
-    shared = True,
-    tags = [
-        "cpu:4",
-        "resources:memory:5000",
-    ],
+    tests = [":" + name for name in _EXPIRY_JOIN_PARTS],
 )
 
 # keep
@@ -1946,7 +1963,7 @@ exports_files(
 exports_files(
     ["testdata/stalled-session-read-answer.json"],
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
