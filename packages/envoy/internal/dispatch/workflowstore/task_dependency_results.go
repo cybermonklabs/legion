@@ -396,8 +396,30 @@ func (r *dependencyResultsReader) issueInputs(ctx context.Context, workflow *Tas
 	return slices.Clone(inputs), true, nil
 }
 
+func (r *dependencyResultsReader) admittedInputs(ctx context.Context, workflow *TaskWorkflow) ([]TaskDependencyResult, bool, error) {
+	var unmet []string
+	if err := r.q.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), workflow.Issue).Scan(&unmet); err != nil {
+		return nil, false, err
+	}
+	if len(unmet) != 0 {
+		return nil, false, nil
+	}
+	var inputs []TaskDependencyResult
+	for _, blocker := range workflow.blockedBy {
+		delivery, err := r.issueDelivery(ctx, blocker)
+		if err != nil {
+			return nil, false, err
+		}
+		inputs = append(inputs, delivery...)
+	}
+	return inputs, true, nil
+}
+
 func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWorkflow, task PlanTask) ([]TaskDependencyResult, bool, error) {
 	current, ready, err := r.issueInputs(ctx, workflow)
+	if err == nil && !ready && (task.Role == "planner" || task.Type == "planning") {
+		current, ready, err = r.admittedInputs(ctx, workflow)
+	}
 	if err != nil || !ready {
 		return nil, false, err
 	}
