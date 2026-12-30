@@ -131,6 +131,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
   For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
   Replay refuses other non-B-tree access methods on those tables.
+  A new table may carry triggers and foreign keys.
+  Replay accepts them only when the previous catalog lacks the table.
+  A foreign key to a table the previous daemon has passes only when the previous build's SQL runs no DELETE, TRUNCATE, or MERGE on that table or on a table whose deletes or key updates cascade into it, and no UPDATE of the referenced columns, so nothing the previous daemon writes reaches the new table or its triggers.
+  Replay refuses a trigger on a table the previous daemon has, and the check refuses a trigger function unless it is a plain `CREATE FUNCTION ... RETURNS trigger`.
+  The job log names each accepted trigger and foreign key with the evidence, and each refusal names the statement, the referenced table, and the previous build's file and line that writes it.
   Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.
   It reports identical failures on both schemas as uncovered cases.
