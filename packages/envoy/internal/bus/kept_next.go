@@ -31,7 +31,7 @@ func (c *Client) KeptMessageAt(ctx context.Context, at KeptPosition) (StoredMess
 	if at.Sequence == 0 {
 		return StoredMessage{}, false, nil
 	}
-	stored, err := c.StoredMessageAt(ctx, KeptTopicPrefix+">", at.Sequence)
+	stored, err := c.StoredMessageAt(ctx, KeptFilter(), at.Sequence)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredMessage{}, false, nil
 	}
@@ -82,7 +82,7 @@ func (c *Client) StreamLeader(ctx context.Context) (StreamLeader, error) {
 // NewestKeptPosition is the newest kept message, or the zero position where the stream's leader
 // lists none, and that leader, as it stood before the message was read.
 func (c *Client) NewestKeptPosition(ctx context.Context) (KeptPosition, StreamLeader, error) {
-	end, err := c.storedEnd(ctx, storedRead{subject: KeptTopicPrefix + ">", read: "end"})
+	end, err := c.storedEnd(ctx, storedRead{subject: KeptFilter(), read: "end"})
 	return KeptPosition{Sequence: end.seq, Stored: end.time}, end.leader, err
 }
 
@@ -133,7 +133,7 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 	endOf, ends := subject, ctx
 	newest, err := c.LastStoredMessage(ends, endOf)
 	if errors.Is(err, ErrUnreadableSubject) {
-		unread, endOf, ends = err, KeptTopicPrefix+">", unowned
+		unread, endOf, ends = err, KeptFilter(), unowned
 		newest, err = c.LastStoredMessage(ends, endOf)
 	}
 	if err != nil {
@@ -181,7 +181,7 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 		}
 	}
 	for {
-		stored, err := c.NextStoredMessage(ctx, KeptTopicPrefix+">", next)
+		stored, err := c.NextStoredMessage(ctx, KeptFilter(), next)
 		if err == nil && !SubjectContains(subject, stored.Subject) {
 			if leader.Name != "" {
 				searched = KeptSearch{After: after, Through: stored.Sequence, Witness: witness, Leader: leader, pastUnread: unread != nil}
