@@ -76,6 +76,18 @@ export function movedStore(turn: Turn): void {
   outdate(turn, ({ kind }) => kind === "refuse");
 }
 
+export function countAtHost(
+  turn: Turn,
+  copies: readonly { readonly message_id: string; readonly seq: bigint }[]
+): void {
+  const { identities } = turn.state.mailbox;
+  const isAtHost = (id: string): boolean =>
+    identities.get(id)?.completed === "host" ||
+    turn.state.row.entries.some(({ key, place }) => key === id && place.kind === "open");
+  for (const { message_id, seq } of copies)
+    if (seq > turn.state.atHost && isAtHost(message_id)) update(turn, { atHost: seq });
+}
+
 /** The answer to a call that went out after `pages` pages names the present mailbox. */
 export function restore(turn: Turn, store: string, pages: number): void {
   const before = turn.state.mailbox.store;
@@ -222,6 +234,8 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   if (own && "log_id" in copy.copy)
     update(turn, { follows: underLog(turn.state.follows, copy.copy.log_id) });
   if (before !== next.state.store) movedStore(turn);
+  if ("message_id" in copy.copy && copy.mailbox_id === next.state.store)
+    countAtHost(turn, [copy.copy]);
   if (next.kind === "give" && copy.copy.kind !== "gap") {
     ingest(turn, [copy.copy], copy.mailbox_id);
     update(turn, { counters: { ...turn.state.counters, live: turn.state.counters.live + 1 } });

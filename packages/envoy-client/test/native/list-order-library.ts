@@ -23,7 +23,7 @@ export class ListLibrary {
   #jitter = 0.999;
 
   constructor(disk: Disk) {
-    this.#state = newFollows("s", disk);
+    this.#state = newFollows("s", { ...disk, listConfirmedAt: 0 });
   }
 
   get saves(): readonly NewsEntry[] {

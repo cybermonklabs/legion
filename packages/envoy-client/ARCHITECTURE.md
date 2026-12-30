@@ -300,6 +300,163 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
   A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
 
+## Session mail
+
+A session's mail is decided in three parts that reach nothing outside, and each of them can be read and tested alone.
+
+The mailbox (`mailbox.ts`) alone decides what a copy's number means: which live copy is the next one, when a page is due, and up to which place everything is handled.
+Five facts carry it, and none stands in for another, since another program or a restore can move what the service says at any time:
+
+| Fact | What it is for | When it goes |
+| --- | --- | --- |
+| How far the present reading has come | The next page, and whether a live copy follows on it | At a new reading |
+| The library's own place, the end of the finished prefix | What a receipt names | With the mailbox, or by a page from the start that ends below it. An unfinished copy that comes to light at or below it moves it back to the end of what is finished before that copy |
+| The place that the service has answered | Whether a receipt is owed, and half of forgetting a message | At the next answer, or by a page from the start that shows a copy at or below it |
+| The highest place that a receipt has named | Whether an owed place goes at once, as one that was never sent, or again with pauses | With the mailbox |
+| The highest number of each message in each mailbox, live or in a page, given or not, also in a page that comes too late to count | Whether a copy is known | Once both places have passed that number, while no read is out and none from the start is owed. A message that was refused stays known while the program runs, so that its sender hears of it once |
+
+A copy is passed over because its message is known, and never because of its number.
+A number belongs to a log, so at the same number the page's word on the log replaces the library's own, or a receipt would name a place that no longer exists.
+The pages of one read that named no mailbox can name two or three, and one more read settles which is the present one, since their order proves nothing.
+A mailbox that was never seen takes the place of the present one at once, whatever names it.
+One that was left comes back by a page alone, because a copy or an answer that names it can have been on its way for long: such a word only asks for one read.
+Each such word is kept for the mailbox that it names, and only a page of that mailbox, or one whose read went out after the word, answers it.
+So a mailbox that was left keeps the numbers of what is unfinished there.
+The host can still have such a message, and the present mailbox can show it again under any number, so it stays known until no mailbox that was left holds it.
+A read can be heard for two minutes, also once a newer one is out.
+Its page counts only if the read went out after the last event that began the reading anew; a page that is late still says which numbers it saw, and can show that the answered place has fallen.
+The wait that a page names belongs to its mailbox: of two, the later end counts, and nothing but time ends it.
+The last message that the host finished is kept for each log and outlives its mailbox, because a receipt names it to a session record that has lost its own.
+A receipt confirms a gap only where no page has named that gap since the receipt went out, or a loss that was noted anew would be confirmed unheard.
+A gap that is confirmed stays known, so a page that still brings it is confirmed once more and the host hears nothing of it.
+After a recovery one read is owed until its page has come, also where nothing is unread: that page alone can show that no gap is left, and a quiet session gets no other occasion for it.
+
+The list of topics (`follows.ts`, with `list-answer.ts` for what an answer changes, and `list-save.ts` for what a `save` does) keeps the agent's changes until the service has answered them and the host has saved that answer.
+Each change that the host has to keep goes out in one `save`, in order (`session-news.ts`).
+What the library owes is kept as separate debts.
+Each has one beginning and one end, and none is worked out from another: one recovery state would make the answer to one debt end another.
+
+| Debt | Begins | Ends |
+| --- | --- | --- |
+| A sign-in as at a start | A start, `replaces_wanted`, each `no_list`, and another log, whether the heartbeat, a live copy or a `changed` names it | `stored` to a call with `start` |
+| A list under the program's own rights | New rights, or a list from elsewhere that stands under other rights | `stored` to a call that went out for this debt; where only a list from elsewhere began it, also a `changed` whose list stands under the program's own rights |
+| The whole list: the remembered one, the host's, or an empty one | `no_list` | The next list that is taken in |
+| One question about another list number that a heartbeat names | The first such number, also with `replaces_wanted`, whose sign-in asks it; a later number takes its place and keeps its moment | The answer to a call that went out after that heartbeat, a list that has reached the newest number or belongs to another log, any list where the heartbeat named no number, or `no_list` |
+| The question to the host for its topics, with the list that waits for its answer | `no_list` without a `base`, or a `changed` that may lack a topic which only the host knows, unless the host gave the list that was just sent | The host's answer, or the end of the mark where only the mark asked for it |
+| A `save` that holds the next list back | The mark, the empty list or the notice of a restored topic is queued | That `save` has succeeded. A mark that is only queued also goes when the end of an older one could not be saved, since that one still stands |
+| The mark of a recovery (`listWasAsked`) | Its `save` has succeeded | The `save` of its end has succeeded |
+
+An answer ends only what its own call stood for: rights that change while a list is out stay owed.
+So each call carries what stood when it went out: its debts, its words, and the notices behind its `saved`.
+Another log is one other than that of the library's own list.
+While it has no list, or no answer has counted yet, no log is another one: else each live copy would begin the sign-in anew, and the mail would stand still.
+While the host is asked for its topics, the log and the number of a heartbeat count for nothing, since the answer to come can rest on either; a wanted sign-in and a live copy of another log count at once.
+A recovery is open from the `no_list` that began it, and its mark stands from the `save`: a gap that comes in between belongs to the recovery already, and a `save` of an older recovery never ends a newer one.
+A `changed` that needs the host is taken in only once the host has answered, so a stop in between loses nothing.
+Until then it settles only the question about another list number, and takes back an end of the mark that is not yet being written: that end goes behind the `save` of the list, since the host's answer rests on the mark.
+The wait of a topic in `later` belongs to the topic: whichever follow of it is the newest keeps it, and an end goes at once and ends it.
+The first list after a move can put off or refuse a topic of the old path that no call of the library named: the one is saved as a follow without an answer, and the other is told.
+A `list` that is too long becomes several: the saved notices alone, then its ends, and then each follow alone, since the first two make room; ends that are too long together go in halves.
+Only a follow that was too long alone, with no notice beside it, is dropped and told.
+The tries of one `list` are one call: the first definite answer to any of them ends it, and a later one counts as lost, which the library has to bear anyway.
+A sign-in that goes while a list is out is no try of that list and takes its place: an answer to the list counts no more, and what it carried goes again.
+The host is asked only once it has saved the answers to earlier lists, or its own list would lack what they settled.
+Where it knows no list after `changed`, the service's list stands: nothing is added back, and each topic that it lacks is told as gone.
+The library alone writes and ends the mark: a `save` of its own ends it once a page has passed the gaps of the session's record and the host has saved them.
+Only a list that the library stored itself becomes the first one from which live copies count, since the list of a `changed` can have been stored under other rights.
+While the rights and the identity of the log stay as they are, that number never falls, also not with a lower list of the library's own: a copy below it comes by a page, which the service judges by the present rights, and an old word that takes a project away stays below it.
+That a topic was followed before is known from the saved list, or, where none counts, from the host's mark `wasFollowed` on a waiting change.
+
+A removal by the service is told once (`removals.ts`).
+It counts as told from the queued notice on.
+What the host has saved of it is named in `saved` until a list that carried this very notice is stored: the answer to a list that spoke of an older notice of the topic says nothing about the newer one.
+While a newer notice of the topic waits for its `save`, `saved` does not name the topic, and that wait asks for no list.
+That ends with an answer that names it no more, to a call sent after the notice was saved, or with a list that has the topic again and is newer than each that named the removal.
+An answer to an earlier call proves nothing, because the service can have written it before the removal.
+A stored answer to a try that itself added the topic does end it, whatever the log is called and whatever became of the topic, because such a try can only have gone out after the library had heard of the removal, and the service forgets the removal with it.
+The `save` of the notice ends each waiting follow of the topic with the mark `wasFollowed`, also one that the host hands on in the meantime, because the mark repeats what was followed until now.
+So a follow that such a `save` will end counts as none from the notice on: for a remembered topic that the service puts off, the library makes one of its own.
+A follow without the mark is a new wish, and goes out once that `save` has succeeded.
+The mark counts as it will stand once the host has saved all that waits: where a waiting `save` tells that the topic is back, the follow is a new wish already, so a slow host comes to the same end as a fast one.
+A heartbeat tells and changes nothing about a topic that an open `list` adds, since only the answer to that `list` says which of the two came last.
+Lists are compared with the host's saved list as it stands once every waiting `save` is through (`listOnceSaved` in `session-news.ts`), because a notice can wait for its `save` longer than the next answer takes.
+So a refusal that repeats a waiting one is told again where a list in between had the topic.
+A waiting follow explains that a topic has come, and a waiting end that it has gone, and never the reverse: a topic that was off is told although a follow of it waits, because messages may be missing.
+Each list that the host saves takes the place of the one before, and each notice of a removal by the service takes its topic out, since a host that starts from its saved list hears that a topic is back only where that list lacks it.
+So an older list that still has the topic is saved without it, both in its topics and in what they leave out.
+The notice that all follows are gone takes every topic out for the same reason, and keeps the list's number.
+In the running program it counts as an empty list also where the host had saved none, so a topic that the service has after all is told.
+A topic that another program ended stays with that program's list, which already lacks it.
+The session's own names, those of its subagents included, are told neither as taken on nor as taken off (`session-names.ts`), since the service leaves them out of each list without a word: a follow of one is answered, and that is all.
+
+A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
+
+`step` (`session.ts`) joins them: an event changes what is known, and calls, saves and items for the host go out only at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
+Each kind of call has one lane with its own wait, and an answer ends only the try that it names, so an answer to an older try never frees a newer one.
+Where an older try ends without an answer while a newer one is out, the lane keeps both its running pause and the wait that the older try heard, so the newer try has its time.
+A new connection, an answer and the next regular heartbeat end a pause of the library's own, and never a wait that the service named.
+A wait that the service named holds for the service; a wait that a page named ends with that page's mailbox.
+The pause after a "not now" belongs to the mailbox of the copy that was put off, so it holds neither the first read of another mailbox nor a read that asks which mailbox is the present one.
+In the row that pause belongs to the copy: what stands before it goes to the host at once, a gap too, and what stands behind it waits with it.
+Each item waits out the 5 seconds of its own "not now", and no answer to another item makes them longer.
+A lane that nothing asks for any more rests: its running wait goes on, and no silence is counted from it, so a lost answer to a needless repeat never looks like mail that stands still.
+The modes of delivery that count are those of the presence last written, which the step hears by an event: a new session has none.
+A live copy of another log asks for a sign-in and leaves the reading of the mailbox as it is, as a heartbeat that names that log does: a new reading would have to drop the copies that the host put off.
+A place that no receipt has named yet goes out at once, also in the pause before an older place is repeated.
+The pause of a refused read ends where a `list` hears `no_list`, because the read of that recovery goes as soon as its sign-in is stored, or as soon as the newest read before it is answered; a read that is refused after a `stored` keeps its growing pauses, or list and read would run in a loop.
+Only a place that goes again waits, since a service that came back from a copy can answer lower than it was told before.
+Such a lower answer is progress of the receipts, and of nothing else: the silence of that lane begins anew while its pauses go on growing, and a read that stands still is told all the same.
+A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
+An end for good waits for the answer to a sign-in that is out, because that answer can name another list, and it begins none.
+
+A receipt and a refusal wait for the first page of the connection and for no list, since they speak of the mailbox and not of the topics.
+An end for good goes after them, except on a connection without a page whose sign-in is owed: there none can go, so the end waits for the open calls alone.
+
+A list can stand under other rights than the program's own, since a second program of the session or the service can have stored it, and nobody can see which of the two rights are the newer ones.
+So the library keeps the rights of the list that it holds (`session-rights.ts`), and compares them with its own before each list that it sends, not only when an answer brings another list.
+Where they differ, a token that is asked for after that list decides: the step says `sign-in-again`, waits for `signed-in-again`, states its list alone, and then sends its own changes.
+A connection that comes back is no such sign-in, and neither are new rights alone, since nobody can tell when their token was asked for.
+Its own last list needs none: rights that change once bring one list.
+A list that waits for the host's topics keeps its rights, and whether they were other ones when its answer came, so rights that change in the meantime cost no second token.
+
+A list that is owed only since one came from other rights holds back no mail, so live mail and reads go on while a token or the list has no answer (`isMailHeld` in `follows.ts`).
+New rights and the first start of a program hold both back until their own list is stored, and a later start holds back the reads alone.
+While one of them waits for the token, the host hears it as `mail-silent`.
+
+While the held list has the program's own rights, another number in a heartbeat is asked about at once.
+A list that states nothing but rights waits ten minutes after the last such list for the same two rights that was stored, and is never dropped.
+Else two programs with different rights for good would sign in and write the list in turn at every heartbeat.
+A heartbeat that says that no list is in force ends those ten minutes, since nobody follows the session's topics then, and no list of another program can be written over.
+It counts only if it went out after the last answer to a list, and a heartbeat with a number ends nothing.
+A list that is due stays due until one of ours is stored: neither a `changed` nor a heartbeat begins ten minutes.
+Only a stored list begins that wait: one that is due and hears `changed` goes again on the new base after 5, 10, 20 and then every 30 seconds, with the token that it has while the other rights stay the same.
+Else a program that writes its list more often than every ten minutes would keep ours out for good.
+A heartbeat that says that no list is in force ends none of these pauses, nor one after a failure, nor one that the service has named.
+A `changed` under third rights leaves the ten minutes that run for those.
+A change of the agent, a word of the service that the host has saved, a start and another log each end either wait at once, with a sign-in of their own.
+A change that a waiting `save` answers or ends is none any more, so it ends neither.
+Nor does a saved word of the service while a newer one about its topic waits for the `save`, since the list could not name it.
+A program that stops states its rights no more, and the end of a session names its list without a new token.
+
+What a list from elsewhere left out is a loss in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`, `session-projects.ts`).
+A loss ends with the first list under the program's own rights, and one of a project that those rights lack stays open.
+The rights of a person or of the public name no projects, so there such a list ends every loss, because `lacks` names only projects that the caller may see.
+The record holds only what a `lacks` told: a project that the service takes away by its own word (`project_removed`) never comes into it, so no list ends that.
+A loss goes into the same `save` as the list that told of it, and its end into the same `save` as its notice, so a stop in between loses neither and tells nothing twice.
+A loss begins at the last time at which the session's list surely stood: the newest confirmation of this run, or else the `listConfirmedAt` that the host gave at the start.
+That start is fixed when the loss is first heard, and no later confirmation narrows it.
+A host without a confirmation gives the time at which it found its record lost, or at which it first opened this mail, and mail can be missing from before that time too.
+The library hands such a time back unchanged and says nothing of the doubt, so the host saves the doubt in the write that saves the time, and knows the time again by its value.
+
+`listConfirmedAt` and `nothingMissingAt` are the times at which a heartbeat went out, and never those of its answer, so neither is ever too late (`session-confirmation.ts`).
+A `stored` confirms nothing, since fan-out has not read that list yet.
+An answer with a gap confirms nothing either, since a loss that is open would then count as told.
+Nor does one that comes while a list waits for the host's topics, or a list or a loss for its `save`, since what that list left out is not saved yet.
+The library keeps both in memory alone: the host saves `listConfirmedAt` with what it has handled, and gives it back at a start.
+
+The tests play the step without a connection, on answers that they write themselves (`test/native/session-bench.ts`).
+`test/native/session-record.ts` is a host's disk: only a write that ended counts there, and a program that starts again gets nothing else.
+
 ## Decisions
 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.
