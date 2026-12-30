@@ -75,10 +75,11 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"write the people", `insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full'), ('carol', 'restricted'), ('dave', 'full')
 			on conflict (email) do update set member_kind = excluded.member_kind`},
 		{"create the projects", `insert into projects (key, name, default_assignee) values ('PUB', 'PUB', 'alice'), ('PRIV', 'PRIV', 'alice')`},
+		{"make the sessions", `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+			('` + accessPrivateSession + `', 'PRIV', true, 'alice', array['PRIV']),
+			('` + accessPublicSession + `', 'PUB', true, null, array['PUB'])`},
 		{"make PRIV private", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`},
 		{"list carol on PRIV", `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'carol', ` + alice + `)`},
-		{"place the sessions", `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
-			('` + accessPrivateSession + `', 'PRIV', true, 'alice', array['PRIV']), ('` + accessPublicSession + `', 'PUB', true, null, array['PUB'])`},
 		{"create the issues", `insert into issues (key, project_key, number, title, created_by, rank) values
 			('PUB-1', 'PUB', 1, 'The issue every case cites', ` + alice + `, 'U'),
 			('PUB-2', 'PUB', 2, 'Another issue of PUB', ` + alice + `, 'U'),
@@ -164,10 +165,7 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null),
 			('message', '` + accessDirectMessage + `', 'message', 'project', 'live', now(), ` + alice + `, 0, null,
 				array['person:alice', 'session:` + accessPrivateSession + `'])`},
-		{"place the sessions in their projects", `insert into session_projects (session_id, project_key) values
-			('` + accessPrivateSession + `', 'PRIV'), ('` + accessPublicSession + `', 'PUB')`},
 		{"tie the session of PRIV to alice", `insert into session_owners (session_id, login) values ('` + accessPrivateSession + `', 'alice')`},
-		{"mark the session pairs filled", `insert into session_projects_filled default values`},
 	})
 }
 

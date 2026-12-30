@@ -16,6 +16,6 @@ func QueuedReads(queue func(b *pgx.Batch)) []*pgx.QueuedQuery {
 }
 
 var (
-	AskBesideNames  = []string{"openedEventIDsStatement", "asks.Rewordings", "refs.QueueAskBacklinkCounts", "refs.AskPartRowsStatement"}
+	AskBesideNames  = []string{"events.OpenedEventIDsSQL", "asks.Rewordings", "refs.QueueAskBacklinkCounts", "refs.AskPartRowsStatement"}
 	AskHistoryNames = []string{"asks.Edits", "asks.Followers", "asks.Answers", "asks.Reaches"}
 )

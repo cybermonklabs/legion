@@ -20,7 +20,7 @@ import (
 )
 
 type issueRoleHoldersChange struct {
-	Key             string                  `json:"key"`
+	Key             string                       `json:"key"`
 	Holders         []core.IssueRoleHolderRecord `json:"holders"`
 	PreviousHolders []core.IssueRoleHolderRecord `json:"previous_holders"`
 }
@@ -37,7 +37,7 @@ type issueRoleHolder struct {
 }
 
 type issueRoleHolders struct {
-	Issue   string                  `json:"issue"`
+	Issue   string                       `json:"issue"`
 	Holders []core.IssueRoleHolderRecord `json:"holders"`
 }
 
