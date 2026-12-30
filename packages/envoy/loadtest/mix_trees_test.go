@@ -488,7 +488,7 @@ func TestTheReplaysBrowserReadsSendTheBrowsersForm(t *testing.T) {
 		mount, browser, plain string
 		trees                 bool
 	}{
-		{"GET /api/v1/issues/{key}/comments", "limit=100&order=activity", "artifact=spec", true},
+		{"GET /api/v1/issues/{key}/comments", "limit=100&order=activity", "", true},
 		{"GET /api/v1/issues/{key}/results", "results=standing&comparisons=none", "", false},
 		{"GET /api/v1/me/replies", "kind=reply%2Cagent&limit=1", "", true},
 		{"GET /api/v1/issues/{key}/asks", "state=all", "", true},
