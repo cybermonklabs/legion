@@ -251,8 +251,10 @@ type CheckRun struct {
 // mode the time the approval check's run completed; zero on the queued basis or where no such time
 // is recorded.
 // Fact identifies an unread fact, and Failed names a required check that did not pass.
+// Copied is whether Basis, Unread or Reason copies text that others choose: the name of a check or
+// a branch, or a path or an owner of the CODEOWNERS file. Such text can name any pull request.
 type Readiness struct {
-	Ready                              bool
+	Ready, Copied                      bool
 	Basis, Unread, Fact, Cause, Reason string
 	Failed                             string
 	Since                              time.Time
