@@ -43,14 +43,13 @@ export function IssueRouteControl({
         : agentText.sessionText(routeSession, undefined)
   }`;
   const routeControl = (name: ReactNode) => (
-    <span className="inline-flex max-w-full min-w-0 any-pointer-coarse:min-w-[min(44px,2.75rem)]">
+    <span className="inline-flex max-w-full min-w-0 any-pointer-coarse:min-w-11">
       <PaletteScope name="page">
         <TextButton
           aria-label={routeLabel}
           onClick={onEdit}
           ref={controlRef}
           refused={isClosed ? STATE_LINES.closed : undefined}
-          tabIndex={isClosed ? -1 : undefined}
           tone="inherit"
           wrap
           {...authorText}
