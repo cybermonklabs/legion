@@ -87,7 +87,17 @@ func windowCheckRule(context string, app int64) map[string]any {
 	return map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{check}}}
 }
 
+// windowRulesIntake is the intake of the tests of the copy. The read at a server start of r's first
+// pass began at the database's clock, after each revision of these tests, which are on 2026-09-03; so
+// that their events are later than that read, the copy's boundary goes back to a read that began,
+// and whose list came back, at 12:00:00 that day, the revision of the fake's ruleset 1.
 func windowRulesIntake(t *testing.T, r *WindowReconcile) *Intake {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `update merge_window_readiness_policy_fences
+		set witness = witness || '{"updated_at": "2026-09-03T12:00:00Z", "listed_until": "2026-09-03T12:00:00Z"}'
+		where repo = 'acme/widgets' and ruleset_id = $1`, windowRulesReadID); err != nil {
+		t.Fatal(err)
+	}
 	return &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
 		heldDurable: heldDurable{tuning: tuningFor(t)}}
 }
@@ -257,9 +267,12 @@ func TestADeletedRulesetStaysDeleted(t *testing.T) {
 // A ruleset that the latest read at a server start did not list stays out of the copy for each event
 // of it older than that read: by then GitHub had deleted it, or it applied to no branch, and the
 // delivery of its deletion may not have come. This holds for a ruleset the copy held before the read,
-// for one it never held, and after a later read too. An edit made after the read brings it in.
+// for one it never held, and after a later read too. An edit made after the read's list brings it in.
+// An edit in the read's seconds, which whole-second revisions cannot order against the list, leaves
+// the rules unread until the next pass reads the rulesets again.
 //
-// Fails where an older delivery, after the read, writes a ruleset the read did not list.
+// Fails where an older delivery, after the read, writes a ruleset the read did not list, or where an
+// edit in the read's seconds is taken as either older or newer than the list.
 func TestARulesetAStartDidNotListTakesNoOlderEvent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -295,28 +308,70 @@ func TestARulesetAStartDidNotListTakesNoOlderEvent(t *testing.T) {
 	requires("after ruleset 71 was created", "CodeQL", "ci-ok", "merge-bot")
 	start() // GitHub deleted ruleset 71, and the deletion's delivery has not come
 	requires("after a start's read that does not list ruleset 71", "CodeQL", "ci-ok")
-	// The read began at the database's clock, after each revision here; it stands for a read at 12:10.
-	if _, err := r.pool.Exec(ctx, `update merge_window_readiness_policy_fences
-		set witness = jsonb_set(witness, '{updated_at}', '"2026-09-03T12:10:00Z"')
-		where repo = 'acme/widgets' and ruleset_id = 0`); err != nil {
-		t.Fatal(err)
+	// Each read begins at the database's clock, after each revision here; this stands for a read that
+	// began at 12:10 and whose list came back at 12:11.
+	readAt := func() {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `update merge_window_readiness_policy_fences
+			set witness = witness || '{"updated_at": "2026-09-03T12:10:00Z", "listed_until": "2026-09-03T12:11:00Z"}'
+			where repo = 'acme/widgets' and ruleset_id = 0`); err != nil {
+			t.Fatal(err)
+		}
 	}
+	readAt()
 	route(windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:05:00Z", mergeBot))
 	requires("after an edit of ruleset 71 made before the read, delivered after it", "CodeQL", "ci-ok")
 	route(windowRulesetEventAt(t, "created", 72, "active", "2026-09-03T12:04:00Z", mergeBot))
 	requires("after the creation of ruleset 72, which the copy never held, made before the read and delivered after it", "CodeQL", "ci-ok")
+	route(windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:10:30Z", mergeBot))
+	if repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets"); err != nil || repository == nil || repository.Rules.Read {
+		t.Fatalf("after an edit of ruleset 71 in the read's seconds, the repository's rules = %+v, %v; want not read", repository, err)
+	}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requires("after the next pass read the rulesets again, which do not list ruleset 71", "CodeQL", "ci-ok")
+	readAt()
 	route(windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:20:00Z", mergeBot))
-	requires("after an edit of ruleset 71 made after the read", "CodeQL", "ci-ok", "merge-bot")
+	requires("after an edit of ruleset 71 made after the read's list", "CodeQL", "ci-ok", "merge-bot")
 	start() // GitHub still does not list ruleset 71
 	requires("after a second start's read that does not list ruleset 71", "CodeQL", "ci-ok")
 	route(windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:30:00Z", mergeBot))
 	requires("after an edit of ruleset 71 made between the two reads, delivered after the second", "CodeQL", "ci-ok")
 }
 
-// An edit made while a read at a server start runs is taken when its delivery comes after that read:
-// the read's boundary is when the read began, not when its last request ended.
+// pauseWindowRuleset holds the first read of ruleset id that the fake GitHub takes from now on, with
+// the ruleset as the fake held it when the read came, until letGo. paused closes when that read
+// comes.
+func pauseWindowRuleset(t *testing.T, fake *windowTestGitHub, id int) (paused <-chan struct{}, letGo func()) {
+	t.Helper()
+	came, release := make(chan struct{}), make(chan struct{})
+	letGo = sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	var once sync.Once
+	fake.app.handle(fmt.Sprintf("GET /repos/acme/widgets/rulesets/%d", id), func(w http.ResponseWriter, req *http.Request) {
+		fake.mu.Lock()
+		rulesets := fake.windowRulesets()
+		fake.mu.Unlock()
+		once.Do(func() {
+			close(came)
+			<-release
+		})
+		for _, s := range rulesets {
+			if fmt.Sprint(s["id"]) == strconv.Itoa(id) {
+				mustEncode(t, w, s)
+				return
+			}
+		}
+		http.NotFound(w, req)
+	})
+	return came, letGo
+}
+
+// An edit made while a read at a server start reads single rulesets, after its list, is taken when
+// its delivery comes after that read: the list may not show it.
 //
-// Fails where the boundary is taken after the read's reads of single rulesets, so an edit made during
+// Fails where the read's boundary is taken after its reads of single rulesets, so an edit made during
 // them counts as older than the read.
 func TestAnEditMadeDuringAStartsReadIsTaken(t *testing.T) {
 	t.Parallel()
@@ -330,26 +385,7 @@ func TestAnEditMadeDuringAStartsReadIsTaken(t *testing.T) {
 	if _, err := in.route(ctx, nil, windowRulesetEventAt(t, "created", 71, "active", "2026-09-03T12:03:00Z", mergeBot)); err != nil {
 		t.Fatal(err)
 	}
-	paused, release := make(chan struct{}), make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(letGo)
-	var once sync.Once
-	fake.app.handle("GET /repos/acme/widgets/rulesets/1", func(w http.ResponseWriter, req *http.Request) {
-		once.Do(func() {
-			close(paused)
-			<-release
-		})
-		fake.mu.Lock()
-		rulesets := fake.windowRulesets()
-		fake.mu.Unlock()
-		for _, s := range rulesets {
-			if fmt.Sprint(s["id"]) == "1" {
-				mustEncode(t, w, s)
-				return
-			}
-		}
-		http.NotFound(w, req)
-	})
+	paused, letGo := pauseWindowRuleset(t, fake, 1)
 	r.rulesMu.Lock()
 	r.rulesRead = nil // a new server start, whose list leaves out ruleset 71
 	r.rulesMu.Unlock()
@@ -360,11 +396,16 @@ func TestAnEditMadeDuringAStartsReadIsTaken(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&edited); err != nil {
 		t.Fatal(err)
 	}
+	// GitHub's revision is the next whole second; the read goes on past it.
+	revision := edited.Truncate(time.Second).Add(time.Second)
+	if _, err := r.pool.Exec(ctx, `select pg_sleep(1.1)`); err != nil {
+		t.Fatal(err)
+	}
 	letGo()
 	if err := testwait.Receive(t, "the pass of the start", passed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := in.route(ctx, nil, windowRulesetEventAt(t, "edited", 71, "active", edited.UTC().Format(time.RFC3339), mergeBot)); err != nil {
+	if _, err := in.route(ctx, nil, windowRulesetEventAt(t, "edited", 71, "active", revision.UTC().Format(time.RFC3339), mergeBot)); err != nil {
 		t.Fatal(err)
 	}
 	repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
@@ -372,6 +413,100 @@ func TestAnEditMadeDuringAStartsReadIsTaken(t *testing.T) {
 		t.Fatalf("after an edit of ruleset 71 made while the start read ruleset 1, the repository's rules = %+v, %v; want merge-bot of ruleset 71, read",
 			repository, err)
 	}
+}
+
+// An edit made before a read at a server start, of a ruleset the read's list does not give, stays out
+// of the copy when its delivery comes during the read, before the read writes the copy: GitHub's list
+// came after the edit.
+//
+// Fails where the read keeps each row an event wrote since the read began, whatever its revision.
+func TestAnOldEditDeliveredDuringAStartsReadStaysOut(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in := windowRulesIntake(t, r)
+	mergeBot := []map[string]any{windowCheckRule("merge-bot", 99)}
+	if _, err := in.route(ctx, nil, windowRulesetEventAt(t, "created", 71, "active", "2026-09-03T12:03:00Z", mergeBot)); err != nil {
+		t.Fatal(err)
+	}
+	paused, letGo := pauseWindowRuleset(t, fake, 1)
+	r.rulesMu.Lock()
+	r.rulesRead = nil // a new server start, after GitHub deleted ruleset 71
+	r.rulesMu.Unlock()
+	passed := make(chan error, 1)
+	go func() { passed <- r.Pass(ctx) }()
+	testwait.Receive(t, "the start's read of ruleset 1", paused)
+	if _, err := in.route(ctx, nil, windowRulesetEventAt(t, "edited", 71, "active", "2026-09-03T12:05:00Z", mergeBot)); err != nil {
+		t.Fatal(err)
+	}
+	letGo()
+	if err := testwait.Receive(t, "the pass of the start", passed); err != nil {
+		t.Fatal(err)
+	}
+	repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
+	if err != nil || repository == nil || !slices.Equal(repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) || !repository.Rules.Read {
+		t.Fatalf("after an edit of ruleset 71 made before the start's read and delivered during it, the repository's rules = %+v, %v; want the rules without ruleset 71, read",
+			repository, err)
+	}
+}
+
+// A read at a server start that began before another read, and writes the copy after it, changes
+// nothing: the other read's list is newer. Here GitHub deleted a ruleset between the two lists, and
+// the older read would write it back.
+//
+// Fails where the older read writes the rulesets of its list over the newer read's copy.
+func TestAnOlderReadDoesNotUndoANewerOne(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{})
+	defaults := []any{
+		map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},
+		map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
+	}
+	ruleset71 := map[string]any{"type": "required_status_checks", "ruleset_id": 71,
+		"parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "merge-bot", "integration_id": 99}}}}
+	fake.mu.Lock()
+	fake.readinessBranchRules = append(slices.Clone(defaults), ruleset71)
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requires := func(when string, want ...string) {
+		t.Helper()
+		repository, err := ReadWindowRepository(ctx, r.pool, "acme/widgets")
+		if err != nil || repository == nil || !slices.Equal(repository.RequiredChecks, want) || !repository.Rules.Read {
+			t.Fatalf("%s, the repository's rules = %+v, %v; want %v, read", when, repository, err, want)
+		}
+	}
+	requires("after the first start", "CodeQL", "ci-ok", "merge-bot")
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, letGo := pauseWindowRuleset(t, fake, 71)
+	older := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, nil)
+	older.clock = r.clock
+	read := make(chan error, 1)
+	go func() { read <- older.readRulesOnce(ctx, repo) }()
+	testwait.Receive(t, "the older read's read of ruleset 71", paused)
+	fake.mu.Lock()
+	fake.readinessBranchRules = defaults // GitHub deletes ruleset 71
+	fake.mu.Unlock()
+	r.rulesMu.Lock()
+	r.rulesRead = nil // another process starts, and its read writes the copy first
+	r.rulesMu.Unlock()
+	if err := r.readRulesOnce(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	requires("after the newer read", "CodeQL", "ci-ok")
+	letGo()
+	if err := testwait.Receive(t, "the older read", read); err != nil {
+		t.Fatal(err)
+	}
+	requires("after the older read wrote last", "CodeQL", "ci-ok")
 }
 
 // A read at a server start that fails leaves the rules unread, also where an earlier start wrote
