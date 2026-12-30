@@ -1,17 +1,26 @@
-import type { CSSProperties } from "react";
-
 const EDGE = 8;
 const FARTHEST = 0.6;
 
-export function waitingPlace(
+export function placeWaiting(
+  box: HTMLElement,
   at: DOMRect,
-  { align = "left", gap, width }: { align?: "left" | "right"; gap: number; width: number }
-): CSSProperties {
+  { align = "left", gap }: { readonly align?: "left" | "right"; readonly gap: number }
+): void {
   const { innerHeight, innerWidth } = window;
-  const wanted = align === "right" ? at.right - width : at.left;
-  const left = Math.max(EDGE, Math.min(wanted, innerWidth - width - EDGE));
-  const below = at.top + at.bottom < innerHeight;
-  const next = (below ? at.bottom : innerHeight - at.top) + gap;
-  const edge = Math.max(EDGE, Math.min(next, innerHeight * FARTHEST));
-  return { [below ? "top" : "bottom"]: edge, left, maxHeight: innerHeight - EDGE - edge };
+  const { style } = box;
+  const { scrollTop } = box;
+  style.setProperty("--available-height", `${innerHeight}px`);
+  const { offsetHeight: wanted, offsetWidth: width } = box;
+  const room = (from: number) => innerHeight - EDGE - from;
+  const under = at.bottom + gap;
+  const over = innerHeight - at.top + gap;
+  const below = room(under) >= Math.min(wanted, room(over));
+  const farthest = Math.max(innerHeight * FARTHEST, room(wanted));
+  const edge = Math.max(EDGE, Math.min(below ? under : over, farthest));
+  const left = align === "right" ? at.right - width : at.left;
+  style.left = `${Math.max(EDGE, Math.min(left, innerWidth - width - EDGE))}px`;
+  style.top = below ? `${edge}px` : "auto";
+  style.bottom = below ? "auto" : `${edge}px`;
+  style.setProperty("--available-height", `${room(edge)}px`);
+  if (box.scrollTop !== scrollTop) box.scrollTop = scrollTop;
 }

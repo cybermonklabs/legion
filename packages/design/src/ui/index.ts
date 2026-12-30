@@ -86,7 +86,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { usePopupLayer } from "./layers";
+export { isPopupStop, usePopupLayer } from "./layers";
 export {
   Menu,
   MenuCheckboxItem,
@@ -113,7 +113,7 @@ export {
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
-export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
+export { PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
 export {
   Popover,
   type PopoverChangeEventDetails,

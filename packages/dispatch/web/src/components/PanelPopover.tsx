@@ -1,17 +1,22 @@
-import type { ListboxSearchProps } from "@legion/design/ui";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import { usePanelParts } from "./panel-parts-store";
 import { WaitingPanel } from "./WaitingPanel";
 
 export function PanelPopover({
-  search,
+  childrenAtOnce = false,
   ...props
-}: PanelPopoverProps & { readonly search?: ListboxSearchProps }): ReactNode {
+}: Omit<PanelPopoverProps, "heldFocus"> & { readonly childrenAtOnce?: boolean }): ReactNode {
   const parts = usePanelParts();
-  const [composing, setComposing] = useState(false);
-  if (parts !== undefined && !composing) return <parts.PanelPopoverBody {...props} />;
-  if (!props.open) return null;
-  return <WaitingPanel {...props} onComposing={setComposing} search={search} />;
+  const [waited, setWaited] = useState(false);
+  const heldFocus = useRef(false);
+  const waits = props.open && (parts === undefined || (waited && childrenAtOnce));
+  if (waits !== waited) setWaited(waits);
+  useEffect(() => {
+    if (!props.open) heldFocus.current = false;
+  }, [props.open]);
+  if (waits)
+    return <WaitingPanel {...props} childrenAtOnce={childrenAtOnce} heldFocus={heldFocus} />;
+  return parts === undefined ? null : <parts.PanelPopoverBody {...props} heldFocus={heldFocus} />;
 }

@@ -22,11 +22,11 @@ export interface PanelPopoverProps
   readonly anchorRef: RefObject<HTMLElement | null>;
   readonly children: ReactNode;
   readonly className: string;
-  readonly "data-palette"?: "page";
   readonly "data-testid"?: string;
   readonly dialog?: boolean;
   readonly escapeAnywhere?: boolean;
   readonly focusOnOpen?: boolean;
+  readonly heldFocus?: RefObject<boolean>;
   readonly label: string | undefined;
   readonly makesRoom?: boolean;
   readonly onOpenChange: (open: boolean, how: PanelDismissal) => void;
@@ -43,6 +43,7 @@ export function PanelPopoverBody({
   dialog = true,
   escapeAnywhere = false,
   focusOnOpen = true,
+  heldFocus,
   label,
   makesRoom = true,
   onOpenChange,
@@ -86,13 +87,14 @@ export function PanelPopoverBody({
   const takesFocus = useRef(focusOnOpen);
   takesFocus.current = focusOnOpen;
   useLayoutEffect(() => {
-    if (popup === null || !takesFocus.current || popup.contains(document.activeElement)) return;
+    if (popup === null || popup.contains(document.activeElement)) return;
+    if (!takesFocus.current && heldFocus?.current !== true) return;
     const first = firstFocusableIn(popup, () => true) ?? popup;
     const chosen = first
       .closest("[role='radiogroup']")
       ?.querySelector<HTMLElement>("[role='radio'][aria-checked='true']");
     (chosen ?? first).focus({ preventScroll: true });
-  }, [popup]);
+  }, [heldFocus, popup]);
   const change: PopoverProps["onOpenChange"] = (next, details) => {
     const { event, reason } = details;
     const { target } = event;

@@ -1,3 +1,4 @@
+import { PaletteScope } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -285,14 +286,18 @@ export function DefinePopover({
     };
   }, []);
   useEffect(() => {
-    const onScroll = (event: Event) => {
+    const follow = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
       const box = shownBox(range);
       if (box === null) close.current();
       else setScrolled({ box, press: rect });
     };
-    window.addEventListener("scroll", onScroll, true);
-    return () => window.removeEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", follow);
+    window.addEventListener("scroll", follow, true);
+    return () => {
+      window.removeEventListener("resize", follow);
+      window.removeEventListener("scroll", follow, true);
+    };
   }, [range, rect]);
 
   const tooltips = useTooltips();
@@ -318,96 +323,97 @@ export function DefinePopover({
   );
   const defining = `Defining “${words}”…`;
   return (
-    <PanelCard
-      aria-label={`What “${words}” means`}
-      anchor={anchor}
-      className={`w-(--anchor-width) p-3 ${tooltips ? "" : ON_PAGE.frame}`}
-      data-define-popover=""
-      data-palette={tooltips ? undefined : "page"}
-      layer={layer}
-      ref={panelRef}
-      role="dialog"
-      sideOffset={GAP}
-    >
-      {definition === undefined ? (
-        failure !== undefined ? (
-          <p className={prose}>
-            Dispatch could not define these words. Press {retryKey} to try again.
-          </p>
-        ) : shownDraft?.length ? (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
-            {shownDraft.map(({ meaning: text }, index) => (
-              <p className={prose} data-definition-meaning="" key={draftKeys[index]}>
-                {text}
-              </p>
-            ))}
-          </div>
+    <PaletteScope name={tooltips ? null : "page"}>
+      <PanelCard
+        aria-label={`What “${words}” means`}
+        anchor={anchor}
+        className={`w-(--anchor-width) p-3 ${tooltips ? "" : ON_PAGE.frame}`}
+        data-define-popover=""
+        layer={layer}
+        ref={panelRef}
+        role="dialog"
+        sideOffset={GAP}
+      >
+        {definition === undefined ? (
+          failure !== undefined ? (
+            <p className={prose}>
+              Dispatch could not define these words. Press {retryKey} to try again.
+            </p>
+          ) : shownDraft?.length ? (
+            <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+              {shownDraft.map(({ meaning: text }, index) => (
+                <p className={prose} data-definition-meaning="" key={draftKeys[index]}>
+                  {text}
+                </p>
+              ))}
+            </div>
+          ) : (
+            <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+              <p className={prose}>{defining}</p>
+              <div
+                className={`h-3 w-full animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+              />
+              <div
+                className={`h-3 w-4/5 animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
+              />
+            </div>
+          )
+        ) : meaning === undefined ? (
+          <p className={prose}>Dispatch could not define these words.</p>
         ) : (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
-            <p className={prose}>{defining}</p>
-            <div
-              className={`h-3 w-full animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
-            <div
-              className={`h-3 w-4/5 animate-pulse rounded ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
-          </div>
-        )
-      ) : meaning === undefined ? (
-        <p className={prose}>Dispatch could not define these words.</p>
-      ) : (
-        <>
-          <p className={prose} data-definition-meaning="">
-            {meaning.meaning}
-          </p>
-          {(meaning.links ?? []).map((href) => (
-            <DefinitionLink href={href} key={href} onFollow={onClose} />
-          ))}
-        </>
-      )}
-      {failure === undefined ? null : (
-        <p
-          className={`mt-1 max-w-full text-xs [overflow-wrap:anywhere] ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-        >
-          {failure}
-        </p>
-      )}
-      {!agentShown || agent?.session === undefined ? null : (
-        <div
-          className={`mt-2.5 border-t pt-2.5 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
-          data-define-agent={agent.state}
-        >
-          {}
+          <>
+            <p className={prose} data-definition-meaning="">
+              {meaning.meaning}
+            </p>
+            {(meaning.links ?? []).map((href) => (
+              <DefinitionLink href={href} key={href} onFollow={onClose} />
+            ))}
+          </>
+        )}
+        {failure === undefined ? null : (
           <p
-            className={`flex items-center gap-1.5 text-xs font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+            className={`mt-1 max-w-full text-xs [overflow-wrap:anywhere] ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
           >
-            <span
-              aria-hidden="true"
-              className={`size-1.5 shrink-0 rounded-full ${tooltips ? liveDotBg : pageSegmentDoneBg}`}
-            />
-            {tooltips ? (
-              agentText.sessionShown(agent.session, undefined)
+            {failure}
+          </p>
+        )}
+        {!agentShown || agent?.session === undefined ? null : (
+          <div
+            className={`mt-2.5 border-t pt-2.5 ${tooltips ? borderDefault : ON_PAGE.agentRule}`}
+            data-define-agent={agent.state}
+          >
+            {}
+            <p
+              className={`flex items-center gap-1.5 text-xs font-medium ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+            >
+              <span
+                aria-hidden="true"
+                className={`size-1.5 shrink-0 rounded-full ${tooltips ? liveDotBg : pageSegmentDoneBg}`}
+              />
+              {tooltips ? (
+                agentText.sessionShown(agent.session, undefined)
+              ) : (
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {agentText.sessionShown(agent.session, undefined)}
+                </span>
+              )}
+            </p>
+            {agent.state === "answered" ? (
+              <p className={`mt-1 ${prose}`}>{agent.answer}</p>
             ) : (
-              <span className="min-w-0 [overflow-wrap:anywhere]">
-                {agentText.sessionShown(agent.session, undefined)}
+              <span aria-label="Asking the agent" className="mt-2 flex gap-1" role="status">
+                {[0, 200, 400].map((delay) => (
+                  <span
+                    className={`size-1.5 animate-pulse rounded-full bg-current ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+                    key={delay}
+                    style={{ animationDelay: `${delay}ms` }}
+                  />
+                ))}
               </span>
             )}
-          </p>
-          {agent.state === "answered" ? (
-            <p className={`mt-1 ${prose}`}>{agent.answer}</p>
-          ) : (
-            <span aria-label="Asking the agent" className="mt-2 flex gap-1" role="status">
-              {[0, 200, 400].map((delay) => (
-                <span
-                  className={`size-1.5 animate-pulse rounded-full bg-current ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
-                  key={delay}
-                  style={{ animationDelay: `${delay}ms` }}
-                />
-              ))}
-            </span>
-          )}
-        </div>
-      )}
-    </PanelCard>
+          </div>
+        )}
+      </PanelCard>
+    </PaletteScope>
   );
 }

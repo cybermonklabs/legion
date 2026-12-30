@@ -2215,3 +2215,38 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
     await context.close();
   }
 });
+
+test("on a phone a finger on the edge of the Title heading's sort button sorts, and one on the edge of its funnel opens the filter", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await createIssue({ project: "CORE", title: "Title heading row" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    isMobile: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues");
+    await expect(page.getByText("Title heading row")).toBeVisible();
+    const heading = page.getByRole("columnheader", { name: /^Title/ });
+    const reached = await heading.evaluate((node) => {
+      const sort = node.querySelector('button[title^="Sort"]');
+      const funnel = node.querySelector('[aria-label="Filter Title"]');
+      if (sort === null || funnel === null) return null;
+      const [above, below] = [sort.getBoundingClientRect(), funnel.getBoundingClientRect()];
+      const across = below.left + below.width / 2;
+      const at = (down: number) => document.elementFromPoint(across, down)?.closest("button");
+      return {
+        funnelFoot: at(below.top + below.height / 2 + 21) === funnel,
+        funnelHead: at(below.top + below.height / 2 - 21) === funnel,
+        sortFoot: at(above.bottom - 1) === sort,
+        stacked: below.top >= above.bottom,
+      };
+    });
+    expect(reached).toEqual({ funnelFoot: true, funnelHead: true, sortFoot: true, stacked: true });
+  } finally {
+    await context.close();
+  }
+});

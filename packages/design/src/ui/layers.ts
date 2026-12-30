@@ -41,8 +41,14 @@ export function panelWithin(positioner: Element) {
   return positioner.querySelector<HTMLElement>(PANEL);
 }
 
+const FOCUS_GUARD = "[data-base-ui-focus-guard]";
+
+export function isPopupStop(element: Element) {
+  return element.matches(`${FOCUS_GUARD}, span[aria-owns]`);
+}
+
 export function isOwnFocusGuard({ currentTarget, target }: FocusEvent<HTMLElement>) {
-  return target.parentElement === currentTarget && target.hasAttribute("data-base-ui-focus-guard");
+  return target.parentElement === currentTarget && target.matches(FOCUS_GUARD);
 }
 
 export function goOnPastStuckGuard(event: FocusEvent<HTMLElement>) {
@@ -51,7 +57,7 @@ export function goOnPastStuckGuard(event: FocusEvent<HTMLElement>) {
   const portal = currentTarget.parentElement?.id;
   const place = portal && document.querySelector(`[aria-owns="${CSS.escape(portal)}"]`);
   const next = place ? place.nextElementSibling : null;
-  if (next instanceof HTMLElement && next.hasAttribute("data-base-ui-focus-guard")) next.focus();
+  if (next instanceof HTMLElement && next.matches(FOCUS_GUARD)) next.focus();
 }
 
 function openPanels() {

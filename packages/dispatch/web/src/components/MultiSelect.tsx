@@ -2,6 +2,7 @@ import {
   type IconName,
   Listbox,
   type ListboxSearchProps,
+  PaletteScope,
   scrollToShow,
   shownSpan,
   ToolbarButton,
@@ -79,7 +80,6 @@ interface SharedProps {
   readonly children?: ReactNode;
   readonly chevron?: boolean;
   readonly createLabel?: (value: string) => string;
-  readonly disabled?: boolean;
   readonly disabledOption?: { readonly label: string; readonly value: string };
   readonly control?: ControlName;
   readonly ariaDisabled?: boolean;
@@ -107,7 +107,6 @@ interface SharedProps {
   readonly triggerAriaLabel?: string;
   readonly triggerClassName?: string;
   readonly triggerDescribedBy?: string;
-  readonly triggerGlyph?: { readonly icon: IconName; readonly tinted: boolean };
   readonly triggerTextClassName?: string;
   readonly triggerTitle?: string;
   readonly wholeWords?: boolean;
@@ -128,7 +127,14 @@ interface SingleProps extends SharedProps {
   readonly value?: string;
 }
 
-export type MultiSelectProps = MultipleProps | SingleProps;
+type TriggerFace =
+  | { readonly disabled?: boolean; readonly triggerGlyph?: undefined }
+  | {
+      readonly disabled?: undefined;
+      readonly triggerGlyph: { readonly icon: IconName; readonly tinted: boolean };
+    };
+
+export type MultiSelectProps = (MultipleProps | SingleProps) & TriggerFace;
 
 export function MultiSelect(props: MultiSelectProps): ReactNode {
   const {
@@ -581,100 +587,101 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   return (
     <>
       {anchorRef === undefined ? ownTrigger : null}
-      {open ? (
-        <PanelPopover
-          anchorRef={anchorRef ?? triggerRef}
-          className={`max-h-[min(18rem,var(--available-height))] w-[294px] ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : ON_PAGE.panel}`}
-          data-palette={tooltips ? undefined : "page"}
-          dialog={anchorRef !== undefined}
-          focusOnOpen={focusOnOpen}
-          id={panelId}
-          label={anchorRef === undefined ? undefined : label}
-          onOpenChange={onOpenChange}
-          onScroll={({ currentTarget }) => {
-            const { clientHeight, scrollHeight, scrollTop } = currentTarget;
-            if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
-          }}
-          open
-          returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
-          search={searchBox}
-          staysPut={staysPut}
-        >
-          <FieldSearch headRef={setHead} input={searchBox} />
-          <Listbox aria-label={`${label} options`} id={listboxId} multiple={!single}>
-            {visibleDisabledOption === undefined ? null : (
-              <FieldChoice
-                active={false}
-                aria-disabled="true"
-                held
-                mark={single ? "check" : "box"}
-                onMouseDown={(event) => event.preventDefault()}
-                selected={isPicked(visibleDisabledOption.value)}
-                words={visibleDisabledOption.label}
-              />
-            )}
-            {visibleOptions.map((option) => {
-              const words = labelOf(option);
-              const detail = optionDetail?.(option);
-              const spokenDetail = optionDetailLabel?.(option) ?? detail;
-              return (
+      <PaletteScope name={tooltips ? null : "page"}>
+        {open ? (
+          <PanelPopover
+            anchorRef={anchorRef ?? triggerRef}
+            className={`max-h-[min(18rem,var(--available-height))] w-[294px] ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : ON_PAGE.panel}`}
+            childrenAtOnce
+            dialog={anchorRef !== undefined}
+            focusOnOpen={focusOnOpen}
+            id={panelId}
+            label={anchorRef === undefined ? undefined : label}
+            onOpenChange={onOpenChange}
+            onScroll={({ currentTarget }) => {
+              const { clientHeight, scrollHeight, scrollTop } = currentTarget;
+              if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
+            }}
+            open
+            returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
+            staysPut={staysPut}
+          >
+            <FieldSearch headRef={setHead} input={searchBox} />
+            <Listbox aria-label={`${label} options`} id={listboxId} multiple={!single}>
+              {visibleDisabledOption === undefined ? null : (
                 <FieldChoice
-                  active={activeRow === option}
-                  {...(spokenDetail === undefined
-                    ? {}
-                    : { "aria-label": `${words}, ${spokenDetail}` })}
-                  detail={detail}
-                  disabled={disabled}
-                  id={optionId(option)}
-                  key={option}
+                  active={false}
+                  aria-disabled="true"
+                  held
                   mark={single ? "check" : "box"}
-                  onClick={(event) => choose(option, event.detail > 0)}
-                  onClickCapture={(event) => noteFocusedRow(event, option)}
                   onMouseDown={(event) => event.preventDefault()}
-                  selected={isPicked(option)}
-                  whole={wholeWords}
-                  words={words}
+                  selected={isPicked(visibleDisabledOption.value)}
+                  words={visibleDisabledOption.label}
                 />
-              );
-            })}
-            {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
-            {createValue === undefined ? null : (
-              <FieldChoice
-                active={activeRow === createValue}
+              )}
+              {visibleOptions.map((option) => {
+                const words = labelOf(option);
+                const detail = optionDetail?.(option);
+                const spokenDetail = optionDetailLabel?.(option) ?? detail;
+                return (
+                  <FieldChoice
+                    active={activeRow === option}
+                    {...(spokenDetail === undefined
+                      ? {}
+                      : { "aria-label": `${words}, ${spokenDetail}` })}
+                    detail={detail}
+                    disabled={disabled}
+                    id={optionId(option)}
+                    key={option}
+                    mark={single ? "check" : "box"}
+                    onClick={(event) => choose(option, event.detail > 0)}
+                    onClickCapture={(event) => noteFocusedRow(event, option)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    selected={isPicked(option)}
+                    whole={wholeWords}
+                    words={words}
+                  />
+                );
+              })}
+              {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
+              {createValue === undefined ? null : (
+                <FieldChoice
+                  active={activeRow === createValue}
+                  disabled={disabled}
+                  id={optionId(createValue)}
+                  mark="plus"
+                  onClick={() => create(createValue)}
+                  onClickCapture={focusSearchFirst}
+                  onMouseDown={(event) => event.preventDefault()}
+                  selected={false}
+                  whole={wholeWords}
+                  words={createLabel(createValue)}
+                />
+              )}
+            </Listbox>
+            {props.afterOptions}
+            {error === null ? null : <FieldFailure id={errorId} message={error} />}
+            {props.mode === "single" || !drawsFoot ? null : (
+              <FieldClear
                 disabled={disabled}
-                id={optionId(createValue)}
-                mark="plus"
-                onClick={() => create(createValue)}
-                onClickCapture={focusSearchFirst}
-                onMouseDown={(event) => event.preventDefault()}
-                selected={false}
-                whole={wholeWords}
-                words={createLabel(createValue)}
+                footRef={footRef}
+                held={selected.length === 0}
+                onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
+                onPress={() => {
+                  if (activeRow !== undefined) setActiveValue(activeRow);
+                  awaiting.current = { cleared: true };
+                  props.onChange([]);
+                }}
+                words={
+                  selected.length === 0
+                    ? `No ${label.toLocaleLowerCase()} picked`
+                    : `Clear ${label.toLocaleLowerCase()}`
+                }
               />
             )}
-          </Listbox>
-          {props.afterOptions}
-          {error === null ? null : <FieldFailure id={errorId} message={error} />}
-          {props.mode === "single" || !drawsFoot ? null : (
-            <FieldClear
-              disabled={disabled}
-              footRef={footRef}
-              held={selected.length === 0}
-              onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
-              onPress={() => {
-                if (activeRow !== undefined) setActiveValue(activeRow);
-                awaiting.current = { cleared: true };
-                props.onChange([]);
-              }}
-              words={
-                selected.length === 0
-                  ? `No ${label.toLocaleLowerCase()} picked`
-                  : `Clear ${label.toLocaleLowerCase()}`
-              }
-            />
-          )}
-        </PanelPopover>
-      ) : null}
+          </PanelPopover>
+        ) : null}
+      </PaletteScope>
     </>
   );
 }

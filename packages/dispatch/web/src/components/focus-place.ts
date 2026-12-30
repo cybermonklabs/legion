@@ -1,3 +1,4 @@
+import { isPopupStop } from "@legion/design/ui";
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
@@ -1622,11 +1623,9 @@ interface Spot {
   readonly previous: Node | null;
 }
 
-const POPOVER_STOP = "[data-base-ui-focus-guard], span[aria-owns]";
-
 function besideNode(node: Node, side: "nextSibling" | "previousSibling"): Node | null {
   let beside = node[side];
-  while (beside instanceof Element && beside.matches(POPOVER_STOP)) beside = beside[side];
+  while (beside instanceof Element && isPopupStop(beside)) beside = beside[side];
   return beside;
 }
 
