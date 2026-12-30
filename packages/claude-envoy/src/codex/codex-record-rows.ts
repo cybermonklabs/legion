@@ -365,6 +365,7 @@ export function createCodexRecordRows(options: {
     }
     const shown = new Map<string, { readonly from: HeldRollout; readonly line: CodexRecordRow[] }>()
     for (const [rollout, end] of through) {
+      if (rollout.owner === undefined) continue
       const { content, incarnation, path } = rollout
       if (content === undefined) throw new Error(`the Codex rollout ${path} was not read`)
       const journal = { journalId: binding.journalId, incarnation }
