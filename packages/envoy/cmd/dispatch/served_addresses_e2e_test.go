@@ -858,7 +858,7 @@ func TestServedAddressesLive(t *testing.T) {
 			if authorization != "" {
 				header.Set("Authorization", authorization)
 			}
-			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version
+			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
 			peer, err := docspeer.DialContext(context.Background(), address, header, document.Artifact.ID, crdt.New())
 			if err != nil {
 				return "refused: " + err.Error()
