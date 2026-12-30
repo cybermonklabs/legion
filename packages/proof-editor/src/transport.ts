@@ -127,6 +127,11 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
   );
 }
 
+// The server sends what a page missed in one message and gives it up to 280 seconds
+// (packages/envoy/internal/dispatch/docs/write_queue.go).
+const ANSWER_TIMEOUT_MS = 300_000;
+const SILENCE_TIMEOUT_MS = 30_000;
+
 export function createDocumentConnection({
   artifactId,
   url,
@@ -144,7 +149,10 @@ export function createDocumentConnection({
     constructor(socketUrl: string, protocols?: string | string[]) {
       super(socketUrl, protocols);
       this.addEventListener("open", () => {
-        websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
+        websocket.setConfiguration({
+          initialDelay: Math.floor(reconnectDelayMs(0)),
+          messageReconnectTimeout: ANSWER_TIMEOUT_MS,
+        });
         sync?.socketOpened();
       });
       this.addEventListener("close", (event) => {
@@ -173,6 +181,7 @@ export function createDocumentConnection({
   const websocket = new HocuspocusProviderWebsocket({
     WebSocketPolyfill,
     connect: false,
+    messageReconnectTimeout: SILENCE_TIMEOUT_MS,
     parameters: {
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
@@ -257,7 +266,12 @@ export function createDocumentConnection({
       sync?.refusalSeen(seed);
     },
     onStatus: ({ status }) => callbacks.onStatus(status === "disconnected" ? "offline" : status),
-    onSynced: notifyAdmitted,
+    onSynced: ({ state }) => {
+      if (state) {
+        websocket.setConfiguration({ messageReconnectTimeout: SILENCE_TIMEOUT_MS });
+      }
+      notifyAdmitted();
+    },
     preserveConnection: false,
     token: String(callbacks.schemaVersion),
     websocketProvider: websocket,

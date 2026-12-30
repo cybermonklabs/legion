@@ -1,5 +1,14 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { MessageType } from "@hocuspocus/provider";
 import { IDBObjectStore } from "fake-indexeddb";
+import {
+  createEncoder,
+  type Encoder,
+  toUint8Array,
+  writeVarString,
+  writeVarUint,
+} from "lib0/encoding";
+import { writeSyncStep2 } from "y-protocols/sync";
 import * as Y from "yjs";
 
 import { createDocumentConnection, type DocumentConnection } from "../src/transport";
@@ -113,3 +122,60 @@ test("a connection reports a write its store refused, which changes no count", a
 
   expect(told, "the refusal was reported").toBeGreaterThan(0);
 });
+
+const MINUTE = 60_000;
+const AUTHENTICATED = 2;
+
+function serverFrame(artifact: string, tag: number, body: (encoder: Encoder) => void): MessageEvent {
+  const encoder = createEncoder();
+  writeVarString(encoder, artifact);
+  writeVarUint(encoder, tag);
+  body(encoder);
+  return new MessageEvent("message", { data: toUint8Array(encoder).slice().buffer });
+}
+
+const admission = (artifact: string) =>
+  serverFrame(artifact, MessageType.Auth, (encoder) => {
+    writeVarUint(encoder, AUTHENTICATED);
+    writeVarString(encoder, "read-write");
+  });
+
+const wholeAnswer = (artifact: string) =>
+  serverFrame(artifact, MessageType.Sync, (encoder) => writeSyncStep2(encoder, new Y.Doc()));
+
+for (const { name, answered, closedAfter, keptFor } of [
+  { answered: false, closedAfter: 6 * MINUTE, keptFor: 4 * MINUTE, name: "still waits for the document" },
+  { answered: true, closedAfter: 31_000, keptFor: 29_000, name: "holds the document" },
+]) {
+  test(`a silent connection that ${name} is closed after its own time`, async () => {
+    const start = Date.now();
+    const checks: (() => void)[] = [];
+    const timer = spyOn(globalThis, "setInterval").mockImplementation(((check: () => void) => {
+      checks.push(check);
+      return 0;
+    }) as unknown as typeof setInterval);
+    try {
+      setSystemTime(new Date(start));
+      const artifact = artifactId();
+      const connection = connectionOf(artifact);
+      await connection.saved();
+      const socket = sockets[0] as unknown as SilentSocket & { binaryType: string };
+      socket.readyState = SilentSocket.OPEN;
+      socket.dispatchEvent(new Event("open"));
+      socket.dispatchEvent(admission(artifact));
+      if (answered) socket.dispatchEvent(wholeAnswer(artifact));
+      const closed = () => socket.readyState === SilentSocket.CLOSED;
+
+      setSystemTime(new Date(start + keptFor));
+      for (const check of checks) check();
+      expect(closed(), `closed after ${keptFor} ms`).toBe(false);
+
+      setSystemTime(new Date(start + closedAfter));
+      for (const check of checks) check();
+      expect(closed(), `closed after ${closedAfter} ms`).toBe(true);
+    } finally {
+      timer.mockRestore();
+      setSystemTime();
+    }
+  });
+}
