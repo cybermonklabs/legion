@@ -30,7 +30,11 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newRankReadersCommand(stdout),
 		newLegionsCommand(stdout, own),
 		newStatusCommand(stdout, own),
-		clicmd.Group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue: no command is left under it"}),
+		clicmd.Group(&cobra.Command{
+			Use:   "issue",
+			Short: "change issue status with dispatch issue-update",
+			Long:  "Change issue status with dispatch issue-update. An authorized move to backlog stops the local team and keeps its plan tasks.",
+		}),
 		newRestartCommand(own),
 		newClaimsCommand(stdout, own),
 		newIntakeCommand(stdout, own),
