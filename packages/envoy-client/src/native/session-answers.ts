@@ -142,8 +142,10 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     if (attempt.kind === "mail") {
       settleRead(turn, attempt, false);
       update(turn, { mailbox: giveUpRead(turn.state.mailbox, attempt.read) });
-    } else if (attempt.kind === "receipt") settle(turn, "receipt", attempt.call);
+    }
     restore(turn, refusal.mailbox_id);
+    if (attempt.kind === "receipt")
+      settle(turn, "receipt", attempt.call, before !== turn.state.mailbox.store);
     if (before === undefined) movedStore(turn);
     return;
   }
