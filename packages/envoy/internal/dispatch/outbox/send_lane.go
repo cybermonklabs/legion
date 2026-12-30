@@ -93,7 +93,7 @@ func (l *ownerLanes) read(ctx context.Context) (*visibilityReading, error) {
 		reading.projects, err = l.deps.readVisibility(ctx, l.projects)
 		return err
 	}); err != nil {
-		l.unread = err
+		l.unread = nil
 		return nil, err
 	}
 	reading.window = l.deps.Publisher.WindowUntil(func() time.Time {
