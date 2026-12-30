@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -25,8 +26,9 @@ import (
 // TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
 // and holds each step to what every route answers alike:
 //
-//   - contract: each step is first refused, and then answered, in one world. Each refusal must be
-//     one that the committed /api/v2 document lists on the operation (HoldRefusal). With
+//   - contract-1 and contract-2: each step is first refused, and then answered, in one of two worlds
+//     that share the steps, since one world for all of them takes about a minute. Each refusal must
+//     be one that the committed /api/v2 document lists on the operation (HoldRefusal). With
 //     ?zz_undeclared=1 the step is answered 400 QUERY_KEY_UNKNOWN, naming the key and every key the
 //     route declares, and writes nothing (R4). Naming in its path a stored object that does not
 //     exist, it is answered 404 with that object's code (decision 11, R7). With no credential, where
@@ -48,62 +50,67 @@ import (
 //     replay, with no second event; a route whose answer holds a secret and declares no recovery
 //     answers the repeat 409 KEY_COMMITTED (R8).
 func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
-	t.Run("contract", func(t *testing.T) {
-		t.Parallel()
-		tour := testserver.NewRouteTour(t).Walking(table)
-		testserver.EnsureRelayBeside(t, tour.Database)
-		contract := testserver.NewTourContract(t)
-		revalidated := 0
-		for _, step := range testserver.TourSteps() {
-			t.Run(step.NameMethod(), func(t *testing.T) {
-				route := tour.StepRoute(t, step)
-				tour, request := step.SetupMethod(t, tour)
-				t.Run("an undeclared query key", func(t *testing.T) {
-					requireUndeclaredKeyRefused(t, tour, contract, route, request)
-				})
-				for _, missing := range step.Missing {
-					t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-						requireMissingObjectRefused(t, tour, contract, route, request, missing)
-					})
+	for world := range 2 {
+		t.Run(fmt.Sprintf("contract-%d", world+1), func(t *testing.T) {
+			t.Parallel()
+			tour := testserver.NewRouteTour(t).Walking(table)
+			testserver.EnsureRelayBeside(t, tour.Database)
+			contract := testserver.NewTourContract(t)
+			revalidated := 0
+			for index, step := range testserver.TourSteps() {
+				if index%2 != world {
+					continue
 				}
-				if route.Caller.Kind != core.CallerNoneForTest {
-					t.Run("no credential", func(t *testing.T) {
-						anonymous := request
-						anonymous.As = testserver.TourCaller{}
-						want := cmp.Or(step.NoCredential, apicode.NoIdentity)
-						if want.Status() != http.StatusUnauthorized {
-							t.Fatalf("the step names %s, whose status is %d, want a code of 401", want.Name(), want.Status())
+				t.Run(step.NameMethod(), func(t *testing.T) {
+					route := tour.StepRoute(t, step)
+					tour, request := step.SetupMethod(t, tour)
+					t.Run("an undeclared query key", func(t *testing.T) {
+						requireUndeclaredKeyRefused(t, tour, contract, route, request)
+					})
+					for _, missing := range step.Missing {
+						t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
+							requireMissingObjectRefused(t, tour, contract, route, request, missing)
+						})
+					}
+					if route.Caller.Kind != core.CallerNoneForTest {
+						t.Run("no credential", func(t *testing.T) {
+							anonymous := request
+							anonymous.As = testserver.TourCaller{}
+							want := cmp.Or(step.NoCredential, apicode.NoIdentity)
+							if want.Status() != http.StatusUnauthorized {
+								t.Fatalf("the step names %s, whose status is %d, want a code of 401", want.Name(), want.Status())
+							}
+							contract.HoldRefusal(t, route, tour.Send(t, route, anonymous, ""), want)
+						})
+					}
+					response := tour.Send(t, route, request, "")
+					if response.Code != step.Status {
+						t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+					}
+					contract.Hold(t, route, response)
+					if step.Method != http.MethodGet || step.Status != http.StatusOK {
+						return
+					}
+					awaitTourQuiet(t, tour)
+					if requireConditionalReads(t, route, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+						sending := tour.Request(t, route, request, "")
+						if gzip {
+							sending.Header.Set("Accept-Encoding", "gzip")
 						}
-						contract.HoldRefusal(t, route, tour.Send(t, route, anonymous, ""), want)
-					})
-				}
-				response := tour.Send(t, route, request, "")
-				if response.Code != step.Status {
-					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
-				}
-				contract.Hold(t, route, response)
-				if step.Method != http.MethodGet || step.Status != http.StatusOK {
-					return
-				}
-				awaitTourQuiet(t, tour)
-				if requireConditionalReads(t, route, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
-					sending := tour.Request(t, route, request, "")
-					if gzip {
-						sending.Header.Set("Accept-Encoding", "gzip")
+						if ifNoneMatch != "" {
+							sending.Header.Set("If-None-Match", ifNoneMatch)
+						}
+						return tour.Serve(sending)
+					}) {
+						revalidated++
 					}
-					if ifNoneMatch != "" {
-						sending.Header.Set("If-None-Match", ifNoneMatch)
-					}
-					return tour.Serve(sending)
-				}) {
-					revalidated++
-				}
-			})
-		}
-		if revalidated == 0 {
-			t.Fatal("UNKNOWN: the subtest read no /api/v2 GET route's JSON answer again by its ETag, so it proves nothing of one")
-		}
-	})
+				})
+			}
+			if revalidated == 0 {
+				t.Fatal("UNKNOWN: the subtest read no /api/v2 GET route's JSON answer again by its ETag, so it proves nothing of one")
+			}
+		})
+	}
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
