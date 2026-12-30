@@ -426,25 +426,25 @@ func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T
 	copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, rig.handler, issue.Spec)).Artifact.ID
 	alice.Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
 		map[string]any{"state": "answered", "text": "West.", "expected_edited_at": nil}, http.StatusOK)
-	documents := map[string]string{"the document of the question": issue.Spec, "a copy of it": copied}
-	approved := map[string]int{}
-	for name, document := range documents {
-		rig.Settle(t, document)
-		approved[name] = apitest.ReviewDocument(t, rig.handler, document, "alice", "approved", "").Version
+	documents := []struct{ name, id string }{{"the document of the question", issue.Spec}, {"a copy of it", copied}}
+	approved := make([]int, len(documents))
+	for index, document := range documents {
+		rig.Settle(t, document.id)
+		approved[index] = apitest.ReviewDocument(t, rig.handler, document.id, "alice", "approved", "").Version
 	}
 	testserver.AwaitSettledDocuments(t, rig.database)
 	apitest.SeedExec(t, rig.database, "the question open in its row alone", `update asks set state = 'open', answer = null where id = $1`, ask)
 
-	for name, document := range documents {
-		t.Run(name, func(t *testing.T) {
-			before := approved[name]
-			apitest.ReviseDocument(t, rig.handler, document, "A spec.", "Another spec.", before+1)
-			apitest.ReviseDocument(t, rig.handler, document, "Another spec.", "A spec.", before+2)
+	for index, document := range documents {
+		t.Run(document.name, func(t *testing.T) {
+			before := approved[index]
+			apitest.ReviseDocument(t, rig.handler, document.id, "A spec.", "Another spec.", before+1)
+			apitest.ReviseDocument(t, rig.handler, document.id, "Another spec.", "A spec.", before+2)
 
-			if text := testserver.VersionMarkdown(t, rig.handler, document, before+2); !strings.Contains(text, `answered_by="alice"`) {
+			if text := testserver.VersionMarkdown(t, rig.handler, document.id, before+2); !strings.Contains(text, `answered_by="alice"`) {
 				t.Fatalf("version %d reads\n%s\nwant it to show alice's answer, which the graph alone still holds", before+2, text)
 			}
-			apitest.RequireCarriedTo(t, rig.handler, document, before, before+2, "with the approved text back")
+			apitest.RequireCarriedTo(t, rig.handler, document.id, before, before+2, "with the approved text back")
 		})
 	}
 }

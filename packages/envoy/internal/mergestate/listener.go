@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -50,7 +52,7 @@ type Listener struct {
 	Forms       FormPublisher
 	Log         *slog.Logger
 	Now         func() time.Time
-	scanned     map[PullRequest]bool
+	scanned     sync.Map
 	retired     map[PullRequest]bool
 }
 
@@ -58,6 +60,8 @@ const (
 	PublishInterval = 5 * time.Second
 	ScanInterval    = 30 * time.Second
 )
+
+const keysAtOnce = 64
 
 var headActions = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true}
 
@@ -111,15 +115,9 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 }
 
 func (l *Listener) headPushed(p PullRequest, base string) error {
-	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
-	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.InterestUntil = l.leaseEnd(p)
 		r.PullRequest = p
 		r.ClosedAt, r.Merged = 0, false
 		return nil
@@ -128,20 +126,14 @@ func (l *Listener) headPushed(p PullRequest, base string) error {
 }
 
 func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
-	interested := len(l.Subscribers.Sessions(p)) > 0
-	now := l.now()
-	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+	_, _, err := update(l.Bucket, p, len(l.Subscribers.Sessions(p)) > 0, func(r *Record) error {
 		r.Owe(base)
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
 		if r.ClosedAt == 0 {
-			r.ClosedAt = ms(now)
+			r.ClosedAt = ms(l.now())
 		}
-		until := now
-		if interested {
-			until = until.Add(3 * ScanInterval)
-		}
-		r.InterestUntil = ms(until)
+		r.InterestUntil = l.leaseEnd(p)
 		return nil
 	})
 	return err
@@ -152,26 +144,13 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 	if err != nil {
 		return err
 	}
-	var errs []error
+	var pulls []PullRequest
 	for _, r := range recs {
-		if r.Closed || (r.Base != "" && r.Base != branch) {
-			continue
-		}
-		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
-		now := l.now()
-		if _, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
-			r.Owe("")
-			until := now
-			if interested {
-				until = until.Add(3 * ScanInterval)
-			}
-			r.InterestUntil = ms(until)
-			return nil
-		}); err != nil {
-			errs = append(errs, err)
+		if !r.Closed && (r.Base == "" || r.Base == branch) {
+			pulls = append(pulls, r.PullRequest)
 		}
 	}
-	return errors.Join(errs...)
+	return l.oweEach(pulls)
 }
 
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
@@ -179,21 +158,52 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	var pulls []PullRequest
 	for _, r := range recs {
-		if r.TopicOnly || r.MovedTo != nil || len(l.Subscribers.Sessions(r.PullRequest)) == 0 {
-			continue
-		}
-		now := l.now()
-		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-			current.Owe("")
-			current.InterestUntil = ms(now.Add(3 * ScanInterval))
-			return nil
-		})
-		if err != nil {
-			errs = append(errs, err)
+		if !r.TopicOnly && r.MovedTo == nil && len(l.Subscribers.Sessions(r.PullRequest)) != 0 {
+			pulls = append(pulls, r.PullRequest)
 		}
 	}
+	return l.oweEach(pulls)
+}
+
+func (l *Listener) oweEach(pulls []PullRequest) error {
+	return onEachKey(pulls, func(p PullRequest) error {
+		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
+			r.Owe("")
+			r.InterestUntil = l.leaseEnd(p)
+			return nil
+		})
+		return err
+	})
+}
+
+func (l *Listener) leaseEnd(p PullRequest) int64 {
+	until := l.now()
+	if len(l.Subscribers.Sessions(p)) > 0 {
+		until = until.Add(3 * ScanInterval)
+	}
+	return ms(until)
+}
+
+func onEachKey(pulls []PullRequest, work func(PullRequest) error) error {
+	named := map[string]bool{}
+	pulls = slices.DeleteFunc(pulls, func(p PullRequest) bool {
+		key := Key(p)
+		again := named[key]
+		named[key] = true
+		return again
+	})
+	errs := make([]error, len(pulls))
+	var working errgroup.Group
+	working.SetLimit(keysAtOnce)
+	for i, p := range pulls {
+		working.Go(func() error {
+			errs[i] = work(p)
+			return nil
+		})
+	}
+	_ = working.Wait()
 	return errors.Join(errs...)
 }
 
@@ -223,20 +233,28 @@ func (l *Listener) Scan() error {
 			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
 		}
 	}
-	var errs []error
+	var pulls []PullRequest
+	sessions := map[string][]string{}
+	add := func(p PullRequest, of []string) {
+		pulls = append(pulls, p)
+		sessions[Key(p)] = slices.Concat(sessions[Key(p)], of)
+	}
 	for _, s := range subscriptions {
-		targets := byTopic[Topic(s.PullRequest)]
+		add(s.PullRequest, s.Sessions)
 		if s.TopicOnly {
-			errs = append(errs, l.scanOne(s.PullRequest))
-		} else {
-			targets = []PullRequest{s.PullRequest}
-		}
-		for _, p := range targets {
-			errs = append(errs, l.scanOne(p), l.copyOne(p, s.Sessions))
+			for _, p := range byTopic[Topic(s.PullRequest)] {
+				add(p, s.Sessions)
+			}
 		}
 	}
-	errs = append(errs, l.pruneRecords(recs))
-	return errors.Join(errs...)
+	err = onEachKey(pulls, func(p PullRequest) error {
+		err := l.scanOne(p)
+		if p.TopicOnly {
+			return err
+		}
+		return errors.Join(err, l.copyOne(p, sessions[Key(p)]))
+	})
+	return errors.Join(err, l.pruneRecords(recs))
 }
 
 func (l *Listener) pruneRecords(recs []Record) error {
@@ -252,8 +270,10 @@ func (l *Listener) pruneRecords(recs []Record) error {
 
 func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 	key := Key(p)
+	read := l.Bucket.Get
 	for range updateAttempts {
-		value, revision, err := l.Bucket.Get(key)
+		value, revision, err := read(key)
+		read = l.Bucket.GetFromLeader
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return nil
 		}
@@ -320,23 +340,20 @@ func (l *Listener) scanOne(p PullRequest) error {
 	if l.retired[p] {
 		return nil
 	}
-	sessions := l.Subscribers.Sessions(p)
-	if len(sessions) == 0 {
-		return nil
-	}
-	if l.scanned == nil {
-		l.scanned = map[PullRequest]bool{}
-	}
-	now := l.now()
-	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
-		fresh := !l.scanned[p]
+	_, renewed, err := update(l.Bucket, p, true, func(r *Record) error {
+		sessions := l.Subscribers.Sessions(p)
+		if len(sessions) == 0 {
+			return ErrUnchanged
+		}
+		_, scanned := l.scanned.Load(p)
+		fresh := !scanned
 		for _, session := range sessions {
 			if !slices.Contains(r.Observed, session) {
 				fresh = true
 				r.Observed = append(r.Observed, session)
 			}
 		}
-		r.InterestUntil = ms(now.Add(3 * ScanInterval))
+		r.InterestUntil = ms(l.now().Add(3 * ScanInterval))
 		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
 			if p.TopicOnly && r.OwedSeq == 0 {
 				r.Incarnation = id.New()
@@ -349,8 +366,8 @@ func (l *Listener) scanOne(p PullRequest) error {
 		}
 		return nil
 	})
-	if err == nil {
-		l.scanned[p] = true
+	if renewed {
+		l.scanned.Store(p, true)
 	}
 	return err
 }

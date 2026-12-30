@@ -819,6 +819,20 @@ func restrictedMemberRefusal(err error) (*BrokerError, bool) {
 	return nil, false
 }
 
+// sessionNameRefusal reports whether err is the broker's refusal of the session's name (400
+// SESSION_INVALID), which no retry can change: the broker answers it again until the session
+// enrolls under another name.
+func sessionNameRefusal(err error) (*BrokerError, bool) {
+	var be *BrokerError
+	if errors.As(err, &be) && be.Status == http.StatusBadRequest && be.Code == "SESSION_INVALID" {
+		return be, true
+	}
+	return nil, false
+}
+
+// sessionNameRemedy is what a session the broker refused by its name does instead of waiting.
+const sessionNameRemedy = "start the session again under a session id the broker's rule takes: agent-secrets register --session-id <name>"
+
 const (
 	heldRetryCap   = time.Hour
 	heldChangePoll = 30 * time.Second
@@ -1023,6 +1037,12 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 					"runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.Code, "error", refusal)
 				return
 			}
+			if refusal, final := sessionNameRefusal(err); final {
+				sess.refuse(refusal.Error() + "; " + sessionNameRemedy)
+				s.Log.Error("session cannot enroll: the broker refuses this session's name, and refuses it again until the session takes another. The helper asks no more for this session; "+sessionNameRemedy,
+					"runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.Code, "error", refusal)
+				return
+			}
 			sess.setError(err.Error())
 			if principal, held := heldPrincipal(err); held {
 				if principal != heldAs {
@@ -1054,6 +1074,9 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			installed, signedIn = s.Broker.CredentialInstalled(), s.signedIn()
 			id, lease, err = s.Broker.EnrollIdentity(ctx, cur)
 			if _, final := restrictedMemberRefusal(err); final {
+				return fmt.Errorf("%w: %w", err, errFinal)
+			}
+			if _, final := sessionNameRefusal(err); final {
 				return fmt.Errorf("%w: %w", err, errFinal)
 			}
 			return err
