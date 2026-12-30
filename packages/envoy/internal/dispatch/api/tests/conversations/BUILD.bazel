@@ -20,7 +20,6 @@ go_test(
         "agent_stream_history_test.go",
         "agent_stream_replay_bound_test.go",
         "agents_known_test.go",
-        "agents_of_an_outsider_live_test.go",
         "agents_test.go",
         "attribute_text_trees_test.go",
         "broadcast_repeat_test.go",

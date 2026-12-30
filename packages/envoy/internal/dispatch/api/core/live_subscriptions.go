@@ -52,9 +52,8 @@ type StreamedLiveSub struct {
 }
 
 type LiveSubscriptionStream struct {
-	Socket  *LiveSocket `json:"-" dispatch:"private"`
-	Stopped atomic.Bool `json:"-" dispatch:"private"`
-	// Withdrawn keeps back the agent frames that still wait for the socket's writer.
+	Socket    *LiveSocket `json:"-" dispatch:"private"`
+	Stopped   atomic.Bool `json:"-" dispatch:"private"`
 	Withdrawn atomic.Bool `json:"-" dispatch:"private"`
 	progress  EventWriteProgress
 }

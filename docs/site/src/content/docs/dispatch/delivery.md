@@ -178,16 +178,19 @@ reader may not see, in the replay as well. An event needs a reader who sees its 
 project of the second issue that a child or check-result event names. An event of a conversation with
 an agent needs a reader who may read that agent's conversation. A `user_agent_state.updated` needs a
 reader who sees the agent, and the person who made the mark always gets it, in the browser or with a
-token that holds the person scope. Every full member gets `priority.updated`, and everybody gets
-`github_repository.invalidated`. Any other event of no project goes only to a full member who sees
-every project, and so does `role.undelivered`. An event that is left out does not make a replay
-incomplete.
+token that holds the person scope. A limited member gets a `user_state.updated` or a
+`user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
+everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
+member who sees every project, and so does `role.undelivered`. An event that is left out does not
+make a replay incomplete.
 
 An agent whose conversation the reader may not read answers as one that does not exist: a `responder`
 that is not `responding`, and no history. A token sees a private project only where its list names it,
-so that is also its answer for its own person's agent that worked in another one. An agent view ends
-`behind` within ten seconds after the answer changes for its reader, in either direction. While the
-database answers slowly, that can take three seconds more.
+so that is also its answer for its own person's agent that worked in another one. When the answer
+changes for its reader, in either direction, an open agent view ends `behind`, and it ends `dropped`
+when Dispatch cannot read the answer. Both come within ten seconds of the change, or four seconds
+later while the database answers slowly. Only the first project that turns private and the first
+limited member can take longer, while the database gives Dispatch no answer at all.
 
 An events view that ends with no `events_start` since it was sent is one Dispatch could not start,
 which it ends a second after each subscription while its database does not answer: subscribe it again
