@@ -8,6 +8,7 @@ import { draftStoresSignedOut } from "../conversation/unsent-drafts";
 import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import { KEY } from "./tree-fixtures";
+import type { LineKind } from "./tree-lines";
 import { type TreeLines, useTreeLines } from "./useTreeLines";
 
 afterEach(() => {
@@ -19,6 +20,7 @@ interface Sent {
   readonly key: string;
   readonly login: string | undefined;
   readonly method: string;
+  readonly path: string;
 }
 
 type Answer = () => Promise<unknown>;
@@ -35,18 +37,25 @@ const refused =
     throw new ApiError(status, { code, error: "signed in as bob" });
   };
 
+interface SentBody {
+  readonly body?: string;
+  readonly question?: string;
+  readonly ops?: readonly { readonly text?: string }[];
+}
+
 function server(answer: Answer) {
   const sent: Sent[] = [];
   const state = { answer };
   const send = spyOn(api, "send").mockImplementation(((
-    request: { readonly body: { readonly body: string }; readonly method: string },
+    request: { readonly body: SentBody; readonly method: string; readonly path: string },
     bounds: { readonly key: string; readonly login?: string }
   ) => {
     sent.push({
       key: bounds.key,
       login: bounds.login,
       method: request.method,
-      words: request.body.body,
+      path: request.path,
+      words: request.body.body ?? request.body.question ?? request.body.ops?.[0]?.text ?? "",
     });
     return state.answer();
   }) as never);
@@ -57,23 +66,24 @@ function open(login: string) {
   const client = new QueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
   const treeNow = { current: assembleTree([]) };
-  const view = renderHook(
-    () => useTreeLines({ issueKey: KEY, login, readAgain: () => undefined, treeNow }),
-    {
-      wrapper: ({ children }: { readonly children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    }
-  );
-  return { client, view };
+  const reads = { count: 0 };
+  const readAgain = () => {
+    reads.count += 1;
+  };
+  const view = renderHook(() => useTreeLines({ issueKey: KEY, login, readAgain, treeNow }), {
+    wrapper: ({ children }: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  return { client, reads, view };
 }
 
 type View = RenderHookResult<TreeLines, unknown>;
 
-function writeOne(view: View, words: string): string {
+function writeOne(view: View, words: string, kind: LineKind = "post"): string {
   let key = "";
   act(() => {
-    key = view.result.current.open({ after: null, parent: null });
+    key = view.result.current.open({ after: null, parent: null }, kind);
   });
   act(() => view.result.current.type(key, words));
   act(() => view.result.current.leave(key));
@@ -215,10 +225,17 @@ for (const [what, answer] of [
   });
 }
 
-async function storedLine(view: View, words: string): Promise<string> {
-  const key = writeOne(view, words);
+async function storedLine(
+  view: View,
+  words: string,
+  kind: "post" | "question" = "post"
+): Promise<string> {
+  const key = writeOne(view, words, kind);
   await waitFor(() =>
-    expect(view.result.current.lines[0]?.stored).toEqual({ id: "c1", kind: "comment" })
+    expect(view.result.current.lines[0]?.stored).toEqual({
+      id: "c1",
+      kind: kind === "post" ? "comment" : "ask",
+    })
   );
   return key;
 }
@@ -351,6 +368,60 @@ for (const what of ["a new line", "an edit"] as const) {
       await waitFor(() => expect(sent).toHaveLength(before + 2));
       expect(sent[before + 1]).toEqual(sent[before] as Sent);
       again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+const made =
+  (kind: LineKind): Answer =>
+  () =>
+    Promise.resolve(
+      kind === "requirement" ? { nodes: [{ address: "dispatch://requirement/r1" }] } : { id: "c1" }
+    );
+
+const running: Answer = async () => {
+  await Bun.sleep(1);
+  throw new ApiError(409, { code: "KEY_IN_FLIGHT", error: "The first try still runs." }, 1_000);
+};
+
+for (const kind of ["post", "question", "requirement"] as const) {
+  test(`a new ${kind} whose send meets an earlier try still running is tried again under its key and is stored`, async () => {
+    const { restore, sent, state } = server(running);
+    try {
+      const alice = open("alice");
+      writeOne(alice.view, `The ${kind}.`, kind);
+      await waitFor(() => expect(sent).toHaveLength(1));
+      state.answer = made(kind);
+      await waitFor(() => expect(sent).toHaveLength(2), { timeout: 5_000 });
+      expect(sent[1]).toEqual(sent[0] as Sent);
+      await waitFor(() => expect(alice.view.result.current.lines[0]?.stored).toBeDefined());
+      expect(alice.view.result.current.lines[0]?.failed).toBeUndefined();
+      alice.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+for (const kind of ["post", "question"] as const) {
+  test(`an edit of a ${kind} whose send meets an earlier try still running is tried again under its key and is saved`, async () => {
+    const { restore, sent, state } = server(made(kind));
+    try {
+      const alice = open("alice");
+      const key = await storedLine(alice.view, `The ${kind}.`, kind);
+      state.answer = running;
+      rewrite(alice.view, key, `The ${kind}, in other words.`);
+      await waitFor(() => expect(sent).toHaveLength(2));
+      state.answer = made(kind);
+      await waitFor(() => expect(sent).toHaveLength(3), { timeout: 5_000 });
+      expect(sent[2]).toEqual(sent[1] as Sent);
+      await waitFor(() =>
+        expect(alice.view.result.current.lines[0]?.savedText).toBe(`The ${kind}, in other words.`)
+      );
+      expect(alice.view.result.current.lines[0]?.failed).toBeUndefined();
+      alice.view.unmount();
     } finally {
       restore();
     }
