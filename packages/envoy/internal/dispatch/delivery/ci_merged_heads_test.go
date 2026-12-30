@@ -209,7 +209,7 @@ func TestAMergeWhoseHeadHasNoReadableRecordKeepsNothing(t *testing.T) {
 		}
 		warned := false
 		for _, record := range logs() {
-			if record["msg"] == mergedHeadHandBackLine {
+			if record["msg"] == eventHandedBackLine {
 				t.Fatalf("the merge of #103 with no CI bucket was handed back: %v", record)
 			}
 			if record["level"] == "WARN" && record["msg"] == mergedHeadNoBucketLine && record["bucket"] == cievidence.BucketName &&
@@ -317,7 +317,7 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 	awaitAcknowledged(t, client)
 	handBacks := 0
 	for _, record := range logs() {
-		if record["level"] == "WARN" && record["msg"] == mergedHeadHandBackLine && strings.Contains(fmt.Sprint(record["error"]), "not connected") {
+		if record["level"] == "WARN" && record["msg"] == eventHandedBackLine && strings.Contains(fmt.Sprint(record["error"]), "not connected") {
 			handBacks++
 		}
 	}

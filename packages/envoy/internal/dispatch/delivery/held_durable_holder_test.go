@@ -157,8 +157,8 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), nil, NewAttributor())
 			in.windowRepos = windowRepos
 			return func(ctx context.Context) error {
-				_, err := in.route(ctx, nil, &envelope)
-				return err
+				_, failures := in.route(ctx, nil, &envelope)
+				return joined(failures)
 			}
 		}
 	}

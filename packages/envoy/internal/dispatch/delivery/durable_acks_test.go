@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,12 +44,12 @@ func awaitDurableAckLines(t *testing.T, lines *eventlinetest.Lines, durable stri
 
 // The delivery intake writes one line for each answer it sends its durable: an acknowledgement, a
 // hand-back of an envelope whose head row was not stored, the acknowledgement of a merge's envelope
-// that it keeps for reconcile once the head-write cap is spent, an ack line since reconcile's replay
-// applies it, and the acknowledgement that gives up one it could not keep, a give_up line and no ack
-// line. The cap is shrunk to two deliveries (capHeadWriteDeliveriesAt), and branch_commits is away,
-// so a merge's head write fails at every delivery (withoutBranchCommits), as
+// that it keeps for reconcile once the head-write cap is spent, and a hand-back of one that it
+// cannot keep, however many deliveries that takes. The cap is shrunk to two deliveries
+// (capHeadWriteDeliveriesAt), and branch_commits is away, so a merge's head write fails at every
+// delivery (withoutBranchCommits), as
 // TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap drives it; with the table of owed
-// envelopes away too, the keep fails until twice the cap's deliveries.
+// envelopes away too, the keep fails until the table is back.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
@@ -83,21 +84,42 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	}
 	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
 
-	if _, err := pool.Exec(ctx, "drop table delivery_owed_envelopes"); err != nil {
-		t.Fatalf("drop delivery_owed_envelopes: %v", err)
+	if _, err := pool.Exec(ctx, "alter table delivery_owed_envelopes rename to delivery_owed_envelopes_away"); err != nil {
+		t.Fatalf("take delivery_owed_envelopes away: %v", err)
 	}
-	lost := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9203, map[string]string{
+	unkept := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9203, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
 		"number": "9203", "author": "octocat", "base_ref": "integration/x",
 		"head_sha":         "7777777777777777777777777777777777777777",
 		"merge_commit_sha": "8888888888888888888888888888888888888888",
 	})
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, append(want,
-		fmt.Sprintf("%d github nak 1", lost),
-		fmt.Sprintf("%d github nak 2", lost),
-		fmt.Sprintf("%d github nak 3", lost),
-		fmt.Sprintf("%d github give_up 4", lost),
-	))
+	outcomes := func() (of []string) {
+		for _, line := range durableAckLines(t, lines, bus.DispatchDeliveryDurable) {
+			if outcome, isOf := strings.CutPrefix(line, fmt.Sprintf("%d github ", unkept)); isOf {
+				of = append(of, outcome)
+			}
+		}
+		return of
+	}
+	waitFor(t, func() bool { return len(outcomes()) >= 5 }, func() string {
+		return fmt.Sprintf("the event that could not be kept was answered %q, want a hand-back at more than twice the cap's deliveries", outcomes())
+	})
+	if _, err := pool.Exec(ctx, "alter table delivery_owed_envelopes_away rename to delivery_owed_envelopes"); err != nil {
+		t.Fatalf("give delivery_owed_envelopes back: %v", err)
+	}
+	awaitAcknowledged(t, natsClient)
+	var answered []string
+	waitFor(t, func() bool {
+		answered = outcomes()
+		return strings.HasPrefix(answered[len(answered)-1], "ack ")
+	}, func() string {
+		return fmt.Sprintf("the event was answered %q, want an acknowledgement at last", answered)
+	})
+	for i, outcome := range answered[:len(answered)-1] {
+		if want := fmt.Sprintf("nak %d", i+1); outcome != want {
+			t.Errorf("answer %d of the event that could not be kept is %q, want %q", i+1, outcome, want)
+		}
+	}
 }
 
 // A merge's last delivery ends in one line even where its window record and its timeline row both
@@ -119,11 +141,11 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 	})
 }
 
-// A merge whose window record no delivery stored is given up at the cap, and its line is give_up
-// though the intake keeps the envelope for reconcile.
+// A merge whose window record and timeline row no delivery stored has a repair row for the one and
+// the saved envelope for the other: nothing is lost, so its line is ack.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestAMergeWhoseWindowRecordIsGivenUpWritesAGiveUpLineThoughItsEnvelopeIsKept(t *testing.T) {
+func TestAMergeWhoseWindowRecordAndTimelineRowAreKeptWritesAnAckLine(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -147,7 +169,7 @@ func TestAMergeWhoseWindowRecordIsGivenUpWritesAGiveUpLineThoughItsEnvelopeIsKep
 	if saved := owedCount(t, ctx, pool); saved != 1 {
 		t.Fatalf("after the merge's one delivery: %d saved envelopes, want one", saved)
 	}
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{fmt.Sprintf("%d github give_up 1", merge)})
+	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{fmt.Sprintf("%d github ack 1", merge)})
 }
 
 // The job intake acknowledges each job message as it takes it, and writes that acknowledgement's

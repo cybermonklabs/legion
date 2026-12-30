@@ -210,13 +210,11 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // making the same attempt again may get past, as against a failure to attribute one:
 // the reconcile's head pass reads stored rows alone (ListStalePullRequestHeads), so it never makes a
 // missing row, and a row the write did not reach keeps the head of the write before it until a
-// later event or read of the pull request writes it. The `pull_request` envelope's handler tests
-// for it and hands the envelope back for redelivery rather than acking it
-// (Intake.handlePullRequestEnvelope, Intake.deliver), up to headWriteMaxDeliveries deliveries of it
-// (twice that where it cannot save the envelope for replay), since the write claims the envelope's
-// delivery in its own transaction before it writes anything (claimEffect, effectPullRequestHead): a
-// redelivery writes the head whole where the failed attempt wrote nothing, and nothing where that
-// attempt had in fact landed.
+// later event or read of the pull request writes it. An envelope whose head was not stored is
+// handed back, and kept for the reconcile once its deliveries are spent (fateOf). The write claims
+// the envelope's delivery in its own transaction before it writes anything (claimEffect,
+// effectPullRequestHead): a redelivery writes the head whole where the failed attempt wrote
+// nothing, and nothing where that attempt had in fact landed.
 //
 // It marks every database failure on the way to that write and not the write alone, because
 // they all end the same way and a connection-level outage reaches the earlier ones first.
@@ -227,7 +225,7 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // (headAttribution, through resolveAttributionCandidates). A head row lost because Postgres
 // refused any of them is as lost as one lost at the insert, so recordPullRequestHead marks it
 // (markHeadNotStored). Before it, for an `edited` envelope of a
-// merged pull request, handlePullRequestEnvelope writes the forget of the delivery row's inputs
+// merged pull request, eventApply.pullRequest writes the forget of the delivery row's inputs
 // (ForgetAttributionInputs), and marks its failure the same way, so the envelope is handed back
 // before any head write and the redelivery makes both.
 //
@@ -1933,9 +1931,8 @@ const PullRequestHeadBatch = 200
 //     push names no number in its head commit's subject (a rebase merge, or every pull request
 //     but the last of a batch one push lands), and one whose push was lost too. Each leaves the
 //     row open and its issue's checks held back;
-//   - a delivery GitHub stopped keeping (72 hours), an envelope that aged out of the stream (72
-//     hours) before Dispatch consumed it, and a head write Postgres refused on every one of its
-//     headWriteMaxDeliveries deliveries (an outage of Postgres longer than about five minutes);
+//   - a delivery GitHub stopped keeping (72 hours) and an envelope that aged out of the stream (72
+//     hours) before Dispatch consumed it;
 //   - an issue's move to another repository, a link to a GitHub issue the pull request's body
 //     cites, and an issue created after the pull request named its key;
 //   - the same three Dispatch changes on a row an event keeps without attributing it, which reads
@@ -3283,7 +3280,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	repoFull := payload["repo"]
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errMalformedPayload, err)
 	}
 	if written, err := effectClaimed(ctx, w.pool, effectPullRequestHead); err != nil {
 		return nil, markHeadNotStored(fmt.Errorf("read whether the delivery wrote the head of %s#%d: %w", repoFull, number, err))

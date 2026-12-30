@@ -118,16 +118,27 @@ The handler of a merged pull request can store what GitHub answers at that momen
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
 For a check's results, Dispatch takes from the event of a CI-results run only which run to read, and it reads every fact of them from GitHub, so a forged event cannot make it record a result that GitHub does not hold.
-The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, the `closed` event never arrived (no line says so), or a settlement's write failed at each delivery that `headWriteMaxDeliveries` allows.
+The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or the `closed` event never arrived (no line says so).
 
-The intake hands an event back to NATS when its write failed and no other loop is sure to make that write, because acknowledging the event could lose it.
-It hands a pull request's event back, or saves it for the reconcile, for a database failure anywhere before the write of the head row, the attribution's own reads included, because an outage reaches those reads first and the row would be lost all the same.
-Some writes are exceptions, whose failure the intake only logs, such as a push's check for heads that a lost `closed` event left open, the record of a workflow run for the merge-group cancel, or `last_event_at`.
-The worker decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
-After `headWriteMaxDeliveries` deliveries the intake acknowledges most such events, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
-An event whose envelope it must keep for the reconcile, and cannot save, goes back for up to twice that many deliveries, unless PostgreSQL refuses its values (SQLSTATE class 22 or 23).
-It hands back, without a limit on the deliveries, a GitHub authority event whose change it could not store, because acknowledging it would leave an outdated visibility decision in force.
-After each take-over, the intake marks the check states of every issue with an open pull request, because an earlier holder can have acknowledged a settlement that it could not mark.
+An event has parts, such as the head of its pull request, its push or its change of the merge window.
+The intake acknowledges an event only when each part is applied, kept or given up, because an acknowledged event does not come again.
+One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go), decides for each part that failed:
+
+- **Given up at once:** a part that no repeat can apply. Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), GitHub has no such pull request or run, the App is not installed on the repository, or the CI record of a settled merge is gone.
+- **Kept at once:** a part that another try within minutes does not help. GitHub answered with its rate limit, the App cannot read the repository or the run, the deploy repository has no App, or a merge carries no label.
+- **Handed back to NATS:** a part with any other failure. After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
+
+Two parts are never kept.
+A merge group event is given up after `headWriteMaxDeliveries` deliveries, because its group is over by then.
+The worker of the merge-group cancel decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
+A GitHub authority event goes back without a limit, because acknowledging it would leave an outdated visibility decision in force.
+
+To keep a part, the intake saves the event in `delivery_owed_envelopes` for the reconcile, or, for the merge window, a repair row for what the event names.
+An event that it cannot keep goes back without a limit, unless PostgreSQL refuses the values of that row (SQLSTATE class 22 or 23).
+Two failures are only logged: a write of `last_event_at`, which the next event makes again, and a read of a CI-results run, which its own repair makes again.
+[`envoy_dispatch_delivery_unapplied_total`](/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept or given up.
+
+After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
 The watch of the CI records makes the same marks each time it attaches, because it marks nothing from a record that was written while it was not attached.
 A process with no GitHub App key does not run this intake and reads no settlement, so its watch also marks the issues of a record that is ready to settle.

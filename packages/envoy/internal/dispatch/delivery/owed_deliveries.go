@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,25 +21,12 @@ const (
 	maxOwedBackoff    = time.Hour
 )
 
-type owedPayload struct {
-	Kind   string `json:"kind"`
-	Action string `json:"action"`
-	Merged string `json:"merged"`
-}
-
-func readOwedPayload(raw string) (owedPayload, bool) {
-	var payload owedPayload
-	return payload, json.Unmarshal([]byte(raw), &payload) == nil
-}
-
-func needsPullRequestReplay(raw string) bool {
-	payload, ok := readOwedPayload(raw)
-	return ok && payload.Kind == "pr" &&
-		(payload.Action == "reopened" || (payload.Action == "closed" && payload.Merged == "true"))
-}
-
 func saveOwedEnvelope(ctx context.Context, pool *store.Pool, guid, subject, payload, lastError string, received time.Time) (bool, error) {
-	fields, _ := readOwedPayload(payload)
+	var fields struct {
+		Kind   string `json:"kind"`
+		Action string `json:"action"`
+	}
+	_ = json.Unmarshal([]byte(payload), &fields)
 	var receivedAt *time.Time
 	if !received.IsZero() {
 		receivedAt = &received
@@ -58,52 +43,6 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 		return time.Time{}
 	}
 	return time.UnixMilli(envelope.IssuedAt)
-}
-
-const headRowHandBackLine = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
-
-func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) deliverEnd {
-	if ctx.Err() != nil {
-		return deliverHandBack
-	}
-	handBack := "dispatch delivery: the timeline row was not stored; handing the envelope back"
-	refused := false
-	switch {
-	case errors.Is(cause, errMergedHeadCINotKept):
-		handBack = mergedHeadHandBackLine
-	case errors.Is(cause, ErrHeadNotStored):
-		handBack = headRowHandBackLine
-	default:
-		refused = errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled) ||
-			errors.Is(cause, errUnclassifiedPullRequest)
-	}
-	_, limited := githubapp.AsRateLimit(cause)
-	if !limited && !refused && in.notStoredHandBack(msg, cause,
-		"dispatch delivery: the delivery could not be applied in the attempts allowed; retaining the envelope for reconcile",
-		handBack) == deliverHandBack {
-		return deliverHandBack
-	}
-	writeCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-	defer cancel()
-	shown := githubapp.ShownErr(cause)
-	saved, err := saveOwedEnvelope(writeCtx, in.pool, envelope.SourceEventID, msg.Subject, envelope.Payload, shown.Error(), envelopeReceivedAt(envelope))
-	if err != nil {
-		delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
-		state := store.ReadSQLState(err)
-		if state.DataException() || state.IntegrityConstraintViolation() || delivered >= 2*in.tuning.headWriteMaxDeliveries {
-			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost",
-				"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err, "cause", shown)
-			return deliverGiveUp
-		}
-		in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; handing it back",
-			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err)
-		return deliverHandBack
-	}
-	if saved {
-		in.tuning.log.Info("dispatch delivery: saved an envelope for reconcile",
-			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "error", shown)
-	}
-	return deliverAcknowledge
 }
 
 func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {
@@ -230,28 +169,25 @@ func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySe
 		return err
 	}
 	payload := flatPayload(fields)
+	apply := eventApply{pullRequestWriter: pullRequestWriter{
+		pool: r.pool, github: r.github, events: r.events, attributor: r.attributor,
+		clock: r.clock, deadlines: clock.Real(), log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
+	}}
 	switch payload["kind"] {
 	case "pr":
-		writer := pullRequestWriter{
-			pool: r.pool, github: r.github, events: r.events, attributor: r.attributor,
-			clock: r.clock, deadlines: clock.Real(), log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
-		}
 		applied := settings
 		if !timeline {
 			applied = nil
 		}
-		if _, err := writer.apply(ctx, applied, payload); err != nil {
-			return err
+		if _, errs := apply.pullRequest(ctx, applied, payload); len(errs) != 0 {
+			return errors.Join(errs...)
 		}
 		if payload["action"] == "closed" && r.mergedHeadRecords == nil && (timeline || settings == nil) {
 			return fmt.Errorf("%w: this server has no reader of the listener's CI records", errMergedHeadCINotKept)
 		}
 		return nil
 	case "workflow":
-		if !strings.EqualFold(payload["repo"], settings.DeployRepo) || !workflowPathIs(payload["path"], settings.DeployWorkflowPath) {
-			return nil
-		}
-		_, err := storeDeployDelivery(ctx, r.clock, r.pool, r.github, *settings, payload)
+		_, err := apply.workflowRun(ctx, settings, payload)
 		return err
 	default:
 		return fmt.Errorf("unexpected owed delivery kind %q", payload["kind"])

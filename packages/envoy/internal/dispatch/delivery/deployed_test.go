@@ -306,9 +306,9 @@ func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)
 	}
-	handled, err := intake.route(ctx, &settings, &contracts.Envelope{Payload: string(envelope)})
-	if err != nil || !handled {
-		t.Fatalf("route the deploy run's envelope = (%v, %v), want handled without error", handled, err)
+	handled, failures := intake.route(ctx, &settings, &contracts.Envelope{Payload: string(envelope)})
+	if failures != nil || !handled {
+		t.Fatalf("route the deploy run's envelope = (%v, %v), want handled without a failure", handled, failures)
 	}
 	var deploys int
 	if err := pool.QueryRow(ctx, `select count(*) from deploys where source = 'delivery_run' and run_id = 900`).Scan(&deploys); err != nil || deploys != 1 {

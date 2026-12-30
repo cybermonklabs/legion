@@ -125,11 +125,11 @@ func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testin
 	pool, ctx := deliveryTestPool(t)
 	pushHeads(t, ctx, pool)
 	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
-	if err := intake.handlePushEnvelope(ctx, map[string]string{
+	if failures := intake.eventApply().push(ctx, map[string]string{
 		"repo": "acme/widgets", "ref": "refs/heads/main", "after": "2222222222222222222222222222222222222222",
 		"head_subject": "fix: the work (#81)",
-	}); err != nil {
-		t.Fatalf("the push envelope: %v", err)
+	}); failures != nil {
+		t.Fatalf("the push envelope: %v", failures)
 	}
 	if got := unreadHeadNumbers(t, ctx, pool); len(got) != 1 || got[0] != 81 {
 		t.Fatalf("after the push the unread rows are %v, want [81]", got)

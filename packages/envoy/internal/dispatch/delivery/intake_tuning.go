@@ -88,9 +88,9 @@ func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 
 // IntakeLimits lowers the delivery intake's head-write bounds for a test build of the server
 // (cmd/dispatch's build settings): the deliveries an envelope whose own write failed gets before
-// the intake gives it up (headWriteMaxDeliveries), and the delay of each of its hand-backs
-// (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero IntakeLimits is
-// production's.
+// the intake keeps what failed or gives it up (headWriteMaxDeliveries), and the delay of each of
+// its hand-backs (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero
+// IntakeLimits is production's.
 type IntakeLimits struct {
 	HeadWriteMaxDeliveries  uint64
 	HeadWriteRedeliverAfter time.Duration

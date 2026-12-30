@@ -70,6 +70,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	})
 	if hasIntakes {
 		projections := delivery.NewProjectionTimer(state.met)
+		outcomes := delivery.NewEventOutcomes(state.met)
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
@@ -90,6 +91,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				WindowCI:     state.windowRecords,
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
+				Outcomes:     outcomes,
 			},
 				takeDeadline,
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),

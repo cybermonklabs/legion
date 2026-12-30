@@ -24,12 +24,14 @@ const (
 )
 
 const (
-	mergedHeadHandBackLine = "dispatch delivery: the CI runs of a merged pull request's final head were not kept; handing the envelope back"
 	mergedHeadOverflowLine = "dispatch delivery: the CI record of a merged pull request's final head overflowed, so Dispatch keeps none of its runs"
 	mergedHeadNoBucketLine = "dispatch delivery: NATS answers that it holds no CI bucket, so Dispatch keeps none of a merged pull request's final head's runs"
 )
 
-var errMergedHeadCINotKept = errors.New("the CI runs of a merged pull request's final head were not kept")
+var (
+	errMergedHeadCINotKept  = errors.New("the CI runs of a merged pull request's final head were not kept")
+	errMergedHeadRecordGone = errors.New("the listener's CI record of a settled merged head is gone")
+)
 
 func newMergedHeadRecords(natsClient *bus.Client, c clock.Clock) CIRecords {
 	if natsClient == nil {
@@ -51,7 +53,7 @@ func (w pullRequestWriter) keepMergedHeadCI(ctx context.Context, repo string, nu
 	}
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errMalformedPayload, err)
 	}
 	record, held, err := w.mergedHeadRecords.Head(ctx, owner, name, strconv.Itoa(number), sha)
 	var overflow *cistore.OverflowError
@@ -65,6 +67,8 @@ func (w pullRequestWriter) keepMergedHeadCI(ctx context.Context, repo string, nu
 		return nil
 	case err != nil:
 		return fmt.Errorf("%w: read the CI record of %s#%d at %s: %w", errMergedHeadCINotKept, repo, number, sha, err)
+	case !held && source == mergedHeadSourceSettlement:
+		return fmt.Errorf("%w: %s#%d at %s", errMergedHeadRecordGone, repo, number, sha)
 	case !held:
 		return nil
 	}

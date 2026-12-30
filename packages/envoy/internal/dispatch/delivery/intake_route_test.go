@@ -215,7 +215,7 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 }
 
 // If this test fails because it is brittle, delete it.
-func TestIntakeWarnsOfAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
+func TestIntakeGivesUpAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -230,18 +230,9 @@ func TestIntakeWarnsOfAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
 		`{"kind":"workflow","action":"completed","repo":"acme/widgets","path":".github/workflows/deploy.yml","run_id":["1"]}`)
 	awaitAcknowledged(t, natsClient)
 
-	warned := false
-	for _, record := range logs() {
-		if record["level"] == "WARN" && record["msg"] == "dispatch delivery: process event" && record["subject"] == topic &&
-			strings.HasPrefix(fmt.Sprint(record["error"]), `workflow envelope: malformed run_id ""`) {
-			warned = true
-		}
-		if record["level"] == "ERROR" && strings.HasPrefix(fmt.Sprint(record["msg"]), "dispatch delivery:") {
-			t.Errorf("intake logged an ERROR for a workflow run whose run_id is not a string: %v", record)
-		}
-	}
-	if !warned {
-		t.Errorf("no WARN \"dispatch delivery: process event\" naming the malformed run_id for %s; logged %v", topic, logs())
+	if lost := messagesOf(logs(), eventGivenUpLine); len(lost) != 1 || lost[0]["level"] != "ERROR" || lost[0]["part"] != string(partDeployRun) || lost[0]["subject"] != topic ||
+		!strings.HasPrefix(fmt.Sprint(lost[0]["error"]), `workflow envelope: malformed run_id ""`) {
+		t.Errorf("the lines of what was given up are %v, want one ERROR of the deploy run that names %s and the malformed run_id; logged %v", lost, topic, logs())
 	}
 	settings, err := GetSettings(ctx, pool)
 	if err != nil {
@@ -275,12 +266,12 @@ func TestIntakeLogsAMalformedEnvelopePayload(t *testing.T) {
 
 			logged := false
 			for _, record := range logs() {
-				if record["level"] == "ERROR" && record["msg"] == "dispatch delivery: decode envelope payload" && record["subject"] == topic {
+				if record["level"] == "ERROR" && record["msg"] == eventGivenUpLine && record["part"] == string(partEnvelope) && record["subject"] == topic {
 					logged = true
 				}
 			}
 			if !logged {
-				t.Errorf("no ERROR \"dispatch delivery: decode envelope payload\" for %s; logged %v", topic, logs())
+				t.Errorf("no ERROR %q of the envelope for %s; logged %v", eventGivenUpLine, topic, logs())
 			}
 			settings, err := GetSettings(ctx, pool)
 			if err != nil {
@@ -615,11 +606,12 @@ func TestAMalformedWindowEventIsParkedAsAGapOfItsRepository(t *testing.T) {
 	}
 	var logged []map[string]any
 	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: parked a merge window event; the repair pass reads what it names" {
+		if record["msg"] == windowParkedLine {
 			logged = append(logged, record)
 		}
 	}
-	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["repo"] != "acme/widgets" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
-		t.Fatalf("the intake logged %v of the park, want one error naming acme/widgets and the missing review id", logged)
+	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["repo"] != "acme/widgets" || logged[0]["delivery_guid"] != envelope.SourceEventID ||
+		logged[0]["part"] != string(partMergeWindow) || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
+		t.Fatalf("the intake logged %v of the park, want one error naming the delivery, acme/widgets and the missing review id", logged)
 	}
 }

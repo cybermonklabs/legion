@@ -83,6 +83,7 @@ type IntakeDeps struct {
 	WindowCI     CIRecords
 	Cancels      []cancel.Entry
 	Projections  *ProjectionTimer
+	Outcomes     *EventOutcomes
 }
 
 func (deps IntakeDeps) missing(github bool) []string {
@@ -141,6 +142,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake.windowCI = deps.WindowCI
 	intake.cancels = deps.Cancels
 	intake.projections = deps.Projections
+	intake.outcomes = deps.Outcomes
 	job := newJobIntake(tuning, jobClient, deps.Pool, deps.Leases.jobs, deps.GitHub, tuning.clock, settings)
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })

@@ -2,8 +2,10 @@ package delivery
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -27,19 +30,25 @@ type eventRig struct {
 	failing   *failingCalls
 	client    *envoybustest.Client
 	reconcile *Reconcile
+	outcomes  *EventOutcomes
 	logs      func() []map[string]any
+}
+
+func createEventTables(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `create table pushed_branches_test (repo text, branch text, primary key (repo, branch))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func startEventRig(t *testing.T) *eventRig {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `create table pushed_branches_test (repo text, branch text, primary key (repo, branch))`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
-		t.Fatal(err)
-	}
+	createEventTables(t, pool)
 
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
@@ -51,7 +60,7 @@ func startEventRig(t *testing.T) *eventRig {
 		}}}, true, nil
 	})
 
-	rig := &eventRig{pool: pool, failing: &failingCalls{}, client: intakeTestClient(t), logs: captureIntakeLogs(t)}
+	rig := &eventRig{pool: pool, failing: &failingCalls{}, client: intakeTestClient(t), outcomes: NewEventOutcomes(metrics.New()), logs: captureIntakeLogs(t)}
 	tuning := tuningFor(t)
 	tuning.headWriteRedeliverAfter, tuning.headWriteMaxDeliveries = 20*time.Millisecond, eventDeliveryLimit
 	traced := storetest.Traced(t, pool, rig.failing, nil)
@@ -59,6 +68,7 @@ func startEventRig(t *testing.T) *eventRig {
 		loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.windowRepos, intake.cancels = []string{deliveryRepo}, cancelTestEntries
 	intake.pushes, intake.mergedHeadRecords, intake.windowCI = branchPushes{traced}, records, records
+	intake.outcomes = rig.outcomes
 	startIntake(t, intake)
 	awaitBoundDurable(t, rig.client)
 	rig.reconcile = NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records)
@@ -108,7 +118,6 @@ func (r *eventRig) kept(t *testing.T, number int) []string {
 
 func TestAnEventSurvivesEachDatabaseFailure(t *testing.T) {
 	t.Parallel()
-	t.Skip("fails until the intake keeps each event")
 	for _, event := range eventCases() {
 		t.Run(event.name, func(t *testing.T) {
 			t.Parallel()
@@ -199,17 +208,35 @@ func TestAnEventIsNotAcknowledgedUntilItIsKept(t *testing.T) {
 	t.Parallel()
 	t.Run("the kept event's own write", func(t *testing.T) {
 		t.Parallel()
-		t.Skip("fails until the intake keeps each event")
-		requireNoAcknowledgementUntilKept(t, writesHead, regexp.MustCompile(`insert into delivery_owed_envelopes`),
+		requireNoAcknowledgementUntilKept(t, writesHead, writesOwedEnvelope,
 			`select exists (select from pull_request_heads where number = $1)
 				or exists (select from delivery_owed_envelopes where delivery_guid = 'event-of-' || $1::integer)`)
 	})
 	t.Run("the window's repair row", func(t *testing.T) {
 		t.Parallel()
-		t.Skip("fails until the intake keeps each event")
-		requireNoAcknowledgementUntilKept(t, writesWindowFacts, regexp.MustCompile(`insert into merge_window_repairs`),
+		requireNoAcknowledgementUntilKept(t, writesWindowFacts, writesWindowRepair,
 			`select exists (select from pull_request_window_facts where number = $1)
 				or exists (select from merge_window_repairs where number = $1)`)
+	})
+	t.Run("the repair row after the kept event", func(t *testing.T) {
+		t.Parallel()
+		rig := startEventRig(t)
+		guid, applies := eventGUID(firstEventNumber), eitherOf(writesHead, writesWindowFacts)
+		rig.failing.failMatching(guid, eitherOf(applies, writesWindowRepair))
+		rig.deliver(t, eventCases()[0], firstEventNumber)
+		waitFor(t, func() bool { return slices.ContainsFunc(rig.failing.refused(guid), writesWindowRepair.MatchString) },
+			func() string {
+				return fmt.Sprintf("no repair row was refused; the calls that failed: %q", rig.failing.refused(guid))
+			})
+		rig.failing.failMatching(guid, applies)
+		awaitAcknowledged(t, rig.client)
+		want := map[string]int64{"pull_request kept": 1, "merge_window kept": 1}
+		if got := rig.unapplied(); !maps.Equal(got, want) {
+			t.Errorf("the counts of what was not applied are %v, want %v: the event was saved at one delivery and its repair row written at a later one", got, want)
+		}
+		if saved, repairs := rig.kept(t, firstEventNumber), count(t, t.Context(), rig.pool, `select count(*) from merge_window_repairs where number = $1`, firstEventNumber); len(saved) != 1 || repairs != 1 {
+			t.Errorf("the event is saved %d times with %d repair rows, want one of each", len(saved), repairs)
+		}
 	})
 }
 
@@ -240,6 +267,9 @@ func requireNoAcknowledgementUntilKept(t *testing.T, apply, keep *regexp.Regexp,
 			deliveries, len(refused), keeps)
 	} else if keeps == 0 {
 		t.Errorf("in %d deliveries no write that keeps the event was tried; the calls that failed: %q", deliveries, refused)
+	}
+	if counted := rig.unapplied(); len(counted) != 0 {
+		t.Errorf("before the event was kept, the counts of what was not applied are %v, want none", counted)
 	}
 
 	rig.failing.release()
