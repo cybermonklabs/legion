@@ -8,6 +8,7 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
 
+import { useButtonKeys } from "../../components/menu-item-keys";
 import { usePanelNesting } from "../../components/panel-nesting";
 import { pageMenu, pageMenuItem } from "../../theme/classes";
 import { pageChrome } from "./page-structure";
@@ -21,6 +22,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
   const wrapper = useRef<HTMLDivElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const openField = useRef<(() => void) | null>(null);
+  const keys = useButtonKeys();
   usePanelNesting(popup, control, () => setOpen(false));
   return (
     <div className="relative flex shrink-0" ref={wrapper}>
@@ -63,6 +65,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
           >
             {actions.map(({ disabled, id, opensField, refused, run, text }) => (
               <MenuItem
+                {...keys}
                 aria-description={refused}
                 className={pageMenuItem}
                 data-issue-action={id}

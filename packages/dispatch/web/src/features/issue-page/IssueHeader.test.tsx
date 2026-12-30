@@ -2929,6 +2929,35 @@ test("a key held down on the pin pins the issue once and leaves the focus on Iss
   }
 });
 
+test("an action of Issue actions takes the keys of a button: Space as it is released, and Enter without Ctrl, Alt or Cmd", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
+  const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
+  const view = renderHeader();
+
+  try {
+    const { control, first } = await openIssueActionsByKey(user);
+    for (const modifier of ["Control", "Alt", "Meta"]) {
+      await user.keyboard(`{${modifier}>}{Enter}{/${modifier}}`);
+      expect(putIssueState, `${modifier}+Enter`).not.toHaveBeenCalled();
+      expect(first, `${modifier}+Enter`).toHaveFocus();
+    }
+    await user.keyboard("[Space>4]");
+    expect(putIssueState, "Space is still down").not.toHaveBeenCalled();
+    expect(control).toHaveAttribute("aria-expanded", "true");
+    await user.keyboard("[/Space]");
+    await waitFor(() => expect(control).toHaveFocus());
+    await afterFrameAndTasks();
+    expect(putIssueState).toHaveBeenCalledTimes(1);
+    expect(control, "Space opened the menu again").toHaveAttribute("aria-expanded", "false");
+  } finally {
+    view.unmount();
+    putIssueState.mockRestore();
+    restore();
+  }
+});
+
 test("on a closed issue the parent's action is refused and says why", async () => {
   const user = userEvent.setup();
   const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
@@ -2940,6 +2969,8 @@ test("on a closed issue the parent's action is refused and says why", async () =
     expect(parent).toHaveAttribute("aria-disabled", "true");
     expect(parent).toHaveAccessibleDescription(STATE_LINES.closed);
     await user.click(parent);
+    act(() => parent.focus());
+    await user.keyboard("{Enter}[Space]");
     expect(screen.getByRole("menu", { name: "Issue actions" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Reopen into Backlog" })).not.toHaveAttribute(
       "aria-disabled"
