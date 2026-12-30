@@ -51,6 +51,11 @@ const (
 // The hub refuses such a token for good, so a Client asks for another one every PathAskEvery.
 const PathTryAgain = "try_again"
 
+// PathAnotherList is the Token.PathProblem of an answer whose list of projects differs, in the parts
+// that Token.ListDiffers names, from the one that the session's connections hold. The hub admits the
+// token once that list is free.
+const PathAnotherList = "another_list"
+
 // PathAskEvery is how far apart a client asks for a new token because the hub refuses the one it
 // has.
 const PathAskEvery = 30 * time.Second
@@ -58,6 +63,9 @@ const PathAskEvery = 30 * time.Second
 // Token is one of the broker's access tokens. Path is the session's mail path and PathProblem why
 // its program gets no mail with this token, each as the broker words it and "" where it said none:
 // with a problem and no path the path is unknown, and with neither the broker told nothing of it.
+// PathPlace is how many times the path was changed until the broker read it, 0 for a session that
+// never moved, and nil where the broker did not say it.
+// ListDiffers is one or more of the words projects, access and identity, joined by one space.
 type Token struct {
 	AccessToken         string
 	TokenType           string
@@ -67,7 +75,9 @@ type Token struct {
 	Scope               string
 	ApproveRequest      *ApproveRequest
 	Path                string
+	PathPlace           *int64
 	PathProblem         string
+	ListDiffers         string
 	authority           json.RawMessage
 	renewsAt            time.Time
 }
@@ -242,11 +252,12 @@ func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "
 
 func New(cfg Config) (*Client, error) {
 	brokerURL := cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL.Raw())))
+	if err := brokerURL.RefuseProxiedLocalhost("brokerclient: the broker URL"); err != nil {
+		return nil, err
+	}
 	switch {
 	case brokerURL.Empty():
 		return nil, errors.New("brokerclient: no broker URL")
-	case ProxiedLocalhost(brokerURL.Raw()):
-		return nil, fmt.Errorf("brokerclient: the broker URL %w", ErrProxiedLocalhost)
 	case cfg.Key == nil:
 		return nil, errors.New("brokerclient: no DPoP key: a trade is judged on a proof of the caller's own key")
 	case cfg.Subject == nil:
@@ -713,7 +724,9 @@ type tokenAnswer struct {
 		VerificationURI string          `json:"verification_uri"`
 	} `json:"approve_request"`
 	Path             string          `json:"envoy_path"`
+	PathPlace        *int64          `json:"envoy_path_place"`
 	PathProblem      string          `json:"envoy_path_problem"`
+	ListDiffers      string          `json:"envoy_list_differs"`
 	Authority        json.RawMessage `json:"authority"`
 	Error            string          `json:"error"`
 	ErrorDescription string          `json:"error_description"`
@@ -965,7 +978,9 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		CredentialID: answer.CredentialID,
 		Scope:        answer.Scope,
 		Path:         answer.Path,
+		PathPlace:    answer.PathPlace,
 		PathProblem:  answer.PathProblem,
+		ListDiffers:  answer.ListDiffers,
 		authority:    answer.Authority,
 	}
 	if answer.CredentialExpiresAt != "" {

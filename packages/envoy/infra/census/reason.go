@@ -11,6 +11,7 @@ const (
 	ReasonJobDeadline        ReasonCode = "job_deadline"
 	ReasonHoldUnreadable     ReasonCode = "hold_unreadable"
 	ReasonHoldActive         ReasonCode = "hold_active"
+	ReasonHoldInactive       ReasonCode = "hold_inactive"
 	ReasonHoldChanged        ReasonCode = "hold_changed"
 	ReasonHoldRecentRelease  ReasonCode = "hold_recent_release"
 	ReasonTokenMint          ReasonCode = "token_mint"

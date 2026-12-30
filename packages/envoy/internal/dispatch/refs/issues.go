@@ -42,6 +42,23 @@ func IssueAncestorsTerm(parent string) string {
 		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
+// TopIssueOf selects the issue without a parent that the issue with the key stands under, which is
+// the issue itself where it has none.
+func TopIssueOf(issue string) string {
+	return `(with recursive ancestors as (
+  select key, parent_key from issues where key = ` + issue + `
+  union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
+ ) select key from ancestors where parent_key is null)`
+}
+
+// IssuesUnder selects the keys of the issue with the key root and of every issue under it.
+func IssuesUnder(root string) string {
+	return `(with recursive subtree as (
+   select key from issues where key = ` + root + `
+   union select child.key from issues child join subtree parent on child.parent_key = parent.key
+  ) select key from subtree)`
+}
+
 func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]string, error) {
 	descendants := []string{}
 	if key == "" {

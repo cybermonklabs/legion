@@ -41,7 +41,7 @@ export interface MarginComposer {
 }
 
 interface CommentsTabProps {
-  actionFailure: CommentActionFailure | undefined;
+  actionFailures: ReadonlyMap<string, CommentActionFailure>;
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
@@ -225,11 +225,10 @@ export const MarginAskCard = memo(function MarginAskCard({
 });
 
 export function CommentsTab({
-  actionFailure,
+  actionFailures,
   answeredAsksPending,
   arriving,
   artifactSlug,
-  commentsError,
   commentsFetching,
   commentsPending,
   expandedThreadKey,
@@ -245,20 +244,27 @@ export function CommentsTab({
   onAction,
   onEdit,
   onRetryAction,
-  onRetryAnsweredAsk,
   onRetryComments,
   onSelectCard,
   onToggleResolved,
   onToggleThread,
   pendingActionIds,
-  foldedAskCount,
   selectedItemId,
   showResolved,
   viewerLogin,
   ...current
 }: CommentsTabProps): ReactNode {
   const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
-  const { decisions, historicalAsks, needsYou, resolvedThreads, threads } = drawn;
+  const {
+    commentsError,
+    decisions,
+    foldedAskCount,
+    historicalAsks,
+    needsYou,
+    onRetryAnsweredAsk,
+    resolvedThreads,
+    threads,
+  } = drawn;
   const decided = commentsError
     ? []
     : historicalAsks.filter((ask) => !needsYou.some((open) => open.id === ask.id));
@@ -315,7 +321,7 @@ export function CommentsTab({
         ) : (
           <CardPlacesHeld.Provider value={held}>
             <ThreadList
-              actionFailure={actionFailure}
+              actionFailures={actionFailures}
               artifactSlug={artifactSlug}
               expandedThreadKey={expandedThreadKey}
               editingCommentId={editingCommentId}
