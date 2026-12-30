@@ -284,9 +284,18 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   50 ms is read at the first look and again at the end, and the record is incomplete where the two are not the same. Two changes
   right after each other can go unnoticed there if the second one brings back what was there before, or if that clock is
   more than 50 ms behind.
-- **What a stranger turns and turns back while a unit runs.** A link on the way that led elsewhere for a while is another one at the
-  end, by its time, and the record is incomplete also where it says what it said. A directory on the way that was moved away, had
-  another one in its place and was moved back is the same one, and no question asks for its time. That goes unnoticed.
+- **What a stranger changes and changes back while a unit runs.** A link on the way that led elsewhere for a while, and a file that held
+  something else or was another one for a while, are other ones at the end, by their time, and the record is incomplete also where they
+  say what they said. So it is where a stranger only gave the file another name or other rights meanwhile, and the unit runs again
+  without need.
+  - Goes unnoticed: a directory on the way that was moved away, had another one in its place and was moved back; a name that came to a
+    listed directory and went, or went and came back; and something that was there for a while where the unit found nothing. There the
+    record compares what was found and not when it changed.
+  - Where the unit itself, or another unit of this recorder, gives the file another name or takes one away, its time changes too. If a
+    stranger changes the file and changes it back while such a call is on its way, and sets the time of the last write back as well,
+    that goes unnoticed.
+  - It is no such change where the unit itself, or another unit of this recorder, gives the file another name or takes that name away.
+    Two recorders that run side by side are strangers to each other there.
 - **A write that goes on behind the time of its file.** A file gets its time as a `write` begins. So at the first look at a
   file of a stranger the recorder asks the kernel, by a lease, whether somebody has it open for writing or mapped so. If so, it
   reads the file then and again at the end, and the record is incomplete where the two are not the same. Where they are the same,

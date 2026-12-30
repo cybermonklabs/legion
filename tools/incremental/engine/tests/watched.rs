@@ -1387,6 +1387,61 @@ fn an_undeclared_file_behind_a_link_that_was_turned_and_turned_back_while_the_un
     }
 }
 
+/// The same for a file, which somebody writes, or puts another one in its place, and undoes that. The unit before this one read the file too,
+/// so what it holds is known in this run, and at the end only its time says that it was another one for a while.
+#[test]
+fn an_undeclared_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_it() {
+    let waits = |word: &str| format!("while ! test -e memory/{word}; do sleep 0.01; done");
+    for (how, does, undoes) in [
+        ("written", "echo 2 > in", "echo 1 > in"),
+        ("with its old time", "touch -r in old; echo 2 > in; touch -r old in", "echo 1 > in; touch -r old in"),
+        ("another one in its place", "mv in old; echo 2 > in", "mv old in"),
+    ] {
+        let line =
+            format!("cat in; : > memory/first; {}; cat in; : > memory/second; {}", waits("changed"), waits("back"));
+        let line: &'static str = format!("twice=shell:{line}").leak();
+        let mut project =
+            Project::new(&["before=shell:cat in", line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        project.hands_out = true;
+        project.scratch.write("in", "1\n");
+        std::thread::sleep(Duration::from_millis(60));
+        // Gives what the unit read, where it ran.
+        let run = |changes: bool| {
+            let _ = fs::remove_dir_all(project.scratch.path("memory"));
+            fs::create_dir(project.scratch.path("memory")).unwrap();
+            let is_over = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for (seen, done, line) in [("first", "changed", does), ("second", "back", undoes)] {
+                        while !project.scratch.path(&format!("memory/{seen}")).exists() {
+                            if is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        if changes {
+                            let mut sh = Command::new("/bin/sh");
+                            assert!(
+                                sh.args(["-c", line]).current_dir(project.scratch.path("")).status().unwrap().success()
+                            );
+                        }
+                        project.scratch.write(&format!("memory/{done}"), "");
+                    }
+                });
+                let ran = project.ran();
+                is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                let has_run = ran.iter().any(|unit| unit == "twice");
+                has_run.then(|| project.records("twice")[0]["outputs"].to_string())
+            })
+        };
+        let read =
+            |found: Option<String>, what: &str| found.is_some_and(|found| found.contains(&format!("\"{what}\"")));
+        assert!(read(run(true), "1\\n2\\n"), "{how}: it did not read both, so this shows nothing");
+        assert!(read(run(false), "1\\n1\\n"), "{how}: it read something else in between");
+        assert_eq!(run(false), None, "{how}: nothing changed");
+    }
+}
+
 /// A tool can set its link anew in each run, or change its time or its owner. The link leads where it led, so the unit comes to rest, and
 /// a link that leads elsewhere still runs it.
 #[test]

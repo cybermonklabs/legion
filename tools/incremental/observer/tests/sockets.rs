@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Scratch, apart, free, run, settings};
+use common::{Scratch, apart, free, is_free, run, settings};
 use observer::Way;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -288,6 +288,15 @@ fn ended() -> std::net::SocketAddr {
         assert_eq!(client.read(&mut [0]).unwrap(), 0);
         server.local_addr().unwrap()
     })
+}
+
+/// The kernel keeps the address of a connection for a minute after its end. An earlier run of these tests can have had it, and whoever
+/// asks for it without `SO_REUSEADDR` is told that it is taken.
+#[test]
+fn a_port_of_a_connection_that_has_just_ended_is_not_free() {
+    let port = ended().port();
+    assert!(TcpListener::bind(("127.0.0.1", port)).is_ok(), "the standard library asks for it with that");
+    assert!(!is_free(&port), "{port}");
 }
 
 /// Whoever is there when the recorder looks can come after its look and go before the next one. What the work was told

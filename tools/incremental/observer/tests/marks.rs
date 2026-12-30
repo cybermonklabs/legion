@@ -32,6 +32,8 @@ fn ready_in(scratch: Scratch) -> (Scratch, Settings) {
     (scratch, settings)
 }
 
+const ODD: &str = env!("CARGO_BIN_EXE_odd");
+
 fn start(settings: &Settings, root: &std::path::Path) -> Worker {
     Worker::start(&[worker().to_str().expect("its path")], root, settings)
 }
@@ -182,7 +184,6 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
 /// first answer that one has ended, and so has the shell that started the process in the second scene.
 #[test]
 fn a_process_that_writes_after_its_unit_by_its_second_thread_is_named() {
-    const ODD: &str = env!("CARGO_BIN_EXE_odd");
     let its_number = |at: &std::path::Path| {
         let begin = std::time::Instant::now();
         loop {
@@ -407,6 +408,31 @@ fn a_unit_is_told_where_a_link_leads_now_that_was_turned_since_another_unit_aske
     }
 }
 
+/// A unit read a file by way of a link, and one beside it turns that link while the first still runs. What the first one got is compared
+/// before the turn, and not at its end, where the link leads to another file.
+#[test]
+fn what_a_unit_read_by_way_of_a_link_has_no_gap_where_a_unit_beside_it_turns_the_link() {
+    let (scratch, settings) = with_a_link_of_its_own("turned-beside", "");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let waits = |name: &str| format!("while ! test -e {name}; do sleep 0.01; done");
+    let unit = |name: &str, does: &str| {
+        format!("sh -c 'test -e $INCREMENTAL_MARK/begin/{name}; {does}; test -e $INCREMENTAL_MARK/end/{name}'")
+    };
+    let one = unit("one", &format!("read x < l/m; : > has-read; {}", waits("turned")));
+    let two = unit("two", &format!("{}; rm l; ln -s d2 l; : > turned", waits("has-read")));
+    let line = format!("{one} & {two} & wait; echo ok; read stop");
+    let mut worker = Worker::start(&["/bin/sh", "-c", &line], &scratch.at, &settings);
+    assert_eq!(worker.hear(), "ok");
+    let seen = worker.watched.seen("one", &[], &[]);
+    println!("{:?} {:?}", seen.gaps, seen.asked);
+    let said = |ask: Ask| asked(&seen.asked, &ask);
+    assert_eq!(said(Ask::File("l/m".into())), Some(Got::Found(answer::digest(b"1"))), "{:?}", seen.asked);
+    assert_eq!(said(Ask::Link("l".into())), Some(Got::Found("link d1".to_owned())), "{:?}", seen.asked);
+    let is_of_it = |gap: &&String| gap.starts_with("moved: l");
+    assert_eq!(seen.gaps.iter().find(is_of_it), None, "{:?}", seen.gaps);
+    worker.end();
+}
+
 /// A unit made a file, and another one found it by way of a link that somebody turned since. By that link the first one gets to another
 /// place now, where nothing is of its own, so it asks for what is there.
 #[test]
@@ -517,6 +543,30 @@ fn a_link_that_somebody_turned_and_turned_back_before_the_unit_changed_it_itself
     }
 }
 
+/// The same for the names in the directory that the link leads to: by the end of the unit the link leads there no more, or has another
+/// stamp by the unit itself.
+#[test]
+fn a_name_that_came_to_a_directory_before_the_unit_changed_the_link_to_it_itself_is_a_gap() {
+    for (number, own) in ITS_OWN.iter().enumerate() {
+        let (scratch, settings) = with_a_link_of_its_own(&format!("listed-before-own-{number}"), own);
+        let mut worker = start(&settings, &scratch.at);
+        for (unit, comes) in [("one", false), ("two", true), ("three", false)] {
+            assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
+            assert_eq!(worker.ask("list l"), "ok");
+            if comes {
+                scratch.write("d1/new", "");
+            }
+            assert_eq!(worker.ask("runs /bin/sh own.sh"), "ok");
+            assert_eq!(worker.ask(&format!("end {unit}")), "ok");
+            let gaps = worker.watched.seen(unit, &[], &[]).gaps;
+            let is_of_the_list = |gap: &String| gap.ends_with(": its list of names changed while the work ran");
+            println!("{own}: unit {unit}: {gaps:?}");
+            assert_eq!((gaps.iter().any(is_of_the_list), gaps.is_empty()), (comes, !comes), "{own}: unit {unit}: {gaps:?}");
+        }
+        worker.end();
+    }
+}
+
 /// Of a path that is a link itself, one unit can ask where it leads and what is at its end. Another content there is seen where the
 /// link stays as it is, by the next unit and at the end of a unit that is under way.
 #[test]
@@ -550,6 +600,244 @@ fn what_is_behind_a_link_is_looked_at_again_where_somebody_asked_for_it() {
     }
     assert_ne!(contents[0], contents[1]);
     worker.end();
+}
+
+/// What somebody can do to the file `a.txt` that is another one for a while, and how it comes back with what it held.
+const FOR_A_WHILE: [(&str, &str, &str); 6] = [
+    ("written", "echo z > a.txt", "echo a > a.txt"),
+    (
+        "written, with its old time",
+        "touch -r a.txt old; echo z > a.txt; touch -r old a.txt",
+        "echo a > a.txt; touch -r old a.txt",
+    ),
+    ("away", "mv a.txt old", "mv old a.txt"),
+    ("another one in its place", "mv a.txt old; echo z > a.txt", "mv old a.txt"),
+    ("a copy in its place", "cp -p a.txt old; echo z > next; mv next a.txt", "mv old a.txt"),
+    ("behind a link in its place", "mv a.txt old; ln -s b.txt a.txt", "mv old a.txt"),
+];
+
+fn sh(at: &std::path::Path, line: &str) {
+    assert!(
+        std::process::Command::new("/bin/sh").args(["-c", line]).current_dir(at).status().unwrap().success(),
+        "{line}"
+    );
+}
+
+/// The unit can have read what the file held in between. At the end it holds what it held, and only its stamp says that somebody was
+/// there. An earlier unit of the run read it too, so what it holds is known by then and nobody reads it again.
+#[test]
+fn a_file_that_was_another_one_for_a_while_is_a_gap_for_the_unit_that_ran() {
+    for (number, (how, does, undoes)) in FOR_A_WHILE.iter().enumerate() {
+        for is_known in [false, true] {
+            let (scratch, settings) = ready(&format!("for-a-while-{number}-{is_known}"));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let mut worker = start(&settings, &scratch.at);
+            let mut gaps_of = |unit: &str, file: &str, changes: bool| {
+                assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
+                assert_eq!(worker.ask(&format!("read {file}")), "ok");
+                if changes {
+                    sh(&scratch.at, does);
+                    assert_eq!(worker.ask("runs /bin/cat a.txt"), "ok"); // whatever is there now
+                    sh(&scratch.at, undoes);
+                }
+                assert_eq!(worker.ask(&format!("end {unit}")), "ok");
+                worker.watched.seen(unit, &[], &[]).gaps
+            };
+            let first = if is_known { "a.txt" } else { "b.txt" };
+            assert_eq!(gaps_of("one", first, false), Vec::<String>::new(), "{how}, known {is_known}");
+            let gaps = gaps_of("two", "a.txt", true);
+            assert!(gaps.iter().any(|gap| gap.starts_with("moved: a.txt: ")), "{how}, known {is_known}: {gaps:?}");
+            assert_eq!(
+                gaps_of("three", "a.txt", false),
+                Vec::<String>::new(),
+                "{how}, known {is_known}: nobody was there"
+            );
+            worker.end();
+        }
+    }
+}
+
+/// What a unit can do itself to the file `a.txt` that leaves what it holds. Each gives it another stamp.
+const LEAVES_IT: [&str; 6] = [
+    "ln a.txt k",
+    "ln a.txt k; rm k",
+    "ln a.txt k; mv k j; rm j",
+    "ln a.txt k; echo b > j; mv j k; rm k",
+    "touch a.txt",
+    "chmod 644 a.txt",
+];
+
+/// A unit that links a file elsewhere and takes that away again comes to rest: what it does itself is no gap, whoever asked for the
+/// file before and after it.
+#[test]
+fn what_a_unit_does_to_a_file_itself_that_leaves_what_it_holds_is_no_gap() {
+    use std::os::unix::fs::MetadataExt;
+    for (number, own) in LEAVES_IT.iter().enumerate() {
+        let (scratch, settings) = ready(&format!("leaves-it-{number}"));
+        scratch.write("own.sh", &format!("rm -f k j; {own}"));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let changed = || {
+            let there = std::fs::metadata(scratch.at.join("a.txt")).unwrap();
+            (there.ctime(), there.ctime_nsec())
+        };
+        let (mut worker, mut lists) = (start(&settings, &scratch.at), Lists::default());
+        for (number, orders) in [
+            ["read a.txt"].as_slice(),
+            &["read a.txt", "runs /bin/sh own.sh"],
+            &["read a.txt", "runs /bin/sh own.sh", "read a.txt"],
+            &["runs /bin/sh own.sh", "read a.txt", "runs /bin/sh own.sh"],
+            &["read a.txt", "runs /bin/sh own.sh", "runs /bin/sh own.sh", "read a.txt"],
+            &["read a.txt"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let was = changed();
+            for order in std::iter::once(&*format!("begin {number}")).chain(orders.iter().copied()) {
+                assert_eq!(worker.ask(order), "ok", "{own}: {order}");
+            }
+            assert_eq!(worker.ask(&format!("end {number}")), "ok");
+            assert_eq!(was != changed(), orders.len() > 1, "{own}, {orders:?}: this shows nothing");
+            let seen = worker.watched.seen(&number.to_string(), &[], &[]);
+            assert_eq!(seen.gaps, Vec::<String>::new(), "{own}, unit {number}: {orders:?}");
+            if orders[0] == "read a.txt" {
+                let there = answer::stat(scratch.at.join("a.txt").as_os_str().as_encoded_bytes(), true);
+                let holds = answer::file(scratch.at.join("a.txt").as_os_str().as_encoded_bytes(), &there);
+                let said = asked(&lists.all(&seen), &Ask::File("a.txt".into()));
+                assert_eq!(said, Some(holds), "{own}, unit {number}: {orders:?}");
+            }
+        }
+        worker.end();
+    }
+}
+
+/// A unit can read a file by a descriptor that it had before it gave the file another name. No call names the file then, so it is compared
+/// at the end of the unit as well, also where it holds again by then what it held, and where who wrote to it set its time back. The same where the unit takes that name, or the file
+/// itself, away afterwards.
+#[test]
+fn a_file_that_a_unit_linked_and_still_holds_open_is_looked_at_again_at_its_end() {
+    for (number, (after, then)) in
+        [("", ""), ("rm k", ""), ("", "rm k"), ("", "rm a.txt"), ("", "mv a.txt n"), ("", "echo b > k")]
+            .iter()
+            .enumerate()
+    {
+        for (changes, goes_back, hides) in
+            [(false, false, false), (true, false, false), (true, true, false), (true, false, true), (true, true, true)]
+        {
+            if hides && number > 0 {
+                continue; // the same comparison, whatever the unit does
+            }
+            let (scratch, settings) = ready(&format!("holds-it-{number}-{changes}-{goes_back}-{hides}"));
+            let until = |name: &str| format!("while ! test -e {name}; do sleep 0.01; done");
+            let (go, on) = (until("go"), until("on"));
+            scratch.write(
+                "own.sh",
+                &format!(
+                    "exec 3<a.txt; ln a.txt k; {after}\n: > held; {go}; cat <&3 > got; : > has-read; {on}; {then}"
+                ),
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let mut worker = start(&settings, &scratch.at);
+            assert_eq!(worker.ask("begin one"), "ok");
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let waits_for = |name: &str| {
+                        while !scratch.at.join(name).exists() {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                    };
+                    let puts = |name: &str, what: &str| std::fs::write(scratch.at.join(name), what).unwrap();
+                    waits_for("held");
+                    let file = || std::fs::File::options().write(true).open(scratch.at.join("a.txt")).unwrap();
+                    let was = file().metadata().unwrap().modified().unwrap();
+                    if changes {
+                        puts("a.txt", "z\n");
+                    }
+                    if hides {
+                        file().set_modified(was).unwrap();
+                    }
+                    puts("go", "");
+                    waits_for("has-read");
+                    if goes_back {
+                        puts("a.txt", "a\n");
+                        if hides {
+                            file().set_modified(was).unwrap();
+                        }
+                    }
+                    puts("on", "");
+                });
+                assert_eq!(worker.ask("runs /bin/sh own.sh"), "ok");
+            });
+            assert_eq!(worker.ask("end one"), "ok");
+            let read = std::fs::read_to_string(scratch.at.join("got")).unwrap();
+            assert_eq!(read, if changes { "z\n" } else { "a\n" }, "{after}, {then}: this shows nothing");
+            let gaps = worker.watched.seen("one", &[], &[]).gaps;
+            let has_moved = gaps.iter().any(|gap| gap.starts_with("moved: a.txt: "));
+            assert_eq!(has_moved, changes, "{after}, {then}, back {goes_back}, hides {hides}: {gaps:?}");
+            worker.end();
+        }
+    }
+}
+
+/// A unit that gives a file another name asks for it once and not anew after each such call.
+#[test]
+fn a_file_that_a_unit_links_often_is_one_question() {
+    let (scratch, settings) = ready("links-often");
+    scratch.write("own.sh", "for n in 1 2 3 4 5 6 7 8; do ln a.txt k; cat a.txt; rm k; done");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "runs /bin/sh own.sh", "end one"] {
+        assert_eq!(worker.ask(order), "ok");
+    }
+    let seen = worker.watched.seen("one", &[], &[]);
+    assert_eq!(seen.gaps, Vec::<String>::new());
+    assert_eq!(files(&seen.asked).iter().filter(|name| *name == "a.txt").count(), 1);
+    worker.end();
+}
+
+/// Units that run at the same time can give one file another stamp by turns, as clones of one repository do. The call of the one is on its
+/// way while the other asks for the file, so that one finds the stamp from before it.
+#[test]
+fn units_that_link_the_same_file_at_the_same_time_have_no_gap() {
+    let (scratch, mut settings) = ready("link-by-turns");
+    settings.accepted.push(observer::PLUG_IN.to_owned()); // the shell that starts them reads for all
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let units = ["one", "two", "three", "four"];
+    let line: String = units.iter().map(|unit| format!("{ODD} links-often {unit} a.txt 300 & ")).collect();
+    let command = ["/bin/sh".into(), "-c".into(), std::ffi::OsString::from(format!("{line} wait"))];
+    let mark = settings.mark.clone().unwrap().into_os_string();
+    let env = [("PATH".to_owned(), "/usr/bin:/bin".into()), (observer::MARK.to_owned(), mark)];
+    let mut watched = observer::start(&command, &scratch.at, &env, &settings, false).unwrap();
+    assert_eq!(watched.wait().unwrap(), 0);
+    let gaps: Vec<_> = units.iter().flat_map(|unit| watched.seen(unit, &[], &[]).gaps).collect();
+    assert_eq!(gaps, Vec::<String>::new());
+}
+
+/// The same, and somebody else had other content in the file for a while before the unit did that. Nobody looks at the answer from before
+/// it at the end, since the unit has given the file another stamp itself.
+#[test]
+fn a_file_that_was_another_one_before_the_unit_gave_it_another_stamp_itself_is_a_gap() {
+    for (number, own) in LEAVES_IT.iter().enumerate() {
+        let (scratch, settings) = ready(&format!("before-its-own-{number}"));
+        scratch.write("own.sh", &format!("rm -f k j; {own}"));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let mut worker = start(&settings, &scratch.at);
+        for (unit, changes) in [("one", false), ("two", true), ("three", false)] {
+            assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
+            assert_eq!(worker.ask("read a.txt"), "ok");
+            if changes {
+                sh(&scratch.at, "echo z > a.txt");
+                assert_eq!(worker.ask("read a.txt"), "ok");
+                sh(&scratch.at, "echo a > a.txt");
+            }
+            assert_eq!(worker.ask("runs /bin/sh own.sh"), "ok");
+            assert_eq!(worker.ask(&format!("end {unit}")), "ok");
+            let gaps = worker.watched.seen(unit, &[], &[]).gaps;
+            let has_moved = gaps.iter().any(|gap| gap.starts_with("moved: a.txt: "));
+            assert_eq!((has_moved, gaps.is_empty()), (changes, !changes), "{own}: unit {unit}: {gaps:?}");
+        }
+        worker.end();
+    }
 }
 
 #[test]

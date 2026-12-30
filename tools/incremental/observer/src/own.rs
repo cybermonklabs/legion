@@ -200,11 +200,6 @@ impl Owned {
         false
     }
 
-    /// Whether the work changed what is at a place.
-    pub fn is_changed(&self, name: &[u8]) -> bool {
-        self.changed.contains(name) || self.by_number(name).is_some_and(|number| self.changed.contains(&number))
-    }
-
     /// Under what a file is kept that has more names, where any is.
     fn by_number(&self, name: &[u8]) -> Option<Vec<u8>> {
         let there = self.has_numbers.then(|| answer::stat(name, true).ok()).flatten()?;

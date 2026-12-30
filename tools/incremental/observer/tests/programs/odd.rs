@@ -1161,6 +1161,20 @@ pub fn main() {
         "moves" => unsafe { moves(s(1) == "restart") },
         "hears" => unsafe { hears(s(1)) },
         "looks-beside" => unsafe { looks_beside(s(1).parse().unwrap(), s(2) == "after") },
+        // A unit that reads a file, gives it another name and takes that away, so many times.
+        "links-often" => {
+            let at = std::path::PathBuf::from(std::env::var_os("INCREMENTAL_MARK").expect("a mark"));
+            let says = |word: &str| _ = at.join(word).join(s(1)).exists();
+            let (file, other) = (s(2).to_owned(), format!("other-{}", s(1)));
+            says("begin");
+            for _ in 0..s(3).parse::<u32>().unwrap() {
+                std::fs::read(&file).unwrap();
+                std::fs::hard_link(&file, &other).unwrap();
+                std::fs::read(&file).unwrap();
+                std::fs::remove_file(&other).unwrap();
+            }
+            says("end");
+        }
         // Ends while all its threads ask, so that their last calls are lost.
         "ends-asking" => {
             for _ in 0..std::env::args().nth(2).map_or(8, |threads| threads.parse().unwrap()) {
