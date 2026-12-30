@@ -3,6 +3,7 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -222,9 +223,15 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Let the claim itself judge whether the fixture range is ready.
+			var authority lossAuthority
+			if err := rig.pool.QueryRow(t.Context(), `select id, earliest_at from ci_loss_recovery
+				where stream_epoch = $1`, row.epoch).Scan(&authority.id, &authority.earliest); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatal(err)
+			}
 			claimed := false
 			if len(listed) == 1 && !listed[0].skippable {
-				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000, false); err != nil {
+				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000, false, authority); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -232,7 +239,7 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Errorf("the repair claims the receipt: %t, want %t", claimed, row.claimed)
 			}
 			if debt, passedOver := rig.debt(guid); !row.claimed && !passedOver {
-				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, false); err != nil || claimed {
+				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, false, authority); err != nil || claimed {
 					t.Errorf("the claim by itself takes the receipt: %t, %v; want false", claimed, err)
 				}
 			}

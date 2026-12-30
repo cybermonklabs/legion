@@ -356,16 +356,17 @@ The intake checks for confirmed losses starting at the second delivery after the
 ### Rolling back a writer
 
 An image from before migration `20261230053321` writes no generation, merges and extends gap rows in place, and counts rows under the removed metric `envoy_dispatch_ci_intake_gap_messages_total`.
-It is no writing rollback target once this release, generation 2, has run on the database:
-this release writes durable proofs of loss (`ci_event_gaps.durable_proved`), and the earlier image can extend a proved row with copies no proof names.
-After this release has run, roll the writers back only to an image of generation 1 or later, which reads those rows.
+It is a supported writing rollback target only until a writer of generation 2 or later has used the database.
+Those writers record durable proofs of loss (`ci_event_gaps.durable_proved`), and the earlier image can extend a proved row with copies no proof names.
+Afterward, roll the writers back only to an image of generation 1 or later, which reads those rows.
 No down migration clears `durable_proved` or drops the columns of migration `20261230053829`.
-While an image from before migration `20261230053321` writes, the rows it changes read conservatively: a merged row keeps the earlier `gap_from` and the later `gap_to`, an age finding it promoted reads as the copy at its anchor, and a position it binds or moves reads its publish time as unknown.
-Such an image can also merge one of its own unmeasured findings into an open `consumer_recreated` row of a later release, and the later release then releases that row once its widened span is covered, so the finding no longer holds the lane.
+While an image from before migration `20261230053321` writes, a merged row keeps the earlier `gap_from` and the later `gap_to`, a promoted age finding reads as the copy at its anchor, and a position it binds or moves reads its publish time as unknown.
+Such an image can also merge an unmeasured finding into an open `consumer_recreated` row of a later release.
+The later release can then release the row when receipt coverage contains its widened span.
 
 An image of generation 1 ignores the saved delivery and the held spans of jumps, and records a lost prefix from the stream's first sequence and an age finding on the copy lane again.
 Its repair has no stage 1, and reads a range that the durable's proofs contain only once the stream's first copy has passed it ([CI repair](/legion/dispatch/server/ci-repair/), "How it reads"), so the recovery of copies lost inside the stream, and the hold of their gap, can last until the stream's age limit expires the copies before them.
-It and this release read the hold from the same rows with the same functions: migration `20261230053829` changes no gap-table column and no function of the lane.
+It and this release read the hold from the same rows with the same functions. Migration `20261230053829` changes no gap-table column or lane function.
 After a writing rollback, run a full `ci-backfill` (not `--statuses-only`) of the open heads once this release writes the lane again.
 Hand the lane back with the same writer quiescence before the roll forward; the first writer of this release to take the lane again puts the fence start in place.
 

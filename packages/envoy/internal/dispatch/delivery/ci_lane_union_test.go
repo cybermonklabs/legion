@@ -397,8 +397,8 @@ func unionOldEpochHold(w *eventWindowTest, other string, h time.Time) {
 //     receipt debt of #7 remains (unionOldEpochHold).
 //   - (ii) Surviving coverage: a covered work row 11..14 of epoch 1 that finished before the epoch
 //     changed: no hold, the status of #7 not marked.
-//   - (iii) Tighter evidence: a measured row 11..14 of epoch 1 with no reason and gap_to H0 < H: the
-//     lane holds at H0.
+//   - (iii) Tighter evidence: a legacy row 11..14 of epoch 1 with gap_to H0 < H. It holds at H0,
+//     and the new operator row for the same copies adds no later hold.
 //
 // ci-backfill lives in cmd/dispatch (package main), which this package cannot call: a status of #7
 // created after H and stored at the current epoch stands in for what a full backfill of #7 stores.
@@ -449,13 +449,33 @@ func TestAnUncoveredOldEpochRangeHoldsTheLaneUntilItsHeadIsReadAgain(t *testing.
 		w, _ := newUnionOldEpoch(t)
 		h, h0 := w.at.Add(2*time.Minute), w.at.Add(time.Minute)
 		unionWatch(w, unionEpochTwo(w.at))
-		unionOperatorRow(t, w.ctx, w.pool, 1, 11, 14, w.at, h)
+		w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, counted_at,
+				operator_purge, unmeasured, reason)
+			values (1, 11, 14, $1, $2, $2, $2, true, false, $3)`, w.at, h, cievents.CIGapOperatorPurge)
 		w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured)
 			values (1, 11, 14, $1, $2, $2, false)`, w.at, h0)
 		if end := unionHold(w); unionTime(end) != unionTime(&h0) {
 			t.Errorf("the lane hold is %s, want the tighter H0 %s, not the operator row's H %s", unionTime(end), unionTime(&h0), unionTime(&h))
 		}
 	})
+}
+
+func TestAnUncoveredRetryOfALegacyPurgeStillMarksTheStatus(t *testing.T) {
+	t.Parallel()
+	w, _ := newUnionOldEpoch(t)
+	earlier, statusAt, later := w.at.Add(time.Minute), w.at.Add(2*time.Minute), w.at.Add(3*time.Minute)
+	unionWatch(w, unionEpochTwo(w.at))
+	unionOperatorRow(t, w.ctx, w.pool, 1, 6, 8, w.at, earlier)
+	unionOperatorRow(t, w.ctx, w.pool, 1, 6, 8, w.at, later)
+	w.epoch = 2
+	w.status(w.sha, 102, "success", statusAt)
+	if !unionMarked(w, w.sha) {
+		t.Errorf("a status between the two legacy purge cutoffs lacks %s", cievents.GapStatusBeforeLaneGap)
+	}
+	unionCover(w, 1, 6, 8, "finished")
+	if unionMarked(w, w.sha) {
+		t.Errorf("receipt coverage of every copy left the status marked %s", cievents.GapStatusBeforeLaneGap)
+	}
 }
 
 // unionRearmGate holds the repair's re-arm before its commit: on the connection that sent
