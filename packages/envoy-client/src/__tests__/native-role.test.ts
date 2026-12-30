@@ -1841,7 +1841,7 @@ describe("a role with something to do that stands still", () => {
         .answer("catchup", { result: "claim_again" });
       rig.wait(5 * SECOND);
     }
-    expect(lines(rig)).toEqual(["told held", "told silent", "line answer"]);
+    expect(lines(rig)).toEqual(["told held", "told silent", "line page"]);
   });
 
   test("A7: a question that has no answer does not hold back the claims after new rights", () => {
