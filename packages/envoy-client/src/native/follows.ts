@@ -292,7 +292,8 @@ function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "k
     word.list_seq === state.otherList?.listSeq
   )
     return state;
-  return { ...state, otherList: { after: state.calls, listSeq: word.list_seq } };
+  const { after = state.calls } = state.otherList ?? {};
+  return { ...state, otherList: { after, listSeq: word.list_seq } };
 }
 
 export function heartbeat(

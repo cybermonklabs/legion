@@ -1323,6 +1323,17 @@ test("RI1: new-rights sign-in repeats on changed without a host change until sto
   expect(nextList(state, 0)).toBeUndefined();
 });
 
+test("rule 13: a second number that comes while the question for the first is out asks nothing more", () => {
+  const beat = (state: Follows, list_seq: bigint | null) =>
+    heartbeat(state, state, knownMail({ log_id: "l1", list_seq }));
+  for (const second of [4n, null]) {
+    const asked = send(beat(signed(), 3n));
+    const next = beat(asked.state, second);
+    const answered = takeAnswer(next, asked.call, changed(list(6)), 0, () => 0);
+    expect(nextList(saved(answered), 0)).toBeUndefined();
+  }
+});
+
 test("FO9: a heartbeat-only list check ends at changed without a repeat", () => {
   let state = heartbeat(signed(), signed(), knownMail({ log_id: "l1", list_seq: 20n }));
   state = saved(answer(state, changed(list(20, ["remote"]))));

@@ -21,8 +21,8 @@ export function newRemovals(told: ToldRemovals, takenOff: TopicsByReason): reado
 
 /**
  * The removals that stay told after an answer: those that it names, and those whose notice was saved only after its
- * call had gone out. A list with the topic ends such a one too, since the topic was followed again: a newer one, or
- * the one that was stored for a call that itself added the topic, whatever its log is called.
+ * call had gone out, unless a newer list has the topic again. A stored answer to a try that itself added the topic ends
+ * each, whatever became of the topic there and whatever the log is called: the service took the removal away with it.
  */
 export function stillTold(
   told: ToldRemovals,
@@ -35,9 +35,10 @@ export function stillTold(
   return new Map(
     [...told].filter(
       ([topic, removal]) =>
-        named.has(topic) ||
-        (savedNews < removal.notice &&
-          !(list?.topics.includes(topic) && (added.includes(topic) || isNewer(list, removal.list))))
+        !added.includes(topic) &&
+        (named.has(topic) ||
+          (savedNews < removal.notice &&
+            !(list?.topics.includes(topic) && isNewer(list, removal.list))))
     )
   );
 }

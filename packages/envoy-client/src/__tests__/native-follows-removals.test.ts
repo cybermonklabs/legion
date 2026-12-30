@@ -408,6 +408,31 @@ describe("rule 10: a removal is told once", () => {
     }
   });
 
+  for (const [place, word] of [
+    ["refused", { refused: [{ topic: "T", reason: "list_full" }] }],
+    ["later", { later: { topics: ["T"], retry_after_ms: 1_000 } }],
+  ] as const)
+    test(`a stored answer with the topic in ${place} ends the removal too, so the next one and a list with it are told`, () => {
+      const state = wholeListAfterMark(tell(lost()), [marked()]);
+      expect(goes(state)).toEqual(["+T"]);
+      const next = answer(state, {
+        status: "stored",
+        list: list(13),
+        refused: [],
+        added: [],
+        ...word,
+      });
+      expect(words(next)).toEqual([OFF]);
+      expect(goes(saved(next))).toEqual([]);
+      expect(words(tell(saved(next), 15))).toEqual([OFF]);
+
+      const open = change(next, [follow("x", "X")]);
+      expect(words(answer(open, changed(without(15))))).toEqual([OFF, OFF]);
+      const back = answer(open, changed(list(9, ["T"], "l2")));
+      expect(words(back)).toEqual([OFF, BACK]);
+      expect(saved(back).savedList?.topics).toEqual(["T"]);
+    });
+
   test("a newer list without the topic, to an earlier call, leaves it told", () => {
     const { state, call } = send(change(following(), [follow("x", "X")]));
     const next = takeAnswer(tell(state, 12), call, changed(list(13)), 0, () => 0);
