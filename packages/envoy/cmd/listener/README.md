@@ -303,7 +303,9 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 4. the HTTP server shuts down within what is left of the budget;
 
-5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s), the cache watchers stop, and the NATS client drains (13 s).
+5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s), the cache watchers stop, and the NATS client drains while the lease's own connection closes (13 s for both);
+
+6. the listener writes its stopping record, and then the event lines still queued, until the stop's 28 s have passed.
 
 The process exits 1.
 A runtime must allow about 28 s after SIGTERM; give it 30 s.
@@ -697,7 +699,8 @@ the lease holder stamps the rest of the policy onto it and subscribes.
 The two-process and two-build tests start real listener binaries against one in-process NATS server, each behind a relay that can cut, freeze or delay its link.
 They carry the build tag `multiprocess`.
 `BUILD.bazel` partitions them into `listener_multiprocess_state_test` and the `listener_multiprocess_<group>_test` targets.
-The targets carry `x86_64` and `exclusive-if-local`; affected small targets run on pull requests as other small tests do.
+The targets carry `x86_64`; affected small targets run on pull requests as other small tests do.
+Those whose cases a time limit of a few seconds decides (`_MULTIPROCESS_ALONE` in `BUILD.bazel`, and `listener_multiprocess_state_test`) also carry `exclusive-if-local` and run alone; the others run beside other targets.
 For example, the standby-readiness rows run with `bazel test --config=ci //packages/envoy/cmd/listener:listener_multiprocess_readiness_test`.
 To run the same suite locally with `go test`:
 
