@@ -239,6 +239,65 @@ func TestGitHubSessionReportsUnreleasedGrantDecisions(t *testing.T) {
 	}
 }
 
+func TestGitHubSessionReportsLegacyOnlyForARoleWithoutAProfile(t *testing.T) {
+	for _, row := range []struct {
+		name, profile, code string
+		status              int
+		closed              bool
+		want                string
+		exit                int
+	}{
+		{name: "role without a GitHub session profile", profile: githubSessionAlias, status: http.StatusForbidden, code: "GITHUB_SESSION_PROFILE_ABSENT", want: "legacy\n"},
+		{name: "role step required", profile: githubSessionAlias, status: http.StatusForbidden, code: "GITHUB_ROLE_STEP_REQUIRED", exit: 1},
+		{name: "absent profile code on another status", profile: githubSessionAlias, status: http.StatusConflict, code: "GITHUB_SESSION_PROFILE_ABSENT", exit: 1},
+		{name: "read-only pilot profile", profile: "PILOT_READ", status: http.StatusForbidden, code: "GITHUB_SESSION_PROFILE_ABSENT", exit: 1},
+		{name: "broker not dialed", profile: githubSessionAlias, closed: true, want: "unreachable\n", exit: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var requests atomic.Int32
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/requests" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(row.status)
+				fmt.Fprintf(w, `{"code":%q,"error":"fixture refusal"}`, row.code)
+			}))
+			defer broker.Close()
+			if row.closed {
+				broker.Close()
+			}
+			dir := githubSessionTestDir(t)
+			cmd, ready, stop, diagnostics := startGitHubSession(t, broker.URL, newKeyDir(t), dir, row.profile)
+			defer stop.Close()
+			line, err := io.ReadAll(ready)
+			waitErr := cmd.Wait()
+			if err != nil || string(line) != row.want || cmd.ProcessState.ExitCode() != row.exit {
+				t.Fatalf("ready fd = %q (%v), exit %d (%v), want %q and exit %d: %s", line, err, cmd.ProcessState.ExitCode(), waitErr, row.want, row.exit, diagnostics)
+			}
+			wantRequests := int32(1)
+			if row.closed {
+				wantRequests = 0
+			}
+			if n := requests.Load(); n != wantRequests {
+				t.Fatalf("made %d broker requests, want %d", n, wantRequests)
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+				t.Fatalf("left %d runtime entries: %v", len(files), err)
+			}
+			if row.exit == 0 {
+				if diagnostics.Len() != 0 {
+					t.Fatalf("legacy disposition wrote a diagnostic: %s", diagnostics)
+				}
+			} else {
+				assertOneGitHubSessionDiagnostic(t, diagnostics.String())
+			}
+		})
+	}
+}
+
 func TestGitHubSessionAncestorAcceptsOnlyANonWritableNamespaceRoot(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

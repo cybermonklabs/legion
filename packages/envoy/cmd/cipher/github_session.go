@@ -43,9 +43,13 @@ const (
 	githubSessionReason            = "Use GitHub through the session socket"
 	githubPilotReason              = "Read GitHub CI status and logs through the session socket"
 	githubSessionUnavailableHeader = cipherwire.HeaderGitHubCipherUnreachable
+	githubSessionProfileAbsentCode = "GITHUB_SESSION_PROFILE_ABSENT"
+	githubSessionArchiveHost       = "codeload.github.com"
 )
 
 var errGitHubSessionGrantRefused = errors.New("the broker refused the GitHub session grant")
+
+var githubSessionAssetHosts = []string{"objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 
 type pilotGrantDecisionError string
 
@@ -152,6 +156,13 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 		return githubSessionRelease(ctx, c, bounded, *profile, locations, replaces)
 	}
 	grant, err := acquire(startup, "")
+	if roleMode && githubSessionProfileAbsent(err) {
+		if _, err := io.WriteString(ready, "legacy\n"); err != nil {
+			report(errors.New("the launcher did not receive the legacy disposition"))
+			return 1
+		}
+		return 0
+	}
 	if err != nil {
 		if roleMode && githubSessionDialFailed(err) {
 			_, _ = io.WriteString(ready, "unreachable\n")
@@ -160,6 +171,11 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 		return 1
 	}
 	return serveGitHubSession(ctx, startup, endStartup, root, *dir, ready, grant, acquire, stderr, report)
+}
+
+func githubSessionProfileAbsent(err error) bool {
+	var refusal *apiError
+	return errors.As(err, &refusal) && refusal.Status == http.StatusForbidden && refusal.Code == githubSessionProfileAbsentCode
 }
 
 type githubSessionGrant struct {
@@ -631,7 +647,32 @@ func (r *githubSessionRedirects) permits(req *http.Request) bool {
 
 func githubSessionDownload(u *url.URL) bool {
 	return u.Scheme == "https" && u.User == nil && u.Fragment == "" && u.RawQuery != "" && u.Port() == "" &&
-		(strings.HasSuffix(u.Host, ".actions.githubusercontent.com") || strings.HasSuffix(u.Host, ".blob.core.windows.net"))
+		(slices.Contains(githubSessionAssetHosts, u.Host) ||
+			strings.HasSuffix(u.Host, ".actions.githubusercontent.com") || strings.HasSuffix(u.Host, ".blob.core.windows.net"))
+}
+
+func githubSessionArchives(req *http.Request, u *url.URL) []*url.URL {
+	source := strings.Split(req.URL.Path, "/")
+	target := strings.SplitN(u.Path, "/", 5)
+	if req.Method != http.MethodGet && req.Method != http.MethodHead || u.Scheme != "https" || u.User != nil ||
+		u.Host != githubSessionArchiveHost || u.Fragment != "" || len(source) < 4 || len(target) != 5 ||
+		target[1] == "" || target[2] == "" || target[4] == "" {
+		return nil
+	}
+	var kind string
+	switch {
+	case len(source) >= 5 && source[1] == "repos" && fold.ASCII(source[2]+"/"+source[3]) == fold.ASCII(target[1]+"/"+target[2]):
+		kind = source[4]
+	case source[1] == "repositories" && source[2] != "" && strings.Trim(source[2], "0123456789") == "":
+		kind = source[3]
+	}
+	archive, ok := map[string]string{"tarball": "legacy.tar.gz", "zipball": "legacy.zip"}[kind]
+	if !ok || target[3] != archive {
+		return nil
+	}
+	release := *u
+	release.Path = strings.Join([]string{"", target[1], target[2], strings.TrimPrefix(archive, "legacy."), target[4]}, "/")
+	return []*url.URL{u, &release}
 }
 
 func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, download http.RoundTripper, redirects *githubSessionRedirects, stderr io.Writer, refused func()) http.Handler {
@@ -684,12 +725,18 @@ func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, dow
 				}
 				if auth != "" && len(locations) == 1 {
 					if location, err := res.Location(); err == nil {
+						archives := githubSessionArchives(res.Request, location)
 						switch {
 						case location.Scheme == "https" && location.User == nil &&
 							(location.Host == githubSessionAPI || uploads && location.Host == githubSessionUploads):
 							return nil
 						case githubSessionDownload(location):
 							redirects.record(location)
+							return nil
+						case archives != nil:
+							for _, archive := range archives {
+								redirects.record(archive)
+							}
 							return nil
 						}
 					}
@@ -723,6 +770,8 @@ func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, dow
 			apiProxy.ServeHTTP(w, r)
 		case bound || len(auth) > 0 && !matches:
 			http.Error(w, "the GitHub session accepts only its sentinel", http.StatusForbidden)
+		case len(auth) > 0 && (r.Host == githubSessionArchiveHost || slices.Contains(githubSessionAssetHosts, r.Host)):
+			http.Error(w, "the GitHub session sends this download without a credential", http.StatusForbidden)
 		case redirects.permits(r):
 			downloadProxy.ServeHTTP(w, r)
 		default:
