@@ -42,6 +42,9 @@ GUIDES = {
 }
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
 
+DESIGN_ROOTS = ('packages/dispatch/web/src/', 'packages/proof-editor/src/')
+DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.design.jsonc'}
+
 GAZELLE_INPUTS = (
     '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
     *(':(glob)**/' + name for name in (
@@ -100,6 +103,9 @@ def changed_inputs(base, head):
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     before, old_paths = tree_files(base)
     after, paths = tree_files(head)
+    for package in after:
+        if package == 'scripts/biome-design' or package.startswith('scripts/biome-design/'):
+            sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
     script_tests = set()
     entries = False
@@ -114,6 +120,13 @@ def changed_inputs(base, head):
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         build_changed |= boundary
+        if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
+            script_tests.add('check_biome_design')
+            if PurePosixPath(path).name in DESIGN_CONFIGS:
+                script_tests.add('check_biome_design_test')
+        if (path in ('bun.lock', 'scripts/package.json', 'scripts/check-biome-design.sh', 'MODULE.bazel') or
+                (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
+            script_tests.add('check_biome_design_test')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):

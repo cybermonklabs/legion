@@ -674,6 +674,45 @@ describe("the activity pane", () => {
     expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
     expect(screen.queryByTestId("agent-activity-toggle")).not.toBeInTheDocument();
   });
+
+  test("at 390 px a pill opens its list in a sheet with a ×, focus goes into it and back to the pill, and after a press outside closes it the message box takes letters", async () => {
+    setPageWidth(390);
+    openStopView().frame(PLAN);
+    const pill = await screen.findByRole("button", { name: /^0\/2 done/ });
+    await userEvent.click(pill);
+    const sheet = await screen.findByRole("dialog", { name: "To-do" });
+    await waitFor(() => expect(sheet).toHaveFocus());
+    expect(sheet).toHaveAttribute("data-sheet");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Close To-do" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(pill).toHaveFocus();
+
+    await userEvent.click(pill);
+    await screen.findByRole("dialog", { name: "To-do" });
+    await userEvent.click(screen.getByTestId("agent-thread"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const box = within(screen.getByTestId("agent-composer")).getByRole("textbox");
+    await userEvent.click(box);
+    await userEvent.keyboard("q");
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("q");
+  });
+
+  test("at 800 px with the pane closed a pill opens its list in a popover with no ×, and focus goes into it and back to the pill", async () => {
+    setPageWidth(800);
+    openStopView().frame(PLAN);
+    await screen.findByTestId("agent-activity-pane");
+    await userEvent.click(toggle());
+    const pill = await screen.findByRole("button", { name: /^0\/2 done/ });
+    await userEvent.click(pill);
+    const popover = await screen.findByRole("dialog", { name: "To-do" });
+    await waitFor(() => expect(popover).toHaveFocus());
+    expect(popover).not.toHaveAttribute("data-sheet");
+    expect(within(popover).queryByRole("button", { name: "Close To-do" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(pill).toHaveFocus();
+  });
 });
 
 describe("Stop", () => {

@@ -11,6 +11,7 @@ import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
+import { threadEventsQuery } from "../../issue-threads/thread-events";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -24,7 +25,7 @@ import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
+import { commentThreadsQuery, messageThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
