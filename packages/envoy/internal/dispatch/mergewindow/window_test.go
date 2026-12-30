@@ -1450,6 +1450,19 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 		}
 		requireHeadKind(t, judge(asIs, peers...), 2, "action_required", mergewindow.ConflictsWithBase, "")
 	})
+	t.Run("a confirmed holder beside more unread peers than a completion tries", func(t *testing.T) {
+		peers := []mergewindow.PullRequest{pull(3, issueAt("ACME", 10))}
+		for n := 4; n <= 8; n++ {
+			peers = append(peers, pull(n, owed(n)))
+		}
+		head, subject := verdictOf(t, judge(asIs, peers...), 2)
+		if head.Conclusion != "failure" || !strings.HasPrefix(head.Title, "Held by #3") {
+			t.Fatalf("#2 has a known holder and still owes peer facts: got %s titled %q, want failure naming #3", head.Conclusion, head.Title)
+		}
+		if !slices.Contains(subject.Unread, "the Dispatch issue of #4") {
+			t.Fatalf("#2 lost its unread peer facts: %+v", subject)
+		}
+	})
 	t.Run("its own issue not read", func(t *testing.T) {
 		_, v := verdictOf(t, judge(func(p *mergewindow.PullRequest) { p.Rank = owed(2) }, pull(3, owed(3))), 2)
 		if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the Dispatch issue of #2") {
