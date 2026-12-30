@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -426,6 +427,77 @@ func TestAClaudeLaunchCarriesItsMCPDocumentAsALauncherFile(t *testing.T) {
 	}
 	if _, carried := omp.Files[claudeMCPFile]; carried {
 		t.Errorf("an Oh My Pi launch carries %s: %v", claudeMCPFile, slices.Sorted(maps.Keys(omp.Files)))
+	}
+}
+
+func TestModelKeyCommandFilesArePrivateToClaudeLaunches(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "LEGION_CLAUDE_MODEL_KEY_COMMAND"
+	command := "cat " + filepath.Join(t.TempDir(), "model-key")
+	for _, tc := range []struct {
+		name        string
+		spec        runtime.SpawnSpec
+		withCommand bool
+	}{
+		{"Claude launch", claudeWorkerSpec(t), true},
+		{"Claude resume without a command", claudeResumeSpec(t), false},
+		{"Claude resume", claudeResumeSpec(t), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.withCommand {
+				tc.spec.Secrets[key] = command
+			}
+			start := launcherCommand(launchOf(t, r, tc.spec), r)
+			env := startEnv(start)
+			file, carriesFile := start.Files[key]
+			pointer, setsPointer := env[key+"_FILE"]
+			if tc.withCommand {
+				if !carriesFile || file != command || !setsPointer {
+					t.Error("the Claude start frame lacks the configured command file or its pointer")
+				}
+			} else if carriesFile || setsPointer {
+				t.Error("the unconfigured Claude resume inherited a command file or pointer")
+			}
+			if !slices.Contains(start.Argv, "claude-bridge") {
+				t.Error("the start frame does not run the Claude bridge")
+			}
+			configs := 0
+			for i, arg := range start.Argv {
+				if arg != "--mcp-config" {
+					continue
+				}
+				configs++
+				if i+1 == len(start.Argv) {
+					t.Fatal("the Claude launch's --mcp-config has no argument")
+				}
+				config := start.Argv[i+1]
+				if !filepath.IsAbs(config) || filepath.Base(config) != claudeMCPFile || start.Files[filepath.Base(config)] == "" {
+					t.Fatal("the Claude launch does not name its staged MCP document")
+				}
+				if tc.withCommand && (filepath.Base(pointer) != key || filepath.Dir(pointer) != filepath.Dir(config)) {
+					t.Error("the command pointer does not name the command file beside the launch's MCP document")
+				}
+			}
+			if configs == 0 {
+				t.Error("the Claude launch does not read an MCP document")
+			}
+			containsCommand := func(value string) bool { return strings.Contains(value, command) }
+			if _, set := env[key]; set || slices.ContainsFunc(start.Env, containsCommand) || slices.ContainsFunc(start.Argv, containsCommand) {
+				t.Error("the command text is carried in the sandbox environment or arguments")
+			}
+			for name, content := range start.Files {
+				if name != key && containsCommand(content) {
+					t.Error("the command text is carried in another sandbox launch file")
+				}
+			}
+			if start.ResumeFile != tc.spec.ResumeSessionFile {
+				t.Error("the start frame did not preserve the requested Claude resume")
+			}
+		})
 	}
 }
 

@@ -415,6 +415,18 @@ func (d *durableNames) physicalConfig(config jetstream.ConsumerConfig, name stri
 	return config
 }
 
+func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	d.mu.Lock()
+	js, open := d.generations[physical]
+	d.mu.Unlock()
+	if !open {
+		return nil, fmt.Errorf("read consumer %s on: %w", physical, nats.ErrConnectionClosed)
+	}
+	consumer, err := js.Consumer(ctx, notificationStream, physical)
+	eventline.APIError("durableNames.again", "CONSUMER.INFO", err)
+	return consumer, err
+}
+
 type durableServer struct{ d *durableNames }
 
 func (s durableServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {

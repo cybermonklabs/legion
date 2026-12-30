@@ -110,8 +110,8 @@ func (r *recordReader) heartbeatMailRequest() *HeartbeatMailRequest {
 		mail.AtHost = mailboxesOf(r, "at_host", func(members *recordReader, session string) uint64 {
 			return members.integerWithin(session, 1, JSONSequenceMax)
 		})
-		if len(mail.AtHost) > HeartbeatMailMaxMailboxes {
-			r.fail("at_host names more than %d mailboxes", HeartbeatMailMaxMailboxes)
+		if len(mail.AtHost) > SessionMaxMailboxes {
+			r.fail("at_host names more than %d mailboxes", SessionMaxMailboxes)
 		}
 	}
 	return mail

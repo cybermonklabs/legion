@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The TypeScript and Go codecs of session mail follow version 62 of the calls. A list and its base
+  The TypeScript and Go codecs of session mail follow version 102 of the calls. A list and its base
   require the list's `write` id. Lists and `no_list` name their stay on the path in optional `came_by`;
   `stored` and `changed` can carry the gap of a lost list. Known heartbeat mail pairs `list_write`
   with `list_seq`, both null only when no list is in force. Each page or list gap requires `gap_id`,

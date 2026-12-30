@@ -21,6 +21,7 @@ import {
   present,
   readAnswer,
   readSessionMailPageGap,
+  SESSION_MAX_MAILBOXES,
   type SessionCallAnswer,
   type SessionGapId,
   type SessionMailPageGap,
@@ -41,8 +42,10 @@ import { SUBJECT_MAX_BYTES } from "./subject";
 
 export {
   SESSION_CALL_REFUSALS,
+  SESSION_MAX_MAILBOXES,
   SESSION_STORE_ID_MAX_BYTES,
   SESSION_STORE_ID_PATTERN,
+  SESSION_WORD_MAX_BYTES,
   SESSION_WORD_PATTERN,
   type SessionCallAnswer,
   type SessionCallRefusal,
@@ -107,11 +110,10 @@ export const REFUSE_KINDS = [
   AGENT_INPUT_REFUSED,
   "host_refused",
 ] as const;
-/** The most copies, gaps, copies given again and mailboxes of one page. */
+/** The most copies, gaps and copies given again of one page. */
 export const SESSION_MAIL_PAGE_MAX_COPIES = 100;
 export const SESSION_MAIL_PAGE_MAX_GAPS = 32;
 export const SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN = 16;
-export const SESSION_MAIL_PAGE_MAX_MAILBOXES = 64;
 /**
  * How far a mailbox is read or handled. Both numbers are 0 before its first copy. `log_seq` alone is 0 behind a gap
  * that names no message of the log, where no copy came before it.
@@ -563,7 +565,7 @@ function readCopies(
 function readPage(reader: RecordReader): SessionMailPage {
   const log_id = storeId(reader, "log_id");
   const through = readPlaces(reader, "through", log_id);
-  atMost(reader, SESSION_MAIL_PAGE_MAX_MAILBOXES, "mailboxes", through.size);
+  atMost(reader, SESSION_MAX_MAILBOXES, "mailboxes", through.size);
   const more = reader.boolean("more");
   const waits = reader.has("retry_after_ms");
   if (more && waits) reader.fail("retry_after_ms beside more");

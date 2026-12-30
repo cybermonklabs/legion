@@ -1,0 +1,56 @@
+package core
+
+import (
+	"net/http"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+type RunReportRecovery struct {
+	Receipt string          `json:"receipt"`
+	Answer  *report.Receipt `json:"answer,omitempty"`
+}
+
+type RunReportTarget struct {
+	Issue, Run, Receipt string `json:"-" dispatch:"private"`
+}
+
+func RunReportTargetOf(r *http.Request) (RunReportTarget, error) {
+	id, err := RunReportUUID("run", r.PathValue("run"))
+	if err != nil {
+		return RunReportTarget{}, err
+	}
+	target := RunReportTarget{Issue: r.PathValue("key"), Run: id}
+	if receipt := r.PathValue("receipt"); receipt != "" {
+		target.Receipt, err = RunReportUUID("receipt", receipt)
+	}
+	return target, err
+}
+
+func RunReportUUID(name, value string) (string, error) {
+	id, err := uuid.Parse(value)
+	if err != nil || id == uuid.Nil {
+		return "", Errorf(apicode.RunReportInput, "%s must be a nonzero UUID", name)
+	}
+	return id.String(), nil
+}
+
+const (
+	reportSessionRefusal = "the report requires the launch's exact worker session, proven by its credential, or forwarding by the issue's own proven daemon"
+	ReportDaemonRefusal  = "only the issue's own proven daemon can change its launch or a receipt's disposition"
+)
+
+var (
+	ErrReportSession = Errorf(apicode.RunReportForbidden, reportSessionRefusal)
+
+	ErrReportStale = Errorf(apicode.RunReportConflict, "the run or launch is not current")
+)
+
+func (writer IssueWriter) provesReportSession() bool {
+	return writer.Credential != nil && !writer.Credential.Delegated && writer.Caller.Proven &&
+		CredentialProvesSession(writer.Caller) && writer.Credential.Session == writer.Caller.ID
+}

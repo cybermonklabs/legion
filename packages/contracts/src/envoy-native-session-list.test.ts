@@ -80,6 +80,8 @@ test("an encoder refuses what its decoder refuses", () => {
   expect(refused({ replaces: ["ses_b"] })).toBeUndefined();
   expect(refused({ start: true })).toContain("only one of start and presence");
   expect(refused({ whole: true })).toContain("without start");
+  expect(refused({ last_write: null })).toContain("only one of whole and last_write");
+  expect(refused({ came_by: null })).toContain("only one of whole and came_by");
   expect(refused({ base: { log_id: "", list_seq: 1n, write: "4f".repeat(16) } })).toContain(
     "log_id"
   );
@@ -176,7 +178,7 @@ test("an answer leaves out what is empty", () => {
   const later = { topics: [], retry_after_ms: 1 };
   for (const result of [
     { status: "changed", list, context_id: "5e".repeat(32), lacks },
-    { status: "no_list", lacks },
+    { status: "no_list", last_write: null, lacks },
     { status: "stored", list, added: [], refused: [], later },
   ] as const) {
     const text = lists.encodeSessionListAnswer({ request_id: "0".repeat(32), result });
@@ -238,13 +240,14 @@ test("list answers carry only their own gap and move fields", () => {
   for (const result of [
     { status: "stored", list, added: [], refused: [], gap },
     { status: "changed", list, context_id: "5e".repeat(32), gap },
-    { status: "no_list", came_by: 1n },
+    { status: "no_list", last_write: "4f".repeat(16), came_by: 1n },
+    { status: "no_list", last_write: null },
   ] as const) {
     const answer = { request_id: "0".repeat(32), result };
     expect(lists.decodeSessionListAnswer(lists.encodeSessionListAnswer(answer))).toEqual(answer);
   }
   for (const status of ["no_list", "ended"] as const) {
-    const result = { status, gap };
+    const result = { status, last_write: null, gap };
     expect(() => lists.encodeSessionListAnswer({ request_id: "0".repeat(32), result })).toThrow(
       /gap/
     );
@@ -265,7 +268,7 @@ test("list answers carry only their own gap and move fields", () => {
   expect(() =>
     lists.encodeSessionListAnswer({
       request_id: "0".repeat(32),
-      result: { status: "no_list", came_by: 0n },
+      result: { status: "no_list", last_write: null, came_by: 0n },
     })
   ).toThrow(/came_by/);
 });

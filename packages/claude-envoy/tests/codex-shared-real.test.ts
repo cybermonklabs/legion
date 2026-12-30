@@ -1285,6 +1285,7 @@ async function setup() {
     driving: false,
     selfSubscribed: true,
     plugin: { name: "@legion/envoy-client", version: "codex-shared-verification" },
+    transcriptSources: { kind: "none" },
     delivery: delivery.registration(),
   })
   delivery.answered(answer.delivery)

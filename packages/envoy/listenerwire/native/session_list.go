@@ -22,7 +22,11 @@ type SessionListBase struct {
 // Base is the list on which the change rests, kept after no_list and an own end, or nil for none. Add and Remove
 // are topics whose change was never answered. With Whole, only beside Start after no_list, Add is the list saved
 // under Base, unless no_list's CameBy differs from the saved list's: then it is what the agent follows now.
-// Unanswered changes follow it. Start is a program's first list, with its Presence. Saved names topics saved now.
+// Unanswered changes follow it. LastWrite and CameBy are those of the no_list which the whole list answers, and
+// stand only beside Whole: the service takes the list only while both still hold, so a late one undoes no end and
+// counts for no other stay on the path. LastWrite is empty for the null of a session without an entry, and CameBy
+// is 0 for the null of one that never moved. Start is a program's first list, with its Presence. Saved names
+// topics saved now.
 // NewSession is true from a program that starts the session for the first time, on an empty conversation
 // and with no earlier start in its record, whoever
 // made the session's id. Replaces are the sessions that this one replaced, the newest first and at most
@@ -48,6 +52,8 @@ type SessionListRequest struct {
 	Add             []string
 	Remove          []string
 	Whole           bool
+	LastWrite       string
+	CameBy          uint64
 	Saved           []string
 	NewSession      bool
 	Replaces        []string
@@ -88,15 +94,15 @@ type SessionListLacks struct {
 	Others   bool
 }
 
-// SessionTopicRefusal is a topic of the request that is not followed, and in Instead the one to follow in its
-// place, where there is one. A session gives its host a Reason of a later release as it stands.
+// SessionTopicRefusal is a topic of the request, or of the path before, that is not followed, and in Instead the
+// one to follow in its place, where there is one. A session gives its host a Reason of a later release as it stands.
 type SessionTopicRefusal struct {
 	Topic   string
 	Reason  string
 	Instead string
 }
 
-// SessionTopicsLater are topics of the request that cannot be judged now.
+// SessionTopicsLater are topics of the request, or of the path before, that cannot be judged now.
 type SessionTopicsLater struct {
 	Topics       []string
 	RetryAfterMs uint64
@@ -125,13 +131,15 @@ type SessionReplaced struct {
 // a request to restore it. The host saves it with the list and Base, and tells its agent once per list
 // taken with that gap, even if a page already showed it. CameBy of no_list is the move of the next list,
 // 0 if the session never moved. If different from the saved list's, the whole list comes from what the
-// agent follows now, not that saved list.
+// agent follows now, not that saved list. LastWrite of no_list names the session's last entry in the log, and is
+// empty for the null of a session without one.
 type SessionListResult struct {
 	Status          string
 	List            *SessionList
 	ContextID       string
 	Lacks           *SessionListLacks
 	CameBy          uint64
+	LastWrite       string
 	Gap             *SessionMailPageGap
 	Added           []string
 	Refused         []SessionTopicRefusal
@@ -228,6 +236,27 @@ func (r *recordReader) replaces() []string {
 	return replaces
 }
 
+func (r *recordReader) lastWrite() string {
+	if r.has("last_write") && isJSONNull(r.fields["last_write"]) {
+		return ""
+	}
+	return r.hexID("last_write")
+}
+
+func (r *recordReader) stay() uint64 {
+	if r.has("came_by") && isJSONNull(r.fields["came_by"]) {
+		return 0
+	}
+	return r.integerWithin("came_by", 1, JSONSequenceMax)
+}
+
+func (o *markObject) lastWrite(write string) *markObject {
+	if write == "" {
+		return o.raw("last_write", []byte("null"))
+	}
+	return o.text("last_write", write)
+}
+
 func (r *recordReader) listChange(c *SessionListRequest) {
 	c.Start, c.Whole = r.boolean("start"), r.boolean("whole")
 	if r.failed() == nil && !isJSONNull(r.fields["base"]) {
@@ -237,6 +266,10 @@ func (r *recordReader) listChange(c *SessionListRequest) {
 	switch {
 	case c.Whole && !c.Start:
 		r.fail("a whole list without start")
+	case c.Whole != r.has("last_write"):
+		r.fail("only one of whole and last_write")
+	case c.Whole != r.has("came_by"):
+		r.fail("only one of whole and came_by")
 	case c.Start != r.has("presence"):
 		r.fail("only one of start and presence")
 	case !c.Start && r.has("path_change"):
@@ -246,6 +279,9 @@ func (r *recordReader) listChange(c *SessionListRequest) {
 	}
 	c.Add, c.Remove, c.Saved, c.NewSession = r.texts("add"), r.texts("remove"), r.texts("saved"), r.boolean("new_session")
 	c.Replaces = r.replaces()
+	if c.Whole {
+		c.LastWrite, c.CameBy = r.lastWrite(), r.stay()
+	}
 	if c.Start && r.failed() == nil {
 		presence := r.object("presence", r.fields["presence"]).presence()
 		c.Presence = &presence
@@ -261,7 +297,7 @@ func (r *recordReader) listChange(c *SessionListRequest) {
 func EncodeSessionListRequest(c SessionListRequest) ([]byte, error) {
 	o := newMarkObject().text("request_id", c.RequestID)
 	if c.End != "" {
-		if c.Start || c.Whole || c.NewSession || c.Base != nil || c.Replaces != nil || c.Presence != nil || c.PathChange != nil || c.PathChangeSaved != "" || len(c.Add)+len(c.Remove)+len(c.Saved) != 0 {
+		if c.Start || c.Whole || c.LastWrite != "" || c.CameBy != 0 || c.NewSession || c.Base != nil || c.Replaces != nil || c.Presence != nil || c.PathChange != nil || c.PathChangeSaved != "" || len(c.Add)+len(c.Remove)+len(c.Saved) != 0 {
 			return nil, fmt.Errorf("native: the end of a list beside a change")
 		}
 		return checked(o.boolean("end", true).text("list_id", c.End).bytes(), DecodeSessionListRequest)
@@ -272,7 +308,16 @@ func EncodeSessionListRequest(c SessionListRequest) ([]byte, error) {
 	} else {
 		o.object("base", newMarkObject().listBase(*c.Base))
 	}
-	o.texts("add", c.Add).texts("remove", c.Remove).boolean("whole", c.Whole).texts("saved", c.Saved).boolean("new_session", c.NewSession)
+	o.texts("add", c.Add).texts("remove", c.Remove).boolean("whole", c.Whole)
+	if c.Whole || c.LastWrite != "" || c.CameBy != 0 {
+		o.lastWrite(c.LastWrite)
+		if c.CameBy == 0 {
+			o.raw("came_by", []byte("null"))
+		} else {
+			o.number("came_by", c.CameBy)
+		}
+	}
+	o.texts("saved", c.Saved).boolean("new_session", c.NewSession)
 	if c.Replaces != nil {
 		o.texts("replaces", c.Replaces)
 	}
@@ -364,7 +409,7 @@ func (r *recordReader) listResult() SessionListResult {
 		return result
 	}
 	if result.Status == SessionListStatusNoList {
-		result.Lacks, result.CameBy = r.lacks(), r.cameBy()
+		result.LastWrite, result.Lacks, result.CameBy = r.lastWrite(), r.lacks(), r.cameBy()
 		return result
 	}
 	result.List = r.object("list", r.fields["list"]).sessionList()
@@ -434,6 +479,9 @@ func (s SessionListResult) object() *markObject {
 	if s.Status == SessionListStatusChanged {
 		o.text("context_id", s.ContextID)
 	}
+	if s.Status == SessionListStatusNoList {
+		o.lastWrite(s.LastWrite)
+	}
 	if lacks := s.Lacks.orNil(); lacks != nil {
 		o.object("lacks", newMarkObject().texts("projects", lacks.Projects).boolean("others", lacks.Others))
 	}
@@ -478,7 +526,7 @@ func DecodeSessionListAnswer(raw []byte) (SessionCallAnswer[SessionListResult], 
 func EncodeSessionListAnswer(a SessionCallAnswer[SessionListResult]) ([]byte, error) {
 	if s := a.Result; s != nil {
 		stored, changed, none := s.Status == SessionListStatusStored, s.Status == SessionListStatusChanged, s.Status == SessionListStatusNoList
-		if s.List != nil && !stored && !changed || s.ContextID != "" && !changed || s.Lacks != nil && !changed && !none || s.CameBy != 0 && !none || s.Gap != nil && !stored && !changed ||
+		if s.List != nil && !stored && !changed || s.ContextID != "" && !changed || s.Lacks != nil && !changed && !none || s.CameBy != 0 && !none || s.LastWrite != "" && !none || s.Gap != nil && !stored && !changed ||
 			!stored && (len(s.Added)+len(s.Refused) != 0 || s.Later != nil || s.Replaced != nil || s.PathChangeSaved != "") {
 			return nil, fmt.Errorf("native: the result %q of a list has a field of another one", s.Status)
 		}

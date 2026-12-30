@@ -1,0 +1,5 @@
+kind: Fixed
+body: Distinct Dispatch step runs on the same issue can commit independently.
+time: 2026-12-29T23:08:54Z
+custom:
+  Issue: dispatch-step-write-lock

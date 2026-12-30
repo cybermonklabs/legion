@@ -509,3 +509,31 @@ func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		}
 	}
 }
+
+func TestASessionPageHoldsAtMostAHundredCopies(t *testing.T) {
+	page := func(count uint64) native.SessionCallAnswer[native.SessionMailPage] {
+		p := native.SessionMailPage{MailboxID: "m", LogID: "l", Through: map[string]native.SessionPlace{"ses_a": {Seq: count, LogID: "l", LogSeq: count}}}
+		for seq := uint64(1); seq <= count; seq++ {
+			p.Copies = append(p.Copies, native.SessionMailCopy{
+				Session: "ses_a", Seq: seq, Before: seq - 1, LogID: "l", LogSeq: seq, ListSeq: 1, MessageID: strings.Repeat("a", 64),
+				Kind: native.SessionMailCopyKindProjectRemoved, HandledElsewhere: native.SessionHandledElsewhereNo, FirstAt: 1, OriginProject: "ACME",
+			})
+		}
+		return native.SessionCallAnswer[native.SessionMailPage]{RequestID: sessionCallID, Result: &p}
+	}
+	most := page(100)
+	raw, err := native.EncodeSessionMailAnswer(most)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := native.DecodeSessionMailAnswer(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(read.Result.Copies, most.Result.Copies) {
+		t.Errorf("100 copies are read as %+v", read.Result.Copies)
+	}
+	if _, err := native.EncodeSessionMailAnswer(page(101)); err == nil || !strings.HasSuffix(err.Error(), "101 copies, more than 100") {
+		t.Errorf("101 copies are refused with %v", err)
+	}
+}

@@ -334,3 +334,24 @@ test("the reason of a refusal carries the fields of its own kind alone", () => {
   expect(refused({ kind: "host_refused", format: 3 })).toContain("of another one");
   expect(refused({ kind: "agent_input_refused" })).toContain("case is not one lowercase word");
 });
+
+test("a page holds at most 100 copies", () => {
+  const page = (count: number): mail.SessionMailPage => ({
+    mailbox_id: "m",
+    log_id: "l",
+    through: new Map([["ses_a", { ...place, seq: BigInt(count) }]]),
+    more: false,
+    gaps: [],
+    given_again: [],
+    copies: Array.from({ length: count }, (_, i) => ({
+      ...message,
+      seq: BigInt(i + 1),
+      before: BigInt(i),
+    })),
+  });
+  const most = { request_id, result: page(100) };
+  expect(mail.decodeSessionMailAnswer(mail.encodeSessionMailAnswer(most))).toEqual(most);
+  expect(
+    refusalOf(() => mail.encodeSessionMailAnswer({ request_id, result: page(101) }))
+  ).toEndWith("101 copies, more than 100");
+});

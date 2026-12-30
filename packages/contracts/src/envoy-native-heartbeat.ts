@@ -14,6 +14,7 @@ import {
   mapText,
   milliseconds,
   present,
+  SESSION_MAX_MAILBOXES,
   storeId,
   takenOff,
   textsText,
@@ -25,8 +26,6 @@ export const HEARTBEAT_ANSWER_WAIT_MS = 10_000;
 export const HEARTBEAT_PAUSE_MAX_MS = 30_000;
 /** The service's wait after unreadable request mail; the valid presence is still stored. */
 export const HEARTBEAT_MAIL_RETRY_MS = 60_000;
-/** The most mailboxes, its own and those of replaced sessions, whose copies a program names. */
-export const HEARTBEAT_MAIL_MAX_MAILBOXES = 64;
 
 export const HEARTBEAT_MAIL_STATES = ["known", "unknown"] as const;
 
@@ -109,8 +108,8 @@ function readMailRequest(reader: RecordReader): HeartbeatMailRequest {
   if (!reader.has("mailbox_id")) return {};
   const mailbox_id = storeId(reader, "mailbox_id");
   const at_host = mailboxes(reader, "at_host", (members, session) => count(members, session));
-  if (at_host.size > HEARTBEAT_MAIL_MAX_MAILBOXES) {
-    reader.fail(`at_host names more than ${HEARTBEAT_MAIL_MAX_MAILBOXES} mailboxes`);
+  if (at_host.size > SESSION_MAX_MAILBOXES) {
+    reader.fail(`at_host names more than ${SESSION_MAX_MAILBOXES} mailboxes`);
   }
   return { mailbox_id, at_host };
 }

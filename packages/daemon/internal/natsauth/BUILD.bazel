@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/fault",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
@@ -43,7 +44,6 @@ go_test(
     tags = [],  # keep
     deps = [
         "//packages/daemon/internal/bootprobe",
-        "//packages/daemon/internal/notify",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",

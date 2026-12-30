@@ -53,6 +53,7 @@ export const SESSION_TOPIC_REASONS = [
   "limited_member",
   "raw_ci",
   "ci_not_yet",
+  "not_taken_over",
   "no_right",
   "list_full",
 ] as const;
@@ -88,6 +89,9 @@ export interface SessionListBase {
  * end, or null for none. `add` and `remove` are the topics whose change was never answered. With `whole`,
  * only beside `start` after `no_list`, `add` is the list saved under that base, unless `no_list.came_by`
  * differs from the saved list's: then it is what the agent follows now. Unanswered changes follow it.
+ * A whole list, and no other, has `last_write` and `came_by`: those of the `no_list` that it answers, each null
+ * where that named none. The service takes the list only while both still hold, so a late one undoes no end and
+ * counts for no other stay on the path.
  * `start` is true for a program's first list, which has the `presence` of the session.
  * `saved` are the topics of an earlier answer that the host has saved now.
  * `new_session` is true from a program that starts the session for the
@@ -111,6 +115,8 @@ export interface SessionListChange {
   readonly add: readonly string[];
   readonly remove: readonly string[];
   readonly whole: boolean;
+  readonly last_write?: string | null;
+  readonly came_by?: bigint | null;
   readonly saved: readonly string[];
   readonly new_session: boolean;
   readonly replaces?: readonly string[];
@@ -164,14 +170,17 @@ export interface SessionListLacks {
   readonly others: boolean;
 }
 
-/** A topic of the request that is not followed, and the one to follow in its place, where there is one. */
+/**
+ * A topic of the request, or of the path before, that is not followed, and the one to follow in its place,
+ * where there is one.
+ */
 export interface SessionTopicRefusal {
   readonly topic: string;
   readonly reason: string;
   readonly instead?: string;
 }
 
-/** Topics of the request that cannot be judged now. */
+/** Topics of the request, or of the path before, that cannot be judged now. */
 export interface SessionTopicsLater {
   readonly topics: readonly string[];
   readonly retry_after_ms: number;
@@ -199,7 +208,8 @@ export interface SessionReplaced {
  * list ends a request to restore it. The host saves it with the list and its base, and tells its agent
  * once for each list taken with that gap, even if a page already showed it. `came_by` of `no_list` is the
  * move of the next list, absent if the session never moved. A different one from the saved list means
- * the whole list must come from what the agent follows now, not that saved list.
+ * the whole list must come from what the agent follows now, not that saved list. `last_write` names the
+ * session's last entry in the log, or is null where it has none.
  */
 export type SessionListResult =
   | {
@@ -219,7 +229,12 @@ export type SessionListResult =
       readonly lacks?: SessionListLacks;
       readonly gap?: SessionMailPageGap;
     }
-  | { readonly status: "no_list"; readonly lacks?: SessionListLacks; readonly came_by?: bigint }
+  | {
+      readonly status: "no_list";
+      readonly last_write: string | null;
+      readonly lacks?: SessionListLacks;
+      readonly came_by?: bigint;
+    }
   | { readonly status: "ended" };
 
 function readBase(reader: RecordReader): SessionListBase {
@@ -230,12 +245,24 @@ function readBase(reader: RecordReader): SessionListBase {
   };
 }
 
+function orNull(value: string | null): string {
+  return value === null ? "null" : quoted(value);
+}
+
 function baseTexts(base: SessionListBase): Field[] {
   return [
     ["log_id", quoted(base.log_id)],
     ["list_seq", number(base.list_seq)],
     ["write", quoted(base.write)],
   ];
+}
+
+function readStay(reader: RecordReader): { readonly came_by: bigint | null } {
+  return { came_by: reader.isNull("came_by") ? null : count(reader, "came_by") };
+}
+
+function readLastWrite(reader: RecordReader): { readonly last_write: string | null } {
+  return { last_write: reader.isNull("last_write") ? null : hexId(reader, "last_write") };
 }
 
 function readPathChangeSaved(reader: RecordReader): { readonly path_change_saved?: string } {
@@ -274,6 +301,8 @@ export function decodeSessionListRequest(body: string | Uint8Array): SessionList
   const whole = reader.boolean("whole");
   const base = reader.isNull("base") ? null : readBase(reader.object("base"));
   if (whole && !start) reader.fail("a whole list without start");
+  if (whole !== reader.has("last_write")) reader.fail("only one of whole and last_write");
+  if (whole !== reader.has("came_by")) reader.fail("only one of whole and came_by");
   if (start !== reader.has("presence")) reader.fail("only one of start and presence");
   for (const key of ["path_change", "path_change_saved"]) {
     if (!start && reader.has(key)) reader.fail(`${key} without start`);
@@ -285,6 +314,7 @@ export function decodeSessionListRequest(body: string | Uint8Array): SessionList
     add: texts(reader, "add"),
     remove: texts(reader, "remove"),
     whole,
+    ...(whole ? { ...readLastWrite(reader), ...readStay(reader) } : {}),
     saved: texts(reader, "saved"),
     new_session: reader.boolean("new_session"),
     ...readReplaces(reader),
@@ -309,6 +339,8 @@ export function encodeSessionListRequest(request: SessionListRequest): string {
           ["add", textsText(request.add)],
           ["remove", textsText(request.remove)],
           ["whole", String(request.whole)],
+          ...present("last_write", request.last_write, orNull),
+          ...present("came_by", request.came_by, String),
           ["saved", textsText(request.saved)],
           ["new_session", String(request.new_session)],
           ...present("replaces", request.replaces, textsText),
@@ -381,6 +413,7 @@ function readResult(reader: RecordReader): SessionListResult {
   if (status === "no_list")
     return {
       status,
+      ...readLastWrite(reader),
       ...readLacks(reader),
       ...(reader.has("came_by") ? { came_by: count(reader, "came_by") } : {}),
     };
@@ -492,6 +525,7 @@ function resultText(result: SessionListResult): string {
     ["status", quoted(result.status)],
     ...("list" in result ? ([["list", listText(result.list)]] as const) : []),
     ...(result.status === "changed" ? ([["context_id", quoted(result.context_id)]] as const) : []),
+    ...(result.status === "no_list" ? ([["last_write", orNull(result.last_write)]] as const) : []),
     ...("lacks" in result ? lacksTexts(result.lacks) : []),
     ...(result.status === "no_list" ? present("came_by", result.came_by, number) : []),
     ...(result.status === "stored"
