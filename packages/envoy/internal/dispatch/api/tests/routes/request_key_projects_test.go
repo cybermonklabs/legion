@@ -18,7 +18,8 @@ const keptItem = "00000000-0000-4000-8000-0000000000a1"
 
 type keptPoint interface {
 	core.MessageRecovery | core.CommentRecoveryForTest | core.BroadcastRecovery | core.UploadRecoveryForTest | core.DefinitionRecovery |
-		core.StatusChangeRecovery | core.IssueStateRecovery | core.IssueAdmissionRecovery | core.OutageRecovery | core.RunReportRecovery
+		core.StatusChangeRecovery | core.IssueStateRecovery | core.IssueAdmissionRecovery | core.OutageRecovery | core.RunReportRecovery |
+		core.InterruptRecovery
 }
 
 func requireListedPoint[T keptPoint]() {}
@@ -31,7 +32,8 @@ func bindPoint[T core.RecoveryPoint](point T) func(context.Context, pgx.Tx) erro
 // TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames: whatever kind of recovery point a request binds to its key, the key
 // stands in the project of the item that the answer names, and needs the project of each issue that the answer lists as changed. A kind that
 // core.RecoveryPoint gains stops bindPoint from compiling until keptPoint lists it. List it together with a case here: a key whose
-// point names nothing that the key's trigger finds belongs to the deployment, and no error says so.
+// point names nothing that the key's trigger finds belongs to the deployment, and no error says so. A stop's key belongs there on
+// purpose: the messages that one stop withdraws can stand in several projects, and whoever stopped the turn must find the key again.
 func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 	t.Parallel()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -61,6 +63,28 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the report of a run: %v", err)
 	}
+	standing := func(t *testing.T, bind func(context.Context, pgx.Tx) error) (project, owner string, also []string) {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		claim := *core.NewRequestKeyClaimForTest(core.RequestKeyClaimFieldsForTest{Login: "alice", Key: "kept", Attempt: 1})
+		if err := tx.QueryRow(ctx, `insert into request_keys (login, idempotency_key, request_digest, method, path, attempt)
+			values ($1, 'kept', 'digest', 'POST', '/path', 1) returning created_at`, core.RequestKeyClaimLoginForTest(&claim)).
+			Scan(core.RequestKeyClaimCreatedAtForTest(&claim)); err != nil {
+			t.Fatalf("claim the key: %v", err)
+		}
+		if err := bind(context.WithValue(ctx, core.RequestKeyClaimKeyForTest{}, claim), tx); err != nil {
+			t.Fatalf("bind the point: %v", err)
+		}
+		if err := tx.QueryRow(ctx, `select coalesce(subject_project, ''), coalesce(owner, ''), target_project_keys from request_keys where idempotency_key = 'kept'`).
+			Scan(&project, &owner, &also); err != nil {
+			t.Fatal(err)
+		}
+		return project, owner, also
+	}
 	named := model.Issue{Key: "ALPHA-1"}
 	for _, test := range []struct {
 		name string
@@ -85,29 +109,16 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		{"a report of a run", bindPoint(core.RunReportRecovery{Receipt: keptItem}), nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			claim := *core.NewRequestKeyClaimForTest(core.RequestKeyClaimFieldsForTest{Login: "alice", Key: "kept", Attempt: 1})
-			if err := tx.QueryRow(ctx, `insert into request_keys (login, idempotency_key, request_digest, method, path, attempt)
-				values ($1, 'kept', 'digest', 'POST', '/path', 1) returning created_at`, core.RequestKeyClaimLoginForTest(&claim)).
-				Scan(core.RequestKeyClaimCreatedAtForTest(&claim)); err != nil {
-				t.Fatalf("claim the key: %v", err)
-			}
-			if err := test.bind(context.WithValue(ctx, core.RequestKeyClaimKeyForTest{}, claim), tx); err != nil {
-				t.Fatalf("bind the point: %v", err)
-			}
-			var project, owner string
-			var also []string
-			if err := tx.QueryRow(ctx, `select coalesce(subject_project, ''), coalesce(owner, ''), target_project_keys from request_keys where idempotency_key = 'kept'`).
-				Scan(&project, &owner, &also); err != nil {
-				t.Fatal(err)
-			}
+			project, owner, also := standing(t, test.bind)
 			if project != "ALPHA" || owner != "" || also == nil || !slices.Equal(also, test.also) {
 				t.Errorf("the key stands in %q, belongs to %q and needs %v, want ALPHA, nobody and %v", project, owner, also, test.also)
 			}
 		})
 	}
+	t.Run("the withdrawals of a stop", func(t *testing.T) {
+		project, owner, also := standing(t, bindPoint(core.InterruptRecovery{SessionID: keptItem, TurnID: "turn", Withdrawn: []string{keptItem}}))
+		if project != "" || owner != "deployment" || also == nil || len(also) != 0 {
+			t.Errorf("the key stands in %q, belongs to %q and needs %v, want no project, the deployment and none", project, owner, also)
+		}
+	})
 }
