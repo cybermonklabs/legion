@@ -20,11 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -176,7 +175,7 @@ func (w *DriveWorld) machineTokens(t *testing.T, expiry time.Time) apitest.Drive
 		t.Fatalf("the golden machine-login answer names %q with the cut %q, want %s and no cut", answer.Person, answer.AsOf, apitest.DrivePerson)
 	}
 	writer := answer
-	writer.ProjectScope, writer.Scope = ciphertoken.ProjectScopePerson, ""
+	writer.ProjectScope, writer.Scope = cipheroauth.ProjectScopePerson, ""
 	return apitest.DriveMachineTokens{
 		ReadOnly: "the-drive-read-only-token", Writer: "the-drive-writer-token",
 		ReadOnlyAnswer: answer, WriterAnswer: writer,
@@ -344,7 +343,7 @@ func (w *DriveWorld) SeedOutsideGrantRead(t *testing.T) {
 	project := core.LegionProjectOfForTest(grant.TeamIssue)
 	const readToken = "the-drive-outside-grant-read-only-token"
 	narrowed := LiveDaemonTokenOf(daemon.Broker.Jkt, project)
-	narrowed.ProjectScope, narrowed.Scope = oauthwire.ProjectScopeReadNamed, ciphertoken.ScopeRead
+	narrowed.ProjectScope, narrowed.Scope = cipheroauth.ProjectScopeReadNamed, cipheroauth.ScopeRead
 	w.Rig.Broker.Says(readToken, narrowed)
 	w.outsideGrant = grant
 	w.Values["outsideExecutor"] = project

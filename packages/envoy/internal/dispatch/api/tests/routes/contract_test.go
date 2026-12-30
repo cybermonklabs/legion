@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -52,9 +52,7 @@ func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	}
 
 	rig.ApproveOnBrokerPage(t, apitest.ContractApprover, pending.RecordID)
-	var decidedBy string
-	if err := rig.BrokerStore.Pool.QueryRow(context.Background(),
-		`select login from credential_request_events where record_id=$1 and event='approved'`, pending.RecordID).Scan(&decidedBy); err != nil || decidedBy != apitest.ContractApprover {
+	if decidedBy, err := rig.Broker.ApprovedBy(pending.RecordID); err != nil || decidedBy != apitest.ContractApprover {
 		t.Fatalf("approved event login = %q (%v), want %s", decidedBy, err, apitest.ContractApprover)
 	}
 	if status, released := rig.Values(t, pending, rig.GrantOf(t, pending, pending.RequestID)); status != http.StatusOK || released["DEEL_API_KEY"] != "deel-v1" {
@@ -70,10 +68,10 @@ func TestContractMachineLoginDeniedThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewContractRig(t)
 	machineKey := apitest.ContractSigningKey(t)
-	compact, err := record.Sign(machineKey, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: "launcher_credential", Identifier: "contract-test-host"}}, "", apitest.ContractApprover, nil, time.Now())
+	compact, err := ciphertest.SignRequest(machineKey, rig.BrokerURL,
+		[]ciphertest.AuthorizationDetail{{Type: "launcher_credential", Identifier: "contract-test-host"}}, "", apitest.ContractApprover, nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
 	code, recordID := rig.StartMachineLogin(t, machineKey, compact, apitest.ContractApprover)
 	denyPath := "/api/v1/credential-requests/" + recordID + "/deny"
@@ -145,9 +143,7 @@ func TestContractASharedSecretsRequestIsInItsOperatorsInboxAndAnyoneApprovesIt(t
 	}
 
 	rig.ApproveOnBrokerPage(t, apitest.ContractOther, pending.RecordID)
-	var decidedBy string
-	if err := rig.BrokerStore.Pool.QueryRow(context.Background(),
-		`select login from credential_request_events where record_id=$1 and event='approved'`, pending.RecordID).Scan(&decidedBy); err != nil || decidedBy != apitest.ContractOther {
+	if decidedBy, err := rig.Broker.ApprovedBy(pending.RecordID); err != nil || decidedBy != apitest.ContractOther {
 		t.Fatalf("approved event login = %q (%v), want %s", decidedBy, err, apitest.ContractOther)
 	}
 	if status, released := rig.Values(t, pending, rig.GrantOf(t, pending, pending.RequestID)); status != http.StatusOK || released["SHARED_KEY"] != "shared-v1" {
@@ -307,10 +303,10 @@ func TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch(t 
 	}
 
 	daemonKey := apitest.ContractSigningKey(t)
-	compact, err := record.Sign(daemonKey, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: "launcher_credential", Identifier: "cluster.example", Service: "legion-daemon"}}, "", "", nil, time.Now())
+	compact, err := ciphertest.SignRequest(daemonKey, rig.BrokerURL,
+		[]ciphertest.AuthorizationDetail{{Type: "launcher_credential", Identifier: "cluster.example", Service: "legion-daemon"}}, "", "", nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
 	status, body := rig.DeviceAuthorize(t, daemonKey, compact)
 	if status != http.StatusBadRequest || !strings.Contains(string(body), "SERVICE_LOGS_IN_WITH_TOKEN") {
@@ -325,10 +321,10 @@ func TestContractAPersonsMachineLoginIsTheirsAloneToApproveThroughDispatch(t *te
 	t.Parallel()
 	rig := testserver.NewContractRig(t)
 	machineKey := apitest.ContractSigningKey(t)
-	compact, err := record.Sign(machineKey, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: "launcher_credential", Identifier: "contract-test-host"}}, "", apitest.ContractApprover, nil, time.Now())
+	compact, err := ciphertest.SignRequest(machineKey, rig.BrokerURL,
+		[]ciphertest.AuthorizationDetail{{Type: "launcher_credential", Identifier: "contract-test-host"}}, "", apitest.ContractApprover, nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
 	code, recordID := rig.StartMachineLogin(t, machineKey, compact, apitest.ContractOther)
 	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPost, "/api/v1/credential-requests/"+recordID+"/approve", map[string]any{"code": code}, apitest.ContractOther)
@@ -393,10 +389,10 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 	both := []string{live.RecordID + "=pending", late.RecordID + "=expired"}
 
 	rows := rig.InboxFor(t, apitest.ContractApprover, both...)
-	due := rig.Clock.Now().Add(rig.RequestMachine.PendingTTL)
+	due := rig.Broker.Now().Add(rig.Broker.RequestPendingTTL())
 	if !rows[0].ExpiresAt.Equal(due) || rows[0].ApproveURL != rig.BrokerURL+"/approve/"+live.RecordID {
 		t.Fatalf("the live row = %+v, want its deadline %s, the broker's clock plus its %s TTL, and its page on the broker",
-			rows[0], due, rig.RequestMachine.PendingTTL)
+			rows[0], due, rig.Broker.RequestPendingTTL())
 	}
 	if !rows[1].ExpiresAt.Equal(deadline) || rows[1].Kind != "agent_secret" || !slices.Equal(rows[1].Identifiers, []string{"DEEL_API_KEY"}) {
 		t.Fatalf("the overdue row = %+v, want the DEEL_API_KEY request with its deadline %s", rows[1], deadline)
@@ -412,11 +408,11 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 		t.Fatalf("the overdue request has %d decisions after Dispatch's approve and deny, want none", n)
 	}
 
-	if n, err := rig.RequestMachine.ExpirePending(context.Background(), deadline.Add(time.Microsecond)); err != nil || n != 1 {
+	if n, err := rig.Broker.ExpirePendingRequests(context.Background(), deadline.Add(time.Microsecond)); err != nil || n != 1 {
 		t.Fatalf("the broker's sweep a microsecond past %s = %d, %v; want the overdue request alone expired", deadline, n, err)
 	}
 	rig.InboxFor(t, apitest.ContractApprover, both...)
-	if n, err := rig.RequestMachine.ExpirePending(context.Background(), due.Add(-time.Microsecond)); err != nil || n != 0 {
+	if n, err := rig.Broker.ExpirePendingRequests(context.Background(), due.Add(-time.Microsecond)); err != nil || n != 0 {
 		t.Fatalf("the broker's sweep a microsecond before the live request's deadline %s = %d, %v; want nothing expired", due, n, err)
 	}
 
@@ -446,20 +442,20 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 	const expiredCode = "BCDF-GHJK"
 	expired, deadline := rig.ExpiredMachineLogin(t, "contract-expired-host", expiredCode)
 	machineKey := apitest.ContractSigningKey(t)
-	compact, err := record.Sign(machineKey, rig.BrokerURL,
-		[]record.AuthorizationDetail{{Type: record.KindLauncherCredential, Identifier: "contract-live-host"}}, "", apitest.ContractApprover, nil, time.Now())
+	compact, err := ciphertest.SignRequest(machineKey, rig.BrokerURL,
+		[]ciphertest.AuthorizationDetail{{Type: ciphertest.KindLauncherCredential, Identifier: "contract-live-host"}}, "", apitest.ContractApprover, nil, time.Now())
 	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
+		t.Fatalf("ciphertest.SignRequest: %v", err)
 	}
 	_, live := rig.StartMachineLogin(t, machineKey, compact, apitest.ContractApprover)
 	both := []string{live + "=pending", expired + "=expired"}
 
 	rows := rig.InboxFor(t, apitest.ContractApprover, both...)
-	due := rig.Clock.Now().Add(rig.MachineLogins.PendingTTL)
+	due := rig.Broker.Now().Add(rig.Broker.MachineLoginPendingTTL())
 	if !rows[0].ExpiresAt.Equal(due) {
-		t.Fatalf("the live row = %+v, want its deadline %s, the broker's clock plus its %s TTL", rows[0], due, rig.MachineLogins.PendingTTL)
+		t.Fatalf("the live row = %+v, want its deadline %s, the broker's clock plus its %s TTL", rows[0], due, rig.Broker.MachineLoginPendingTTL())
 	}
-	if !rows[1].ExpiresAt.Equal(deadline) || rows[1].Kind != record.KindLauncherCredential ||
+	if !rows[1].ExpiresAt.Equal(deadline) || rows[1].Kind != ciphertest.KindLauncherCredential ||
 		!slices.Equal(rows[1].Identifiers, []string{"contract-expired-host"}) || rows[1].ApproveURL != "" {
 		t.Fatalf("the overdue row = %+v, want the machine contract-expired-host with its deadline %s and no page", rows[1], deadline)
 	}
@@ -473,16 +469,14 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 		t.Fatalf("the overdue machine login has %d decisions after Dispatch's approve and deny, want none", n)
 	}
 
-	if err := rig.MachineLogins.ExpirePending(context.Background(), deadline.Add(time.Microsecond)); err != nil {
+	if err := rig.Broker.ExpirePendingMachineLogins(context.Background(), deadline.Add(time.Microsecond)); err != nil {
 		t.Fatalf("the broker's machine-login sweep a microsecond past %s: %v", deadline, err)
 	}
-	var swept int
-	if err := rig.BrokerStore.Pool.QueryRow(context.Background(),
-		`select count(*) from credential_request_events where record_id=$1 and event='expired'`, expired).Scan(&swept); err != nil || swept != 1 {
+	if swept, err := rig.Broker.ExpiredEvents(expired); err != nil || swept != 1 {
 		t.Fatalf("the sweep wrote %d expired events for the overdue login (%v), want one", swept, err)
 	}
 	rig.InboxFor(t, apitest.ContractApprover, both...)
-	if err := rig.MachineLogins.ExpirePending(context.Background(), due.Add(-time.Microsecond)); err != nil {
+	if err := rig.Broker.ExpirePendingMachineLogins(context.Background(), due.Add(-time.Microsecond)); err != nil {
 		t.Fatalf("the broker's machine-login sweep a microsecond before the live login's deadline %s: %v", due, err)
 	}
 	rig.InboxFor(t, apitest.ContractApprover, both...)
@@ -519,9 +513,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 	}
 	assertStored := func(t *testing.T, thumbprint string, want bool) {
 		t.Helper()
-		var got bool
-		err := rig.BrokerStore.Pool.QueryRow(t.Context(), `select approve from person_signins where person=$1 and thumbprint=$2`,
-			apitest.ContractApprover, thumbprint).Scan(&got)
+		got, err := rig.Broker.StoredApprove(t.Context(), apitest.ContractApprover, thumbprint)
 		if err != nil || got != want {
 			t.Fatalf("stored approve = %t (%v), want %t for %s", got, err, want, thumbprint)
 		}
@@ -536,8 +528,8 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		for _, path := range []string{"/api/v1/credential-requests/machine-lookup", "/api/v2/machine-login-lookups"} {
 			t.Run(path, func(t *testing.T) {
 				response := browser(t, http.MethodPost, path, map[string]string{"code": first.Code})
-				got := apitest.DecodeBody[wire.RecordResponse](t, response)
-				if response.Code != http.StatusOK || got.Kind != wire.KindPersonSignInApprove || got.RecordID != first.ID ||
+				got := apitest.DecodeBody[cipherwire.RecordResponse](t, response)
+				if response.Code != http.StatusOK || got.Kind != cipherwire.KindPersonSignInApprove || got.RecordID != first.ID ||
 					got.State != "pending" || got.MachineAccount == nil || *got.MachineAccount != machine ||
 					got.Thumbprint == nil || *got.Thumbprint != firstKey {
 					t.Fatalf("box-approve lookup = %d %s, want the pending request, machine account and box key", response.Code, response.Body.String())
@@ -546,7 +538,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		}
 		response := browser(t, http.MethodPost, "/api/v1/credential-requests/"+first.ID+"/approve",
 			map[string]any{"code": first.Code, "scopes": []string{"approve"}})
-		if response.Code != http.StatusOK || apitest.DecodeBody[wire.RecordResponse](t, response).State != "approved" {
+		if response.Code != http.StatusOK || apitest.DecodeBody[cipherwire.RecordResponse](t, response).State != "approved" {
 			t.Fatalf("approve = %d %s, want 200 approved", response.Code, response.Body.String())
 		}
 		assertStored(t, firstKey, true)
@@ -558,7 +550,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 			http.StatusBadRequest, apicode.ScopesRequired.Name())
 		assertStored(t, secondKey, false)
 		response := browser(t, http.MethodPut, path, map[string]string{"state": "denied", "code": second.Code})
-		if response.Code != http.StatusOK || apitest.DecodeBody[wire.RecordResponse](t, response).State != "denied" {
+		if response.Code != http.StatusOK || apitest.DecodeBody[cipherwire.RecordResponse](t, response).State != "denied" {
 			t.Fatalf("deny = %d %s, want 200 denied after reading the decision", response.Code, response.Body.String())
 		}
 		assertStored(t, secondKey, false)
@@ -570,7 +562,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 					proxy := caller.Presenting(t, row.Method, row.Path, proxyToken, row.Body)
 					person := apitest.BrokerRequest(t, row.Method, row.Path, row.Body, "Bearer "+personal, "")
 					for _, r := range []*http.Request{proxy, person} {
-						r.Header.Set(wire.HeaderApproverBrowser, "true")
+						r.Header.Set(cipherwire.HeaderApproverBrowser, "true")
 						assertRefusal(t, send(r), http.StatusForbidden, browserRequired)
 						assertStored(t, thirdKey, false)
 					}
@@ -607,13 +599,13 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		}
 		t.Run("approve-only token still decides a "+name, func(t *testing.T) {
 			key := apitest.ContractSigningKey(t)
-			detail := record.AuthorizationDetail{Type: "launcher_credential", Identifier: "legacy-box"}
-			scope := oauthwire.Scope
+			detail := ciphertest.AuthorizationDetail{Type: "launcher_credential", Identifier: "legacy-box"}
+			scope := cipheroauth.Scope
 			if dispatchSignIn {
-				detail.Actions = []string{oauthwire.ScopePerson}
-				scope = oauthwire.ScopeDispatch
+				detail.Actions = []string{cipheroauth.ScopePerson}
+				scope = cipheroauth.ScopeDispatch
 			}
-			compact, err := record.Sign(key, rig.BrokerURL, []record.AuthorizationDetail{detail}, "A contract sign-in", apitest.ContractApprover, nil, time.Now())
+			compact, err := ciphertest.SignRequest(key, rig.BrokerURL, []ciphertest.AuthorizationDetail{detail}, "A contract sign-in", apitest.ContractApprover, nil, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -626,7 +618,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 			}
 			input := map[string]any{"code": created.Code}
 			response := send(caller.Presenting(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", proxyToken, input))
-			got := apitest.DecodeBody[wire.RecordResponse](t, response)
+			got := apitest.DecodeBody[cipherwire.RecordResponse](t, response)
 			if response.Code != http.StatusOK || got.Kind != "launcher_credential" || got.State != "pending" || (got.DispatchScopes != nil) != dispatchSignIn {
 				t.Fatalf("approve-only lookup = %d %s, want the pending %s", response.Code, response.Body.String(), name)
 			}
@@ -635,7 +627,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 			}
 			path := "/api/v1/credential-requests/" + got.RecordID + "/approve"
 			response = send(caller.Presenting(t, http.MethodPost, path, proxyToken, input))
-			if response.Code != http.StatusOK || apitest.DecodeBody[wire.RecordResponse](t, response).State != "approved" {
+			if response.Code != http.StatusOK || apitest.DecodeBody[cipherwire.RecordResponse](t, response).State != "approved" {
 				t.Fatalf("approve-only decision = %d %s, want 200 approved", response.Code, response.Body.String())
 			}
 		})
