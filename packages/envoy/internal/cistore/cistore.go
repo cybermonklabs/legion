@@ -648,6 +648,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 type Writer struct {
 	store    *Store
 	requests *VerifyWatch
+	asks     bus.LeaderAsks
 }
 
 type writerOpts struct {
@@ -986,7 +987,7 @@ type Carriage struct {
 // Reader leaves out and CarriesHead folds until the server removes it. A lone record is judged by
 // itself, with no fold.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
-	ctx, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	ctx, cancel := w.store.clock.WithTimeout(w.asks.Share(context.Background()), RecordWait)
 	defer cancel()
 	kv := w.store.kv()
 	asked := Key(owner, repo, number, sha)
@@ -1147,7 +1148,7 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 // ReadHeadFromLeader reads the leader when the caller depends on a write a replica may not hold.
 func (w *Writer) ReadHeadFromLeader(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
-	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	read, cancel := w.store.clock.WithTimeout(w.asks.Share(context.Background()), RecordWait)
 	defer cancel()
 	entry, err := w.store.kv().GetListedFromLeader(read, key)
 	return w.readHead(key, entry, err)
@@ -1168,7 +1169,7 @@ func (w *Writer) readHead(key string, entry nats.KeyValueEntry, err error) (Head
 	if !stoppedAt(st, w.store.clock.Now().UnixMilli()) {
 		return unstoppedRecord(st, entry.Created()), nil
 	}
-	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	read, cancel := w.store.clock.WithTimeout(w.asks.Share(context.Background()), RecordWait)
 	defer cancel()
 	stream, err := streamIdentity(read, kv)
 	if err != nil {
@@ -1214,7 +1215,7 @@ func unstoppedRecord(st State, created time.Time) HeadRecord {
 // clock (Store.clock), and asks GitHub nothing. An error is a read that failed, never an absent
 // record.
 func (w *Writer) HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error) {
-	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	ctx, cancel := w.store.clock.WithTimeout(w.asks.Share(ctx), RecordWait)
 	defer cancel()
 	kv := w.store.kv()
 	keys, err := headKeys(ctx, w.store.clock, kv, number, sha, Key(owner, repo, number, sha))
@@ -1766,7 +1767,7 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 			records = append(records, HeldRecord{CIHead: head, Decision: pending.decision, Changed: changed})
 		}
 	}
-	return records, cmp.Or(unread, refused)
+	return records, heldAnswer(unread, refused)
 }
 
 // HeldRecord is what RecordHeld, RecordSuiteEventHeld or RecordStatusHeld made of one record:
@@ -1775,6 +1776,22 @@ type HeldRecord struct {
 	contracts.CIHead
 	Decision Decision
 	Changed  bool
+}
+
+// UnreadBesideRefusal is the answer of a write onto each held record of a commit where one record cannot be
+// read and another refused the write past its bound. To every caller it is the unread error, so that the
+// delivery comes again. Refused is the refusal, which nothing else says until then.
+type UnreadBesideRefusal struct{ Unread, Refused error }
+
+func (e *UnreadBesideRefusal) Error() string { return e.Unread.Error() }
+
+func (e *UnreadBesideRefusal) Unwrap() error { return e.Unread }
+
+func heldAnswer(unread, refused error) error {
+	if unread == nil || refused == nil {
+		return cmp.Or(unread, refused)
+	}
+	return &UnreadBesideRefusal{Unread: unread, Refused: refused}
 }
 
 func withRefusal(refused, err error) error {

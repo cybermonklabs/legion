@@ -39,7 +39,7 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // (contracts.ErrCIRecordBound); the note still goes onto the commit's other records.
 // A pending entry or a record that the leader lists and does not read stops no other record
 // from taking the note: the first unread error is answered before those bound refusals once
-// the others hold it, so the delivery comes again. The recordsOnLeader scan returns healthy
+// the others hold it, so the delivery comes again (UnreadBesideRefusal). The recordsOnLeader scan returns healthy
 // heads with an unread error; any other scan error returns no heads and ends the note.
 // It returns the strongest completed head decision, excluding pending-only staging and
 // refusing records: a changed note, an applicable repeat, or no contribution.
@@ -89,8 +89,14 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 		heads, unread = listed, cmp.Or(unread, err)
 	}
 	decision, err := s.noteOnto(ctx, heads, note, contracts.RepositoryIDs{}, mutate)
-	if err == nil || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound) {
-		err = cmp.Or(unread, err)
+	if unread != nil && (err == nil || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound)) {
+		var refused error
+		if beside, ok := errors.AsType[*UnreadBesideRefusal](err); ok {
+			refused = beside.Refused
+		} else if errors.Is(err, contracts.ErrCIRecordBound) {
+			refused = err
+		}
+		err = heldAnswer(unread, refused)
 	}
 	return decision, err
 }
@@ -166,7 +172,7 @@ func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note str
 			decision = pending.decision
 		}
 	}
-	return decision, cmp.Or(unread, refused)
+	return decision, heldAnswer(unread, refused)
 }
 
 func (s *Store) noteMutation(note string, heldOnly bool, repository contracts.RepositoryIDs, mutate func(*State) bool) *pendingMutation {

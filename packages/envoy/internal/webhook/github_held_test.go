@@ -356,15 +356,17 @@ func TestAHeldCINoteIsAnsweredByItsErrorBeforeTheCopy(t *testing.T) {
 		}},
 		{"check_run", "github dropped CI run note", heldRunBody("tester", contracts.GithubActionsAppID, "feature/x", []any{})},
 	} {
+		unread, bound := &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge)
 		for _, row := range []struct {
 			name, result string
-			err          error
+			err, beside  error
 			status       int
 			published    int
 		}{
-			{"one record unread", "failed", &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, http.StatusServiceUnavailable, 0},
-			{"a size refusal not of the record's bound", "refused", fmt.Errorf("key-value write: %w", bus.ErrTooLarge), http.StatusUnprocessableEntity, 0},
-			{"one record over bounds", "refused", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), http.StatusOK, 2},
+			{"one record unread", "failed", unread, nil, http.StatusServiceUnavailable, 0},
+			{"one record unread beside one over bounds", "failed", &cistore.UnreadBesideRefusal{Unread: unread, Refused: bound}, bound, http.StatusServiceUnavailable, 0},
+			{"a size refusal not of the record's bound", "refused", fmt.Errorf("key-value write: %w", bus.ErrTooLarge), nil, http.StatusUnprocessableEntity, 0},
+			{"one record over bounds", "refused", bound, nil, http.StatusOK, 2},
 		} {
 			t.Run(note.event+"/"+row.name, func(t *testing.T) {
 				logged := captureLog(t)
@@ -376,6 +378,9 @@ func TestAHeldCINoteIsAnsweredByItsErrorBeforeTheCopy(t *testing.T) {
 				}
 				if failures := linesStarting(lines, note.action+" "+row.result+": "); len(failures) != 1 || !strings.Contains(failures[0], row.err.Error()) {
 					t.Errorf("failure lines = %q, want one %q line naming %q", failures, note.action+" "+row.result, row.err)
+				}
+				if refusals := linesStarting(lines, note.action+" refused: "); row.beside != nil && (len(refusals) != 1 || !strings.Contains(refusals[0], row.beside.Error())) {
+					t.Errorf("refusal lines = %q, want one %q line naming %q", refusals, note.action+" refused", row.beside)
 				}
 				if len(publisher.published) != row.published {
 					t.Errorf("the delivery published %+v, want %d envelopes", publisher.published, row.published)

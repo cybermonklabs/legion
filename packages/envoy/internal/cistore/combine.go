@@ -165,6 +165,10 @@ func (b *batch) apply(st *State, statuses, stored bool) bool {
 	return changed
 }
 
+func (b *batch) heldOnly() bool {
+	return !slices.ContainsFunc(b.pending, func(pending *pendingMutation) bool { return !pending.heldOnly })
+}
+
 func (b *batch) statuses() []string {
 	return b.changedNames(func(p *pendingMutation) string { return p.status })
 }

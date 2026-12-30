@@ -47,6 +47,7 @@ func pendingJobsKey(owner, repo, sha string) string {
 }
 
 func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error {
+	ctx = bus.ShareLeaderAsks(ctx)
 	key := pendingJobsKey(job.Owner, job.Repo, job.SHA)
 	id := checkRunID(job.JobID)
 	unlock := s.pendingLock(key)
@@ -132,6 +133,7 @@ func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha st
 }
 
 func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendingJobs, error) {
+	ctx = bus.ShareLeaderAsks(ctx)
 	key := pendingJobsKey(owner, repo, sha)
 	var err error
 	for attempt := range pendingJobsAttempts {
@@ -162,6 +164,7 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 }
 
 func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([]contracts.CIHead, error) {
+	ctx = bus.ShareLeaderAsks(ctx)
 	pattern := "*.*.*." + cievidence.Segment(sha)
 	var keys []string
 	for attempt := range pendingJobsAttempts {

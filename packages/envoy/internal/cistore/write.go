@@ -22,6 +22,7 @@ const (
 )
 
 func (s *Store) write(ctx context.Context, identity State, b *batch) error {
+	ctx = bus.ShareLeaderAsks(ctx)
 	key := Key(identity.Owner, identity.Repo, identity.Number, identity.SHA)
 	deadline := s.clock.Now().Add(recordBudget)
 	var retryErr error
@@ -65,6 +66,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			fromLeader = true
 			continue
 		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, bus.ErrNoLeaderAnswered) && retryErr == nil && !b.heldOnly():
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
 		case errors.Is(err, bus.ErrTooLarge):

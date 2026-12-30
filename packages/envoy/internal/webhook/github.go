@@ -181,8 +181,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Print(text)
 		}
 		notes, _ := ci.(ciSuiteNotes)
+		refusedBeside := func(action string, err error) {
+			if beside, ok := errors.AsType[*cistore.UnreadBesideRefusal](err); ok {
+				failures.logFailure(action, beside.Refused, failedOn{delivery: delivery, event: event})
+			}
+		}
 		recordFailed := func(action string, err error) bool {
 			on := failedOn{delivery: delivery, event: event}
+			refusedBeside(action, err)
 			if errors.Is(err, contracts.ErrCIRecordBound) {
 				failures.logFailure(action, err, on)
 				return false
@@ -201,6 +207,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		namedRecordFailed := func(action string, err error) bool {
 			switch {
 			case errors.Is(err, bus.ErrUnreadableSubject):
+				refusedBeside(action, err)
 				if unread == nil {
 					unread, unreadAction = err, action
 				}
