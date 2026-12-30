@@ -1414,6 +1414,18 @@ test("chips past the line's room are drawn behind one +N more, named for what it
   }
 });
 
+test("a drawn bar whose other controls leave the chips no width at all draws +N more alone", () => {
+  const restore = layOutLine({ width: 0 }, FOUR, { width: 912 });
+  const view = render(<ChipsBar names={["Alpha", "Beta"]} />);
+  try {
+    expect(lineChips()).toEqual([]);
+    expect(screen.getByRole("button", { name: "2 more filters" })).toBeVisible();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("a typed Inbox query keeps its room as filter chips move into more", () => {
   const query = "a long search query";
   const restore = layOutLine(
@@ -1545,6 +1557,7 @@ test("a line that widens takes back the chips that now fit, and one that narrows
 test("a focused chip that folds into +N more hands the focus to +N more when the reader's key or window narrows the line, and to nothing when the line narrows by itself", async () => {
   for (const [by, focused, width, focus] of [
     ["a key", "Delta", 300, "2 more filters"],
+    ["a key, in a frame drawn once its press is over", "Delta", 300, "2 more filters"],
     ["the window", "Delta", 300, "2 more filters"],
     ["the window, once +N more is measured", "Gamma", 360, "2 more filters"],
     ["the line alone", "Delta", 300, "the page"],
@@ -1556,7 +1569,11 @@ test("a focused chip that folds into +N more hands the focus to +N more when the
     let restoreWindow = () => {};
     try {
       act(() => chip(focused).focus());
-      if (by === "a key") act(() => armBarFor(document.activeElement));
+      if (by.startsWith("a key")) act(() => armBarFor(document.activeElement));
+      if (by.endsWith("press is over")) {
+        await afterFrameAndTasks();
+        expect(pressArmed()).toBe(false);
+      }
       room.width = width;
       if (by.startsWith("the window")) restoreWindow = resizeWindow(window.innerWidth - 140);
       sizes.resize();

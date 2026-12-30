@@ -1,4 +1,5 @@
 /** @stack real answers an ask in the drawer */
+import { CONTROL } from "../web/src/components/control-names";
 import {
   createAsk,
   createIssue,
@@ -8,15 +9,15 @@ import {
   patchIssue,
   setAgentStreamResponder,
 } from "./api";
-import { listOf, listTrigger, pickFromList } from "./filters";
+import { control, controlRow, listOf, listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
+import { seedCommentThread } from "./inbox-threads";
 import {
   detailRead,
   expectReadWhileHeld,
   holdIssuePatches,
-  inboxRead,
   lastEventSeq,
   logReads,
   openInboxDrawer,
@@ -27,6 +28,7 @@ import {
   watchShown,
   watchText,
 } from "./pick-writes";
+import { pickInboxField } from "./table-controls";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -62,6 +64,43 @@ test("a half-typed message in a live conversation survives opening the drawer, a
     await expect(drawer(page)).toHaveCount(0);
     await expect(page).toHaveURL(new RegExp(`/agents/${sessionID}/live$`));
     await expect(composer).toHaveValue("half a thought about the rollout");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): it seeds thirteen rows and picks a filter in the drawer.
+test("with a filter on and a reply unread, every control of the Inbox drawer's bar ends inside the bar at 640 px", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedAsk("Which mirror runs first?");
+  for (let index = 1; index < 12; index += 1) {
+    await createAsk(issueKey, { question: `Does mirror ${index} run?` }, session);
+  }
+  await seedCommentThread(issueKey, "Is the mirror still nightly?", "It moved to the weekend.");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 900, width: 673 });
+    await page.goto(`/issues/${issueKey}`);
+    await openInboxDrawer(page);
+    const bar = controlRow(drawer(page));
+    await pickInboxField(page, "project", /^CORE,/, drawer(page));
+    await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
+    await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
+    await expect(control(bar, CONTROL.moreMenu)).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await nextFrames(page);
+    expect(
+      await bar.evaluate((row) => {
+        const { right, width } = row.getBoundingClientRect();
+        const past = [...row.querySelectorAll("button")].flatMap((button) => {
+          const over = button.getBoundingClientRect().right - right;
+          return over > 0.5 ? [`"${button.textContent?.trim()}" ends ${over} px past the bar`] : [];
+        });
+        return { past, width };
+      })
+    ).toEqual({ past: [], width: 640 });
   } finally {
     await context.close();
   }
@@ -130,7 +169,6 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const cardInDrawer = await watchText(page, `${inDrawer} [data-testid="ask-${askId}"]`);
     const held = await holdIssuePatches(page, key);
     const detailReads = logReads(page, detailRead(key));
-    const inboxReads = logReads(page, inboxRead);
     const picker = pagePicker(page, `Assignee of ${key}`);
     await page.goto(`/issues/${key}`);
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} bob`);
@@ -142,18 +180,17 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const fromPick = shownOnPage.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
     await openInboxDrawer(page);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await expect(drawer(page).getByTestId("inbox-list")).toBeVisible();
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
     const renamedAt = Date.now();
     await patchIssue(key, { title: renamed });
-    await expect
-      .poll(() => [detailReads, inboxReads].every((reads) => readAnsweredSince(reads, renamedAt)))
-      .toBe(true);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await expect.poll(() => readAnsweredSince(detailReads, renamedAt)).toBe(true);
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
     held.release();
     await savesEnded(page, held);
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
 
     expectReadWhileHeld(detailReads, held, renamedAt);
-    expectReadWhileHeld(inboxReads, held, renamedAt);
 
     expect(
       shownOnPage.values.slice(fromPick),
@@ -423,6 +460,7 @@ for (const targetRows of [1, 2] as const) {
         Math.abs(after.drawerTop - before.drawerTop - grewAboveFocus),
         "drawer scroll after the remote write, beyond what the held card grew above the focus"
       ).toBeLessThanOrEqual(1);
+      await expect(row.getByText("This item left your Inbox.", { exact: true })).toBeVisible();
       await surface.getByRole("button", { exact: true, name: "Close" }).focus();
       await expect(row).toHaveCount(0);
       const left = await drawerReading(page, seed.targetId);

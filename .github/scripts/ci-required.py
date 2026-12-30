@@ -36,6 +36,15 @@ CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_fil
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
 CHANGELOG_TEST = '//:changelog_fragments_test'
 
+GUIDES = {
+    'AGENTS.md', 'CONTRIBUTING.md', 'docs/kubernetes.md', 'docs/testing.md', 'scripts/e2e/README.md',
+    'packages/envoy/AGENTS.md', 'packages/envoy/cmd/dispatch/README.md',
+}
+GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
+
+DESIGN_ROOTS = ('packages/dispatch/web/src/', 'packages/proof-editor/src/')
+DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.design.jsonc'}
+
 GAZELLE_INPUTS = (
     '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
     *(':(glob)**/' + name for name in (
@@ -61,8 +70,6 @@ KNOWN_FAILURES = {
     '//packages/dispatch:e2e_cross_build_previous_store',
     '//packages/envoy-client:bun_test_dispatch',
     '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
-    '//scripts:parent_waits_held_boot_test',
-    '//scripts:parent_waits_released_and_closed_test',
 }
 
 
@@ -81,6 +88,13 @@ def tree_files(commit):
     return definitions, paths
 
 
+def is_guide(path, package):
+    parent, _, name = path.rpartition('/')
+    return (path in GUIDES or name == 'ARCHITECTURE.md' or
+            (name.endswith('.md') and (parent in GUIDE_DIRS or
+                                       (package == 'scripts' and path.startswith('scripts/e2e/docs/')))))
+
+
 def changed_inputs(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
@@ -89,7 +103,11 @@ def changed_inputs(base, head):
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     before, old_paths = tree_files(base)
     after, paths = tree_files(head)
+    for package in after:
+        if package == 'scripts/biome-design' or package.startswith('scripts/biome-design/'):
+            sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
+    script_tests = set()
     entries = False
     build_changed = False
     fields = iter(files.split('\0')[:-1])
@@ -102,6 +120,13 @@ def changed_inputs(base, head):
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         build_changed |= boundary
+        if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
+            script_tests.add('check_biome_design')
+            if PurePosixPath(path).name in DESIGN_CONFIGS:
+                script_tests.add('check_biome_design_test')
+        if (path in ('bun.lock', 'scripts/package.json', 'scripts/check-biome-design.sh', 'MODULE.bazel') or
+                (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
+            script_tests.add('check_biome_design_test')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
@@ -109,6 +134,8 @@ def changed_inputs(base, head):
             if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
                 sys.exit(f'Cannot query package {package!r} safely')
             packages.add(package)
+            if is_guide(path, package):
+                script_tests.add('bun_test_semantic_line_breaks_guides')
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
         if path in ('go.mod', 'go.sum') and root_module(paths):
@@ -119,7 +146,8 @@ def changed_inputs(base, head):
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
-    return packages & before.keys(), packages & after.keys(), modules, native, paths, before, after, entries, build_changed
+    return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
+            entries, build_changed, script_tests)
 
 
 def root_module(paths):
@@ -131,15 +159,22 @@ def owners(base, head):
     return changed_inputs(base, head)[:5]
 
 
-def model_targets(changed, definitions):
+def related_targets(changed, definitions, script_tests):
     targets = {}
+    if script_tests:
+        targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
+    if changed & {'', 'bazel/tools'}:
+        targets['packages/daemon'] = {'worker_omp_pin_test'}
+    if 'packages/envoy/natsgrant' in changed:
+        targets['packages/envoy/infra/core'] = {'core_test'}
+        targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
     if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
-            sys.exit(f'No regular BUILD file for model package {package!r}')
+            sys.exit(f'No regular BUILD file for related package {package!r}')
     return {f'//{package}:{target}' for package in targets.keys() & definitions.keys() for target in targets[package]}
 
 
@@ -207,9 +242,9 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazelle=False):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_test=None, gazelle=False):
     changed = packages
-    packages = packages | {label[2:].partition(':')[0] for label in models}
+    packages = packages | {label[2:].partition(':')[0] for label in related}
     patterns = [f'//{package}:*' for package in sorted(packages)]
     if extra_test is not None:
         patterns.append(extra_test)
@@ -249,7 +284,7 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazell
             labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
-            if (package in changed or label in models or extra) and not any(
+            if (package in changed or label in related or extra) and not any(
                 'manual' in attr.get('stringListValue', []) for attr in tags
             ):
                 labels.add(label)
@@ -260,11 +295,11 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazell
     return labels
 
 
-def base_tests(base, packages, models, gazelle):
+def base_tests(base, packages, related, gazelle):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    return query_labels(packages, 'required', cwd=workspace, models=models, gazelle=gazelle) - KNOWN_FAILURES
+    return query_labels(packages, 'required', cwd=workspace, related=related, gazelle=gazelle) - KNOWN_FAILURES
 
 
 def check_demotions(missing, packages):
@@ -318,17 +353,18 @@ def gazelle_changed(base, head):
 
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
-    before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed = changed_inputs(base, head)
-    models, previous = set(), set()
+    (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
+     script_tests) = changed_inputs(base, head)
+    related, previous = set(), set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     if mode == 'required':
         changed = before | packages
-        models = model_targets(changed, new_tree)
-        previous = base_tests(base, before, model_targets(changed, old_tree), gazelle)
+        related = related_targets(changed, new_tree, script_tests)
+        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), gazelle)
     guard = None
     if workspace_changed(base, head):
         guard = '//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum'
-    labels = query_labels(packages, mode, models=models, extra_test=guard, gazelle=gazelle)
+    labels = query_labels(packages, mode, related=related, extra_test=guard, gazelle=gazelle)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
