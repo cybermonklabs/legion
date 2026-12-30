@@ -728,21 +728,15 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		if gate != nil {
 			live.gateHeads = gate.heads
 		}
-		reader.learn(ctx, checks)
-		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
-		if err != nil {
-			return issueCheckResults{}, nil, err
+		if ciDerived, err := s.decideChecks(ctx, reader, issueKey, checks, gate); err != nil {
+			if !ciDerived {
+				return issueCheckResults{}, nil, err
+			}
+			return issueCheckResults{}, reader, err
 		}
-		reader.headCI = headCI
 	}
 	if atCut {
 		checksAtTheCut(ctx, checks)
-	} else {
-		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return issueCheckResults{}, reader, err
-			}
-		}
 	}
 	if view.check != "" {
 		index := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == view.check })
@@ -767,6 +761,21 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	body.Checks = checks
 	return body, reader, nil
+}
+
+func (s *server) decideChecks(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (ciDerived bool, err error) {
+	reader.learn(ctx, checks)
+	headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
+	if err != nil {
+		return false, err
+	}
+	reader.headCI = headCI
+	for index := range checks {
+		if err := reader.answer(ctx, &checks[index]); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }
 
 func keepStandingResults(check *displaymodel.CheckBlock) {

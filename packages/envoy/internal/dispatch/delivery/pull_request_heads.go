@@ -2655,12 +2655,21 @@ func (a *Attributor) ReadPullRequestHead(
 		}
 		return CommitPulls{Heads: []PullRequestHead{read.head}}, nil
 	}
-	head, found, readErr := headForRefresh(ctx, pool, repoFull, number, answers)
-	if readErr != nil || !found {
-		return CommitPulls{}, errors.Join(err, readErr)
+	pulls, stampErr := StampPullRequestHead(ctx, pool, repoFull, number, now, answers)
+	return pulls, errors.Join(err, stampErr)
+}
+
+// StampPullRequestHead answers the row a refused refresh of repoFull#number stamps: the row a
+// reader that holds answers reads, checked at now, and none where that reader holds no row.
+// A read-only caller passes the answers of its own read that a writer would have stored, so
+// the stamp lands only on a row the writer's refresh would stamp.
+func StampPullRequestHead(ctx context.Context, q store.Queryer, repoFull string, number int, now time.Time, answers HeadAnswers) (CommitPulls, error) {
+	head, found, err := headForRefresh(ctx, q, repoFull, number, answers)
+	if err != nil || !found {
+		return CommitPulls{}, err
 	}
 	head.CheckedAt = &now
-	return CommitPulls{Heads: []PullRequestHead{head}, stamped: true}, err
+	return CommitPulls{Heads: []PullRequestHead{head}, stamped: true}, nil
 }
 
 // RepositoryUnreadable reports whether err is the App saying it cannot read a repository: it is
@@ -2732,6 +2741,12 @@ type CommitPulls struct {
 	AtHead    bool
 	OtherBase bool
 	stamped   bool
+}
+
+// Stamped reports whether the read answers a refused refresh's stamp of a row it did not read
+// from GitHub (StampPullRequestHead).
+func (pulls CommitPulls) Stamped() bool {
+	return pulls.stamped
 }
 
 // ReadCommitPulls is the read half of ReadThroughCommitPulls, and writes nothing: it asks GitHub

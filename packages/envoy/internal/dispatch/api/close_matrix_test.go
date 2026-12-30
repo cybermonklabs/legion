@@ -295,5 +295,22 @@ func closeMatrixRows() []closeRow {
 			closeHeadExclusionCase("absent_held_claim", onEveryPath(closeTaken.atOnce())),
 			closeHeadExclusionCase("absent_empty_answer", onEveryPath(closeTaken.atOnce())),
 		}},
+		{"J-1a", []closeCase{{want: onEveryPath(closeTaken), build: closeUnknownOlderAncestryRig}}},
+		{"J-1b", []closeCase{{want: byPath(closeTaken, closeEditRefused, closeTaken), build: closeUnseenLinkedRepositoryRig}}},
+		{"J-1c", []closeCase{{want: onEveryPath(closeChanged), build: closeUnreadSuiteRig}}},
+		{"J-2", []closeCase{
+			{name: "five_unrelated_landings", want: onEveryPath(closeTaken), build: closeUnwalkedStoredBranchRig(5)},
+			{name: "thirteen_unrelated_landings", want: onEveryPath(closeTaken), build: closeUnwalkedStoredBranchRig(13)},
+			{name: "stored_chain_behind_unrelated", want: onEveryPath(closeTaken.atOnce()), build: closeStoredChainRig(2, 6)},
+		}},
+		{"J-3b", []closeCase{
+			{name: "fail_before_snapshot", want: onEveryPath(closeNotPassing("k1 (unknown, pass_and_fail)")), build: closeFailBeforeSnapshotRig},
+			{name: "own_refresh_leaves_no_merge", want: onEveryPath(closeTaken), build: closeRecreditedMergeRig},
+		}},
+		{"J-4", []closeCase{
+			closeGroupCase("held_claim", true, map[closePath]closeWant{closeByStatusChange: closeChanged}),
+			closeGroupCase("stored_move", false, map[closePath]closeWant{closeByStatusChange: closeTaken}),
+		}},
+		{"J-5", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeCIFetchedOnceRig}}},
 	}
 }
