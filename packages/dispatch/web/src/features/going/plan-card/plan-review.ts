@@ -112,6 +112,13 @@ export function changedRows(shown: ChangePlan, next: ChangePlan): ReadonlySet<nu
   );
 }
 
+export function rowsAnew(shown: ChangePlan, next: ChangePlan): ReadonlySet<number> {
+  const before = new Map((shown.rows ?? []).map((row) => [row.row, stable(row)]));
+  return new Set(
+    (next.rows ?? []).filter((row) => before.get(row.row) !== stable(row)).map((row) => row.row)
+  );
+}
+
 const NEW_ISSUE_REFERENCE = /^\$(\d+)$/u;
 
 function newTitles(rows: readonly PlanRow[]): ReadonlyMap<number, unknown> {

@@ -1,12 +1,16 @@
+import { parseCanonicalBlockReference } from "@legion/contracts/dispatch-block-ref";
 import { cutText } from "@legion/contracts/text-cut";
 
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
+import { withBlock } from "../refs/block-reference";
 import {
+  documentRouteOf,
   parseIssuePath,
   parseProjectPath,
   routeProjectOf,
   unknownToShell,
 } from "../refs/page-routes";
+import { buildDispatchReference } from "../refs/routes";
 
 const BLOCK_TEXT_MAX = 60;
 
@@ -39,15 +43,21 @@ function blockText(text: string): string {
   return `${(lastSpace === -1 ? cut : cut.slice(0, lastSpace)).trimEnd()}…`;
 }
 
-export function scopeAtCursor(): { name: BarScopeName; id: string } | undefined {
+function selectedBlock(): HTMLElement | null {
   const focused = document.activeElement;
-  if (!(focused instanceof HTMLElement) || !focused.isContentEditable) {
-    return undefined;
+  const editor = focused instanceof HTMLElement && focused.isContentEditable ? focused : null;
+  const selection = window.getSelection();
+  if (editor === null && (selection === null || selection.isCollapsed)) {
+    return null;
   }
-  const anchor = window.getSelection()?.anchorNode ?? null;
-  const from = anchor instanceof Element ? anchor : (anchor?.parentElement ?? focused);
-  const inside = focused.contains(from) ? from : focused;
-  const block = inside.closest<HTMLElement>(BLOCK_ID_SELECTOR);
+  const anchor = selection?.anchorNode ?? null;
+  const from = anchor instanceof Element ? anchor : anchor?.parentElement;
+  const inside = editor === null ? from : from != null && editor.contains(from) ? from : editor;
+  return inside?.closest<HTMLElement>(BLOCK_ID_SELECTOR) ?? null;
+}
+
+export function scopeAtCursor(): { name: BarScopeName; id: string } | undefined {
+  const block = selectedBlock();
   const text = block === null ? "" : blockText(block.textContent ?? "");
   return text === ""
     ? undefined
@@ -55,6 +65,16 @@ export function scopeAtCursor(): { name: BarScopeName; id: string } | undefined 
         id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "",
         name: { lead: "the block ", name: `“${text}”` },
       };
+}
+
+/** The reference of a block of the document on the page, "" where the page shows none. */
+export function blockReferenceOf(pathname: string, search: string, id: string): string {
+  const asked = new URLSearchParams(search);
+  if (id === "" || asked.get("v") !== null || asked.get("version") !== null) return "";
+  const route = parseIssuePath(pathname, search) ?? documentRouteOf(pathname, search);
+  const target = route === undefined ? undefined : withBlock(route, id);
+  const reference = target === undefined ? "" : buildDispatchReference(target);
+  return parseCanonicalBlockReference(reference) === undefined ? "" : reference;
 }
 
 export function scopeOfProject(

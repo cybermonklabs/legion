@@ -168,11 +168,21 @@ test("a follow-up that waits for the run's stop is never sent when the bar close
     if (isStart(request)) starts.push(request.postDataJSON());
   });
 
-  await box(page).fill(`also set ${cleat} to P1`);
+  const waiting = `also set ${cleat} to P1`;
+  await box(page).fill(waiting);
   await page.keyboard.press("Enter");
   await expect.poll(() => stops.length, { message: "the stop the follow-up waits for" }).toBe(1);
   await page.keyboard.press("Escape");
-  await expect(bar(page), "the bar after Escape while the follow-up waits").toBeHidden();
+  await expect(
+    bar(page).getByTestId("plan-run"),
+    "the card after Escape while the follow-up waits"
+  ).toHaveCount(0);
+  await expect(
+    box(page),
+    "the box after Escape, with the follow-up's words given back"
+  ).toHaveValue(waiting);
+  await page.keyboard.press("Escape");
+  await expect(bar(page), "the bar after a second Escape while the follow-up waits").toBeHidden();
   held.resolve();
   await page.waitForTimeout(1_500);
   expect(starts, "the requests sent after the bar closed").toEqual([]);

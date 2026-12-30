@@ -24,6 +24,7 @@ import {
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
+import { RunView } from "../plan-card/PlanCard";
 import { startChangeRun } from "../plan-card/run-api";
 import { type KeptRun, keepRun } from "../plan-card/run-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
@@ -138,7 +139,6 @@ function PanelBody({
             draft: "",
             id: made.id,
             login,
-            turns: [taking.words],
             typed: taking.words,
           };
           keepRun(kept);
@@ -210,10 +210,12 @@ function PanelBody({
         <IconButton icon="close" label="Close the panel" onClick={() => closePanel()} />
       </div>
       <div className={`flex min-h-0 w-full flex-1 flex-col ${wide ? "mx-auto max-w-5xl" : ""}`}>
-        {changeBar.view ?? (
+        {changeBar.view === undefined ? (
           <p className={`flex-1 p-3 text-sm ${textMutedOnSurface}`} role="status">
             {failed === undefined ? "Asking…" : failed}
           </p>
+        ) : (
+          <RunView {...changeBar.view} />
         )}
         {failed === undefined || retry === undefined ? null : (
           <div className="flex items-center gap-2 px-3">
@@ -261,8 +263,14 @@ function PanelBody({
               </span>
             )}
           </div>
-          <p className={`mt-1 text-right text-xs ${textMutedOnSurface}`}>
-            <Kbd>Enter</Kbd> to send
+          <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`}>
+            {changeBar.box?.hint.enter === false ? (
+              changeBar.box.hint.words
+            ) : (
+              <>
+                <Kbd>Enter</Kbd> {changeBar.box?.hint.words ?? "to send"}
+              </>
+            )}
           </p>
         </div>
       </div>

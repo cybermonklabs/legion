@@ -18,7 +18,7 @@ export interface PanelScope {
 export function usePanelScope(): PanelScope {
   const address = usePageAddress();
   const newPage = useIssuePageChoice()[0] === "outline";
-  const unknown = unknownToShell(address.pathname, newPage);
+  const unknown = unknownToShell(address.pathname, address.search, newPage);
   const documentName = useProjectArtifact(documentRouteOf(address.pathname, address.search)).data
     ?.name;
   const scope = scopeOfPage(address.pathname, address.search, documentName, newPage);
