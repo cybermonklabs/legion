@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -298,6 +299,69 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 			}
 			if len(calls) != 1 || calls[0].Installation != "7" || calls[0].Resource != row.resource || calls[0].Duration <= 0 {
 				t.Fatalf("the allowed read's recorder events were %v; want one timed %s request", calls, row.resource)
+			}
+		})
+	}
+}
+
+func TestSharedTransportStopsCanceledPermitBeforeAttempt(t *testing.T) {
+	for _, useGraphQL := range []bool{false, true} {
+		method, path := http.MethodGet, "/repos/acme/widgets/pulls/1"
+		response := `{"state":"open"}`
+		if useGraphQL {
+			method, path = http.MethodPost, "/graphql"
+			response = `{"data":{"viewer":{"login":"fixture"}}}`
+		}
+		t.Run(method, func(t *testing.T) {
+			attempts := 0
+			client, err := NewRepositoryReader("https://fixture.invalid", func(context.Context, string, string) (string, int64, time.Time, error) {
+				return "fixture-token", 7, time.Now().Add(time.Hour), nil
+			}, WithHTTPClient(&http.Client{Transport: restTransport(func(request *http.Request) (*http.Response, error) {
+				attempts++
+				if request.Method != method || request.URL.Path != path {
+					t.Errorf("request %s %s, want %s %s", request.Method, request.URL.Path, method, path)
+				}
+				if request.Body != nil {
+					defer request.Body.Close()
+				}
+				if err := request.Context().Err(); err != nil {
+					return nil, err
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(response))}, nil
+			})}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := func(ctx context.Context) (int, error) {
+				if useGraphQL {
+					_, status, _, err := client.GraphQL(ctx, "fixture-token", "query { viewer { login } }", nil)
+					return status, err
+				}
+				_, status, _, err := client.Read(ctx, "fixture-token", path)
+				return status, err
+			}
+			live := WithRESTRequestPermit(t.Context(), func(context.Context) error { return nil })
+			if status, err := read(live); err != nil || status != http.StatusOK || attempts != 1 {
+				t.Fatalf("live control returned status=%d err=%v attempts=%d, want 200 and one attempt", status, err, attempts)
+			}
+			budget := githubreads.WithBudget(t.Context(), 1)
+			canceled, cancel := context.WithCancel(budget)
+			defer cancel()
+			permitted := WithRESTRequestPermit(canceled, func(context.Context) error {
+				cancel()
+				return nil
+			})
+			status, err := read(permitted)
+			if status != 0 || !errors.Is(err, context.Canceled) {
+				t.Errorf("canceled request status=%d err=%v, want status 0 and context.Canceled", status, err)
+			}
+			if attempts != 1 {
+				t.Errorf("canceled request entered the underlying transport %d times, want zero", attempts-1)
+			}
+			if !useGraphQL {
+				if status, err := read(budget); err != nil || status != http.StatusOK {
+					t.Errorf("live REST follow-up could not spend its reserved request: status=%d err=%v", status, err)
+				}
 			}
 		})
 	}

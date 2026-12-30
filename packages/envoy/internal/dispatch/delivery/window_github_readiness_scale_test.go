@@ -318,8 +318,8 @@ func TestGitHubReadinessBackstopKeepsOnlyCompleteCoverage(t *testing.T) {
 	delete(fake.omitDirect, 7)
 	fake.mu.Unlock()
 	retry := clock.AwaitArmed(t, "the incomplete readiness census retry", 1)[0]
-	if delay := retry.Sub(clock.Now()); delay < windowWakeGap || delay > 3*time.Second {
-		t.Fatalf("the failed census armed a %s retry, want two to three seconds", delay)
+	if delay := retry.Sub(clock.Now()); delay < pushCensusBound-time.Second || delay > pushCensusBound {
+		t.Fatalf("the incomplete census armed a %s retry after sending requests, want five minutes", delay)
 	}
 	if _, err := r.pool.Exec(ctx, `update merge_window_repositories
 		set github_readiness_retry_at = clock_timestamp() where repo = $1`, repo); err != nil {
@@ -460,8 +460,8 @@ func TestReadinessBackstopSharesFailedCensusRetryAcrossReplicas(t *testing.T) {
 		t.Fatalf("the second replica repeated the failed census before the retry was due: %d listings", got-before)
 	}
 	retry := clock.AwaitArmed(t, "the sibling's recorded retry", 1)[0]
-	if delay := retry.Sub(clock.Now()); delay < windowWakeGap || delay > 3*time.Second {
-		t.Fatalf("the sibling armed a %s retry, want two to three seconds", delay)
+	if delay := retry.Sub(clock.Now()); delay < pushCensusBound-time.Second || delay > pushCensusBound {
+		t.Fatalf("the sibling armed a %s retry for the charged census, want five minutes", delay)
 	}
 	fake.mu.Lock()
 	delete(fake.omitDirect, 7)
@@ -658,10 +658,63 @@ func TestReadinessFindsDuePullsInALargeJournal(t *testing.T) {
 
 func TestReadinessContinuesAfterABusyRepository(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"idle", "full_sibling_batch", "refused_sibling", "timed_out_sibling", "last_second", "repeated_timeout"} {
+	for _, name := range []string{"idle", "full_sibling_batch", "refused_sibling", "timed_out_sibling", "last_second", "repeated_timeout", "busy_sibling_after_timeout"} {
 		t.Run(name, func(t *testing.T) {
 			checkReadinessBatchContinuation(t, name)
 		})
+	}
+}
+
+func TestReadinessResumesExhaustedRepositoryAfterIdleSibling(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t, "acme/widgets", "acme/zeta")
+	seedWindowRepository(t, ctx, r.pool)
+	seedDueReadinessPulls(t, r, fake, 7, 7)
+	r.WithGitHubReadiness([]string{"acme/widgets", "acme/zeta"}, nil)
+	var calls atomic.Int32
+	var workerClock *clocktest.Fake
+	fake.beforeDirectOf = func(repo string) {
+		if repo == "acme/widgets" && calls.Add(1) == 1 {
+			workerClock.Advance(windowPassTimeout + 3*time.Second)
+		}
+	}
+	var logs lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
+		workerClock = r.clock.(*clocktest.Fake)
+		r.clock = censusPacingClock{workerClock}
+		r.splitReadinessWake(ctx, leases, nil)
+	})
+	awaitLeaseLine(t, &logs, "dispatch duty: leased pass ran", windowReadinessRepairLease)
+	if calls.Load() != 1 || scaleReadinessStored(t, r, 7) {
+		t.Fatal("control: the first request must use the pass budget and leave the pull unread")
+	}
+	idlePass := clock.AwaitArmed(t, "the turn for the idle sibling", 1)[0]
+	clock.Set(idlePass)
+	testwait.Until(t, "the idle sibling's pass to release its lease", func() (int, bool) {
+		runs := 0
+		for _, record := range loggedRecords(&logs) {
+			if record["msg"] == "dispatch duty: leased pass ran" && record["lease"] == windowReadinessRepairLease {
+				runs++
+			}
+		}
+		return runs, runs >= 2
+	})
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("the exhausted repository used the idle sibling's turn: %d requests", got)
+	}
+	resume := clock.AwaitArmed(t, "the next pass for the exhausted repository", 1)[0]
+	if delay := resume.Sub(clock.Now()); delay != windowWakeGap {
+		t.Fatalf("an exhausted repository waited %s after its idle sibling's pass, want the %s wake gap", delay, windowWakeGap)
+	}
+	clock.Set(resume)
+	testwait.Until(t, "the exhausted repository to finish its next read", func() (bool, bool) {
+		stored := scaleReadinessStored(t, r, 7)
+		return stored, stored
+	})
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("the exhausted repository sent %d requests, want the interrupted request and one retry", got)
 	}
 }
 
@@ -697,6 +750,9 @@ func checkReadinessBatchContinuation(t *testing.T, pressure string) {
 		}
 	}
 	healthyPulls := windowRepairReads + 1
+	if pressure == "busy_sibling_after_timeout" {
+		healthyPulls = 2*windowRepairReads + 1
+	}
 	seed("acme/widgets", 1000, healthyPulls)
 	var siblingRequests, healthyRequests atomic.Int32
 	var workerClock *clocktest.Fake
@@ -714,7 +770,7 @@ func checkReadinessBatchContinuation(t *testing.T, pressure string) {
 				attempt := siblingRequests.Add(1)
 				refuse.Store(pressure == "refused_sibling")
 				switch {
-				case pressure == "repeated_timeout":
+				case pressure == "repeated_timeout", pressure == "busy_sibling_after_timeout" && attempt == 1:
 					workerClock.Advance(windowPassTimeout + 10*time.Second)
 				case pressure == "timed_out_sibling" && attempt == 1:
 					workerClock.Advance(windowPassTimeout)
@@ -762,7 +818,11 @@ func checkReadinessBatchContinuation(t *testing.T, pressure string) {
 		if delay := at.Sub(clock.Now()); delay != windowWakeGap {
 			t.Fatalf("readiness armed a %s delay with a healthy batch still owed, want %s", delay, windowWakeGap)
 		}
-		clock.Set(at)
+		if pressure == "busy_sibling_after_timeout" && pass == 3 {
+			clock.Set(at.Add(windowReadinessRetry))
+		} else {
+			clock.Set(at)
+		}
 		testwait.Until(t, "the readiness pass to release its lease", func() (int, bool) {
 			runs := 0
 			for _, record := range loggedRecords(&logs) {
@@ -772,6 +832,18 @@ func checkReadinessBatchContinuation(t *testing.T, pressure string) {
 			}
 			return runs, runs >= pass
 		})
+		if pressure == "busy_sibling_after_timeout" && pass == 2 {
+			if count := stored(); count == 0 || count >= healthyPulls || siblingRequests.Load() != 1 {
+				t.Fatalf("control: the healthy sibling should have a batch left, stored %d of %d with %d timed-out repository requests",
+					count, healthyPulls, siblingRequests.Load())
+			}
+		}
+		if pressure == "busy_sibling_after_timeout" && pass == 3 {
+			if got := siblingRequests.Load(); got != 2 {
+				t.Fatalf("the exhausted repository had %d requests after five minutes with its sibling still busy, want an initial attempt and a retry", got)
+			}
+			return
+		}
 	}
 	if count := stored(); count != healthyPulls {
 		t.Fatalf("without a wake, stored readiness for %d of %d healthy pulls", count, healthyPulls)

@@ -183,6 +183,41 @@ func TestReadinessRepairServesAnApprovalAfterOneFailure(t *testing.T) {
 	}
 }
 
+func TestReadinessRepairIncreasesRetryAfterRepeatedFailures(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	seedWindowRepository(t, t.Context(), r.pool)
+	seedDueReadinessPulls(t, r, fake, 7, 7)
+	rig := &readinessRunTest{r: r, fake: fake}
+	var reads atomic.Int32
+	fake.reply = func(w http.ResponseWriter, _, query string) bool {
+		if strings.Contains(query, "p0:pullRequest") && reads.Add(1) <= 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return true
+		}
+		return false
+	}
+	r.logger = slog.New(slog.NewJSONHandler(&rig.logs, nil))
+	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
+		r.splitReadinessWake(ctx, leases, nil)
+	})
+	for i, want := range []time.Duration{2 * time.Second, 4 * time.Second} {
+		rig.awaitRepairs(t, i+1)
+		if got := reads.Load(); got != int32(i+1) || scaleReadinessStored(t, r, 7) {
+			t.Fatalf("control: after %d failures, sent %d reads and want the pull still unread", i+1, got)
+		}
+		at := clock.AwaitArmed(t, "the retry after a targeted request failed", 1)[0]
+		if delay := at.Sub(clock.Now()); delay != want {
+			t.Fatalf("after %d failed reads, retry delay = %s, want %s", i+1, delay, want)
+		}
+		clock.Set(at)
+	}
+	rig.awaitRepairs(t, 3)
+	if got := reads.Load(); got != 3 || !scaleReadinessStored(t, r, 7) {
+		t.Fatalf("after two failures, %d reads left the pull without its expected readiness", got)
+	}
+}
+
 func TestReadinessBackstopShortensReservationAfterCancellation(t *testing.T) {
 	t.Parallel()
 	r, fake := newReadinessTestReconcile(t)

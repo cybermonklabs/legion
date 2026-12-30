@@ -240,6 +240,7 @@ type windowReadinessFence struct {
 	HeadRepairAt        *time.Time                     `json:"head_repair_at,omitempty"`
 	HeadRepairHead      string                         `json:"head_repair_head,omitempty"`
 	HeadRepairBaseRef   string                         `json:"head_repair_base_ref,omitempty"`
+	HeadRepairBaseSHA   *string                        `json:"head_repair_base_sha,omitempty"`
 }
 
 func (f *windowReadinessFence) atHead(head string) {

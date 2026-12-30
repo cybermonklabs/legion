@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -112,7 +113,7 @@ func TestGitHubReadinessPushCensusIdleTimer(t *testing.T) {
 	})
 	testwait.Receive(t, "the hub to start listening", wakes)
 	startPushCensusSweep(t, f.r, "idle readiness census", wakes)
-	hourly := f.clock.AwaitArmed(t, "the already covered repository's timer", 1)[0]
+	idleDeadline := f.clock.AwaitArmed(t, "the already covered repository's timer", 1)[0]
 	f.advanceTo(t, f.clock.Now().Add(time.Minute))
 	pushed := f.clock.Now()
 	f.answer("new-base")
@@ -120,10 +121,10 @@ func TestGitHubReadinessPushCensusIdleTimer(t *testing.T) {
 	notifyMarker(t, t.Context(), f.r.pool, barrierChannel)
 	testwait.Receive(t, "the listener to reach the marker after the push", barrier)
 	if !notified.Load() {
-		t.Fatalf("the only push left the idle sweep waiting for its timer at %s; %d of %d pulls moved", hourly, f.covered(t, "new-base"), f.pulls)
+		t.Fatalf("the only push left the idle sweep waiting on its previous timer at %s; %d of %d pulls moved", idleDeadline, f.covered(t, "new-base"), f.pulls)
 	}
-	deadline := f.clock.AwaitArmedWhere(t, "the sweep to replace its hourly timer after the push", func(armed []time.Time) bool {
-		return len(armed) == 1 && armed[0].Before(hourly)
+	deadline := f.clock.AwaitArmedWhere(t, "the sweep to rearm its timer after the push", func(armed []time.Time) bool {
+		return len(armed) == 1 && !armed[0].Equal(idleDeadline)
 	})[0]
 	f.requireTimerCoverage(t, deadline, pushed, "new-base")
 }
@@ -174,6 +175,40 @@ func TestGitHubReadinessPushCensusSurvivesRestart(t *testing.T) {
 	startPushCensusSweep(t, restarted, "replacement readiness census", nil)
 	deadline := f.clock.AwaitArmed(t, "the restarted sweep's timer with no new wake", 1)[0]
 	f.requireTimerCoverage(t, deadline, pushed, "restart-base")
+}
+
+func TestGitHubReadinessPushCensusCoversMoveRecordedByOldWriter(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	f.advanceTo(t, f.clock.Now().Add(time.Minute))
+	pushed := f.clock.Now()
+	tag, err := f.r.pool.Exec(t.Context(), `update merge_window_repositories
+		set base_sha = 'new-base', base_moved_at = clock_timestamp()
+		where repo = $1 and github_readiness_push_at is null and github_readiness_census_push_at is null`, pushCensusRepo)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the default-branch move in the old writer's fields: %v, %v", tag, err)
+	}
+	f.answer("new-base")
+	startPushCensusSweep(t, f.r, "first readiness census after rollout", nil)
+	deadline := f.clock.AwaitArmed(t, "the timer for the move written before rollout", 1)[0]
+	f.requireTimerCoverage(t, deadline, pushed, "new-base")
+}
+
+func TestGitHubReadinessPushCensusWakesSleepingWorkerAfterOldWriter(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	f.advanceTo(t, f.clock.Now().Add(time.Minute))
+	startPushCensusSweep(t, f.r, "readiness census during a rolling deployment", nil)
+	deadline := f.clock.AwaitArmed(t, "the idle readiness census timer", 1)[0]
+	pushed := f.clock.Now()
+	tag, err := f.r.pool.Exec(t.Context(), `update merge_window_repositories
+		set base_sha = 'new-base', base_moved_at = clock_timestamp() - interval '1 second'
+		where repo = $1 and github_readiness_push_at is null and github_readiness_census_push_at is null`, pushCensusRepo)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the move with the old writer while the census sleeps: %v, %v", tag, err)
+	}
+	f.answer("new-base")
+	f.requireTimerCoverage(t, deadline, pushed, "new-base")
 }
 
 func TestGitHubReadinessPushCensusOwesPushDuringListing(t *testing.T) {
@@ -235,6 +270,145 @@ func TestGitHubReadinessPushCensusOwesPushDuringListing(t *testing.T) {
 		t.Errorf("the push during the census received %d listings including the old-base listing, want two by its own deadline", f.listings.Load()-before)
 	}
 	f.requireBase(t, "second-base")
+}
+
+func TestGitHubReadinessPushCensusRecoversPushWithAStaleAnswer(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	started := f.clock.Now()
+	f.answer("first-base")
+	f.push(t, "main", "base", "first-base")
+	f.advanceTo(t, started.Add(pushCensusBound-time.Second))
+	f.push(t, "main", "first-base", "second-base")
+	f.advanceTo(t, started.Add(pushCensusBound))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("control: the first push should start a census")
+	}
+	f.requireBase(t, "first-base")
+	f.answer("second-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	f.runTargeted(t)
+	f.runDue(t)
+	if got := f.covered(t, "second-base"); got != 1 {
+		t.Fatalf("a stale census answer left the new base uncovered after five minutes: covered=%d", got)
+	}
+}
+
+func TestGitHubReadinessPushCensusCoversPendingNonCandidateWithoutDirectRetry(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	f.answer("pending-base")
+	f.fake.mu.Lock()
+	f.fake.pulls[0]["mergeable"] = "UNKNOWN"
+	f.fake.pulls[0]["potentialMergeCommit"] = nil
+	f.fake.mu.Unlock()
+	f.push(t, "main", "base", "pending-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("control: the first push should start a census")
+	}
+	var pending bool
+	if err := f.r.pool.QueryRow(t.Context(), `select github_readiness->>'non_candidate' = 'true'
+		and github_readiness->>'mergeability_pending' = 'true'
+		from pull_request_window_facts where repo = $1 and number = 7`, pushCensusRepo).Scan(&pending); err != nil || !pending {
+		t.Fatalf("control: the census should store pending mergeability for the non-candidate: %v", err)
+	}
+	f.answer("new-base")
+	f.push(t, "main", "pending-base", "new-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	f.runTargeted(t)
+	if got := f.named.Load(); got != 0 {
+		t.Errorf("the pending pull sent %d by-number reads when its new-base census was already due, want zero", got)
+	}
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("the push should start the census for the pending pull")
+	}
+	f.requireBase(t, "new-base")
+}
+
+func TestGitHubReadinessWaitsForOwedCensusBeforeReadingByNumber(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"stale_base_answer", "pending_mergeability"} {
+		t.Run(reason, func(t *testing.T) {
+			f := newPushCensusFixture(t, "main", 1)
+			ctx := t.Context()
+			f.advanceTo(t, f.clock.Now().Add(pushCensusBound+2*time.Second))
+			if reason == "stale_base_answer" {
+				if _, err := f.r.pool.Exec(ctx, `update merge_window_repositories
+					set base_sha = 'new-base', base_moved_at = clock_timestamp() - interval '7 minutes'
+					where repo = $1`, pushCensusRepo); err != nil {
+					t.Fatal(err)
+				}
+				f.answer("new-base")
+			} else {
+				if _, err := f.r.pool.Exec(ctx, `update pull_request_window_facts
+					set github_readiness = github_readiness || '{"mergeability_pending":true}'::jsonb
+					where repo = $1 and number = 7`, pushCensusRepo); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tag, err := f.r.pool.Exec(ctx, `update merge_window_repositories
+				set github_readiness_push_at = clock_timestamp() where repo = $1`, pushCensusRepo)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("record the owed census: %v, %v", tag, err)
+			}
+			if requests := f.runTargeted(t); requests != 0 {
+				t.Fatalf("the targeted worker sent %d requests while a census was owed, want zero", requests)
+			}
+			f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+			if listed, _ := f.runDue(t); !listed {
+				t.Fatal("the owed census did not run")
+			}
+			base := "base"
+			if reason == "stale_base_answer" {
+				base = "new-base"
+			}
+			f.requireBase(t, base)
+		})
+	}
+}
+
+func TestGitHubReadinessStopsRepairingAgainstAnOldRepositoryTip(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	ctx := t.Context()
+	if _, err := f.r.pool.Exec(ctx, `update merge_window_repositories
+		set base_sha = 'old-base', base_moved_at = clock_timestamp() - interval '7 minutes'
+		where repo = $1`, pushCensusRepo); err != nil {
+		t.Fatal(err)
+	}
+	f.requireBase(t, "base")
+	for range 3 {
+		f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+		f.runTargeted(t)
+	}
+	if requests := f.named.Load(); requests != 0 {
+		t.Fatalf("the targeted worker sent %d by-number reads against an old repository tip, want zero", requests)
+	}
+}
+
+func TestGitHubReadinessRepairsPendingPullWhileItsCensusBacksOff(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	ctx := t.Context()
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	if _, err := f.r.pool.Exec(ctx, `update pull_request_window_facts
+		set github_readiness = github_readiness || '{"mergeability_pending":true}'::jsonb
+		where repo = $1 and number = 7`, pushCensusRepo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.r.pool.Exec(ctx, `update merge_window_repositories
+		set github_readiness_census_push_at = clock_timestamp() - interval '5 minutes',
+			github_readiness_retry_at = clock_timestamp() + interval '5 minutes',
+			github_readiness_census_failures = 1
+		where repo = $1`, pushCensusRepo); err != nil {
+		t.Fatal(err)
+	}
+	f.runTargeted(t)
+	if requests := f.named.Load(); requests != 1 {
+		t.Fatalf("the pending pull received %d by-number reads during the census backoff, want one", requests)
+	}
+	f.requireBase(t, "base")
 }
 
 func TestGitHubReadinessPushCensusTargetBranch(t *testing.T) {
@@ -312,6 +486,72 @@ func TestGitHubReadinessPushCensusWakesLandingAfterOutOfOrderPush(t *testing.T) 
 	}
 }
 
+func TestGitHubReadinessPushCensusLandingMovesBeforeHeadRetry(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	seedLandingReadinessPull(t, f.r)
+	tag, err := f.r.pool.Exec(t.Context(), `update pull_request_window_facts
+		set github_readiness_fence = jsonb_build_object(
+			'retry', true, 'incomplete', true, 'head_repair_head', 'head-7',
+			'head_repair_base_ref', 'main', 'head_repair_at', clock_timestamp() - interval '1 second')
+		where repo = $1 and number = 7`, pushCensusRepo)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record a failed read for the landing pull: %v, %v", tag, err)
+	}
+	if got := f.runTargeted(t); got != 0 {
+		t.Fatalf("control: the same base should keep the head retry delay, got %d requests", got)
+	}
+	f.answer("new-base")
+	f.push(t, "main", "base", "new-base")
+	f.runTargeted(t)
+	if pulled, reads := f.covered(t, "new-base"), f.named.Load(); pulled != 1 || reads != 1 {
+		t.Fatalf("the new landing base should make the pull due before its head retry: covered=%d by-number=%d", pulled, reads)
+	}
+}
+
+func TestGitHubReadinessLandingRetriesAfterOutOfOrderBaseMove(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	ctx := t.Context()
+	if err := ConfigureTaskReadinessRepositories(ctx, f.r.pool, []string{pushCensusRepo}); err != nil {
+		t.Fatal(err)
+	}
+	seedLandingReadinessPull(t, f.r)
+	if _, err := f.r.pool.Exec(ctx, `update pull_request_window_facts
+		set github_readiness_invalidated_at = clock_timestamp() where repo = $1 and number = 7`, pushCensusRepo); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.mu.Lock()
+	f.fake.direct[7]["state"] = "CLOSED"
+	f.fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7")
+	f.fake.mu.Unlock()
+	if _, err := f.r.refreshGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || f.named.Load() != 1 {
+		t.Fatalf("control: conflicting GraphQL and REST state should leave one head retry owed: %v, requests=%d", err, f.named.Load())
+	}
+	if requests := f.runTargeted(t); requests != 0 {
+		t.Fatalf("control: the same base should keep the head retry delay, made %d requests", requests)
+	}
+	f.answer("new-base")
+	f.push(t, "main", "unseen-intermediate", "new-base")
+	var ordinaryBase string
+	var tipUnknown, tipNewer bool
+	if err := f.r.pool.QueryRow(ctx, `select w.base_sha, tip.sha is null,
+		tip.observed_at > greatest(w.read_at, w.base_moved_at)
+		from merge_window_repositories w
+		join workflow_task_readiness_base_tips tip on tip.repo = w.repo and tip.base_ref = w.default_branch
+		where w.repo = $1`, pushCensusRepo).Scan(&ordinaryBase, &tipUnknown, &tipNewer); err != nil {
+		t.Fatal(err)
+	}
+	if ordinaryBase != "base" || !tipUnknown || !tipNewer {
+		t.Fatalf("control: the late push should leave ordinary base %q and record a newer unknown tip, got %q, unknown=%t newer=%t",
+			"base", ordinaryBase, tipUnknown, tipNewer)
+	}
+	f.runTargeted(t)
+	if covered, reads := f.covered(t, "new-base"), f.named.Load(); covered != 1 || reads != 2 {
+		t.Fatalf("the out-of-order move left landing coverage=%d with %d total by-number requests, want coverage and a second read", covered, reads)
+	}
+}
+
 func TestGitHubReadinessPushCensusRetriesFalseZero(t *testing.T) {
 	t.Parallel()
 	f := newPushCensusFixture(t, "main", 1)
@@ -343,6 +583,39 @@ func TestGitHubReadinessPushCensusRetriesFalseZero(t *testing.T) {
 		t.Error("the false zero lost the push's census debt; no retry ran within five minutes")
 	}
 	f.requireBase(t, "new-base")
+}
+
+func TestGitHubReadinessCensusRetriesFalseZeroAfterEventGap(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	ctx := t.Context()
+	if err := recordWindowGap(ctx, f.r.pool, pushCensusRepo, "test delivery gap"); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.mu.Lock()
+	known := f.fake.pulls
+	f.fake.pulls = nil
+	f.fake.mu.Unlock()
+	started := f.clock.Now()
+	next, err := f.r.readOwedGitHubReadiness(ctx)
+	if err != nil || f.listings.Load() != 2 {
+		t.Fatalf("control: the event gap should start one empty census: %v, total listings=%d", err, f.listings.Load())
+	}
+	f.age(t, f.clock.Now().Sub(started))
+	f.fake.mu.Lock()
+	f.fake.pulls = known
+	f.fake.mu.Unlock()
+	f.requireBase(t, "base")
+	if deadline := next.Sub(f.clock.Now()); deadline <= 0 || deadline > pushCensusBound {
+		t.Fatalf("the empty census left the event gap waiting %s, want the next census within five minutes", deadline)
+	}
+	f.pulls = 2
+	f.answer("base")
+	f.advanceTo(t, next)
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("the empty census lost the event gap's retry")
+	}
+	f.requireBase(t, "base")
 }
 
 func TestGitHubReadinessPushCensusRetriesInterruptedListing(t *testing.T) {
@@ -404,6 +677,45 @@ func TestGitHubReadinessPushCensusRetriesInterruptedListing(t *testing.T) {
 			}
 			f.requireBase(t, "new-base")
 		})
+	}
+}
+
+func TestGitHubReadinessIncompleteCensusKeepsFirstRequestFailureShort(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	ctx := t.Context()
+	f.answer("new-base")
+	f.fake.mu.Lock()
+	f.fake.pulls[0]["reviewDecision"] = "APPROVED"
+	f.fake.omitDirect = map[int]bool{7: true}
+	f.fake.mu.Unlock()
+	f.push(t, "main", "base", "new-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound))
+	next, err := f.r.readOwedGitHubReadiness(ctx)
+	if delay := next.Sub(f.clock.Now()); delay != pushCensusBound || !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("control: the missing pull answer armed %s, want an incomplete census and five minutes: %v", delay, err)
+	}
+	var failures int
+	f.fake.mu.Lock()
+	f.fake.reply = func(w http.ResponseWriter, _, query string) bool {
+		if !isReadinessRunListing(query) {
+			return false
+		}
+		failures++
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
+	f.fake.mu.Unlock()
+	f.advanceTo(t, next)
+	next, err = f.r.readOwedGitHubReadiness(ctx)
+	f.fake.mu.Lock()
+	failed := failures
+	f.fake.mu.Unlock()
+	if err == nil || errors.Is(err, errReadinessIncomplete) || failed == 0 {
+		t.Fatalf("control: the second census should get a request failure, sent %d failing requests: %v", failed, err)
+	}
+	if delay := next.Sub(f.clock.Now()); delay != windowWakeGap {
+		t.Fatalf("the first request failure after an incomplete census waited %s, want %s", delay, windowWakeGap)
 	}
 }
 

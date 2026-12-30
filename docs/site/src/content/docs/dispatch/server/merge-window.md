@@ -117,20 +117,32 @@ It priced that selection alone at 4 points with two suites and two runs in each,
 GitHub's review aggregate, effective rules and check rollup can lag a delivery.
 Dispatch wakes the readiness repair when an event invalidates a pull request's observation.
 It reads that pull request again five minutes after the event if the earlier read started before that deadline.
-The repair also reads open pull requests with missing or incomplete evidence or with evidence for a previous head or base.
+The repair also reads open pull requests with missing or incomplete evidence or with evidence for an earlier head or target branch.
 A pull request eligible for a full readiness read gets one retry 15 seconds after the first pending mergeability answer at a given head and base, then retries at five-minute intervals while both stay the same and mergeability remains pending.
 Other open pull requests get one five-minute retry for pending mergeability while their head and base stay the same.
-When the default branch moves, the first recorded push that made an observation stale sets its five-minute repair deadline.
-When ordinary reconciliation discovers a different base tip, it wakes the repair after recording the tip.
+An owed census refreshes pending mergeability for these pulls. If a census request fails, the by-number retry can proceed while the census backs off.
+A base move makes a pull in a passed or landing staging run due immediately, even when an earlier head read failed for another base.
+When a repository spends the repair pass's budget, other eligible repositories get a turn before its next retry.
+The exhausted repository can retry as soon as those repositories have no more work in that pass, or after five minutes.
 If a by-number answer disagrees with the stored open state, head, or target branch, Dispatch confirms it through the normal pull request head read.
 Both answers must agree before Dispatch changes the stored head or state.
-An unconfirmed answer waits five minutes for another attempt unless newer head information or an invalidation arrives first.
+An unconfirmed answer waits five minutes after Dispatch sends its REST confirmation, unless newer head information or an invalidation arrives first.
 The repair keeps the other pull requests' deadlines when GitHub leaves one answer incomplete.
 These reads work with or without the notification stream.
-Dispatch lists the repository's open pull requests for initial coverage, after a recorded event gap, and once an hour to recover changes that have no event.
-Workers share a five-minute retry deadline after a failed listing.
+Dispatch lists a repository's open pull requests for initial coverage, after a recorded event gap, and once an hour to recover changes that have no event.
+The first recorded move of the default branch or the target of an open pull request also schedules a census after five minutes.
+Later pushes keep that deadline, and a push during a census can schedule the next one.
+When ordinary reconciliation discovers a different default-branch tip, it schedules the same census.
+If a readiness read starts less than five minutes after a recorded default-branch move and still reports another commit, the repair retries that pull by number five minutes after the read began when the repository owes no census or the census request failed.
+During a rollout, the readiness worker uses the stored default-branch move time if an older worker recorded it since the last census attempt.
+The census worker checks deadlines in PostgreSQL at least every five minutes.
+Workers share the retry deadline after a request fails. It starts at two seconds and increases to five minutes.
+A finished listing that leaves a pull request uncovered waits five minutes before another census. The repair can still read that pull request by number.
 Each listing logs its start, end, and number of pull requests read.
 An empty listing reports `UNKNOWN`, leaves the coverage timestamp unchanged, and makes known open pull requests due for a by-number read if their evidence predates the listing.
+An empty listing leaves a recorded event gap due for another census if the read began less than five minutes after the gap was recorded.
+An empty listing also keeps an owed base-push census due if Dispatch still knows of open pull requests.
+When neither case applies, the next regular recovery is hourly.
 
 ### The `merge-window` check run
 

@@ -22,10 +22,12 @@ var errReadinessIncomplete = errors.New("readiness sweep incomplete")
 
 const windowReadinessLastAttempt = `greatest(w.github_readiness_complete_at, w.github_readiness_empty_at)`
 
-const windowReadinessFirstPush = `least(w.github_readiness_push_at, w.github_readiness_census_push_at)`
+const windowReadinessFirstPush = `least(w.github_readiness_push_at, w.github_readiness_census_push_at,
+	case when w.base_moved_at > ` + windowReadinessLastAttempt + ` then w.base_moved_at end)`
 
 const windowReadinessGapOwed = `(g.repo is null or g.repo = w.repo) and
-	g.recorded_at > coalesce(` + windowReadinessLastAttempt + `, '-infinity')`
+	g.recorded_at > coalesce(w.github_readiness_complete_at, '-infinity') and
+	g.recorded_at + interval '5 minutes' > coalesce(w.github_readiness_empty_at, '-infinity')`
 
 // MergeWindowReadinessBackstopChannel wakes the census when a repository starts, a base moves or a gap is recorded.
 const MergeWindowReadinessBackstopChannel = "dispatch_merge_window_readiness_backstop"
@@ -66,6 +68,9 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 			})
 			if !served {
 				return r.clock.Now().Add(duty.Jittered(windowWakeGap))
+			}
+			if look := r.clock.Now().Add(windowReadinessPushDelay); next.IsZero() || next.After(look) {
+				return look
 			}
 			return next
 		},
@@ -152,6 +157,9 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 			}
 			failures := min(scope.failures+1, maxReadinessFailures)
 			delay := readinessFailureDelay(failures)
+			if errors.Is(err, errReadinessIncomplete) {
+				failures, delay = 0, windowReadinessRetry
+			}
 			if ctx.Err() != nil {
 				failures, delay = scope.failures, windowReadinessRetry
 			}
@@ -171,7 +179,9 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		err := r.pool.QueryRow(ctx, `
 			select extract(epoch from greatest(least(
 				`+windowReadinessLastAttempt+` + $2::interval,
-				`+windowReadinessFirstPush+` + $3::interval), w.github_readiness_retry_at) - statement_timestamp())::float8
+				`+windowReadinessFirstPush+` + $3::interval,
+				case when exists(select from merge_window_event_gaps g where `+windowReadinessGapOwed+`)
+					then statement_timestamp() end), w.github_readiness_retry_at) - statement_timestamp())::float8
 			from merge_window_repositories w where w.repo = $1`,
 			scope.repo, windowColdReadAge, windowReadinessPushDelay).Scan(&seconds)
 		if err != nil {
@@ -265,6 +275,8 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			set github_readiness_empty_at = greatest(github_readiness_empty_at, $2), github_readiness_census_failures = null,
 				github_readiness_census_push_at = case when known.has_open_pulls then w.github_readiness_census_push_at end,
 				github_readiness_retry_at = case when known.has_open_pulls and w.github_readiness_census_push_at is not null
+					or exists(select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo)
+						and g.recorded_at > coalesce(w.github_readiness_complete_at, '-infinity') and g.recorded_at + $3::interval > $2)
 					then clock_timestamp() + $3::interval end
 			from (select exists(select from pull_request_heads h where lower(h.repo) = $1 and h.state = 'open') as has_open_pulls) known
 			where w.repo = $1`, repo.full, queue.started, windowReadinessRetry)
@@ -415,7 +427,7 @@ type windowReadinessRepo struct {
 	windowRepo
 	trunk        string
 	taskSubjects map[int]windowReadinessTaskSubject
-	repairing    bool
+	repairs      map[int]windowReadinessRepair
 }
 
 type windowReadinessTaskSubject struct {
@@ -758,7 +770,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		covered = (fence == nil || !fence.Incomplete && !fence.Retry) && o.Review != "" &&
 			(o.NonCandidate || readinessCandidateCovered(o))
 	}
-	repairing := repo.repairing
+	repair, repairing := repo.repairs[p.Number]
 	samePendingMerge := held != nil && o != nil && held.MergeabilityPending && o.MergeabilityPending &&
 		held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base && held.NonCandidate == o.NonCandidate
 	pendingCandidate := o != nil && o.MergeabilityPending && !o.NonCandidate
@@ -796,9 +808,14 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		if repairing && !covered && !interrupted && !newerHeld && p.State == "OPEN" &&
 			(fence.HeadRepairAt == nil || started.After(*fence.HeadRepairAt)) {
 			fence.HeadRepairAt, fence.HeadRepairHead, fence.HeadRepairBaseRef = &started, p.Head, p.BaseRef
+			fence.HeadRepairBaseSHA = nil
+			if repair.baseRef == p.BaseRef {
+				fence.HeadRepairBaseSHA = &repair.baseSHA
+			}
 		}
 		if (covered || interrupted) && fence.HeadRepairAt != nil && !fence.HeadRepairAt.After(started) {
 			fence.HeadRepairAt, fence.HeadRepairHead, fence.HeadRepairBaseRef = nil, "", ""
+			fence.HeadRepairBaseSHA = nil
 		}
 	}
 	if o != nil && o.BaseRef != "" && o.Base != "" {
