@@ -93,6 +93,38 @@ func (issue *specIssue) replaceAsPerson(document, markdown string) {
 	settleCurrentGeneration(t, issue.service, document)
 }
 
+func (issue *specIssue) write(document, markdown string, actor model.Actor, mark func(context.Context) context.Context) {
+	t := issue.t
+	t.Helper()
+	base := liveDocumentToken(t, issue.service, document)
+	if err := joinedWrite(issue.service, func(ctx context.Context) error {
+		ctx = mark(ctx)
+		if _, err := issue.service.ReplaceText(ctx, document, markdown, actor, base); err != nil {
+			return err
+		}
+		written, err := issue.service.SnapshotVersion(ctx, document, actor)
+		if err != nil {
+			return err
+		}
+		tx, _ := txFromContext(ctx)
+		return causeInWritePhase(ctx, tx, written.Blocks, graphstore.NoEvent)
+	}); err != nil {
+		t.Fatalf("replace %s: %v", document, err)
+	}
+	settleCurrentGeneration(t, issue.service, document)
+}
+
+func (issue *specIssue) latest(document string) string {
+	issue.t.Helper()
+	var markdown string
+	if err := issue.database.Pool.QueryRow(context.Background(), `
+		select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, document).Scan(&markdown); err != nil {
+		issue.t.Fatalf("read the newest version of %s: %v", document, err)
+	}
+	return markdown
+}
+
 func (issue *specIssue) answer(document, blockID, text string) string {
 	t := issue.t
 	t.Helper()
