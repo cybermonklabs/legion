@@ -69,7 +69,7 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	database, err := openConfiguredStore(ctx, boot)
+	database, err := openConfiguredStore(ctx, boot, storeOpenOptions(boot)...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -140,8 +140,8 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		}
 	}
 	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
-		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine,
-		graphsRunning: searchIndexesMigrateGraphsRunningLine, readFailed: searchIndexesMigrateReadFailedLine,
+		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine, deferred: searchIndexesMigrateDeferredLine,
+		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})
 	if _, err := fmt.Fprintf(stdout, "migrate: completed release build %s\n", build); err != nil {

@@ -154,7 +154,7 @@ type SearchRecordFilters struct {
 	Projects      []string `json:"projects,omitempty"`
 	ProjectCount  int      `json:"project_count,omitempty"`
 	NumberProject string   `json:"number_project,omitempty"`
-	Status        string   `json:"status,omitempty"`
+	Status        string   `json:"status,omitempty" closedset:"issue_status"`
 	Author        string   `json:"author,omitempty"`
 	Since         string   `json:"since,omitempty"`
 	Until         string   `json:"until,omitempty"`

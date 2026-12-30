@@ -22,6 +22,7 @@ type retiredIndex struct {
 	replacementDefinition string
 	definition            string
 	build                 string
+	droppedBy             string
 }
 
 var retiredIndexes = []retiredIndex{{
@@ -30,6 +31,34 @@ var retiredIndexes = []retiredIndex{{
 	name:       "embeddings_cosine",
 	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
 	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
+}, {
+	schema:     "public",
+	table:      "embeddings",
+	name:       "embeddings_window_embedded",
+	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash))",
+	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash",
+	droppedBy:  "20261124011837_drop_embeddings_window_embedded",
+}, {
+	schema:     "public",
+	table:      "embeddings",
+	name:       "embeddings_window_unembedded",
+	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND ((embedding IS NULL) OR (embedded_hash IS DISTINCT FROM content_hash)))",
+	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash)",
+	droppedBy:  "20261124011838_drop_embeddings_window_unembedded",
+}, {
+	schema:     "public",
+	table:      "delivery_run_jobs",
+	name:       "delivery_run_jobs_failed",
+	definition: "CREATE INDEX %I ON public.delivery_run_jobs USING btree (repo, run_id) WHERE (conclusion = 'failure'::text)",
+	build:      "(repo, run_id) where conclusion = 'failure'",
+	droppedBy:  "20261211125128_drop_delivery_run_jobs_failed",
+}, {
+	schema:     "public",
+	table:      "issues",
+	name:       "issues_in_flight",
+	definition: "CREATE INDEX %I ON public.issues USING btree (key) WHERE ((closed_at IS NULL) AND (status = ANY (ARRAY['in_progress'::text, 'testing'::text, 'needs_review'::text, 'retro'::text])))",
+	build:      "(key) where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro')",
+	droppedBy:  "20261207080201_drop_issues_in_flight",
 }, {
 	schema:                "public",
 	table:                 "user_threads",
@@ -119,6 +148,16 @@ func IndexRetired(qualifiedName string) bool {
 	})
 }
 
+func (s *Store) retiredIndexes() []retiredIndex {
+	return slices.Concat(retiredIndexes, s.retired)
+}
+
+func (s *Store) retires(index IndexName) bool {
+	return slices.ContainsFunc(s.retiredIndexes(), func(retired retiredIndex) bool {
+		return retired.schema == index.Schema && retired.name == index.Index
+	})
+}
+
 const IndexRetirementLockKey int64 = 0x5245544952454958
 
 const indexRetirementKeyName = "the index retirement's advisory lock"
@@ -132,12 +171,29 @@ func (s *Store) RetireIndexesOn(ctx context.Context, c clock.Clock, lockTimeout,
 	return s.onBounds(c, lockTimeout, statementTimeout).RetireIndexes(ctx)
 }
 
+const deleteRetiredDeclarationsSQL = `delete from public.index_build_declarations d
+	using unnest($1::text[], $2::text[]) r (schema, index_name)
+	where d.schema = r.schema and d.index_name = r.index_name`
+
+// RetireIndexes deletes the rows of index_build_declarations of the indexes the store retires
+// (RetiredIndexes, WithRetiredIndexes), keyed by each one's schema and name, and then drops each of
+// those indexes that stands, with the leftovers of its concurrent rebuilds, under
+// IndexRetirementLockKey (store/README.md, "Retired indexes"). It answers each index it dropped, as
+// schema.name.
 func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
+	retired := s.retiredIndexes()
+	schemas, names := make([]string, len(retired)), make([]string, len(retired))
+	for i, index := range retired {
+		schemas[i], names[i] = index.schema, index.name
+	}
+	if _, err := s.Pool.Exec(ctx, deleteRetiredDeclarationsSQL, schemas, names); err != nil {
+		return nil, fmt.Errorf("delete the declarations of the retired indexes: %w", err)
+	}
 	owed, err := s.indexRetirementOwed(ctx)
 	if err != nil || !owed {
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, IndexRetirementLockKey, ErrIndexRetirementHeld)
+	pooled, err := s.acquireIndexBuildSession(ctx, s.Pool, IndexRetirementLockKey, ErrIndexRetirementHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -146,8 +202,8 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	}()
 	conn := pooled.Conn()
 	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
-	retiring := slices.Clone(retiredIndexes)
+	locking.WatchConn = s.indexBuildWatchConn(s.Pool)
+	retiring := s.retiredIndexes()
 	for _, index := range retiredPartitionIndexes {
 		owed, err := index.owed(ctx, conn.Query)
 		if err != nil {
@@ -172,7 +228,7 @@ const indexRetirementOwedSQL = `select exists (
 	    or (not (` + searchIndexReadable + `) and pg_get_indexdef(i.indexrelid) = format($3, c.relname))))`
 
 func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
-	for _, index := range retiredIndexes {
+	for _, index := range s.retiredIndexes() {
 		var owed bool
 		if err := s.Pool.QueryRow(ctx, indexRetirementOwedSQL, index.qualifiedTable(), index.name, index.definition).Scan(&owed); err != nil {
 			return false, fmt.Errorf("read whether the retired index %s stands: %w", index.qualified(index.name), err)
@@ -207,6 +263,14 @@ func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking,
 		if len(state.builds) != 0 {
 			return dropped, fmt.Errorf("%w: %s wait while an index build of %s is in progress (%s)",
 				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), index.qualifiedTable(), strings.Join(state.builds, "; "))
+		}
+		searching, err := heldIndexBuildKeys(ctx, conn, searchIndexBuildKey)
+		if err != nil {
+			return dropped, err
+		}
+		if len(searching) != 0 {
+			return dropped, fmt.Errorf("%w: %s wait while a session holds %s, since that build's last wait would wait for the snapshot of a drop",
+				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), searchIndexBuildKey.name)
 		}
 		next := owed[0]
 		if done[next.name] {
@@ -331,7 +395,7 @@ func dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Loc
 			return nil
 		}}
 	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
-		if notOwed != nil && err == notOwed {
+		if notOwed != nil && errors.Is(err, notOwed) {
 			return true, nil
 		}
 		var timedOut *pgmigrate.LockTimeoutError

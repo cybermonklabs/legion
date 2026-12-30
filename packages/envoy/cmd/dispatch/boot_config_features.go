@@ -90,6 +90,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
 	if mergeWindowReposValid {
+		boot.MergeWindowRunningHolderLimits, err = mergeWindowRunningHolderLimits(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowRunningHolderLimitsWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", err)
+	if mergeWindowReposValid {
 		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
 	} else {
 		err = mergeBotModesWithoutRepos(env)
@@ -151,7 +157,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
-	warnOfDeferredMigrationInSmallPool(boot, problems)
 	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
 	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
@@ -732,21 +737,4 @@ func devSignInCancelAppFence(boot bootConfig) error {
 		return nil
 	}
 	return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 lets the merge-group cancel App's private key (DISPATCH_CANCEL_APP_PEM_B64) sign calls only to a loopback host: DISPATCH_GITHUB_API_BASE=%q (empty is https://api.github.com) must name 127.0.0.1, [::1] or localhost. Use a throwaway key: every App call hands a signed App JWT to whatever listens there", redact.URL(boot.GitHubAPIBase))
-}
-
-const deferredMigrationSmallPoolLine = "dispatch: the shared pool can be too small for a deferred index migration beside the meaning graph builds"
-
-func warnOfDeferredMigrationInSmallPool(boot bootConfig, problems *settingProblems) {
-	const step, pool, cpus = "DISPATCH_MIGRATE_STEP", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_MEANING_GRAPH_BUILD_CPUS"
-	if boot.MigrateStep || !boot.Roles.Has(dispatchroles.Worker) || problems.has(step, pool, cpus) {
-		return
-	}
-	size := defaultSharedPoolSize
-	if boot.PoolSizes.Shared != nil {
-		size = *boot.PoolSizes.Shared
-	}
-	if needed := store.DeferredMigrationSharedPool(boot.MeaningGraphBuild.CPUs); size < needed {
-		problems.logger.Warn(deferredMigrationSmallPoolLine, "shared_pool", size, "needed", needed,
-			"remedy", fmt.Sprintf("set %s to at least %d, or run envoy-dispatch migrate before the start and set %s=on", pool, needed, step))
-	}
 }

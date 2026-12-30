@@ -54,7 +54,7 @@ func graphIndex(t *testing.T, ctx context.Context, s *Store, b MeaningGraphBuild
 	return oid, valid
 }
 
-func holdKey(t *testing.T, ctx context.Context, s *Store, lock string, snapshot bool) func() {
+func holdSessionLock(t *testing.T, ctx context.Context, s *Store, lock string, snapshot bool) func() {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())
 	if err != nil {
@@ -89,7 +89,7 @@ func holdKey(t *testing.T, ctx context.Context, s *Store, lock string, snapshot 
 
 // TestSearchIndexBuildStopsWhileGraphBuildsRun: while a session holds MeaningGraphBuildsKey, as a
 // graph build's does, with an open snapshot, as a partial graph build in its build phase holds one,
-// BuildSearchIndexes builds nothing and answers ErrMeaningGraphBuildsRunning; where the key is taken
+// BuildSearchIndexes builds nothing and answers ErrIndexBuildDeferred; where the key is taken
 // after its first build, it stops before its next one, answering the one it built. Once the key is
 // free it builds the rest. The store's concurrent builds wait 1 s, so a build sent beside the
 // snapshot would time out behind it.
@@ -99,10 +99,10 @@ func TestSearchIndexBuildStopsWhileGraphBuildsRun(t *testing.T) {
 	s := withoutSearchIndexes(t)
 	s.locking.IndexBuildTimeout = time.Second
 	takeShared := fmt.Sprintf(`select pg_advisory_lock_shared(%d)`, MeaningGraphBuildsKey)
-	release := holdKey(t, ctx, s, takeShared, true)
+	release := holdSessionLock(t, ctx, s, takeShared, true)
 	built, err := s.BuildSearchIndexes(ctx)
-	if !errors.Is(err, ErrMeaningGraphBuildsRunning) || len(built) != 0 {
-		t.Fatalf("BuildSearchIndexes beside graph builds built %v and answered %v, want nothing and ErrMeaningGraphBuildsRunning", built, err)
+	if !errors.Is(err, ErrIndexBuildDeferred) || len(built) != 0 {
+		t.Fatalf("BuildSearchIndexes beside graph builds built %v and answered %v, want nothing and ErrIndexBuildDeferred", built, err)
 	}
 	release()
 
@@ -110,13 +110,13 @@ func TestSearchIndexBuildStopsWhileGraphBuildsRun(t *testing.T) {
 	first := searchIndexStatement(searchIndexes[0].Name, "")
 	s.searchIndexHooks.afterStatement = func(ctx context.Context, statement string) error {
 		if releaseLater == nil && strings.HasPrefix(statement, first) {
-			releaseLater = holdKey(t, ctx, s, takeShared, true)
+			releaseLater = holdSessionLock(t, ctx, s, takeShared, true)
 		}
 		return nil
 	}
 	built, err = s.BuildSearchIndexes(ctx)
-	if !errors.Is(err, ErrMeaningGraphBuildsRunning) || !slices.Equal(built, []SearchIndexBuildResult{{Name: searchIndexes[0].Name, Outcome: SearchIndexBuilt}}) {
-		t.Fatalf("BuildSearchIndexes with graph builds starting after its first build returned %+v and %v, want %s built alone and ErrMeaningGraphBuildsRunning",
+	if !errors.Is(err, ErrIndexBuildDeferred) || !slices.Equal(built, []SearchIndexBuildResult{{Name: searchIndexes[0].Name, Outcome: SearchIndexBuilt}}) {
+		t.Fatalf("BuildSearchIndexes with graph builds starting after its first build returned %+v and %v, want %s built alone and ErrIndexBuildDeferred",
 			built, err, searchIndexes[0].Name)
 	}
 	if releaseLater == nil {
@@ -140,7 +140,7 @@ func TestGraphPassStartsNothingWhileASearchIndexBuildRuns(t *testing.T) {
 	s := openTestStore(t)
 	readyMeaningFill(t, ctx, s)
 	graph := graphTestBuild(t, ctx, s, "gb_beside_search", 200, 65, "")
-	release := holdKey(t, ctx, s, fmt.Sprintf(`select pg_advisory_lock(%d)`, SearchIndexLockKey), false)
+	release := holdSessionLock(t, ctx, s, fmt.Sprintf(`select pg_advisory_lock(%d)`, SearchIndexLockKey), false)
 	built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, awaiting(graph))
 	if err != nil || len(built) != 0 {
 		t.Fatalf("the pass beside a search index build built %v and answered %v, want nothing and no error", built, err)
@@ -283,7 +283,7 @@ func TestAGraphBuildHoldsBackNoSearchAtAPastTime(t *testing.T) {
 	seedSearchItemsExec(t, s, "a predicate that waits for a session's lock", `create function held_kind(k text) returns boolean language plpgsql immutable
 		as $$ begin perform pg_advisory_xact_lock_shared(4242); return k = 'a'; end $$`)
 	graph := graphTestBuild(t, ctx, s, "gb_past_time", 20, 65, "held_kind(k)")
-	release := holdKey(t, ctx, s, `select pg_advisory_lock(4242)`, false)
+	release := holdSessionLock(t, ctx, s, `select pg_advisory_lock(4242)`, false)
 	cutAfter := func(start time.Time) time.Time {
 		t.Helper()
 		cut := start.Add(time.Millisecond)

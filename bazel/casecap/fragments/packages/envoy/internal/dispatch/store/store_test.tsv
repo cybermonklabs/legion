@@ -114,8 +114,6 @@
 ["TestConcurrentReadsEachHoldOneConnection"]	1800
 ["TestConcurrentRepairsOfOnePendingPartitionFinalizeItOnce"]	1800
 ["TestCoveringIndexMigrationDoesNotRetryAStatementError"]	1800
-["TestCoveringIndexMigrationKeepsItsBuildWhileItReportsAnOldSnapshot"]	1800
-["TestDeferredIndexesBuildTheSecondIndexAfterTheFirstFails"]	1800
 ["TestDeliveryRankMigrationsKeepOldWriters"]	1800
 ["TestDocumentEditNotices"]	1800
 ["TestDroppingTheLegacyObjectsBreaksAnInFlightLastReleaseOwnerLockCall"]	1800
