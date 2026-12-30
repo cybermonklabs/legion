@@ -253,6 +253,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 	r := newBusRig(t)
 	issue := r.key(1)
 	event := r.issueUpdated(issue, "in_progress", 9)
+	r.store(event)
 	staleRead := make(chan struct{}, 1)
 	applied := make(chan int64, 1)
 	var current atomic.Bool
@@ -271,7 +272,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 			}
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, revision)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
+		case strings.HasSuffix(req.URL.Path, "/events") && !req.URL.Query().Has("ids") || req.URL.Path == "/api/v1/events/log":
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true

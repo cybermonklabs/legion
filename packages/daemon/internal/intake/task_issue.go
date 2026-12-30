@@ -130,6 +130,24 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	return event, true, nil
 }
 
+type DispatchEventNotStored struct {
+	Issue    string
+	Event    int64
+	Revision int64
+}
+
+func (e DispatchEventNotStored) Error() string {
+	return fmt.Sprintf("Dispatch event %d for %s at revision %d is unavailable", e.Event, e.Issue, e.Revision)
+}
+
+func RequireTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) error {
+	_, found, err := readTaskIssueEvent(ctx, read, hint)
+	if err == nil && !found {
+		err = DispatchEventNotStored{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
+	}
+	return err
+}
+
 // ReadTaskIssueFact reads an actionable event by its stored identity before applying it.
 func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint IssueHint) (Fact, error) {
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -137,7 +155,7 @@ func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint Issu
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+		return nil, DispatchEventNotStored{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
 	}
 	return taskCloseFactOf(event)
 }
@@ -445,7 +463,7 @@ func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint
 		return TaskIssueLifecycle{}, DispatchIssue{}, err
 	}
 	if !found {
-		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+		return TaskIssueLifecycle{}, DispatchIssue{}, DispatchEventNotStored{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision}
 	}
 	return decodeTaskIssueLifecycle(event)
 }
@@ -1043,6 +1061,15 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			return
 		}
 		if err != nil {
+			var notStored DispatchEventNotStored
+			if errors.As(err, &notStored) && notStored.Issue == hint.Issue && notStored.Event == hint.Event {
+				logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message,
+					"event_id", DispatchEventID(hint.Event), "issue", hint.Issue, "project", c.spec.Project, "seq", hint.Revision)
+				if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}) {
+					progress.settle(metadata, c.spec.Clock.Now())
+				}
+				return
+			}
 			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
 			c.returnDispatchMessage(message, metadata)

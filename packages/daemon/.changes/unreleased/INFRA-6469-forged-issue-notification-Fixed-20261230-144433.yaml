@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The issue worker drops a Dispatch notification whose event Dispatch does not
+  store, with the same not-stored warning the regular consumer writes, in
+  place of returning it to JetStream for ever. A notification ahead of the
+  issue's workflow revision is read back by its event id first: a stored one
+  is retried until Dispatch catches up, and one Dispatch does not store is
+  dropped. A lifecycle or close event that the worker reads back and Dispatch
+  does not store is dropped the same way.
+time: 2026-12-30T14:44:33Z
+custom:
+  Issue: INFRA-6469
