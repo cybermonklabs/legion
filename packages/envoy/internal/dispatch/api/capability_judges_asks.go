@@ -116,8 +116,7 @@ func (s *server) judgeAskResolve(ctx context.Context, q core.Queryer, caller cor
 	if err != nil {
 		return nil, err
 	}
-	asPerson, _ := askroutes.CloserActsAsPerson(writer.Actor, caller.Credential.IsPerson(), func() (model.Actor, bool) { return ask.Author, true })
-	if asPerson {
+	if askroutes.CloserActsAsPerson(writer.Actor, caller.Credential.IsPerson(), ask.Author) {
 		person, err := stepActingPerson(ctx, q, caller, step)
 		if err != nil {
 			return nil, err

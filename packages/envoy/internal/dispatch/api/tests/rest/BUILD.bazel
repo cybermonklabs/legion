@@ -34,6 +34,7 @@ go_test(
         "capability_matrix_records_test.go",
         "capability_matrix_test.go",
         "capability_matrix_uploads_test.go",
+        "capability_question_bound_test.go",
         "capability_result_carry_attribution_test.go",
         "capability_rig_test.go",
         "capability_session_person_test.go",
