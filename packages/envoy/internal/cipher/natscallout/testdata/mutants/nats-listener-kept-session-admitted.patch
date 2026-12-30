@@ -4,11 +4,11 @@
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -86,7 +86,6 @@
+@@ -88,7 +88,6 @@
  		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
  		family(topology.ControlPrefix+"catchup.>", writerCatchupStore),
  		family(topology.ControlPrefix+"fanout.>", writerFanout),
 -		family(bus.KeptSessionPrefix + ">"),
  		family(bus.KeptDaemonPrefix+">", writerRoleStorage),
+ 		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),
  		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
- 		listenerWritten(bus.KeptTopicPrefix + "role.>"),

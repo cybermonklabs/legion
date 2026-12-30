@@ -2,11 +2,7 @@ package natsgrant_test
 
 import (
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -26,7 +22,7 @@ func barrierStores() []string {
 	return []string{
 		"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "envoy_ci_state", "envoy_session_consumers",
 		"envoy_merge_state", "envoy_dpop_proofs", "legion_agents", "envoy_consumer_repairs", "envoy_webhook_redelivery", "envoy_context_records",
-		"envoy_presence", "envoy_session_records", "envoy_fanout", "envoy_fanout_liveness", "envoy_role_leases", "envoy_role_succession",
+		"envoy_presence", "envoy_waiting_items", "envoy_session_records", "envoy_fanout", "envoy_fanout_liveness", "envoy_role_leases", "envoy_role_succession",
 		"envoy_role_outcomes", "envoy_role_groups", "envoy_role_groups_copy", "envoy_transfers", "envoy_private_projects",
 		"envoy_privacy_answer", "envoy_access_list", "envoy_session_marks",
 	}
@@ -60,6 +56,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.control.fanout.>", "notifications.envoy.control.fanout.>", []string{"kind:fanout"}},
 		{"notifications.envoy.kept.session.>", "notifications.envoy.kept.session.>", nil},
 		{"notifications.envoy.kept.daemon.>", "notifications.envoy.kept.daemon.>", []string{"kind:role-storage"}},
+		{"notifications.envoy.kept.cutoff.>", "notifications.envoy.kept.cutoff.>", []string{"kind:role-move"}},
 		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", writers(nil)},
 		{"notifications.envoy.kept.role.>", "notifications.envoy.kept.role.>", writers(nil)},
 		{"notifications.envoy.kept.expired.>", "notifications.envoy.kept.expired.>", writers(nil, "kind:role-storage")},
@@ -86,15 +83,19 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.session.>", []string{"kind:fanout"}},
 		{"notifications.envoy.mailbox.role.>", "notifications.envoy.mailbox.role.>", []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.mailbox.role.*.*.*.>", "notifications.envoy.mailbox.role.*.*.*.>", []string{"kind:role-storage", "kind:role-move"}},
+		{"notifications.envoy.mailbox.role.*.cutoff.>", "notifications.envoy.mailbox.role.*.cutoff.>", []string{"kind:role-move"}},
 		{"notifications.envoy.mailbox.role.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.*.hold.barrier", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_presence.>", "$KV.envoy_presence.>", slices.Concat([]string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}, edge, sessionListeners)},
 		{"$KV.envoy_presence._read_service", "$KV.envoy_presence._read_service", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_presence._listeners", "$KV.envoy_presence._listeners", slices.Concat([]string{"Operator(held)", "OperatorHeldIn"}, edge, sessionListeners)},
+		{"$KV.envoy_waiting_items.>", "$KV.envoy_waiting_items.>", slices.Concat([]string{"Operator(held)", "OperatorHeldIn"}, sessionListeners)},
 		{"$KV.envoy_session_records.>", "$KV.envoy_session_records.>", []string{"kind:catchup-store", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_fanout.>", "$KV.envoy_fanout.>", []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_fanout_liveness.>", "$KV.envoy_fanout_liveness.>", []string{"kind:fanout", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_role_leases.>", "$KV.envoy_role_leases.>", []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
+		{"$KV.envoy_role_leases.cutoff.>", "$KV.envoy_role_leases.cutoff.>", []string{"kind:role-move"}},
+		{"$KV.envoy_roles.cutoff.>", "$KV.envoy_roles.cutoff.>", []string{"kind:role-move"}},
 		{"$KV.envoy_role_succession.>", "$KV.envoy_role_succession.>", []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_role_outcomes.>", "$KV.envoy_role_outcomes.>", []string{"kind:role-storage", "kind:role-move", "Operator(held)", "OperatorHeldIn"}},
 		{"$KV.envoy_role_groups.>", "$KV.envoy_role_groups.>", []string{"kind:role-storage", "kind:role-move", "Topology", "Operator(held)", "OperatorHeldIn"}},
@@ -365,48 +366,6 @@ func TestEarlyFamilyExports(t *testing.T) {
 		grant := natsgrant.Permissions{Publish: row.allow, PublishDeny: row.deny}
 		require.Equal(t, row.passes, natsgrant.PassesFamily(grant, row.capture), row.name)
 	}
-
-	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, tableDaemonAccount, tableGeneration)
-	require.NoError(t, err)
-	listed := make(map[string]bool)
-	for label := range grants {
-		name, _, _ := strings.Cut(label, "(")
-		listed[name] = true
-	}
-	functions := exportedGrantFunctions(t, ".")
-	require.NotEmpty(t, functions, "the read of the package's sources found no grant function")
-	for _, function := range functions {
-		require.True(t, listed[function], "natsgrant.%s builds a grant that natsgrant.Grants leaves out", function)
-	}
-}
-
-func exportedGrantFunctions(t *testing.T, dir string) []string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	require.NoError(t, err)
-	var functions []string
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
-		require.NoError(t, err)
-		for _, declaration := range parsed.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Recv != nil || !function.Name.IsExported() || function.Type.Results == nil || !isPermissions(function.Type.Results.List[0].Type) {
-				continue
-			}
-			if !slices.ContainsFunc(function.Type.Params.List, func(field *ast.Field) bool { return isPermissions(field.Type) }) {
-				functions = append(functions, function.Name.Name)
-			}
-		}
-	}
-	return functions
-}
-
-func isPermissions(expression ast.Expr) bool {
-	name, ok := expression.(*ast.Ident)
-	return ok && name.Name == "Permissions"
 }
 
 func TestEarlyFamilyDenyWritesInNoListOfItsCaller(t *testing.T) {

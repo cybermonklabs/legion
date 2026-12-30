@@ -25,6 +25,8 @@ const (
 	writerStoreOperator = "OperatorHeldIn"
 )
 
+const roleCutoffs = "cutoff.>"
+
 var writerHeldOperator = operatorBuilder(OperatorPhaseHeld)
 
 func operatorBuilder(phase OperatorPhase) string { return "Operator(" + string(phase) + ")" }
@@ -88,6 +90,7 @@ func protectedFamilies() []protectedFamily {
 		family(topology.ControlPrefix+"fanout.>", writerFanout),
 		family(bus.KeptSessionPrefix + ">"),
 		family(bus.KeptDaemonPrefix+">", writerRoleStorage),
+		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),
 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
 		listenerWritten(bus.KeptTopicPrefix + "role.>"),
 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage),
@@ -114,15 +117,19 @@ func protectedFamilies() []protectedFamily {
 		family(native.SessionMailboxPrefix+">", writerFanout),
 		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
+		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
 		family(native.RoleMailboxPrefix+"hold.barrier", writerHeldOperator, writerStoreOperator),
 		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerHeldOperator, writerStoreOperator}, edge...)...),
+		sessionListenerWritten(kvSubjects+"envoy_waiting_items.>", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.FanoutBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+topology.FanoutLivenessBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.RoleLeasesBucket+".>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.RoleLeasesBucket+"."+roleCutoffs, writerRoleMove),
+		family(kvSubjects+bus.RoleClaimBucket+"."+roleCutoffs, writerRoleMove),
 		family(kvSubjects+bus.RoleSuccessionBucket+".>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_role_outcomes.>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_role_groups.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
@@ -138,7 +145,7 @@ func protectedFamilies() []protectedFamily {
 	stores := holdMarkedBuckets()
 	for _, row := range rows {
 		bucket, whole := strings.CutSuffix(strings.TrimPrefix(row.deny, kvSubjects), ".>")
-		if whole && strings.HasPrefix(row.deny, kvSubjects) && !slices.Contains(stores, bucket) {
+		if whole && strings.HasPrefix(row.deny, kvSubjects) && !strings.Contains(bucket, ".") && !slices.Contains(stores, bucket) {
 			stores = append(stores, bucket)
 		}
 	}

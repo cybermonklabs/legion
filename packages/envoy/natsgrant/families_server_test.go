@@ -71,6 +71,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.refused_message_end.>":            {"notifications.envoy.refused_message_end.ses_example"},
 		"notifications.envoy.mailbox.session.>":                {"notifications.envoy.mailbox.session.example.ses_a"},
 		"notifications.envoy.mailbox.role.>":                   {"notifications.envoy.mailbox.role.0.example"},
+		"$KV.envoy_waiting_items.>":                            {"$KV.envoy_waiting_items.example"},
 		"$KV.envoy_session_records.>":                          {"$KV.envoy_session_records.ses_a"},
 		"$KV.envoy_fanout.>":                                   {"$KV.envoy_fanout.readiness"},
 		"$KV.envoy_fanout_liveness.>":                          {"$KV.envoy_fanout_liveness.example"},
@@ -89,6 +90,10 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.mailbox.role.*.*.*.>":             {"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1"},
 		"notifications.envoy.mailbox.role.hold.barrier":        {"notifications.envoy.mailbox.role.hold.barrier"},
 		"notifications.envoy.mailbox.role.*.hold.barrier":      {"notifications.envoy.mailbox.role.0.hold.barrier"},
+		"notifications.envoy.kept.cutoff.>":                    {"notifications.envoy.kept.cutoff.small-0"},
+		"notifications.envoy.mailbox.role.*.cutoff.>":          {"notifications.envoy.mailbox.role.2.cutoff.small-0"},
+		"$KV.envoy_roles.cutoff.>":                             {"$KV.envoy_roles.cutoff.small-0"},
+		"$KV.envoy_role_leases.cutoff.>":                       {"$KV.envoy_role_leases.cutoff.small-0"},
 	}
 	for _, store := range barrierStores() {
 		subjects["$KV."+store+".hold.barrier"] = []string{"$KV." + store + ".hold.barrier"}
@@ -113,6 +118,11 @@ func TestAWriterIsRefusedWhatAnotherOneWritesBesideIt(t *testing.T) {
 		{"kind:role-storage", "notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1", heldOperator, []string{"notifications.envoy.mailbox.role.0.hold.barrier"}},
 		{"kind:role-storage", "notifications.envoy.mailbox.role.EXAMPLE.architect.c1", heldOperator, []string{"notifications.envoy.mailbox.role.hold.barrier"}},
 		{"kind:role-move", "$KV.envoy_role_groups.group.small", heldOperator, barriers("envoy_role_groups")},
+		{"kind:role-storage", "$KV.envoy_role_leases.example", "kind:role-move", []string{"$KV.envoy_role_leases.cutoff.small-0"}},
+		{"kind:role-storage", "notifications.envoy.mailbox.role.2.EXAMPLE.architect.c1", "kind:role-move", []string{"notifications.envoy.mailbox.role.2.cutoff.small-0"}},
+		{heldOperator, "$KV.envoy_role_leases.hold.barrier", "kind:role-move", []string{"$KV.envoy_role_leases.cutoff.small-0", "$KV.envoy_roles.cutoff.small-0"}},
+		{"Listener", "$KV.envoy_roles.example", "kind:role-move", []string{"$KV.envoy_roles.cutoff.small-0"}},
+		{"Listener", "notifications.envoy.kept.role.example", "kind:role-move", []string{"notifications.envoy.kept.cutoff.small-0"}},
 		{"Dispatch", "$KV.envoy_access_list.example", heldOperator, barriers("envoy_access_list")},
 		{"kind:fanout", "$KV.envoy_fanout.readiness", heldOperator, barriers("envoy_fanout")},
 		{"Listener", "$KV.envoy_presence.example.ses_a", heldOperator, barriers("envoy_presence")},
