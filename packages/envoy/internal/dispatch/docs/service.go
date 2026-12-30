@@ -127,6 +127,7 @@ type VersionedStore interface {
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
 	DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error)
 	LoadDocument(ctx context.Context, room string) (LoadedDocument, error)
+	LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error)
 	LoadRoom(ctx context.Context, room string) (StoredLoad, error)
 	historyHead(ctx context.Context, room string) (historyHead, error)
 	compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error)
@@ -202,8 +203,12 @@ type Service struct {
 	afterBlockIndexWrite        func(artifactID string) error
 	afterExcerptRead            func(artifactID string)
 	afterExcerptLock            func(artifactID string)
+	beforeIndexCheck            func(owner string)
+	afterLiveChange             func()
+	afterAskedRead              func(artifactID string)
 	taskProgressTest            *taskProgressTest
 	beforeSettleCommit          func(room string)
+	afterSettleStamp            func(room string)
 	afterSettleCommitFailed     func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
@@ -227,6 +232,7 @@ type Service struct {
 	admissionRendered           func(room string)
 	afterSocketIssueRead        func(room string)
 	afterLoadDeletesRead        func(room string)
+	afterLoadRendered           func(room string)
 	afterLoadDeletesVerified    func(room string)
 	afterSocketAdmitted         func(room string)
 	afterSocketPreload          func(room string, loaded *persistence.LoadResult)
@@ -254,7 +260,7 @@ type Service struct {
 	suppressMu                  sync.Mutex
 	suppressed                  map[string][]*suppressSlot
 	serviceOrigins              sync.Map
-	conditionalGates            sync.Map
+	editGates                   sync.Map
 	rebuilding                  sync.Map
 	preloads                    sync.Map
 	schemaAdmissions            schemaAdmissions
@@ -1322,23 +1328,19 @@ func ArtifactVersionEventPayload(
 }
 
 func (s *Service) stampBlockIDs(ctx context.Context, doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
-	return stampBlockIDsWith(doc, at, nil, func(rewrite func(*crdt.Transaction) error) error {
+	return stampBlockIDsWith(doc, at, nil, func(rewrite liveRewrite) error {
 		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
 	})
 }
 
-func stampBlockIDsWith(doc *crdt.Doc, at func(), mint func() string, transact func(rewrite func(*crdt.Transaction) error) error) (*pmdoc.Node, int, []stampedAsk, error) {
+func stampBlockIDsWith(doc *crdt.Doc, at func(), mint func() string, transact func(rewrite liveRewrite) error) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
 	tree, err := rewriteLiveWith(doc, func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
 		}
-		before := askBlockOrder(live)
-		minted, stamped = pmdoc.EnsureBlockIDsWith(live, mint), nil
-		if minted > 0 && len(before) > 0 {
-			stamped = stampedAskBlocks(before, askBlockOrder(live))
-		}
+		minted, stamped = stampAskBlockIDs(live, mint)
 		return minted > 0
 	}, writeJudged, transact)
 	return tree, minted, stamped, err
@@ -1433,6 +1435,7 @@ const (
 	settleRefusedInShutdown
 	settleRoomFailed
 	settleReloaded
+	settleOvertaken
 )
 
 type settleOutcome struct {
@@ -1453,7 +1456,18 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 		s.log().Warn("dispatch: document settlement stopped at the shutdown budget", "room", room, "error", outcome.err)
 	case settleRefusedInShutdown:
 		s.log().Warn("dispatch: skip shutdown document settlement that has to write into its room", "room", room, "error", outcome.err)
+	case settleOvertaken:
+		s.log().Info("dispatch: a block schema install overtook a document settlement, which stored no version; its next pass settles the document under the installed schema", "room", room)
+		s.settleAgain(room, outcome.generation)
 	case settleEnded, settleRoomFailed, settleReloaded:
+	}
+}
+
+func (s *Service) settleAgain(room string, generation uint64) {
+	state := s.lockState(room)
+	defer s.unlockState(room, state)
+	if state.roomGeneration == generation {
+		s.scheduleSettleLocked(room, state)
 	}
 }
 

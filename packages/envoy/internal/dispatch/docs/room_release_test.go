@@ -330,9 +330,9 @@ func perDocumentStateProblems(service *Service) []string {
 			states, detached, len(live)))
 	}
 	for name, registry := range map[string]*sync.Map{
-		"conditional edit gates": &service.conditionalGates,
-		"preloads":               &service.preloads,
-		"rebuilds":               &service.rebuilding,
+		"edit gates": &service.editGates,
+		"preloads":   &service.preloads,
+		"rebuilds":   &service.rebuilding,
 	} {
 		registry.Range(func(key, _ any) bool {
 			problems = append(problems, fmt.Sprintf("the service's %s keep document %s", name, key))
