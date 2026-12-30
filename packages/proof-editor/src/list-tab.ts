@@ -18,7 +18,7 @@ import { $prose } from "@milkdown/kit/utils";
 import { listItemKeymap } from "@milkdown/preset-commonmark";
 import { liftListItem, sinkListItem, splitListItem } from "@milkdown/prose/schema-list";
 import { maxBlockNesting } from "./block-nesting";
-import { armListTabExit, armsListTabExit, cancelListTabExit, isListTabExit } from "./list-tab-exit";
+import { armListTabExit, armsListTabExit, isListTabExit } from "./list-tab-exit";
 import { taskFromBox } from "./outliner-actions";
 import { readThePage } from "./progressive-build";
 import { dispatchListKey, separateUndoStep } from "./shared-undo";
@@ -319,8 +319,5 @@ export const listTabPlugin = $prose((ctx) => {
         return view.state.doc !== state.doc;
       },
     },
-    view: (view) => ({
-      destroy: () => cancelListTabExit(view.dom),
-    }),
   });
 });

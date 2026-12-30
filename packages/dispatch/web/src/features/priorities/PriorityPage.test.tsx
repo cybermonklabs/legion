@@ -375,7 +375,10 @@ test("the description is the documents' editor, with no action on a selection, a
   });
   expect(screen.queryByRole("button", { name: /save/i })).toBeNull();
   await user.tab();
-  expect(document.activeElement).not.toBe(box);
+  expect(document.activeElement, "Tab alone left the text").toBe(box);
+  await user.keyboard("{Control>}m{/Control}");
+  await user.tab();
+  expect(document.activeElement, "Control+M and then Tab did not leave the text").not.toBe(box);
   expect(patch).toHaveBeenCalledTimes(1);
 });
 

@@ -38,7 +38,7 @@ class WayOutLine {
     this.line.textContent = "";
   };
 
-  destroy(): void {
+  remove(): void {
     this.hide();
     this.line.remove();
   }
@@ -46,7 +46,8 @@ class WayOutLine {
 
 /** Keeps each Tab that moves no list item and no cell in a text that takes keys, and names the way
  *  out. The line's region stands empty from the start, because a screen reader reads out only what
- *  changes in a region that it already knows. */
+ *  changes in a region that it already knows. An open editor that gets another plugin makes the view
+ *  of each plugin anew, so the line goes only with the editor. */
 export const tabStaysPlugin = $prose(() => {
   let line: WayOutLine | undefined;
   return new Plugin({
@@ -63,8 +64,14 @@ export const tabStaysPlugin = $prose(() => {
       },
     },
     view: (view) => {
-      line = new WayOutLine(view);
-      return line;
+      line ??= new WayOutLine(view);
+      return {
+        destroy: () => {
+          queueMicrotask(() => {
+            if (view.isDestroyed) line?.remove();
+          });
+        },
+      };
     },
   });
 });

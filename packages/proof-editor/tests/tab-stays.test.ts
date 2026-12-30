@@ -1,7 +1,11 @@
 import { expect, jest, test } from "bun:test";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { prosemirrorToYXmlFragment, yCursorPluginKey } from "y-prosemirror";
+import { Awareness } from "y-protocols/awareness";
+import * as Y from "yjs";
 
+import { createHeadlessProof } from "../src/lib-headless.js";
 import { keyEvent, withMarksEditor } from "./marks-editor";
 import { withDomGlobals } from "./paste";
 
@@ -166,4 +170,40 @@ test("the line goes away by itself, comes again with the next such Tab, and goes
     }
   });
   expect((region as Element | null)?.isConnected).toBe(false);
+});
+
+test("the way out and its line outlast the plugin of the others' cursors, which an open editor adds a frame after its text", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const ydoc = new Y.Doc();
+  const awareness = new Awareness(ydoc);
+  const frames: FrameRequestCallback[] = [];
+  const nextFrame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (run) => frames.push(run);
+  try {
+    await withMarksEditor(
+      ydoc,
+      ({ view }) => {
+        prosemirrorToYXmlFragment(
+          parseMarkdown("Some words.\n"),
+          ydoc.getXmlFragment("prosemirror")
+        );
+        caretAfter(view, "words");
+        send(view, keyEvent("Tab"));
+        const region = document.querySelector(".proof-tab-stays");
+        send(view, withControl("m"));
+        expect(yCursorPluginKey.get(view.state)).toBeUndefined();
+        for (const run of frames.splice(0)) run(0);
+        expect(yCursorPluginKey.get(view.state)).toBeDefined();
+        expect(line()).toBe(LINE);
+        expect(document.querySelector(".proof-tab-stays") === region).toBe(true);
+        expect(send(view, keyEvent("Tab")).defaultPrevented, "the browser moves the focus").toBe(
+          false
+        );
+      },
+      { awareness }
+    );
+  } finally {
+    globalThis.requestAnimationFrame = nextFrame;
+    awareness.destroy();
+  }
 });
