@@ -30,7 +30,9 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []core.
 		if read.Refusal == nil {
 			continue
 		}
-		if err := run.confirmClosingChecks(ctx, []string{key}, core.NewCloseWindowCounts()); err != nil {
+		counts := core.NewCloseWindowCounts()
+		counts.Refusal = read.Refusal
+		if err := run.confirmClosingChecks(ctx, []string{key}, counts); err != nil {
 			return err
 		}
 	}

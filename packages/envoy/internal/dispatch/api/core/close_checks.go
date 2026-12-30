@@ -930,6 +930,7 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 
 type CloseWindowCounts struct {
 	Confirmed, stale map[string]int `json:"-" dispatch:"private"`
+	Refusal          error          `json:"-" dispatch:"private"`
 	last             map[string]error
 	tried, shared    int
 }
@@ -950,6 +951,9 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 				continue
 			}
 			if counts.stale[key] == windows {
+				if counts.Refusal != nil {
+					return counts.Refusal
+				}
 				return CloseChecksChanged(key, counts.last[key])
 			}
 			counts.tried++
@@ -961,6 +965,9 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 			switch {
 			case errors.Is(err, ErrStaleCloseChecks):
 				ForgetFailedCloseLookups(ctx)
+				if read := reads[key]; counts.Refusal != nil && read != nil && read.Refusal != nil {
+					counts.Refusal = read.Refusal
+				}
 				reads[key], counts.Confirmed[key] = nil, 0
 				counts.stale[key]++
 				counts.last[key] = err

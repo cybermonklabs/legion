@@ -350,8 +350,9 @@ func markHeadNotStored(err error) error {
 //   - an event or refresh whose attribution a change of what it reads from Dispatch, a link most
 //     often, overtook before its write (the write judges the pull request again in its own
 //     transaction);
-//   - a close's evidence-fenced credit change (StoreHeadEvidence), or its held answer changing a
-//     stored open blocker's state or credit (core.liveFacts.markRefusedPullsUnread).
+//   - a close's evidence-fenced credit change, or its write of a merge whose finalized event is owed
+//     (StoreHeadEvidence), or its held answer changing a stored open blocker's state or credit
+//     (LeaveRefusedHeadUnread).
 //
 // These last four causes are marks: each takes the next number of pull_request_unread_marks as
 // the row's unread_marks, on a row that is unread already too. A read of GitHub takes the
@@ -691,6 +692,17 @@ func upsertPullRequestHeadLocked(ctx context.Context, tx pgx.Tx, broker *events.
 		}
 		if err := check.attributor.oweWindowReads(ctx, tx, head.Repo, head.Number); err != nil {
 			return headWritten{}, markHeadNotStored(err)
+		}
+	}
+	if applied && head.evidenceFence != nil && head.State == "merged" {
+		owed, err := finalizedEvents(ctx, tx, []string{head.Repo}, []int{head.Number})
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		if len(owed) > 0 {
+			if _, err := tx.Exec(ctx, leaveHeadUnread, head.Repo, head.Number); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
 		}
 	}
 	if err := writeHeadLifetime(ctx, tx, head); err != nil {
@@ -2306,6 +2318,24 @@ const leaveHeadUnread = `
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state in ('open', 'merged')
 	`
 
+// LeaveRefusedHeadUnread leaves unread the stored open row of head's pull request, for which a close
+// of issue was refused. It marks the row only while the row is credited to issue, and only where
+// head, GitHub's answer that the close holds, says another state or another issue. The mark commits
+// in a transaction of its own, which takes no request-write step (store.WithoutBeforeCommit) but
+// takes the Legion fence's step (store.WithFenceStep), so a daemon whose fence was raised marks
+// nothing.
+func LeaveRefusedHeadUnread(ctx context.Context, pool *store.Pool, issue string, head PullRequestHead) error {
+	if err := execDiscoveryWrite(ctx, pool, `
+		update pull_request_heads h set checked_at = null, unread_marks = nextval('pull_request_unread_marks')
+		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
+			and h.issue_key = $3
+			and ($4::text <> 'open' or h.issue_key is distinct from $5::text)
+	`, head.Repo, head.Number, issue, head.State, head.IssueKey); err != nil {
+		return fmt.Errorf("leave the refused head of %s#%d unread: %w", head.Repo, head.Number, err)
+	}
+	return nil
+}
+
 // QueueLinkedReads queues on b, the batch of an issue write's transaction (api's writeIssue), the
 // merge window's reads that the change of the links urls owes (linkedReadsOwed).
 // A configured repository owes the read even before the first head is visible.
@@ -3391,7 +3421,9 @@ func StoreAcceptedCommitPulls(ctx context.Context, pool *store.Pool, broker *eve
 // outside fencedIssues commit with their ordinary attribution events. A change touching a fenced
 // issue preserves the existing evidence, clears checked_at and takes a fresh unread mark even on
 // an unread row, and counts as no accepted evidence. A read begun before that mark cannot consume it.
-// Finalized events and document settlement remain owed to the ordinary eventful writer.
+// Finalized events and document settlement remain owed to the ordinary eventful writer. A merge
+// whose finalized event is owed counts as accepted evidence, and its row keeps the merge but is left
+// unread, so the reconcile's next pass records the event.
 // A stored closed row is left unchanged and counts as no accepted evidence. Guard-rejected
 // and refused answers write nothing. The caller supplies every issue whose revision or closing
 // state it protects and calls this outside a checked-close transaction.

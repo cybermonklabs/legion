@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -272,6 +273,7 @@ type closeEvidenceRig struct {
 	repo, other     string
 	answer          *[]byte
 	pullAnswer      *atomic.Pointer[http.HandlerFunc]
+	otherPull       *atomic.Pointer[http.HandlerFunc]
 	discoveryAnswer *atomic.Pointer[http.HandlerFunc]
 }
 
@@ -284,7 +286,7 @@ func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, 
 	var armed atomic.Bool
 	var pullBody []byte
 	var answer []byte
-	var pullAnswer, discoveryAnswer atomic.Pointer[http.HandlerFunc]
+	var pullAnswer, otherPull, discoveryAnswer atomic.Pointer[http.HandlerFunc]
 	routes := []apitest.GitHubRoute{{
 		Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
@@ -301,6 +303,10 @@ func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, 
 	}, {
 		Pattern: "GET /repos/{owner}/{repo}/pulls/{number}",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
+			if handler := otherPull.Load(); handler != nil && r.PathValue("number") != "91" {
+				(*handler)(w, r)
+				return
+			}
 			if !armed.Load() || r.PathValue("owner")+"/"+r.PathValue("repo") != repo || r.PathValue("number") != "91" {
 				http.NotFound(w, r)
 				return
@@ -320,7 +326,7 @@ func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, 
 	}
 	rig := closeEvidenceRig{
 		VerifiedCloseRig: testserver.NewCloseRig(t, project, routes...), repo: repo,
-		pullAnswer: &pullAnswer, discoveryAnswer: &discoveryAnswer,
+		pullAnswer: &pullAnswer, otherPull: &otherPull, discoveryAnswer: &discoveryAnswer,
 	}
 	checks := apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully.")
 	for _, check := range branchChecks {
@@ -894,6 +900,182 @@ func TestARefusalMarkLeavesAConcurrentlyClosedRowChecked(t *testing.T) {
 	}
 	if got := closeEvidenceRow(t, rig); got != closed {
 		t.Fatalf("the refusal mark changed a concurrently closed row:\nbefore %s\nafter %s", closed, got)
+	}
+}
+
+func TestARefusalMarkTakesTheFenceOfItsClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project string
+		raised        bool
+	}{
+		{name: "the fence stands", project: "VCFA"},
+		{name: "the fence rises before the mark", project: "VCFB", raised: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseEvidenceRig(t, tc.project, "open", "closed", false, false, false)
+			apitest.SeedExec(t, rig.Database, "the project's Legion fence",
+				`insert into legion_fences (project_key, epoch, raised_by) values ($1, 2, $2)`, rig.Project, "legion-daemon:"+rig.Project)
+			gate := storetest.NewStatementGate()
+			(*api.ServerDepsForTest(rig.Served)).Store = storetest.TracedStore(t, rig.Database, gate)
+			var fired atomic.Bool
+			gate.Arm(func(data pgx.TraceQueryStartData) bool {
+				return strings.Contains(data.SQL, "update pull_request_heads h set checked_at = null")
+			}, func(context.Context, *pgx.Conn) {
+				if tc.raised {
+					apitest.SeedExec(t, rig.Database, "raise the fence immediately before the refusal mark",
+						`update legion_fences set epoch = 3 where project_key = $1`, rig.Project)
+				}
+				fired.Store(true)
+			})
+			before := closeEvidenceRow(t, rig)
+			request := rig.Daemon.Broker.Presenting(t, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/close", rig.Daemon.Token,
+				map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t)})
+			request.Header.Set(contracts.LegionEpochHeader, rig.Project+"/2")
+			response := rig.Serve(request)
+			if !fired.Load() {
+				t.Fatalf("the close never reached its unread mark: %d %s", response.Code, response.Body.String())
+			}
+			if tc.raised {
+				testserver.WantCloseError(t, response, apicode.StaleEpoch)
+				if after := closeEvidenceRow(t, rig); after != before {
+					t.Fatalf("the fenced close changed the head row:\nbefore %s\nafter %s", before, after)
+				}
+				return
+			}
+			testserver.WantCloseRefused(t, response, apicode.ClosePullRequestOpen, rig.repo+"#91")
+			if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+				where repo = $1 and number = 91 and state = 'open' and checked_at is null and unread_marks > 0`, rig.repo); got != 1 {
+				t.Fatalf("the refusal under a standing fence left %d unread open rows, want one", got)
+			}
+		})
+	}
+}
+
+const (
+	owedMergeHead   = "5757575757575757575757575757575757575757"
+	owedMergeCommit = "6767676767676767676767676767676767676767"
+)
+
+func closeEvidenceOwedMerge(t *testing.T, project string) closeEvidenceRig {
+	t.Helper()
+	rig := newCloseEvidenceRig(t, project, "closed", "merged", false, true, true)
+	var pulls []map[string]any
+	if err := json.Unmarshal(*rig.answer, &pulls); err != nil {
+		t.Fatal(err)
+	}
+	owed := apitest.AfterMergePull(rig.other, 92, owedMergeHead, rig.other+"-work", "main", owedMergeCommit, "2026-11-21T07:10:00Z")
+	owed["updated_at"] = "2026-11-21T07:15:08Z"
+	owedBody, err := json.Marshal(owed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *rig.answer, err = json.Marshal(append(pulls, owed)); err != nil {
+		t.Fatal(err)
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("number") != "92" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(owedBody)
+	})
+	rig.otherPull.Store(&handler)
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseRevisionStale)
+	wantOwedMergeUnread(t, rig)
+	return rig
+}
+
+func wantOwedMergeUnread(t *testing.T, rig closeEvidenceRig) {
+	t.Helper()
+	if got := rig.EventCount(t, rig.other, delivery.FinalizedEventType); got != 0 {
+		t.Fatalf("before the timer pass %s has %d finalization events, want none", rig.other, got)
+	}
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+		where repo = $1 and number = 92 and state = 'merged' and head_sha = $2 and merge_commit_sha = $3
+		and merged_at = '2026-11-21T07:10:00Z' and issue_key = $4 and attribution_complete and checked_at is null`,
+		apitest.CloseRepo, owedMergeHead, owedMergeCommit, rig.other); got != 1 {
+		t.Fatalf("before the timer pass storage has %d unread rows with the merge of %s#92, want one", got, apitest.CloseRepo)
+	}
+}
+
+func wantTimerFinalizesOwedMergeOnce(t *testing.T, rig closeEvidenceRig) {
+	t.Helper()
+	for pass := 1; pass <= 2; pass++ {
+		closeEvidenceTimerPass(t, rig)
+		if got := rig.EventCount(t, rig.other, delivery.FinalizedEventType); got != 1 {
+			t.Fatalf("after timer pass %d %s has %d finalization events, want one", pass, rig.other, got)
+		}
+		if got := apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and type = $2
+			and payload->>'repository' = $3 and payload->>'number' = '92' and payload->>'state' = 'merged'
+			and payload->>'head' = $4 and payload->>'merge' = $5 and payload->>'protected' = 'true'`,
+			rig.other, delivery.FinalizedEventType, apitest.CloseRepo, owedMergeHead, owedMergeCommit); got != 1 {
+			t.Fatalf("after timer pass %d %d finalization events name the protected merge of %s#92, want one", pass, got, apitest.CloseRepo)
+		}
+		if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+			where repo = $1 and number = 92 and state = 'merged' and checked_at is not null`, apitest.CloseRepo); got != 1 {
+			t.Fatalf("after timer pass %d storage has %d checked rows of %s#92, want one", pass, got, apitest.CloseRepo)
+		}
+	}
+}
+
+func TestTheTimerFinalizesTheMergeThatACloseStoredForAnotherIssue(t *testing.T) {
+	t.Parallel()
+	t.Run("a task that waits for the merge starts", func(t *testing.T) {
+		t.Parallel()
+		rig := closeEvidenceOwedMerge(t, "VCFC")
+		owner := rig.VerifiedCloseRig
+		owner.Issue = rig.other
+		apitest.WantStatus(t, "select the task that merges", owner.PutPlan(t, uuid.NewString(), map[string]any{
+			"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": true})},
+		}), http.StatusOK)
+		receipt := uuid.NewString()
+		owner.SeedAttempt(t, "work", uuid.NewString(), receipt, fmt.Sprintf(`{"repository":%q,"number":92}`, apitest.CloseRepo))
+		apitest.SeedExec(t, rig.Database, "the task's report at the merged head",
+			`update workflow_run_reports set commit_id = $2 where id = $1`, receipt, owedMergeHead)
+		waiter := testserver.TaskWorkflowRig{RouteTour: rig.RouteTour, Daemon: rig.Daemon, Issue: apitest.TourIssue{
+			Key: apitest.CreateAtCutIssue(t, rig.Handler, rig.Project, "The issue that waits for the merge", map[string]any{
+				"spec": "A spec\n", "blocked_by": []string{rig.other},
+			}),
+		}}
+		waiter.SetPlan(t, map[string]any{"id": "start", "role": "implementer"})
+		if slot := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, waiter).TaskWorkflow, "start"); slot.Ready {
+			t.Fatalf("the waiting task is ready before the merge has its finalization: %+v", slot)
+		}
+		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+		wantOwedMergeUnread(t, rig)
+		wantTimerFinalizesOwedMergeOnce(t, rig)
+		slot := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, waiter).TaskWorkflow, "start")
+		if !slot.Ready || len(slot.DependencyInputs) != 1 || slot.DependencyInputs[0].Issue != rig.other || slot.DependencyInputs[0].Revision != owedMergeCommit {
+			t.Fatalf("after the timer pass the waiting task is %+v, want it ready on %s's merge %s", slot, rig.other, owedMergeCommit)
+		}
+		take := apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+		take["dependency_inputs"] = slot.DependencyInputs
+		apitest.WantStatus(t, "start the waiting task", waiter.Call(t, http.MethodPost, "/tasks/start/take", waiter.Daemon, take), http.StatusOK)
+	})
+	for _, tc := range []struct {
+		name, project string
+		verified      bool
+	}{
+		{name: "a verified close reads the unread merge", project: "VCFD", verified: true},
+		{name: "an ordinary close reads the unread merge", project: "VCFE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := closeEvidenceOwedMerge(t, tc.project)
+			owner := rig.VerifiedCloseRig
+			owner.Issue = rig.other
+			owner.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+			owner.Record(t, "k1", "pass", owedMergeHead)
+			wantOwedMergeUnread(t, rig)
+			if tc.verified {
+				testserver.WantClosed(t, owner.Close(t, owner.Daemon, uuid.NewString(), owner.Revision(t)), core.CloseOutcomeClosedForTest)
+			} else {
+				owner.PatchDone(t, owner.Issue)
+			}
+			wantTimerFinalizesOwedMergeOnce(t, rig)
+		})
 	}
 }
 

@@ -697,7 +697,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A closing transaction calls GitHub for nothing and writes no delivery evidence: the close fetches and stores what it lacks before the transaction.
   It locks the advisory deploy keys of the programs its checks read, then the dependency write lock, then, with `check_admission`, the delivery evidence, and last the owners of the issue and its parent.
   Without `check_admission` a head write of another issue's pull request can land between its reads, so it reads each containing merge once more at its end.
-  The verified POST appends no event to the issue it closes before that transaction, since the caller's `expected_revision` would be stale; it leaves such a change to the ordinary writer.
+  The verified POST stores a change of the issue it closes only where a check needs it, since the event makes the caller's `expected_revision` stale and the close answers 409; it leaves each other change to the ordinary writer.
   A status change of a group confirms every member before its first commit.
 
 - A close answers 503 `ISSUE_CHECKS_CHANGED` when each of its attempts found a changed input, or a fact that Dispatch could not look up or store.

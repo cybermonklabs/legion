@@ -563,12 +563,7 @@ func (f *liveFacts) markRefusedPullsUnread(ctx context.Context, issue string, bl
 			}) {
 				continue
 			}
-			if _, err := f.server.Deps.Store.Pool.Exec(ctx, `
-				update pull_request_heads h set checked_at = null, unread_marks = nextval('pull_request_unread_marks')
-				where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
-					and h.issue_key = $3
-					and ($4::text <> 'open' or h.issue_key is distinct from $5::text)
-			`, head.Repo, head.Number, issue, head.State, head.IssueKey); err != nil {
+			if err := delivery.LeaveRefusedHeadUnread(ctx, f.server.Deps.Store.Pool, issue, head); err != nil {
 				f.server.Log().Warn("dispatch: leave a refused pull request unread", "issue", issue,
 					"repo", head.Repo, "number", head.Number, "error", err)
 			}
