@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -506,7 +507,7 @@ func TestTheAgentGetsOnlyItsModelSettings(t *testing.T) {
 		"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE":       "/run/keys/rewrite",
 		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":          "/run/keys/azure",
 	}))
-	superviseStandIn(t, listener, agentModelSettings(env), agentDefaultBounds, clock.Real())
+	superviseStandIn(t, listener, agentModelSettings(env), agentBoundsFor(memorybudget.SplitOf(8<<30)), clock.Real())
 	hello := listener.awaitHello(t)
 	if hello.secret != hex.EncodeToString(listener.secret) {
 		t.Fatalf("the agent read the secret %s from its standard input, want %x", hello.secret, listener.secret)
@@ -528,7 +529,7 @@ func TestTheAgentGetsOnlyItsModelSettings(t *testing.T) {
 		"DISPATCH_TEST_HOOKS=1",
 		"DISPATCH_TEST_MODEL_URL=http://127.0.0.1:9",
 		"GOMAXPROCS=4",
-		"GOMEMLIMIT=3221225472",
+		"GOMEMLIMIT=1073741823",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the agent's environment is\n%s\nwant exactly\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -739,6 +740,7 @@ func TestMetricsShowTheAgentsFiguresOnlyWhileAnAgentRuns(t *testing.T) {
 		"envoy_dispatch_agent_goroutines": 12, "envoy_dispatch_agent_heap_live_bytes": 3 << 20, "envoy_dispatch_agent_memory_total_bytes": 9 << 20,
 		"envoy_dispatch_agent_memory_limit_bytes": 3 << 30, "envoy_dispatch_agent_runs_working": 2, "envoy_dispatch_agent_stuck_goroutines": 1,
 		"envoy_dispatch_agent_start_time_seconds": 1767000000, "envoy_dispatch_api_start_time_seconds": processStarted.Unix(),
+		"envoy_dispatch_agent_memory_ceiling_bytes": standInBounds().ceiling,
 	} {
 		if text := string(met.Text(name)); !strings.Contains(text, fmt.Sprintf("\n%s %d\n", name, want)) {
 			t.Errorf("%s reads %q, want %d", name, text, want)

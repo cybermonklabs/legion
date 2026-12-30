@@ -56,13 +56,21 @@ func TestTheGoLimitIsNineTenthsOfTheContainersWhenNoneIsSet(t *testing.T) {
 		name       string
 		gomemlimit string
 		cgroup     func() ([]byte, error)
-		want       int64
+		want       Split
+		set        []int64
 	}{
-		{"a 4 GiB container", "", read("4294967296\n", nil), 3865470566},
-		{"a 24 GiB container", "", read("25769803776\n", nil), 23192823398},
-		{"GOMEMLIMIT set wins over the container's", "8GiB", read("4294967296\n", nil), 0},
-		{"a container with no limit", "", read("max\n", nil), 0},
-		{"no cgroup file", "", read("", errors.New("no such file")), 0},
+		{"a 24 GiB container, as production's", "", read("25769803776\n", nil),
+			Split{Container: 24 << 30, AgentCeiling: 4 << 30, AgentLimit: 3 << 30, Server: 18 << 30}, []int64{18 << 30}},
+		{"an 8 GiB container", "", read("8589934592\n", nil),
+			Split{Container: 8 << 30, AgentCeiling: 1431655765, AgentLimit: 1073741823, Server: 6442450944}, []int64{6442450944}},
+		{"a 4 GiB container", "", read("4294967296\n", nil),
+			Split{Container: 4 << 30, AgentCeiling: 715827882, AgentLimit: 536870911, Server: 3221225472}, []int64{3221225472}},
+		{"GOMEMLIMIT set wins over the container's", "8GiB", read("25769803776\n", nil),
+			Split{Container: 24 << 30, AgentCeiling: 4 << 30, AgentLimit: 3 << 30}, nil},
+		{"a container with no limit", "", read("max\n", nil),
+			Split{AgentCeiling: 4 << 30, AgentLimit: 3 << 30}, nil},
+		{"no cgroup file", "", read("", errors.New("no such file")),
+			Split{AgentCeiling: 4 << 30, AgentLimit: 3 << 30}, nil},
 	} {
 		var set []int64
 		setLimit := func(limit int64) int64 {
@@ -78,12 +86,11 @@ func TestTheGoLimitIsNineTenthsOfTheContainersWhenNoneIsSet(t *testing.T) {
 			return ""
 		}
 		got := setFromContainer(getenv, setLimit, tc.cgroup)
-		var want []int64
-		if tc.want > 0 {
-			want = []int64{tc.want}
+		if got != tc.want || !slices.Equal(set, tc.set) {
+			t.Errorf("%s: shared the memory as %+v and set the Go limit to %v, want %+v and %v", tc.name, got, set, tc.want, tc.set)
 		}
-		if got != tc.want || !slices.Equal(set, want) {
-			t.Errorf("%s: set the Go limit to %v and answered %d, want %v and %d", tc.name, set, got, want, tc.want)
+		if tc.want.Server > 0 && tc.want.Server+tc.want.AgentCeiling >= tc.want.Container {
+			t.Errorf("%s: the server's limit %d and the agent's ceiling %d leave the container's %d no room", tc.name, tc.want.Server, tc.want.AgentCeiling, tc.want.Container)
 		}
 	}
 }

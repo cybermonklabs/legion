@@ -31,10 +31,9 @@ func prepareStartup(build buildOptions) *startupState {
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	env := processSettings()
-	// The Go memory limit is 90% of the container's memory limit where GOMEMLIMIT sets none, set
-	// before anything sizes itself by it: the caches each take a share (memorybudget.Limit).
-	fromContainer := memorybudget.SetFromContainer()
-	slog.Info("dispatch: Go memory limit", "limit_bytes", debug.SetMemoryLimit(-1), "from_container", fromContainer > 0)
+	memory := memorybudget.SetFromContainer()
+	slog.Info("dispatch: Go memory limit", "limit_bytes", debug.SetMemoryLimit(-1), "from_container", memory.Server > 0,
+		"agent_ceiling_bytes", memory.AgentCeiling, "agent_limit_bytes", memory.AgentLimit)
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
@@ -103,6 +102,7 @@ func prepareStartup(build buildOptions) *startupState {
 	state := &startupState{
 		env:             env,
 		boot:            boot,
+		memory:          memory,
 		envoyConfig:     envoyConfig,
 		serverURL:       serverURL,
 		dataDir:         dataDir,
