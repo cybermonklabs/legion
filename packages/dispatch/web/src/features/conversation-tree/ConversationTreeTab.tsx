@@ -16,7 +16,6 @@ import {
 
 import { api, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
-import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -1284,68 +1283,62 @@ export default function ConversationTreeTab({
                     ref={setList}
                     role="tree"
                   >
-                    <KeptSelection within={`[${ROW_ATTRIBUTE}]`}>
-                      {items.map((item) => {
-                        const siblings = places.siblings.get(item.parent) ?? NO_SIBLINGS;
-                        const position = places.position.get(item.id) ?? 1;
-                        const parentNode = item.parent === null ? null : nodeRowOf(item.parent);
-                        const line = lineOf.get(item.id);
-                        if (line !== undefined) {
-                          return (
-                            <TreeLineItem
-                              depth={item.depth}
-                              hands={lineHands}
-                              here={here === item.id}
-                              issueKey={issueKey}
-                              key={item.id}
-                              kinds={kindsReachable(
-                                item.id,
-                                (id) => itemOf.get(id)?.parent,
-                                kindsAt
-                              )}
-                              line={line}
-                              live={lines.live === item.id}
-                              parent={parentNode}
-                              pickRows={pickRows}
-                              position={position}
-                              selected={selected === item.id}
-                              siblings={siblings.length}
-                              tabStop={tabStop === item.id}
-                            />
-                          );
-                        }
-                        const row = tree.rows.get(item.id);
-                        if (row === undefined) return null;
+                    {items.map((item) => {
+                      const siblings = places.siblings.get(item.parent) ?? NO_SIBLINGS;
+                      const position = places.position.get(item.id) ?? 1;
+                      const parentNode = item.parent === null ? null : nodeRowOf(item.parent);
+                      const line = lineOf.get(item.id);
+                      if (line !== undefined) {
                         return (
-                          <TreeRowItem
-                            answering={answering === row.id}
-                            asked={askedBy(row, reader)}
+                          <TreeLineItem
                             depth={item.depth}
-                            menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
-                            menuOpen={menuRow === item.id}
-                            draft={editing?.row === item.id ? editing.draft : ""}
-                            editing={editing?.row === item.id}
-                            folded={folded.has(item.id)}
-                            hands={hands}
+                            hands={lineHands}
                             here={here === item.id}
                             issueKey={issueKey}
                             key={item.id}
-                            maySettle={maySettle}
-                            mayWrite={mayWrite}
-                            near={near}
-                            note={acts.notes.get(item.id)}
-                            parentNode={parentNode}
-                            pending={acts.pending.has(item.id)}
+                            kinds={kindsReachable(item.id, (id) => itemOf.get(id)?.parent, kindsAt)}
+                            line={line}
+                            live={lines.live === item.id}
+                            parent={parentNode}
+                            pickRows={pickRows}
                             position={position}
-                            row={row}
                             selected={selected === item.id}
-                            serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}
                           />
                         );
-                      })}
-                    </KeptSelection>
+                      }
+                      const row = tree.rows.get(item.id);
+                      if (row === undefined) return null;
+                      return (
+                        <TreeRowItem
+                          answering={answering === row.id}
+                          asked={askedBy(row, reader)}
+                          depth={item.depth}
+                          menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
+                          menuOpen={menuRow === item.id}
+                          draft={editing?.row === item.id ? editing.draft : ""}
+                          editing={editing?.row === item.id}
+                          folded={folded.has(item.id)}
+                          hands={hands}
+                          here={here === item.id}
+                          issueKey={issueKey}
+                          key={item.id}
+                          maySettle={maySettle}
+                          mayWrite={mayWrite}
+                          near={near}
+                          note={acts.notes.get(item.id)}
+                          parentNode={parentNode}
+                          pending={acts.pending.has(item.id)}
+                          position={position}
+                          row={row}
+                          selected={selected === item.id}
+                          serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
+                          siblings={siblings.length}
+                          tabStop={tabStop === item.id}
+                        />
+                      );
+                    })}
                   </div>
                   <div aria-hidden data-tree-room="" ref={room} />
                 </div>
