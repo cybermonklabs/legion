@@ -190,7 +190,7 @@ func emptyKeysOf(ctx context.Context, pool *store.Pool, table string, columns ma
 	}
 	where := strings.Join(held, " or ")
 	var filled bool
-	if err := pool.QueryRow(ctx, fmt.Sprintf("select exists (select from %s where %s)", quoteIdent(table), where)).Scan(&filled); err != nil || !filled {
+	if err := pool.QueryRow(ctx, fmt.Sprintf("select exists (select from %s where %s)", quoteIdent(table), where)).Scan(&filled); err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
