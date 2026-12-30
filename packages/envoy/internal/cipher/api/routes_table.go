@@ -27,6 +27,7 @@ const (
 	authEdgeListener
 	authSignIn
 	authOperator
+	authEnd
 	authSessionMove
 	authHoldRead
 )
@@ -391,8 +392,7 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 	}}
 }
 
-// operatorAuth is a route of the NATS writer hold, or the one that ends a pod or an account at the hub,
-// for its one caller: the operator entry of
+// operatorAuth is a route of the NATS writer hold, for its one caller: the operator entry of
 // BROKER_NATS_SERVICES, presenting its own platform token (Authorization: Bearer), the
 // Kubernetes ServiceAccount token for the NATS audience that the auth service verifies the
 // operator's connection by. The token is verified with the auth service's own verifier
@@ -414,6 +414,16 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 // and its token is minted only under a person's approved release of the operator's credential.
 func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
 	return routeHandler{auth: authOperator, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
+		h(s, w, r, who.operator)
+	}}
+}
+
+// endAuth is operatorAuth for the route that ends a pod or an account. Its caller is judged once, by both
+// databases at once, and one of them that can be read is enough (endCaller): the operator can end its own
+// account, and can end a pod while one database is away. So its answer is no open answer that the end of its
+// caller closes, and has a time limit of its own.
+func endAuth(h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
+	return routeHandler{auth: authEnd, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.operator)
 	}}
 }
@@ -1030,7 +1040,7 @@ func routes() []apiRoute {
 		// its good pods would stay out with the bad one until each has a new token. A body that names both or
 		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request. A
 		// broker that cuts no connection stores nothing and answers 409 cut_off.
-		{http.MethodPost, "/v1/nats/ends", operatorAuth((*server).endNATSService)},
+		{http.MethodPost, "/v1/nats/ends", endAuth((*server).endNATSService)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id
 		// (link), what the session's program last said that it can run, both paths for an actor, and

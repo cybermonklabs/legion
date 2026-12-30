@@ -311,6 +311,7 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "The machine login the subject token belongs to has ended\\.",
   "The machine login has ended\\.",
   "The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since\\.",
+  "Whether the operator has ended the pod or the account that this trade comes from could not be read; try again\\.",
   "The (?:subject|actor) token was refused: (?:the Google token names no (?:issue time \\(iat\\)|expiry \\(exp\\))|the Google token's issue time \\(iat\\) is still to come|the Google token lives (?:[0-9]{1,6}h)?(?:[0-9]{1,2}m)?[0-9]{1,2}s from its issue, and Google issues tokens for 1h0m0s at most)\\.",
   "Another live machine login holds the key this proof was signed with\\. A (?:machine makes a key of its own|sign-in makes a box key of its own)\\.",
   "A live read token is bound to the key this proof was signed with\\. Make a new key\\.",
