@@ -710,7 +710,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, cause, readAgainFirst)
 	}
 	held, err := p.owners.Take(ctx, tx, claim)
-	if errors.Is(err, roomowner.ErrFenced) {
+	if errors.Is(err, roomowner.ErrFenced) && (p.roomBus.Connected() || p.roomBus.Alone()) {
 		held, err = p.owners.TakeAgain(ctx, tx, claim)
 	}
 	ledgerFrom(ctx).tookOwnership(tx, held)

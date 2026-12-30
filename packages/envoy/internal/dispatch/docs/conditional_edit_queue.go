@@ -7,62 +7,71 @@ import (
 
 const maxQueuedConditionalEdits = 32
 
-type conditionalEditGate struct {
+type editGate struct {
 	turn   chan struct{}
 	mu     sync.Mutex
+	users  int
 	queued int
 }
 
-func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error) {
-	gate, err := s.joinConditionalGate(artifactID)
-	if s.afterConditionalEditAdmission != nil {
-		s.afterConditionalEditAdmission(artifactID)
+func (g *editGate) admit() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.queued >= maxQueuedConditionalEdits {
+		return false
 	}
-	if err != nil {
-		return nil, err
+	g.queued++
+	return true
+}
+
+func (s *Service) acquireEditTurn(ctx context.Context, artifactID string, conditional bool) (func(), error) {
+	gate := s.joinEditGate(artifactID)
+	if conditional {
+		admitted := gate.admit()
+		if s.afterConditionalEditAdmission != nil {
+			s.afterConditionalEditAdmission(artifactID)
+		}
+		if !admitted {
+			s.leaveEditGate(artifactID, gate, false)
+			return nil, ErrPreconditionBusy
+		}
 	}
 	select {
 	case <-gate.turn:
-		return func() {
-			s.leaveConditionalGate(artifactID, gate)
+		return sync.OnceFunc(func() {
+			s.leaveEditGate(artifactID, gate, conditional)
 			gate.turn <- struct{}{}
-		}, nil
+		}), nil
 	case <-ctx.Done():
-		s.leaveConditionalGate(artifactID, gate)
+		s.leaveEditGate(artifactID, gate, conditional)
 		return nil, ctx.Err()
 	}
 }
 
-func (s *Service) joinConditionalGate(artifactID string) (*conditionalEditGate, error) {
+func (s *Service) joinEditGate(artifactID string) *editGate {
 	for {
-		created := &conditionalEditGate{turn: make(chan struct{}, 1)}
+		created := &editGate{turn: make(chan struct{}, 1)}
 		created.turn <- struct{}{}
-		value, _ := s.conditionalGates.LoadOrStore(artifactID, created)
-		gate := value.(*conditionalEditGate)
-		if joined, err := s.joinCurrentGate(artifactID, gate); joined || err != nil {
-			return gate, err
+		value, _ := s.editGates.LoadOrStore(artifactID, created)
+		gate := value.(*editGate)
+		gate.mu.Lock()
+		if current, present := s.editGates.Load(artifactID); present && current == gate {
+			gate.users++
+			gate.mu.Unlock()
+			return gate
 		}
+		gate.mu.Unlock()
 	}
 }
 
-func (s *Service) joinCurrentGate(artifactID string, gate *conditionalEditGate) (joined bool, err error) {
+func (s *Service) leaveEditGate(artifactID string, gate *editGate, admitted bool) {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
-	if current, present := s.conditionalGates.Load(artifactID); !present || current != gate {
-		return false, nil
+	if admitted {
+		gate.queued--
 	}
-	if gate.queued >= maxQueuedConditionalEdits {
-		return false, ErrPreconditionBusy
-	}
-	gate.queued++
-	return true, nil
-}
-
-func (s *Service) leaveConditionalGate(artifactID string, gate *conditionalEditGate) {
-	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	gate.queued--
-	if gate.queued == 0 {
-		s.conditionalGates.CompareAndDelete(artifactID, gate)
+	gate.users--
+	if gate.users == 0 {
+		s.editGates.CompareAndDelete(artifactID, gate)
 	}
 }

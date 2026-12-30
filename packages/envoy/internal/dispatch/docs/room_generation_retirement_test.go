@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -320,7 +321,7 @@ func TestAForcedStoreReadAtMatchingGenerationOrColdDoesNotCatchUpOrOpenARoom(t *
 	if _, _, err := verifyAndPin(service, artifactID, "missing", aliceActor); !errors.Is(err, ErrAnchorMissing) {
 		t.Fatalf("verify a missing mark at the matching generation: %v, want ErrAnchorMissing", err)
 	}
-	if _, err := service.foldDocument(ctx, artifactID); err != nil {
+	if _, err := service.foldDocument(ctx, artifactID, pmdoc.ServedSchema()); err != nil {
 		t.Fatalf("fold read at the matching generation: %v", err)
 	}
 	awaitCatchUpLane(t, service)
@@ -344,7 +345,7 @@ func TestAForcedStoreReadAtMatchingGenerationOrColdDoesNotCatchUpOrOpenARoom(t *
 	if _, err := service.storedTree(ctx, artifactID); err != nil {
 		t.Fatalf("cold forced store read: %v", err)
 	}
-	if _, err := service.foldDocument(ctx, artifactID); err != nil {
+	if _, err := service.foldDocument(ctx, artifactID, pmdoc.ServedSchema()); err != nil {
 		t.Fatalf("cold fold read: %v", err)
 	}
 	awaitCatchUpLane(t, service)

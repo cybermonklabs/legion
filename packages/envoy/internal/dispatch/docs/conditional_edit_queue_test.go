@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,21 +17,15 @@ import (
 func waitForQueuedConditionalEdits(t *testing.T, service *Service, artifactID string, want int) {
 	t.Helper()
 	testwait.Until(t, "the document's conditional edits to queue", func() (int, bool) {
-		value, _ := service.conditionalGates.Load(artifactID)
-		gate, _ := value.(*conditionalEditGate)
-		if gate == nil {
-			return 0, false
-		}
-		gate.mu.Lock()
-		defer gate.mu.Unlock()
-		return gate.queued, gate.queued == want
+		queued := queuedConditionalEdits(service, artifactID)
+		return queued, queued == want
 	})
 }
 
-func requireNoConditionalGate(t *testing.T, service *Service, artifactID string) {
+func requireNoEditGate(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	if _, kept := service.conditionalGates.Load(artifactID); kept {
-		t.Error("the process kept the gate of a document with no conditional edit")
+	if _, kept := service.editGates.Load(artifactID); kept {
+		t.Error("the process kept the gate of a document with no edit")
 	}
 }
 
@@ -47,7 +42,7 @@ func TestEachProcessQueuesItsOwnConditionalEdits(t *testing.T) {
 	storelessProcesses := []*Service{{}, {}}
 	var releases []func()
 	for index, service := range storelessProcesses {
-		release, err := service.AcquireConditionalEdit(ctx, artifactID)
+		release, err := service.acquireEditTurn(ctx, artifactID, true)
 		if err != nil {
 			t.Fatalf("process %d's first conditional edit: %v", index+1, err)
 		}
@@ -56,7 +51,7 @@ func TestEachProcessQueuesItsOwnConditionalEdits(t *testing.T) {
 			waiting.Add(1)
 			go func() {
 				defer waiting.Done()
-				release, err := service.AcquireConditionalEdit(ctx, artifactID)
+				release, err := service.acquireEditTurn(ctx, artifactID, true)
 				if err == nil {
 					release()
 				} else if !errors.Is(err, context.Canceled) {
@@ -65,7 +60,7 @@ func TestEachProcessQueuesItsOwnConditionalEdits(t *testing.T) {
 			}()
 		}
 		waitForQueuedConditionalEdits(t, service, artifactID, limit)
-		if _, err := service.AcquireConditionalEdit(testwait.Context(t), artifactID); !errors.Is(err, ErrPreconditionBusy) {
+		if _, err := service.acquireEditTurn(testwait.Context(t), artifactID, true); !errors.Is(err, ErrPreconditionBusy) {
 			t.Fatalf("process %d's 33rd conditional edit = %v, want ErrPreconditionBusy", index+1, err)
 		}
 	}
@@ -76,7 +71,7 @@ func TestEachProcessQueuesItsOwnConditionalEdits(t *testing.T) {
 	}
 	testwait.Returns(t, "the waiting conditional edits to return", waiting.Wait)
 	for _, service := range storelessProcesses {
-		requireNoConditionalGate(t, service, artifactID)
+		requireNoEditGate(t, service, artifactID)
 	}
 }
 
@@ -97,7 +92,7 @@ func TestConditionalEditsOfADocumentTakeTurns(t *testing.T) {
 		cancel()
 		testwait.Returns(t, "the conditional edits to return", callers.Wait)
 	})
-	first, err := service.AcquireConditionalEdit(ctx, artifactID)
+	first, err := service.acquireEditTurn(ctx, artifactID, true)
 	if err != nil {
 		t.Fatalf("the first conditional edit: %v", err)
 	}
@@ -105,7 +100,7 @@ func TestConditionalEditsOfADocumentTakeTurns(t *testing.T) {
 		callers.Add(1)
 		go func() {
 			defer callers.Done()
-			release, err := service.AcquireConditionalEdit(ctx, artifactID)
+			release, err := service.acquireEditTurn(ctx, artifactID, true)
 			if err == nil {
 				working.Add(1)
 			}
@@ -119,7 +114,7 @@ func TestConditionalEditsOfADocumentTakeTurns(t *testing.T) {
 	callers.Add(1)
 	go func() {
 		defer callers.Done()
-		_, err := service.AcquireConditionalEdit(leaving, artifactID)
+		_, err := service.acquireEditTurn(leaving, artifactID, true)
 		left <- err
 	}()
 	waitForQueuedConditionalEdits(t, service, artifactID, 2+storm)
@@ -141,5 +136,72 @@ func TestConditionalEditsOfADocumentTakeTurns(t *testing.T) {
 		working.Add(-1)
 		result.release()
 	}
-	requireNoConditionalGate(t, service, artifactID)
+	requireNoEditGate(t, service, artifactID)
+}
+
+func TestABurstOfEditsWithoutAPreconditionIsNeverRefusedAsBusy(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	ctx := context.Background()
+	_, first, err := service.LoadBeforeLock(ctx, artifactID, false)
+	if err != nil {
+		t.Fatalf("take the first turn: %v", err)
+	}
+	held := sync.OnceFunc(first)
+	testcleanup.Add(t, held)
+	const burst = maxQueuedConditionalEdits + 8
+	answers := make(chan error, burst+1)
+	var answered atomic.Int64
+	take := func(conditional bool) {
+		_, release, err := service.LoadBeforeLock(ctx, artifactID, conditional)
+		if err == nil {
+			release()
+		}
+		answered.Add(1)
+		answers <- err
+	}
+	for range burst {
+		go take(false)
+	}
+	waitForEditGateUsers(t, service, artifactID, &answered, burst+1)
+	if queued := queuedConditionalEdits(service, artifactID); queued != 0 {
+		t.Fatalf("%d edits without a precondition hold %d places in the conditional edit queue, want none", burst+1, queued)
+	}
+	go take(true)
+	waitForEditGateUsers(t, service, artifactID, &answered, burst+2)
+	testwait.Until(t, "the conditional edit's place in the queue", func() (int, bool) {
+		queued := queuedConditionalEdits(service, artifactID)
+		return queued, queued == 1 || answered.Load() > 0
+	})
+	held()
+	for range burst + 1 {
+		if err := testwait.Receive(t, "an edit's turn", answers); err != nil {
+			t.Fatalf("an edit beside %d edits without a precondition = %v, want its turn: an edit without one holds no place in the conditional edit queue", burst, err)
+		}
+	}
+}
+
+func waitForEditGateUsers(t *testing.T, service *Service, artifactID string, answered *atomic.Int64, want int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d edits to wait at the document's gate or answer", want), func() (int, bool) {
+		users := int(answered.Load())
+		if value, ok := service.editGates.Load(artifactID); ok {
+			gate := value.(*editGate)
+			gate.mu.Lock()
+			users += gate.users
+			gate.mu.Unlock()
+		}
+		return users, users == want
+	})
+}
+
+func queuedConditionalEdits(service *Service, artifactID string) int {
+	value, ok := service.editGates.Load(artifactID)
+	if !ok {
+		return 0
+	}
+	gate := value.(*editGate)
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	return gate.queued
 }
