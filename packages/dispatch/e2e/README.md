@@ -50,8 +50,10 @@ The card's rows (check c33) run with `DISPATCH_E2E_MODELS=real` as well. Their c
 cd packages/dispatch
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake \
   bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
-  e2e/bar-latency.e2e.ts -g "six seconds"
+  e2e/bar-latency.e2e.ts -g "six seconds|key press"
 ```
+
+The key press row needs no model. Its control row blocks each key press for 300 ms in the page and expects the 200 ms bar to fail; both rows run in any model mode.
 
 `//packages/dispatch:e2e_going_plan_card` runs the plan card's first turn so in CI, `//packages/dispatch:e2e_going_plan_turns` runs its later turns, `//packages/dispatch:e2e_going_plan_kept` its kept plans, `//packages/dispatch:e2e_going_plan_follow` the follow-up under a long result, and `//packages/dispatch:e2e_going_plan_stop` the stop while the changes land.
 

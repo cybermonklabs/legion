@@ -332,22 +332,31 @@ test("the card's first word with the real model, twenty questions", async ({ bro
   }
 });
 
-test("a key press with the bar open, twenty presses", async ({ browser }) => {
-  const session = await asUser(browser, "alice");
-  try {
-    const page = await session.newPage();
-    const bar = await openCardBar(page);
-    const box = bar.getByRole("combobox");
-    const times: number[] = [];
-    for (let i = 0; i < 20; i++) {
-      const expected = "q".repeat(i + 1);
-      await box.evaluate((input, value) => {
+const KEY_PAINT_BAR_MS = 200;
+
+/**
+ * Presses q twenty times in the open bar and gives each press's time from the key event to the
+ * frame that draws it, sorted. holdMs blocks the page for that long in each keydown, as a slow
+ * handler would.
+ */
+async function keyPaintTimes(page: Page, holdMs: number): Promise<number[]> {
+  const bar = await openCardBar(page);
+  const box = bar.getByRole("combobox");
+  const times: number[] = [];
+  for (let i = 0; i < 20; i++) {
+    const expected = "q".repeat(i + 1);
+    await box.evaluate(
+      (input, { hold, value }) => {
         if (!(input instanceof HTMLInputElement) && !(input instanceof HTMLTextAreaElement))
           throw new Error("The command bar takes no typing.");
         delete input.dataset.keyPaintMs;
         input.addEventListener(
           "keydown",
           (event) => {
+            const until = performance.now() + hold;
+            while (performance.now() < until) {
+              // A slow handler: the page draws nothing while it runs.
+            }
             const frame = () => {
               if (input.value === value)
                 input.dataset.keyPaintMs = String(performance.now() - event.timeStamp);
@@ -357,14 +366,41 @@ test("a key press with the bar open, twenty presses", async ({ browser }) => {
           },
           { once: true }
         );
-      }, expected);
-      await box.press("q");
-      await expect(box).toHaveValue(expected);
-      await expect(box).toHaveAttribute("data-key-paint-ms", /^\d/u);
-      times.push(Number(await box.getAttribute("data-key-paint-ms")));
-    }
-    times.sort((left, right) => left - right);
-    expect(times[17]).toBeLessThanOrEqual(200);
+      },
+      { hold: holdMs, value: expected }
+    );
+    await box.press("q");
+    await expect(box).toHaveValue(expected);
+    await expect(box).toHaveAttribute("data-key-paint-ms", /^\d/u);
+    times.push(Number(await box.getAttribute("data-key-paint-ms")));
+  }
+  return times.sort((left, right) => left - right);
+}
+
+function reportKeyPaint(label: string, times: readonly number[]): void {
+  console.log(
+    `${label}: presses ${times.length}; p50 ${Math.round(times[9] ?? Number.NaN)} p90 ${Math.round(times[17] ?? Number.NaN)} ms`
+  );
+}
+
+test("blocking each key press for 300 ms breaks the key-press bar", async ({ browser }) => {
+  const session = await asUser(browser, "alice");
+  try {
+    const times = await keyPaintTimes(await session.newPage(), 300);
+    reportKeyPaint("300 ms key hold", times);
+    expect(times[17]).toBeGreaterThan(300);
+    expect(() => expect(times[17]).toBeLessThanOrEqual(KEY_PAINT_BAR_MS)).toThrow();
+  } finally {
+    await session.close();
+  }
+});
+
+test("a key press with the bar open, twenty presses", async ({ browser }) => {
+  const session = await asUser(browser, "alice");
+  try {
+    const times = await keyPaintTimes(await session.newPage(), 0);
+    reportKeyPaint("key press", times);
+    expect(times[17]).toBeLessThanOrEqual(KEY_PAINT_BAR_MS);
   } finally {
     await session.close();
   }
