@@ -115,14 +115,14 @@ func TestStagingPushRunKeepsATimeoutAcrossADeferredVerdict(t *testing.T) {
 	requirePushRunUnknownSplit(t, r)
 }
 
-type jobsRefusedOnTheSecondRead struct {
+type jobsRefusedOnRead struct {
 	mergebot.StagingReads
-	reads int
+	refuse, reads int
 }
 
-func (g *jobsRefusedOnTheSecondRead) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
+func (g *jobsRefusedOnRead) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
 	g.reads++
-	if g.reads == 2 {
+	if g.reads == g.refuse {
 		return nil, errors.New("job list unavailable")
 	}
 	return g.StagingReads.RunJobs(ctx, repo, run)
@@ -143,7 +143,7 @@ func TestStagingPushRunKeepsATimeoutWhenALaterJobsReadFails(t *testing.T) {
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "cancelled"
 	r.g.jobs[100] = timedOutPushJobs()
-	jobs := &jobsRefusedOnTheSecondRead{StagingReads: r.g}
+	jobs := &jobsRefusedOnRead{StagingReads: r.g, refuse: 2}
 	r.b.StagingGitHub = &timeoutReadOnce{StagingReads: jobs}
 	r.step(t)
 	if s := r.first(t); jobs.reads != 2 || s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].CompletedAt.IsZero() || len(s.Pushes[0].TimedOut) != 1 || len(s.Cancels) != 0 {
@@ -175,6 +175,41 @@ func TestStagingPushRunKeepsATimeoutWhenTheListingLosesTheRun(t *testing.T) {
 		t.Fatalf("a listing without the run restarted a staging with a stored timeout: %+v", s)
 	}
 	r.g.noRuns = false
+	r.step(t)
+	requirePushRunUnknownSplit(t, r)
+}
+
+type timeoutStoredFirst struct {
+	mergebot.StagingStore
+	stored bool
+}
+
+func (s *timeoutStoredFirst) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+	if !s.stored {
+		s.stored = true
+		if ok, err := s.StagingStore.RecordStagingTimeout(ctx, repo, id, n, run, []string{"slow test"}); err != nil || !ok {
+			return nil, false, fmt.Errorf("the other pod's timeout was not stored: %t, %v", ok, err)
+		}
+	}
+	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
+}
+
+// A confirmed timeout that another pod stored is a result for a pod that read the push before that
+// store: here the bot's own jobs read fails, so it would test the cancelled run's commit again, and
+// the store refuses that lost run. The next step reads the stored timeout and splits the group.
+func TestStagingPushRunKeepsATimeoutAnotherPodStored(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = timedOutPushJobs()
+	jobs := &jobsRefusedOnRead{StagingReads: r.g, refuse: 1}
+	r.b.StagingGitHub = &timeoutReadOnce{StagingReads: jobs}
+	other := &timeoutStoredFirst{StagingStore: r.s}
+	r.b.Stagings = other
+	r.step(t)
+	if s := r.first(t); !other.stored || len(s.Pushes) != 1 || len(s.Pushes[0].TimedOut) != 1 || len(s.Cancels) != 0 {
+		t.Fatalf("the bot stored a lost run after another pod stored the run's timeout: stored=%t %+v", other.stored, s)
+	}
 	r.step(t)
 	requirePushRunUnknownSplit(t, r)
 }

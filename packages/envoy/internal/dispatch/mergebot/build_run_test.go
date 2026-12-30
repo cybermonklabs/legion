@@ -91,6 +91,22 @@ func (r *buildRig) lostRun(run jobRun) BuildRead {
 	return r.read()
 }
 
+// A recovery stored for a push is the build-service tester's too: here an earlier build stored the
+// push's lost work with no reason and no named pull requests, which the store keeps as the push's
+// one recovery. The tester goes on with that recovery and reads the build service no more.
+func TestMergeBotBuildServiceResumesAStoredRecovery(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.push.Cancelled, r.push.CancelReason = []string{BuildServiceWork}, PushOutsideCancel
+	b, stagings := r.bot()
+	r.stepBot(b)
+	if plans := r.jobsOf(BuildRolePlan); len(plans) != 0 || len(stagings.ended) != 0 || stagings.cancels[BuildServiceWork] != 1 ||
+		len(stagings.pushes) != 1 || stagings.pushes[0].N != r.push.N+1 || stagings.pushes[0].Reason != PushOutsideCancel {
+		t.Fatalf("plans %v, ends %v, cancels %v, pushes %+v: want the stored recovery's next push and no build-service read",
+			plans, stagings.ended, stagings.cancels, stagings.pushes)
+	}
+}
+
 func TestMergeBotBuildServiceWithoutWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

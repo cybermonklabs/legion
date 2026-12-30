@@ -583,6 +583,9 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 }
 
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
+	if len(push.Cancelled) > 0 {
+		return b.cancelStaging(ctx, s, push, push.Cancelled, push.CancelNamed, push.CancelReason)
+	}
 	read, err := t.Read(ctx, s, push, dbNow)
 	if err != nil {
 		return false, err

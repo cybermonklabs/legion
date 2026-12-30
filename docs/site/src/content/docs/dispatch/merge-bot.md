@@ -596,15 +596,18 @@ such a run `cancelled`, and the timeout stays failed work, as above. The bot sto
 the jobs that the jobs read confirmed timed out with the run's end, and every later jobs read of
 that push reads those jobs as timed out, so a later read that cannot confirm the timeout does not
 make the run a restart, even where the verdict waits for a later step. Nor does a later jobs read
-that fails, or a run listing that no longer shows the run: the bot waits for the next read. A
-`stale` or `startup_failure` run stays no result even beside a timed-out job. The
+that fails, or a run listing that no longer shows the run: the bot waits for the next read. A push
+holds a stored timeout or stored lost work, never both: whichever a pod stores first, the store
+refuses the other, so a pod that read the push before another stored its timeout cannot restart
+it. A `stale` or `startup_failure` run stays no result even beside a timed-out job. The
 push stores when its run ended and not how, so the bot stores no completion for a no-result end: it
 acts on the end in the step that sees it, and the recovery is the first record of it. A stop before
 that write leaves the push as it was, and the next step that sees the end recovers it. A stop after
 the bot stored a recovery's lost work, and before its next push, is finished at the next step from
 that stored work, the next push's reason, outside cancel or failed tests run again, and the pull
 requests that the departures of a third such end name, which the bot stored with it, with no new
-read of GitHub. The first lost work stored for a push is its recovery: a pod that read the push
+read of GitHub. The build-service tester also goes on with stored lost work before it reads the
+build service again. The first lost work stored for a push is its recovery: a pod that read the push
 before that store and decides another recovery stores nothing and goes on with the stored one. The
 store binds no run to a push whose lost work it holds, so a run that a pod finds after another
 stored that work does not replace the recovery.

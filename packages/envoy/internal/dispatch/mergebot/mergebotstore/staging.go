@@ -297,15 +297,20 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // it, and answers how often each work of the staging was lost. The first lost work stored for a
 // push is its recovery: a call with other works, names or reason, as from a pod that read the push
 // before that store, stores nothing and answers false, so the caller reads the stored recovery.
+// A push with a stored timeout has a result, so a call for it stores nothing and answers false.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
 		var stored []string
-		var same bool
-		if err := tx.QueryRow(ctx, `select coalesce(array_agg(work),'{}'),coalesce(bool_and(reason=$4 and named_pull_requests is not distinct from $5::integer[]),true)
- from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named).Scan(&stored, &same); err != nil {
+		var same, timedOut bool
+		if err := tx.QueryRow(ctx, `select coalesce(array_agg(work),'{}'),coalesce(bool_and(reason=$4 and named_pull_requests is not distinct from $5::integer[]),true),
+ exists(select from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3 and p.timed_out is not null)
+ from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
 			return false, err
+		}
+		if timedOut {
+			return false, nil
 		}
 		slices.Sort(stored)
 		if len(stored) > 0 && (!same || !slices.Equal(stored, works)) {

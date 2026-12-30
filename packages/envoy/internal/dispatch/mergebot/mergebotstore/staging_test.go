@@ -317,6 +317,40 @@ func TestRecordStagingTimeoutStoresItsJobsWithTheRunsEnd(t *testing.T) {
 		t.Fatalf("stored timeout = %+v, %v", got.Pushes, err)
 	}
 }
+
+// A push's stored timeout and its stored lost work exclude each other, whichever pod stores first:
+// after a timeout the store takes no lost work for the push, and after lost work it takes no
+// timeout.
+func TestAPushsTimeoutAndLostWorkExcludeEachOther(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"timeout", "lost work"} {
+		t.Run(first, func(t *testing.T) {
+			t.Parallel()
+			s, _, g := pushStaging(t)
+			timeout := func() (bool, error) {
+				return s.RecordStagingTimeout(t.Context(), g.Repo, g.ID, 1, 101, []string{"slow test"})
+			}
+			lost := func() (bool, error) {
+				_, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, []string{"workflow (cancelled)"}, []int{}, mergebot.PushOutsideCancel)
+				return ok, err
+			}
+			stores, refused := timeout, lost
+			if first == "lost work" {
+				stores, refused = lost, timeout
+			}
+			if ok, err := stores(); !ok || err != nil {
+				t.Fatalf("the first store = %v, %v", ok, err)
+			}
+			if ok, err := refused(); ok || err != nil {
+				t.Fatalf("the second store = %v, %v; want it refused", ok, err)
+			}
+			got, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
+			if err != nil || (len(got.Pushes[0].TimedOut) > 0) != (first == "timeout") || (len(got.Pushes[0].Cancelled) > 0) != (first == "lost work") {
+				t.Fatalf("stored push = %+v, %v", got.Pushes, err)
+			}
+		})
+	}
+}
 func TestEndStagingRefusesStaleStateAndRollsBackLeftFailure(t *testing.T) {
 	t.Parallel()
 	s, p, g := pushStaging(t)
