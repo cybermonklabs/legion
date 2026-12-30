@@ -121,6 +121,44 @@ for (const [caret, caretLeft, buttonRight] of [
   });
 }
 
+for (const [caret, caretLeft, buttonLeft] of [
+  ["stands at the edge of what shows", 180, 20],
+  ["gives way to a caret near that edge", 55, 55 - 48],
+  ["gives way to a caret scrolled past that edge", -20, 20 - 48],
+] as const) {
+  test(`B1: Edit table of a table in a page scrolled sideways ${caret}, and its menu opens there`, async () => {
+    await inBodyCell(({ view }) => {
+      const container = view.dom.parentElement;
+      const table = view.dom.querySelector("table");
+      const firstCell = table?.rows[2].cells[0];
+      const button = tableButton(view);
+      const inner = container?.parentElement;
+      const page = inner?.parentElement;
+      if (!container || !table || !firstCell || !button || !inner || !page) {
+        throw new Error("missing the table, first cell, button or the boxes around them");
+      }
+      page.style.overflowX = "auto";
+      page.getBoundingClientRect = () => new window.DOMRect(18, 0, 400, 300);
+      Object.defineProperty(page, "clientLeft", { value: 2 });
+      inner.style.overflowX = "auto";
+      inner.getBoundingClientRect = () => new window.DOMRect(-100, 0, 580, 300);
+      container.getBoundingClientRect = () => new window.DOMRect(-76, 20, 532, 150);
+      Object.defineProperty(container, "clientWidth", { value: 532 });
+      table.getBoundingClientRect = () => new window.DOMRect(-76, 35, 532, 120);
+      Object.defineProperty(table, "scrollLeft", { value: 700 });
+      firstCell.getBoundingClientRect = () => new window.DOMRect(-776, 87, 130, 30);
+      Object.defineProperty(firstCell, "clientLeft", { value: 1 });
+      firstCell.style.paddingLeft = "12px";
+      Object.defineProperty(button, "offsetWidth", { value: 48 });
+      view.coordsAtPos = () => ({ bottom: 110, left: caretLeft, right: caretLeft, top: 90 });
+      view.dispatch(view.state.tr);
+      expect(Number.parseFloat(button.style.left) - 76).toBe(buttonLeft);
+      button.click();
+      expect(Number.parseFloat(menu(view)?.style.left ?? "") - 76).toBe(20);
+    });
+  });
+}
+
 for (const [name, markdown, putCaret] of [
   ["Edit table", TABLE_DOCUMENT, (view: EditorView) => placeInCell(view, 2, 1)],
   ["Insert", LINE, emptyLine],

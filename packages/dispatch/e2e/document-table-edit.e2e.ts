@@ -680,6 +680,30 @@ test("table menu: the button gives way to a caret at the cut edge of a wide tabl
     .toBe(0);
 });
 
+// SLOW(>=2s): The page and a wide table both scroll sideways, and the menu deletes the last column.
+test("table menu: a page scrolled sideways keeps the button and its menu on the screen", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 400 });
+  await openWideTable(page, "click");
+  await page.addStyleTag({ content: "body { width: 580px; }" });
+  await page.evaluate(() => window.scrollTo(180, window.scrollY));
+  await expect.poll(() => page.evaluate(() => window.scrollX)).toBe(180);
+  await cell(page, 1, 7).locator("p").click();
+  await expectCaretIn(cell(page, 1, 7));
+  expect(await page.evaluate(() => window.scrollX)).toBe(180);
+  expect(await table(page).evaluate(({ scrollLeft }) => scrollLeft)).toBeGreaterThan(0);
+  expect((await table(page).boundingBox())?.x).toBeLessThan(0);
+  await expect(tableButton(page)).toBeInViewport({ ratio: 1 });
+  await tableButton(page).click();
+  await expect(tableMenu(page)).toBeInViewport({ ratio: 1 });
+  await item(tableMenu(page), "Delete column").click();
+  await expectGrid(
+    page,
+    wideRows.map((row) => remove(row, 7))
+  );
+});
+
 // SLOW(>=2s): Touch places the caret and picks an add and a delete, each with a saved version.
 test("table menu: taps add a row and delete it on a phone @phone @phone-only", async ({ page }) => {
   const document = await spec.seed(specWithTable(rows, alignment));

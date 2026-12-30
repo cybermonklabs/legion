@@ -479,6 +479,21 @@ export interface ProofEditorConstruction {
   readonly view: EditorView;
 }
 
+function endAfterFailure(view: EditorView, editor: Editor): void {
+  const report = (error: unknown) =>
+    console.warn("[@sjawhar/proof-editor] a part of the editor failed to end", error);
+  const box = view.dom.parentElement;
+  do {
+    try {
+      view.destroy();
+    } catch (error) {
+      report(error);
+    }
+  } while (view.dom.parentNode);
+  box?.remove();
+  editor.destroy().catch(report);
+}
+
 export async function constructProofEditor(
   root: HTMLElement,
   opts: CreateProofEditorOptions
@@ -692,8 +707,7 @@ async function theConstruction(
   try {
     opts.beforeBuild?.(view);
   } catch (error) {
-    view.destroy();
-    void editor.destroy();
+    endAfterFailure(view, editor);
     throw error;
   }
 
