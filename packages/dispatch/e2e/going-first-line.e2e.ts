@@ -1,7 +1,8 @@
 /** @stack real The bar's first line comes from the real server: Do for a change, Ask for a
  *  question, File as a new issue, and the first hit when the words only name a thing to find. */
 import { createIssue, createProject } from "./api";
-import { setDecisions } from "./fake-decider-helpers";
+import { deciderRequests, setDecisions } from "./fake-decider-helpers";
+import { modelRequests } from "./fake-model-helpers";
 import { pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { searchable } from "./search";
@@ -181,4 +182,72 @@ test("the hits show while the server names the line, and the line follows when i
       "search-option-ask"
     );
   }
+});
+
+const PAUSE_AND_LINE_MS = 1_500;
+
+test("with the decision model 5 s late the hits show at once, the server's line is Ask within its own time, and a key asks no model", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "CORE", name: "Core" });
+  const hull = await createIssue({ project: "CORE", title: "Hull plating survey" });
+  await searchable("hull survey", "issue", hull.key);
+  await setDecisions({ lateMs: 5_000, picks: {}, yes: ["asks"] });
+  const asked = linesAsked(page);
+  await page.goto("/projects/CORE/issues");
+  await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
+  await openBar(page);
+  const hit = bar(page).locator(`[id^="search-option-issue-${hull.key}"]`);
+
+  const decided = await deciderRequests();
+  const written = (await modelRequests()).length;
+  await box(page).fill(hull.key);
+  await expect(hit, "the key's hit").toBeVisible();
+  await page.waitForTimeout(PAUSE_AND_LINE_MS);
+  expect(asked, "the lines the page asked for a key").toEqual([]);
+  expect(await deciderRequests(), "the decision model's calls for a key").toBe(decided);
+  expect((await modelRequests()).length, "the chat model's calls for a key").toBe(written);
+
+  await box(page).fill("");
+  await expect(hit, "the hit once the box is empty").toHaveCount(0);
+  await page.evaluate((id) => {
+    new MutationObserver((_, observer) => {
+      if (document.querySelector(`[id^="search-option-issue-${id}"]`) !== null) {
+        document.documentElement.dataset.hitAt = String(performance.now());
+        observer.disconnect();
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  }, hull.key);
+  const answered = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === LINES,
+    { timeout: 4_000 }
+  );
+  const typedAt = Date.now();
+  await box(page).fill("hull survey");
+  const response = await answered;
+  const tookMs = Date.now() - typedAt;
+  expect(await response.json(), "the server's line while the decision model is late").toEqual({
+    decided: false,
+    line: "ask",
+  });
+  expect(tookMs, "the pause and the server's own time for the line").toBeLessThan(2_500);
+  await expect(lead(page), "the row on top once the server answered").toHaveId("search-option-ask");
+  await expect(hit, "the words' hit").toBeVisible();
+  const order = await page.evaluate(() => ({
+    hit: Number(document.documentElement.dataset.hitAt),
+    line: performance
+      .getEntriesByType("resource")
+      .filter(
+        (entry): entry is PerformanceResourceTiming =>
+          entry instanceof PerformanceResourceTiming && entry.name.includes("/api/v2/going-lines")
+      )
+      .at(-1)?.responseEnd,
+  }));
+  expect(order.line, "when the line answered").toEqual(expect.any(Number));
+  expect(order.hit, "the hit, drawn before the server named the line").toBeLessThan(
+    order.line ?? 0
+  );
+  expect(asked, "the lines the page asked").toEqual(["hull survey"]);
 });

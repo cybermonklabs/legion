@@ -8,6 +8,11 @@ import { harnessPorts } from "./harness-ports";
 export interface FakeDecisions {
   readonly yes: readonly string[];
   readonly picks: Readonly<Record<string, string>>;
+  readonly lateMs?: number;
+}
+
+export interface FakeDecisionRequests {
+  readonly count: number;
 }
 
 interface WireQuestion {
@@ -26,6 +31,8 @@ const nothingDecided: FakeDecisions = { picks: {}, yes: [] };
 
 let decisions = nothingDecided;
 
+let received = 0;
+
 function decide(id: string, question: WireQuestion): Record<string, unknown> {
   if (question.type === "noul") {
     return { confidence: 1, noul: decisions.yes.includes(id) ? 1 : 0, type: "noul" };
@@ -40,6 +47,9 @@ function decide(id: string, question: WireQuestion): Record<string, unknown> {
 }
 
 async function answer(incoming: Request): Promise<Response> {
+  received++;
+  const late = decisions.lateMs;
+  if (late !== undefined) await Bun.sleep(late);
   let asked: WireRequest;
   try {
     asked = (await incoming.json()) as WireRequest;
@@ -61,13 +71,14 @@ async function answer(incoming: Request): Promise<Response> {
 
 function isDecisions(value: unknown): value is FakeDecisions {
   if (typeof value !== "object" || value === null) return false;
-  const { picks, yes } = value as Record<string, unknown>;
+  const { lateMs, picks, yes } = value as Record<string, unknown>;
   return (
     Array.isArray(yes) &&
     yes.every((id) => typeof id === "string") &&
     typeof picks === "object" &&
     picks !== null &&
-    Object.values(picks).every((pick) => typeof pick === "string")
+    Object.values(picks).every((pick) => typeof pick === "string") &&
+    (lateMs === undefined || (typeof lateMs === "number" && lateMs >= 0))
   );
 }
 
@@ -117,7 +128,10 @@ const server = Bun.serve({
       const asked: unknown = await request.json();
       if (!isDecisions(asked)) {
         return Response.json(
-          { message: "the decisions are {yes: [question id], picks: {question id: option}}" },
+          {
+            message:
+              "the decisions are {yes: [question id], picks: {question id: option}, lateMs?: milliseconds}",
+          },
           { status: 400 }
         );
       }
@@ -126,7 +140,11 @@ const server = Bun.serve({
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/reset") {
       decisions = nothingDecided;
+      received = 0;
       return Response.json({ ok: true });
+    }
+    if (request.method === "GET" && url.pathname === "/__fixture/requests") {
+      return Response.json({ count: received } satisfies FakeDecisionRequests);
     }
     if (url.pathname === "/healthz") return Response.json({ ok: true });
     return Response.json({ message: "not found" }, { status: 404 });

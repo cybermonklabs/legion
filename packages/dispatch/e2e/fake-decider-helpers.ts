@@ -1,6 +1,6 @@
 import { request, test } from "@playwright/test";
 
-import type { FakeDecisions } from "./fake-decider";
+import type { FakeDecisionRequests, FakeDecisions } from "./fake-decider";
 import { usesFakeDecisions } from "./harness-decisions";
 import { harnessPorts } from "./harness-ports";
 
@@ -27,6 +27,21 @@ export async function setDecisions(decisions: FakeDecisions): Promise<void> {
     "this run's server decides with no stand-in decision model (DISPATCH_E2E_DECISIONS=fake)"
   );
   await fixtureWrite("/__fixture/decisions", decisions);
+}
+
+export async function deciderRequests(): Promise<number> {
+  const context = await request.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const response = await context.get(
+      `https://127.0.0.1:${harnessPorts().fakeDecider.port}/__fixture/requests`
+    );
+    if (!response.ok()) {
+      throw new Error(`stand-in decision model /__fixture/requests: ${response.status()}`);
+    }
+    return ((await response.json()) as FakeDecisionRequests).count;
+  } finally {
+    await context.dispose();
+  }
 }
 
 export async function resetFakeDecider(): Promise<void> {
