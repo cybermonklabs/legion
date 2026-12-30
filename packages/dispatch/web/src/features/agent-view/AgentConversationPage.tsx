@@ -283,6 +283,8 @@ export function AgentConversationPage({
   );
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
+  const [modesOpen, setModesOpen] = useState(false);
+  if (modesOpen && !front) setModesOpen(false);
   const [contextOpen, setContextOpen] = useState(false);
   if (contextOpen && !front) setContextOpen(false);
   const listed = sessionCommands(conversation);
@@ -611,7 +613,13 @@ export function AgentConversationPage({
             className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
             data-testid="agent-composer-facts"
           >
-            <Select<MessageDeliveryMode> items={MODE_LABELS} onValueChange={setPicked} value={mode}>
+            <Select<MessageDeliveryMode>
+              items={MODE_LABELS}
+              onOpenChange={setModesOpen}
+              onValueChange={setPicked}
+              open={modesOpen}
+              value={mode}
+            >
               <SelectTrigger
                 aria-label="Delivery mode"
                 className="shrink-0"
