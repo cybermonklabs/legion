@@ -1163,8 +1163,7 @@ class OrderTest(JobFixture):
                 run.binaries[self.commit, "dispatch"] = self.server
                 build = self.build("main")
                 build["rows"].update(STUB_HEALTH_STATUS=str(status), STUB_HEALTH_COMMIT=json.dumps(claimed))
-                with (patch.object(run, "psql", return_value="f"),
-                      self.assertRaises(job.JobError) as refusal):
+                with self.assertRaises(job.JobError) as refusal:
                     run.serve(1, build, None)
                 self.assertEqual(run.failed_step, "healthz")
                 self.assertEqual(str(refusal.exception),
