@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { type ReactNode, Suspense, useEffect, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -37,20 +37,15 @@ import {
   retiredProjectTabRedirect,
 } from "../refs/page-routes";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
-import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
+import { IssuesTable } from "./IssuesTable";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
 
-const IssuesTable = lazy(() =>
-  importWhenOnline(() => import("./IssuesTable")).then((module) => ({
-    default: module.IssuesTable,
-  }))
-);
 
 const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: "Architecture" };
 const tabs: readonly TabDefinition<ProjectTab>[] = [
