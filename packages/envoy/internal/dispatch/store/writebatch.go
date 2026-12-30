@@ -165,9 +165,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	if turn == nil {
 		return b.send(ctx, tx)
 	}
-	if err := LockOwners(ctx, tx, owners...); err != nil {
-		return err
-	}
+	_ = owners
 	if len(rows) == 0 {
 		return b.send(ctx, tx)
 	}
