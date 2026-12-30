@@ -746,6 +746,9 @@ func TieSession(ctx context.Context, pool *store.Pool, session, login string) er
 		if err := lockSessionTie(ctx, tx, session, login); err != nil {
 			return err
 		}
+		if _, err := advisorystore.LockSlackChannels().Exec(ctx, tx); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
 			with written as (
 				insert into session_owners (session_id, login, first_at)
