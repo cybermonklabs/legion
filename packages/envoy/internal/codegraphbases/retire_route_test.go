@@ -224,17 +224,20 @@ func TestRetirementRouteSendsOnlySandboxOnlyPathsToTheSandbox(t *testing.T) {
 	assertLegacyIndex(t, index, false)
 }
 
-// Ruling 189 item 4: MATCH needs the native final pass and the in-sandbox reader
-// to match; the native final pass runs only after the in-sandbox reply.
+// Ruling 189 item 4 and amendment 189c item 2: on valid evidence MATCH needs
+// the native final pass and the in-sandbox reader to match; a terminal
+// MISMATCH from either reader is MISMATCH (ruling 164), which cancels the
+// pending record and keeps the index. The native final pass runs only after
+// the in-sandbox reply.
 func TestRetirementRouteCombinesNativeAndSandboxVerdicts(t *testing.T) {
 	for _, tc := range []struct {
-		name, final, sandbox string
-		deleted, pending     bool
-		finalPasses          int
+		name, final, sandbox       string
+		deleted, pending, mismatch bool
+		finalPasses                int
 	}{
 		{name: "both-match", final: "match", sandbox: "match", deleted: true, finalPasses: 1},
-		{name: "native-mismatch", final: "mismatch", sandbox: "match", finalPasses: 1},
-		{name: "sandbox-mismatch", final: "match", sandbox: "mismatch", finalPasses: 0},
+		{name: "native-mismatch", final: "mismatch", sandbox: "match", mismatch: true, finalPasses: 1},
+		{name: "sandbox-mismatch", final: "match", sandbox: "mismatch", mismatch: true, finalPasses: 0},
 		{name: "native-unknown", final: "unknown", sandbox: "match", pending: true, finalPasses: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,6 +251,72 @@ func TestRetirementRouteCombinesNativeAndSandboxVerdicts(t *testing.T) {
 				t.Fatalf("native final passes saw %v in-sandbox replies, want %d final passes, each after the one in-sandbox reply\n%s",
 					native.sandboxAtFinal, tc.finalPasses, retirementRouteLog(t, evidence))
 			}
+			if tc.mismatch {
+				retirementRouteMismatchLogged(t, evidence)
+			}
+		})
+	}
+}
+
+// retirementRouteMismatchLogged asserts that the owner logged a verified
+// MISMATCH, not an UNKNOWN or a contract fault.
+func retirementRouteMismatchLogged(t *testing.T, evidence string) {
+	t.Helper()
+	log := retirementRouteLog(t, evidence)
+	if !strings.Contains(log, `content check "mismatch"`) || strings.Contains(log, "UNKNOWN") || strings.Contains(log, "contract fault") {
+		t.Fatalf("want one verified MISMATCH diagnostic and no UNKNOWN: %s", log)
+	}
+}
+
+// Amendment 189c item 2 and spec v20g line 668: a combined MISMATCH that
+// cancels a partial retirement (the original files already linked aside)
+// first restores and verifies the original file set, -wal included, and only
+// then clears the pending record.
+func TestRetirementRouteMismatchCancelsAPartialRetirement(t *testing.T) {
+	for _, tc := range []struct{ name, final, sandbox string }{
+		{name: "native-mismatch", final: "mismatch", sandbox: "match"},
+		{name: "sandbox-mismatch", final: "match", sandbox: "mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, checkout, index, evidence, native := retirementRouteWithNative(t, "match",
+				retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope)), nil)
+			db := filepath.Join(index, legacyDatabase)
+			originals := make(map[string]os.FileInfo)
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				info, err := os.Stat(db + suffix)
+				if err != nil {
+					t.Fatal(err)
+				}
+				originals[suffix] = info
+			}
+			pending := retirePendingFile(c, checkout)
+			aliased := func() bool {
+				body, err := os.ReadFile(pending)
+				return err == nil && strings.Contains(string(body), `"aliased":true`)
+			}
+			first, stop := context.WithCancel(t.Context())
+			defer stop()
+			if err := c.RetireIndex(cancelOnRetirementState{first, stop, aliased}, checkout); !errors.Is(err, context.Canceled) {
+				t.Fatalf("interruption after the original files were linked aside: %v", err)
+			}
+			if !aliased() {
+				t.Fatalf("the first attempt left no partial retirement to cancel")
+			}
+			t.Setenv("ROUTE_CHECK", tc.sandbox)
+			native.mu.Lock()
+			native.final.ContentCheck = tc.final
+			native.mu.Unlock()
+			retirementRouteRetire(t, c, checkout)
+			assertLegacyIndex(t, index, true)
+			for suffix, original := range originals {
+				info, err := os.Stat(db + suffix)
+				if err != nil || !os.SameFile(original, info) {
+					t.Fatalf("%s was not restored as the original file: %v", db+suffix, err)
+				}
+			}
+			lifecycleExists(t, filepath.Join(index, retirementMarker), false)
+			lifecycleExists(t, pending, false)
+			retirementRouteMismatchLogged(t, evidence)
 		})
 	}
 }
@@ -388,6 +457,65 @@ func TestRetirementRouteRefusesAPublicationChange(t *testing.T) {
 			}
 			if log := retirementRouteLog(t, evidence); !strings.Contains(log, "UNKNOWN") || !strings.Contains(log, "publication") {
 				t.Fatalf("missing UNKNOWN publication diagnostic: %s", log)
+			}
+		})
+	}
+}
+
+// Amendments 189c item 1 and 189d item 3: invalid evidence is UNKNOWN before
+// any verdict counts. The mixed-publication and overlapping-coverage controls
+// run again with one terminal MISMATCH in place of a MATCH; each keeps the
+// index and keeps the pending record, not cancelled.
+func TestRetirementRouteInvalidEvidenceOutranksAMismatch(t *testing.T) {
+	// SHA-256 of "indexed.go\x00indexed.go\x00" (python3 hashlib), so only the
+	// overlap check can refuse the overlapping cases.
+	const overlapScope = "57a2831bc43ab70471ca0292d1d082e889a5edfab88c76d4e640d13c0d168041"
+	for _, tc := range []struct {
+		name, sandbox, sandboxEcho, final, want string
+		overlap                                 bool
+		finalPublication                        *retirementPublication
+		finalPasses                             int
+	}{
+		{name: "mixed-publication-sandbox-mismatch", sandbox: "mismatch", final: "match", want: "publication",
+			sandboxEcho: retirementRoutePublicationJSON(t, retirementRoutePublication(8, retirementRouteScope))},
+		{name: "mixed-publication-native-mismatch", sandbox: "match", final: "mismatch", want: "publication",
+			sandboxEcho:      retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope)),
+			finalPublication: retirementRoutePublication(8, retirementRouteScope), finalPasses: 1},
+		{name: "overlapping-coverage-sandbox-mismatch", sandbox: "mismatch", final: "match", want: "twice", overlap: true,
+			sandboxEcho: retirementRoutePublicationJSON(t, retirementRoutePublication(7, overlapScope))},
+		{name: "overlapping-coverage-native-mismatch", sandbox: "match", final: "mismatch", want: "twice", overlap: true,
+			sandboxEcho: retirementRoutePublicationJSON(t, retirementRoutePublication(7, overlapScope))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, checkout, index, evidence, native := retirementRouteWithNative(t, tc.sandbox, tc.sandboxEcho,
+				func(first, final *retirementStatus) {
+					final.ContentCheck = tc.final
+					if tc.overlap {
+						first.SandboxOnly = []string{retirementRouteProvenPath}
+						first.Publication = retirementRoutePublication(7, overlapScope)
+						final.Publication = retirementRoutePublication(7, overlapScope)
+					}
+					if tc.finalPublication != nil {
+						final.Publication = tc.finalPublication
+					}
+				})
+			retirementRouteRetire(t, c, checkout)
+			assertLegacyIndex(t, index, true)
+			body, err := os.ReadFile(retirePendingFile(c, checkout))
+			if err != nil || strings.Contains(string(body), `"canceled":true`) {
+				t.Fatalf("pending record %q (%v), want it kept and not cancelled", body, err)
+			}
+			if len(native.sandboxAtFinal) != tc.finalPasses {
+				t.Fatalf("native final passes = %d, want %d", len(native.sandboxAtFinal), tc.finalPasses)
+			}
+			if tc.overlap {
+				if requests := retirementRouteRequests(t, evidence); len(requests) != 0 {
+					t.Fatalf("overlapping coverage reached the in-sandbox reader: %+v", requests)
+				}
+			}
+			log := retirementRouteLog(t, evidence)
+			if !strings.Contains(log, "UNKNOWN") || !strings.Contains(log, tc.want) || strings.Contains(log, `content check "mismatch"`) {
+				t.Fatalf("want an UNKNOWN %s diagnostic and no MISMATCH: %s", tc.want, log)
 			}
 		})
 	}
