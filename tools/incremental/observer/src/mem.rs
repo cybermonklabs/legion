@@ -454,6 +454,11 @@ pub fn is_dead(tid: i32) -> bool {
     }
 }
 
+/// Whether the kernel has no such thread any more. It says so itself, since `/proc` can hide a thread that is there.
+pub fn is_gone(tid: i32) -> bool {
+    unsafe { syscall(SYS_tkill, tid, 0) == -1 && errno() == ESRCH }
+}
+
 /// For a test here that starts a process, and one that counts who has a socket: until its program starts, the new process
 /// has all that is open in this one.
 #[cfg(test)]

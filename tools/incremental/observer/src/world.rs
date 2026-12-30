@@ -17,7 +17,7 @@ use crate::cache::Cache;
 use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::own::{Doer, Owned, Owner, below, join, split, ups};
-use crate::span::{By, FILE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
+use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
 use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::borrow::Cow;
@@ -253,9 +253,11 @@ impl State {
         self.owned.owner(path, kind, target, &|by| self.spans.is_own(by, target))
     }
 
-    /// Who a thread is: whose use it is what it does, and which program it runs.
-    fn doer(&mut self, tid: i32) -> Doer {
-        Doer { span: self.spans.target(tid), program: self.spans.program(tid) }
+    /// Who a thread is: whose use it is what it does, and which program it runs. `None` where it ended before the kernel made
+    /// its call, so that it did nothing.
+    fn doer(&mut self, tid: i32) -> Option<Doer> {
+        let span = self.spans.target(tid);
+        (span != GONE).then(|| Doer { span, program: self.spans.program(tid) })
     }
 
     /// A program uses what the span itself did at a path. No question says so, but the look has to be known
@@ -310,7 +312,7 @@ impl World {
     /// Asks one question about a path, for the unit whose thread this is. Gives whether it is a new one for that unit.
     fn ask(&self, tid: i32, path: &[u8], kind: u8, look: Look) -> bool {
         let mut state = self.state();
-        let who = state.doer(tid);
+        let Some(who) = state.doer(tid) else { return false };
         let target = who.span;
         if self.gave_away.load(Relaxed) && mem::may_less(tid) {
             let what = "a process that took rights from itself asked for a path, and the client has these rights";
@@ -675,7 +677,7 @@ impl World {
     /// The same, where that is known and what is there was asked.
     fn make_new(&self, tid: i32, path: &[u8], is_link: bool) {
         let mut state = self.state();
-        let who = state.doer(tid);
+        let Some(who) = state.doer(tid) else { return };
         self.close(&mut state, path);
         self.close_listing(&mut state, path);
         if is_link {
@@ -697,7 +699,7 @@ impl World {
             self.look(tid, &end);
         }
         let mut state = self.state();
-        let who = state.doer(tid);
+        let Some(who) = state.doer(tid) else { return };
         let mut names = vec![path.to_vec(), end.clone()];
         for place in self.settle_file(&mut state, &end) {
             if state.spans.targets[who.span].has(&Item::Path(place, FILE)) {
@@ -740,7 +742,7 @@ impl World {
             self.names(tid, path); // only an empty directory goes
         }
         let mut state = self.state();
-        let who = state.doer(tid);
+        let Some(who) = state.doer(tid) else { return };
         if leads && state.owned.made_at(path).is_none() {
             self.close_below(&mut state, path); // paths such as `path/../file`, which lead nowhere afterwards
         }
@@ -813,7 +815,7 @@ impl World {
             self.names(tid, to); // it goes only over an empty one
         }
         let mut state = self.state();
-        let who = state.doer(tid);
+        let Some(who) = state.doer(tid) else { return };
         let target = who.span;
         let is_own = matches!(state.owner(from, LINK, target), Owner::Own);
         if is_dir && !is_own {
