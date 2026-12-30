@@ -88,8 +88,8 @@ func TestAWaitingEntryIsReadOnceTheLastProjectIsPublicAgain(t *testing.T) {
 		values ('session:' || $1::text, '{"kind":"user","id":"alice","proven":true}', $2)`, unsealedSender, handedWords)}
 	requireReads := func(when string, want int) {
 		t.Helper()
-		if cause := handedItemWaitsFor(t, rig.database, message); cause != "uses" {
-			t.Errorf("%s: the message waits for %q, want uses", when, cause)
+		if cause := handedItemWaitsFor(t, rig.database, message); cause != "origin" {
+			t.Errorf("%s: the message waits for %q, want origin", when, cause)
 		}
 		if complete, err := service.Complete(t.Context(), rig.database.Pool); err != nil || complete {
 			t.Errorf("%s: every use is known: %t, %v", when, complete, err)

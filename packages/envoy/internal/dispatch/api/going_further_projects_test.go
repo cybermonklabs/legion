@@ -16,8 +16,8 @@ import (
 )
 
 // TestARunKeepsTheFurtherProjectOfAConversation: what a session wrote, and what was sent to it, takes the project that
-// the session used, beside the conversation that owns it. A run that copies such words takes the project too, so once it
-// is private its asker loses the run with the project. A run reads as an agent, which sees no private project, so it
+// the session used, beside the session's own project. A run that copies such words takes both, so once the used one is
+// private its asker loses the run with that project. A run reads as an agent, which sees no private project, so it
 // copies while the project is being prepared.
 func TestARunKeepsTheFurtherProjectOfAConversation(t *testing.T) {
 	t.Parallel()
@@ -28,6 +28,9 @@ func TestARunKeepsTheFurtherProjectOfAConversation(t *testing.T) {
 		values ($1, 1, 'preparing', 'alice', now())`, privateTestProject)
 	const session = "ses-launch"
 	useSession(t, rig.database, session, brokerTestPerson, privateTestProject)
+	seedExec(t, rig.database, "the session's own project", `update agent_sessions set project_key = $2, placed_by_broker = true where id = $1`,
+		session, brokerTestProject)
+	both := []string{brokerTestProject, privateTestProject}
 
 	writer := mustSessionUseJSON(t, provenActor(session))
 	file := insertedID(t, rig.database, `insert into artifacts (session_id, slug, name, kind, created_by, ref_key)
@@ -46,8 +49,8 @@ func TestARunKeepsTheFurtherProjectOfAConversation(t *testing.T) {
 		var project *string
 		var further []string
 		if err := rig.database.Pool.QueryRow(t.Context(), `select `+store.RowSecurityClasses[table].KeyColumn()+`, target_project_keys from `+table+` where id = $1::uuid`, id).Scan(&project, &further); err != nil ||
-			project != nil || !slices.Equal(further, []string{privateTestProject}) {
-			t.Fatalf("the row in %s stores the project %q and the further projects %v, %v; want %s as its one further project", table, deref(project), further, err, privateTestProject)
+			deref(project) != brokerTestProject || !slices.Equal(further, []string{privateTestProject}) {
+			t.Fatalf("the row in %s stores the project %q and the further projects %v, %v; want %s and %s", table, deref(project), further, err, brokerTestProject, privateTestProject)
 		}
 	}
 	system := store.WithSystemWork(t.Context())
@@ -73,8 +76,8 @@ func TestARunKeepsTheFurtherProjectOfAConversation(t *testing.T) {
 		if err := read(run); err != nil {
 			t.Fatalf("copy %s: %v", what, err)
 		}
-		if got := run.copied(t); !slices.Equal(got, []string{privateTestProject}) {
-			t.Errorf("the run that copied %s names the projects %v, want %s", what, got, privateTestProject)
+		if got := run.copied(t); !slices.Equal(got, both) {
+			t.Errorf("the run that copied %s names the projects %v, want %v", what, got, both)
 		}
 		run.write(t, "The run read "+what+".")
 		run.end(t)
@@ -95,6 +98,9 @@ func TestARunKeepsTheFurtherProjectOfAConversation(t *testing.T) {
 			items := &goingAnswerItems{ctx: system, q: pool, run: run.id, reader: refs.VisibilityArg(caller), visibility: access.VisibilityArgument(viewer)}
 			if words, found := linked.read(items); !found || words == "" {
 				t.Errorf("the run finds no words of %s", linked.what)
+			}
+			if len(items.unfilled) != 0 {
+				t.Errorf("the run copied %s without the keys of %v", linked.what, items.unfilled)
 			}
 			return items.err
 		})
@@ -121,8 +127,8 @@ func TestARunKeepsTheFurtherProjectOfAConversation(t *testing.T) {
 		t.Fatalf("the card's search = %+v, %v; want the comment", hits, err)
 	}
 	var copied []string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select copied_project_keys from going_requests where id = $1::uuid`, card.ID).Scan(&copied); err != nil || !slices.Equal(copied, []string{privateTestProject}) {
-		t.Errorf("the card whose search found the comment names the projects %v, %v; want %s", copied, err, privateTestProject)
+	if err := rig.database.Pool.QueryRow(t.Context(), `select copied_project_keys from going_requests where id = $1::uuid`, card.ID).Scan(&copied); err != nil || !slices.Equal(copied, both) {
+		t.Errorf("the card whose search found the comment names the projects %v, %v; want %v", copied, err, both)
 	}
 
 	rig.makePrivate(t)
