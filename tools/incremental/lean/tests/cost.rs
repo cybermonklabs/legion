@@ -281,6 +281,8 @@ fn cost_of(count: usize) -> Cost {
 /// them load.
 #[test]
 fn a_module_costs_the_same_however_many_there_are() {
+    // Right after a build of the programs that stand in, they are young, and the recorder reads each again at its look.
+    settle();
     let [few, more, most] = [16, 32, 64].map(cost_of);
     println!("{few:?}\n{more:?}\n{most:?}");
     for (what, of) in [("read", (|cost| cost.read) as fn(Cost) -> u64), ("written", |cost| cost.written)] {
