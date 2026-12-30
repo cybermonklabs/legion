@@ -34,6 +34,7 @@ func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 		"WebhookListenerHost": natsgrant.WebhookListenerHost(id),
 		"Host":                natsgrant.Host(id),
 		"Dispatch":            natsgrant.Dispatch(id),
+		"DispatchListener":    natsgrant.DispatchListener(id),
 		"SessionPattern":      natsgrant.SessionPattern(),
 		"Session":             session,
 		"Edge":                edge(t, id, "OTHER", "PRIV"),

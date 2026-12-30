@@ -38,16 +38,22 @@ var (
 	errRolePassRefused    = errors.New("role pass subscription refused")
 	errRolePassUnanswered = errors.New("role pass subscription not confirmed")
 	errRolePassUnguarded  = errors.New("the NATS server asks its clients for no credential, so anyone could publish a hand-over")
-	errRolePassOvertaken  = fmt.Errorf("%w: a reconnect overtook the role pass subscription", errRolePassUnanswered)
+	errRolePassOvertaken  = fmt.Errorf("%w: a reconnect overtook it", errRolePassUnanswered)
 )
 
 type rolePass struct {
-	deps     *listenerDeps
-	requests *metrics.Counter
-	logger   *logging.Logger
-	slots    chan struct{}
-	running  inflight
-	stands   *atomic.Bool
+	subject   string
+	name      string
+	takes     string
+	takesNone string
+	serve     func(*rolePass, *nats.Msg, time.Time)
+	turnAway  func(*rolePass, *nats.Msg, string)
+	deps      *listenerDeps
+	requests  *metrics.Counter
+	logger    *logging.Logger
+	slots     chan struct{}
+	running   inflight
+	stands    *atomic.Bool
 
 	stopping context.Context
 	stop     context.CancelFunc
@@ -113,9 +119,13 @@ func rolePassOutcomeOf(err error) rolePassOutcome {
 }
 
 func newRolePassGauge(met *metrics.Registry) *atomic.Bool {
+	return newHandOverGauge(met, "envoy_listener_role_pass_subscribed", "the role sends that the role service hands over")
+}
+
+func newHandOverGauge(met *metrics.Registry, name, what string) *atomic.Bool {
 	stands := &atomic.Bool{}
-	met.NewGaugeFunc("envoy_listener_role_pass_subscribed",
-		"1 while NATS has confirmed, on the listener's present connection, its subscription for the role sends that the role service hands over, 0 otherwise and once the listener is stopping; the listener's log says why NATS has not confirmed it, or that the connection ended.",
+	met.NewGaugeFunc(name,
+		"1 while NATS has confirmed, on the listener's present connection, its subscription for "+what+", 0 otherwise and once the listener is stopping; the listener's log says why NATS has not confirmed it, or that the connection ended.",
 		func() int64 {
 			if stands.Load() {
 				return 1
@@ -127,23 +137,32 @@ func newRolePassGauge(met *metrics.Registry) *atomic.Bool {
 
 func newRolePass(deps *listenerDeps, stands *atomic.Bool, requests *metrics.Counter, logger *logging.Logger) *rolePass {
 	stopping, stop := context.WithCancel(context.Background())
-	return &rolePass{deps: deps, stands: stands, requests: requests, logger: logger, slots: make(chan struct{}, rolePassMaxInFlight),
-		stopping: stopping, stop: stop}
+	return &rolePass{
+		subject: native.RolePassSubject, name: "role pass",
+		takes: "takes role sends", takesNone: "takes no role send from the role service",
+		serve: (*rolePass).serveSend, turnAway: (*rolePass).refuse,
+		deps: deps, stands: stands, requests: requests, logger: logger,
+		slots: make(chan struct{}, rolePassMaxInFlight), stopping: stopping, stop: stop,
+	}
 }
 
 func startRolePass(deps *listenerDeps, environment func(string) (string, bool), stands *atomic.Bool, requests *metrics.Counter, logger *logging.Logger) *rolePass {
-	if reason := takesNoRolePass(deps, environment); reason != "" {
-		logger.Info("role pass not subscribed: " + reason)
+	return newRolePass(deps, stands, requests, logger).start(environment)
+}
+
+func (p *rolePass) start(environment func(string) (string, bool)) *rolePass {
+	if reason := takesNoRolePass(p.deps, environment); reason != "" {
+		p.stop()
+		p.logger.Info(p.name + " not subscribed: " + reason)
 		return nil
 	}
-	pass := newRolePass(deps, stands, requests, logger)
-	deps.client.AddDisconnectHook(pass.show)
-	deps.client.AddReconnectHook(func(context.Context, *nats.Conn) error {
-		pass.settle(pass.subscribe)
+	p.deps.client.AddDisconnectHook(p.show)
+	p.deps.client.AddReconnectHook(func(context.Context, *nats.Conn) error {
+		p.settle(p.subscribe)
 		return nil
 	})
-	pass.settle(pass.subscribe)
-	return pass
+	p.settle(p.subscribe)
+	return p
 }
 
 func (p *rolePass) settle(ask func() error) {
@@ -210,27 +229,27 @@ func (p *rolePass) showLocked() {
 	}
 	p.confirmed = rolePassLifetime{}
 	p.running.TryGo(func() {
-		p.logger.Info("role pass interrupted: the NATS connection that this listener took role sends on has ended; it takes none from the role service until it has subscribed again on a connection whose server asks for a credential",
-			slog.String("subject", native.RolePassSubject), slog.String("queue", native.RolePassQueue))
+		p.logger.Info(p.name+" interrupted: the NATS connection that this listener took hand-overs on has ended; this listener "+p.takesNone+" until it has subscribed again on a connection whose server asks for a credential",
+			slog.String("subject", p.subject), slog.String("queue", native.RolePassQueue))
 	})
 }
 
 func (p *rolePass) note(err error) {
-	attrs := []slog.Attr{slog.String("subject", native.RolePassSubject), slog.String("queue", native.RolePassQueue)}
+	attrs := []slog.Attr{slog.String("subject", p.subject), slog.String("queue", native.RolePassQueue)}
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
 	switch p.outcome {
 	case rolePassSubscribed:
-		p.logger.Info("role pass subscribed", attrs...)
+		p.logger.Info(p.name+" subscribed", attrs...)
 	case rolePassUnanswered:
-		p.logger.Warn("role pass not confirmed: NATS did not say whether this listener has its subscription for the role service's sends; the listener asks again until it does",
+		p.logger.Warn(p.name+" not confirmed: NATS did not say whether this listener has its subscription for the role service's hand-overs; the listener asks again until it does",
 			append(attrs, slog.Duration("pause", rolePassConfirmPause))...)
 	case rolePassUnguarded:
-		p.logger.Error("role pass stopped: this listener takes no role send from the role service until its NATS server asks for a credential again, and serves everything else as before", attrs...)
+		p.logger.Error(p.name+" stopped: this listener "+p.takesNone+" until its NATS server asks for a credential again, and serves everything else as before", attrs...)
 	case rolePassRefused:
-		p.logger.Error("role pass refused: this listener takes no role send from the role service, and serves everything else as before; "+
-			"upgrade the secrets broker, whose NATS auth service gives the grant: this listener takes role sends within 15 minutes of that, when it signs in to NATS again, or at once after a restart", attrs...)
+		p.logger.Error(p.name+" refused: this listener "+p.takesNone+", and serves everything else as before; "+
+			"upgrade the secrets broker, whose NATS auth service gives the grant: this listener "+p.takes+" within 15 minutes of that, when it signs in to NATS again, or at once after a restart", attrs...)
 	}
 }
 
@@ -239,9 +258,9 @@ func takesNoRolePass(deps *listenerDeps, environment func(string) (string, bool)
 	_, googleAudience := environment(bus.ServiceGoogleAudienceEnvVar)
 	switch {
 	case deps.delivery.edge != nil:
-		return "an edge listener takes no role send from the role service"
+		return "an edge listener takes no hand-over from the role service"
 	case deps.consumers.configuredNoGrant():
-		return bus.NoSessionConsumerGrantEnvVar + " says that this listener connects as Dispatch's NATS user, whose grant holds no hand-over"
+		return bus.NoSessionConsumerGrantEnvVar + " says that this is the listener beside Dispatch, whose NATS grant holds no hand-over"
 	case !tokenFile && !googleAudience:
 		return "this listener connects to NATS with no service credential of its own, so no auth service says who may publish a hand-over"
 	case !deps.client.Connection().AuthRequired():
@@ -273,7 +292,7 @@ func (p *rolePass) receiveOn(lifetime rolePassLifetime) error {
 	}
 	p.installing = make(chan struct{})
 	p.mu.Unlock()
-	sub, err := p.deps.client.SubscribeCore(native.RolePassSubject, p.receive(lifetime), native.RolePassQueue)
+	sub, err := p.deps.client.SubscribeCore(p.subject, p.receive(lifetime), native.RolePassQueue)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	close(p.installing)
@@ -302,17 +321,14 @@ func (p *rolePass) confirm(conn *nats.Conn) error {
 	}
 	ctx, cancel := clock.WithShownTimeout(p.deps.clk(), p.stopping, bus.RequestTimeout)
 	defer cancel()
-	if err := conn.FlushWithContext(ctx); err != nil {
-		return fmt.Errorf("%w: %w", errRolePassUnanswered, err)
-	}
-	if !lifetime.current(p.deps.client) {
+	err := p.deps.client.CoreRefusal(ctx, conn, p.subject)
+	switch {
+	case !lifetime.current(p.deps.client):
 		return errRolePassOvertaken
-	}
-	if last := conn.LastError(); errors.Is(last, nats.ErrPermissionViolation) && strings.Contains(last.Error(), strconv.Quote(native.RolePassSubject)) {
-		return fmt.Errorf("%w: %w", errRolePassRefused, last)
-	}
-	if !p.deps.client.CoreSubOK() {
-		return errRolePassRefused
+	case errors.Is(err, nats.ErrPermissionViolation):
+		return fmt.Errorf("%w: %w", errRolePassRefused, err)
+	case err != nil:
+		return fmt.Errorf("%w: %w", errRolePassUnanswered, err)
 	}
 	return nil
 }
@@ -375,7 +391,7 @@ func (p *rolePass) await(ctx context.Context) bool {
 func (p *rolePass) receive(lifetime rolePassLifetime) nats.MsgHandler {
 	return func(msg *nats.Msg) {
 		if strings.HasPrefix(msg.Reply, natsgrant.RoleServiceInbox+".") && !lifetime.current(p.deps.client) {
-			p.refuse(msg, "the NATS connection that this listener took role sends on has ended; try again in a moment")
+			p.turnAway(p, msg, "the NATS connection that this listener took hand-overs on has ended; try again in a moment")
 			return
 		}
 		p.take(msg)
@@ -384,30 +400,34 @@ func (p *rolePass) receive(lifetime rolePassLifetime) nats.MsgHandler {
 
 func (p *rolePass) take(msg *nats.Msg) {
 	if !strings.HasPrefix(msg.Reply, natsgrant.RoleServiceInbox+".") {
-		p.logger.Warn("role pass ignored: its reply address is not the role service's own", slog.String("reply", msg.Reply))
+		p.logger.Warn(p.name+" ignored: its reply address is not the role service's own", slog.String("reply", msg.Reply))
 		return
 	}
 	if !p.deps.client.Connection().AuthRequired() {
-		p.refuse(msg, "this listener takes no role send now: "+errRolePassUnguarded.Error())
+		p.turnAway(p, msg, "this listener takes no hand-over now: "+errRolePassUnguarded.Error())
 		return
 	}
 	arrived := p.deps.clk().Now()
 	select {
 	case p.slots <- struct{}{}:
 	default:
-		p.refuse(msg, "this listener serves as many role sends as it takes at once; try again in a moment")
+		p.turnAway(p, msg, "this listener serves as many hand-overs as it takes at once; try again in a moment")
 		return
 	}
 	admitted := p.running.TryGo(func() {
 		defer func() { <-p.slots }()
-		answer := &passedAnswer{header: http.Header{}}
-		p.publish(answer, msg.Data, arrived)
-		p.reply(msg, answer)
+		p.serve(p, msg, arrived)
 	})
 	if !admitted {
 		<-p.slots
-		p.refuse(msg, "this listener is stopping; try again in a moment")
+		p.turnAway(p, msg, "this listener is stopping; try again in a moment")
 	}
+}
+
+func (p *rolePass) serveSend(msg *nats.Msg, arrived time.Time) {
+	answer := &passedAnswer{header: http.Header{}}
+	p.publish(answer, msg.Data, arrived)
+	p.reply(msg, answer)
 }
 
 func (p *rolePass) request() (*http.Request, *requestRecord) {

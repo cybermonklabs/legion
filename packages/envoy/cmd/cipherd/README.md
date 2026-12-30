@@ -52,6 +52,10 @@ Without an entry, the auth service admits no broker wake user.
 At either account-layout step, the user sits alone in store-less `BROKER_WAKE`, importing only its wake lane from `JETSTREAM`.
 Deploy a broker that knows this kind before adding the entry, since an older broker refuses it.
 
+The `dispatch-listener/<machine id>/*=<account>` kind admits the listener beside Dispatch with the rights that this listener uses (`natsgrant.DispatchListener`), and `dispatch/<machine id>/*` admits Dispatch itself.
+Both name one machine ID, Dispatch's.
+An older broker refuses this entry too: `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity", gives the order of the change.
+
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
 Project keys are separated by spaces or commas.
@@ -60,7 +64,7 @@ Machine ids use that form for service ids, or `json=` followed by a JSON string 
 Only the `json=` prefix selects JSON; a value beginning with `[` alone keeps the space/comma form.
 Malformed selected JSON is refused without printing its value.
 The first list includes each `proof-frontier` entry's projects; the second includes every listener,
-webhook-listener, dispatch and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
+webhook-listener, dispatch, dispatch-listener and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
 Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
 With the auth service off, it reads neither list.
