@@ -481,10 +481,10 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var before int
+	otherVersions := make([]int, 0, len(versions)-1)
 	for _, migration := range versions {
-		if migration.Version < attemptKeysDDLVersion {
-			before = max(before, migration.Version)
+		if migration.Version != attemptKeysDDLVersion {
+			otherVersions = append(otherVersions, migration.Version)
 		}
 	}
 	admin = storetest.OpenFrom(t, "before native attempt keys", func(dsn string) error {
@@ -495,7 +495,8 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 			return err
 		}
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
+		_, err = database.MigrateVersions(ctx, nil, otherVersions)
+		return err
 	})
 	login := admin.Pool.Config().ConnConfig.Database
 	role := pgx.Identifier{login}.Sanitize()

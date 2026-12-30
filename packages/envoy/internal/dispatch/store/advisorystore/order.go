@@ -483,6 +483,7 @@ var Order = []string{
 	DutyLease.Name,
 	DeployProgram.Name,
 	Migration.Name,
+	WorkflowTaskAttemptKeysFill.Name,
 	EventIDsRaise.Name,
 	LensKind.Name,
 	GoingAgent.Name,

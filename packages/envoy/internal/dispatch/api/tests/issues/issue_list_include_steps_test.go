@@ -1061,7 +1061,7 @@ func TestAContinuedPageTakesOnlyTheRunsItSendsAndCountsThemAll(t *testing.T) {
 			resp := apitest.CountedGet(t, handler, target)
 			var took []int64
 			for _, statement := range counter.take() {
-				if readsRunNodes(statement.sql) {
+				if readsRunNodes(statement) {
 					took = append(took, statement.rows)
 				}
 			}
