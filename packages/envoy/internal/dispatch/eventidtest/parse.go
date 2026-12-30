@@ -622,7 +622,7 @@ func (w *sqlWalker) walkPLNode(node *jsonNode) error {
 		case "PLpgSQL_expr":
 			err = w.readPLExpression(body)
 		default:
-			err = w.walkPLNode(member.value)
+			err = nil
 		}
 		if err != nil {
 			return err
