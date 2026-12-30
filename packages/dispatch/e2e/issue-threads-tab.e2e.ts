@@ -1185,7 +1185,18 @@ test("Shift+S that folds the focused filter chip away moves the focus to +1 more
 
     await page.keyboard.press("Shift+S");
     await expect(chip).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "1 more filter" })).toBeFocused();
+    const more = page.getByRole("button", { name: "1 more filter" });
+    await expect(more).toBeFocused();
+    const [words, view] = await Promise.all([
+      more.locator(".truncate").evaluate((text) => text.scrollWidth - text.clientWidth),
+      page.getByRole("button", { exact: true, name: "View" }).boundingBox(),
+    ]);
+    const chipBox = await more.boundingBox();
+    expect(words, "+1 more is cut short").toBeLessThanOrEqual(0);
+    expect(
+      (chipBox?.x ?? 0) + (chipBox?.width ?? 0),
+      "+1 more runs under View"
+    ).toBeLessThanOrEqual(view?.x ?? 0);
 
     await page.keyboard.press("Shift+S");
     await expect(chip).toBeFocused();
