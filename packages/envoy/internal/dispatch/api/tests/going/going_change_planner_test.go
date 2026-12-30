@@ -1,0 +1,444 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
+	t.Parallel()
+	broken := &core.Server{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}, ServerGoingState: core.ServerGoingState{GoingRunEvents: api.NewGoingRunEventSignal()}}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	planner := core.ServerChangePlannerForTest(broken, ctx)
+	if _, refusal := core.AgentListenerClaimChangeForTest(planner, ctx, "planner"); refusal == nil || refusal.Code != agentwire.CodeCallPanicked {
+		t.Fatalf("a claim that panics answers %+v, want %s", refusal, agentwire.CodeCallPanicked)
+	}
+	held, release := context.WithCancel(ctx)
+	core.AgentListenerHoldChangeForTest(planner, held, release, "planner", agentwire.ClaimedRun{ID: "run"})
+	if held.Err() == nil {
+		t.Fatal("a hold that panics leaves its run at work")
+	}
+}
+
+func TestCommandBarPlansCarriesOutAndReversesAChange(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	before := w.Issues(t)
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
+		Yes:   []string{"op:priority", "op:create"},
+		Picks: map[string]string{"priority:" + issue: "1", "parent:$0": issue, "project:$0": apitest.CommandWitnessProject},
+	}, `{"issues":[{"title":"Test the navigation beacon"}]}`)
+
+	can := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v1/going/capability", nil, "")
+	apitest.RequireCommandStatus(t, "read the capability", can, http.StatusOK)
+	if !apitest.DecodeBody[api.GoingCapabilityForTest](t, can).CanChange {
+		t.Fatalf("a server with both models says it plans no changes: %s", can.Body)
+	}
+
+	path := w.Ask(t, api.GoingRunInputForTest{Words: "set " + issue + " to P1 and file a beacon test under it", Line: "do"})
+	plan := w.Reaches(t, path, "waiting").Plan
+	w.Unchanged(t, before)
+	if plan == nil || len(plan.Rows) != 2 || plan.Titles[issue] != "Original ferry work" {
+		t.Fatalf("plan = %+v, want the new priority and the new issue, with the issue's title", plan)
+	}
+	var ticks []apitest.CommandTick
+	create := -1
+	for _, row := range plan.Rows {
+		tick := apitest.CommandTick{Row: row.Number, Tick: true}
+		if row.Tool == "dispatch_issue" {
+			create = row.Number
+			tick.Values = map[string]string{"title": "Test the harbour beacon"}
+		}
+		ticks = append(ticks, tick)
+	}
+	apitest.RequireCommandStatus(t, "approve the plan", w.Review(t, path, *plan, ticks...), http.StatusOK)
+	done := w.Reaches(t, path, "done")
+	made := done.Plan.Rows[create].Created
+	if !done.Undoable || made == "" || done.Plan.Titles[made] != "Test the harbour beacon" {
+		t.Fatalf("the carried-out run does not name what it made: %+v", done.Plan)
+	}
+	child := slices.IndexFunc(w.Issues(t), func(i apitest.CommandIssue) bool {
+		return i.Key == made && i.Parent == issue && i.Title == "Test the harbour beacon"
+	})
+	if child < 0 {
+		t.Fatalf("the approved issue was not made under %s: %+v", issue, w.Issues(t))
+	}
+	apitest.RequireCommandStatus(t, "undo", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+	if undone := w.Issues(t)[child]; undone.Status != "done" {
+		t.Fatalf("Undo left the new issue open: %+v", undone)
+	}
+}
+
+func TestCommandBarAsksAndTakesTheAnswerAsAFollowUp(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status", "key:" + apitest.CommandWitnessProject + "-999"},
+		Picks: map[string]string{"status:" + issue: "done"}}, "")
+
+	first := w.Ask(t, api.GoingRunInputForTest{Words: "close " + apitest.CommandWitnessProject + "-999", Line: "do"})
+	if run := w.Reaches(t, first, "done"); run.Plan != nil {
+		t.Fatalf("a request for an unknown issue made a plan: %+v", run.Plan)
+	}
+	if got, want := w.Replies(t, first), "I cannot find "+apitest.CommandWitnessProject+"-999. Which issue do you mean?"; got != want {
+		t.Fatalf("reply = %q, want %q", got, want)
+	}
+	second := w.Ask(t, api.GoingRunInputForTest{Words: "I meant " + issue, Line: "do", Continues: strings.TrimPrefix(first, apitest.CommandBarRuns+"/")})
+	plan := w.Reaches(t, second, "waiting").Plan
+	if plan == nil || len(plan.Rows) != 1 || plan.Rows[0].Item != issue || !strings.Contains(string(plan.Rows[0].After), `"done"`) {
+		t.Fatalf("the follow-up did not plan the first request on %s: %+v", issue, plan)
+	}
+}
+
+func TestCommandBarStopsPlanningWhenThePersonStopsTheRun(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	held, left := make(chan struct{}), make(chan struct{})
+	script := testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Held: held, Left: left}, "",
+		func(a *core.AgentListener) { *core.AgentListenerDecisionTimeForTest(a) = time.Hour })
+	path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
+	testwait.Receive(t, "the planner to ask for a decision", held)
+	apitest.RequireCommandStatus(t, "stop the run", apitest.DispatchRequest(t, w.Alice, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, ""), http.StatusOK)
+	if run := w.Reaches(t, path, "stopped"); run.Plan != nil {
+		t.Fatalf("a stopped run holds a plan: %+v", run.Plan)
+	}
+	stopped := time.Now()
+	testwait.Receive(t, "the planner to give up its decision", left)
+	if waited := time.Since(stopped); waited > core.GoingCallTimeForTest/2 {
+		t.Fatalf("the planner held its decision for %s after the stop", waited)
+	}
+	script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}})
+	if run := w.Reaches(t, w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"}), "waiting"); run.Plan == nil {
+		t.Fatal("the planner took no run after a stopped one")
+	}
+}
+
+func TestCommandBarFilesNoNewIssueYet(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "")
+	path := w.Ask(t, api.GoingRunInputForTest{Words: "the ferry ramp sticks in frost", Line: "file"})
+	w.Reaches(t, path, "done")
+	if got := w.Replies(t, path); got != core.ChangeOnlyReplyForTest {
+		t.Fatalf("reply = %q, want %q", got, core.ChangeOnlyReplyForTest)
+	}
+}
+
+func TestAFaultWhileAPlanIsApprovedIsNotAnEndedSignIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, plant, lift string }{
+		{"before the review", `update going_run_grants set kind = 'unreadable'`, `update going_run_grants set kind = 'sign_in'`},
+		{"after the review", `create function spoil_grant() returns trigger language plpgsql as $$
+			begin
+				update going_run_grants set kind = 'unreadable' where run_id = new.id;
+				return new;
+			end $$;
+			create trigger spoil_grant after update on going_runs for each row execute function spoil_grant()`,
+			`drop trigger spoil_grant on going_runs`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}}, "")
+			path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
+			plan := w.Reaches(t, path, "waiting").Plan
+			apitest.SeedExec(t, w.Db, "let the grant hold a kind no server reads", `alter table going_run_grants drop constraint going_run_grants_kind_check`)
+			apitest.SeedExec(t, w.Db, "plant the fault", tc.plant)
+			refused := w.Review(t, path, *plan, apitest.CommandTick{Row: 0, Tick: true})
+			apitest.RequireCommandStatus(t, "approve while the grant cannot be read", refused, http.StatusInternalServerError)
+			if strings.Contains(refused.Body.String(), "sign-in") || strings.Contains(refused.Body.String(), "credential") {
+				t.Fatalf("a fault reads as an ended sign-in: %s", refused.Body)
+			}
+			apitest.SeedExec(t, w.Db, "lift the fault", tc.lift)
+			w.Approve(t, path)
+			w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
+		})
+	}
+}
+
+func TestCommandBarMakesTwoChangesToOneIssueOnOneApproval(t *testing.T) {
+	t.Parallel()
+	for words, script := range map[string]apitest.ScriptedDecisions{
+		"claim %s and start it":        {Yes: []string{"op:claim", "op:status", "claim:%s"}, Picks: map[string]string{"status:%s": "in_progress"}},
+		"close %s with the label late": {Yes: []string{"op:status", "op:label_add", "add:%s:late"}, Picks: map[string]string{"status:%s": "done"}},
+	} {
+		t.Run(words, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			named := apitest.ScriptedDecisions{Picks: map[string]string{}}
+			for _, id := range script.Yes {
+				named.Yes = append(named.Yes, strings.ReplaceAll(id, "%s", issue))
+			}
+			for id, pick := range script.Picks {
+				named.Picks[strings.ReplaceAll(id, "%s", issue)] = pick
+			}
+			testserver.StartChangePlanner(t, w.Server, &named, "")
+			path := w.Ask(t, api.GoingRunInputForTest{Words: strings.ReplaceAll(words, "%s", issue), Line: "do"})
+			w.Approve(t, path)
+			w.RequireRowsDone(t, w.Reaches(t, path, "done"), 2)
+		})
+	}
+}
+
+func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		rowTime time.Duration
+		kills   int
+	}{
+		{"within the time of one change", time.Hour, 0},
+		{"after the run went back to the queue", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			apitest.SeedExec(t, w.Db, "count refused writes", `create sequence refused_writes`)
+			apitest.SeedExec(t, w.Db, "make the refusal", `create function refuse_write() returns trigger language plpgsql as $$
+				begin
+					if nextval('refused_writes') <= 1 then raise exception 'planted fault'; end if;
+					return new;
+				end $$`)
+			apitest.SeedExec(t, w.Db, "refuse the first write", `create trigger refuse_write before insert on going_plan_landings
+				for each row execute function refuse_write()`)
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}}, "",
+				func(a *core.AgentListener) { *core.AgentListenerRowTimeForTest(a) = tc.rowTime })
+			path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
+			w.Approve(t, path)
+			w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
+			var tries, kills int
+			if err := w.Db.Pool.QueryRow(t.Context(), `select (select last_value from refused_writes), kills from going_runs where id = $1::uuid`,
+				strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&tries, &kills); err != nil {
+				t.Fatal(err)
+			}
+			if tries != 2 || kills != tc.kills {
+				t.Fatalf("the change took %d writes and %d returns to the queue, want 2 and %d", tries, kills, tc.kills)
+			}
+		})
+	}
+}
+
+func TestThePlannerReadsAsItsPerson(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	apitest.SeedExec(t, w.Db, "more issues than one page lists", `insert into issues (key, project_key, number, title, created_by, rank)
+		select $1 || '-' || n, $1, n, 'Repaint the hull', '{"kind":"user","id":"alice@d.example"}', 'U' || n from generate_series(100, 349) n`, apitest.CommandWitnessProject)
+	apitest.SeedExec(t, w.Db, "more comments than one read holds", `insert into comments (id, issue_key, author, body, created_at)
+		select gen_random_uuid(), $1, '{"kind":"user","id":"bob@d.example"}', 'Remark ' || n || '.', now() - (100 - n) * interval '1 minute'
+		from generate_series(1, 52) n`, issue)
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "repaint", Line: "do"}, "")
+	apitest.RequireCommandStatus(t, "start a command-bar run", res, http.StatusCreated)
+	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "source-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})
+
+	issues, total, err := work.Issues(ctx, changeplan.Filter{Project: apitest.CommandWitnessProject})
+	if err != nil || len(issues) != 251 || total != 251 {
+		t.Fatalf("read %d of %d issues, %v; want all 251", len(issues), total, err)
+	}
+	told, err := work.Text(ctx, issue)
+	if err != nil || !strings.HasPrefix(told, "\ncomment by "+apitest.CommandWitnessBob+": Remark 52.") || !strings.Contains(told, "Remark 3.") || strings.Contains(told, "Remark 2.") {
+		t.Fatalf("the issue's text is %q, %v; want its newest 50 comments, the newest first", told, err)
+	}
+
+	if _, err := work.Closest(ctx, apitest.CommandWitnessProject, "hull paint"); err != nil {
+		t.Fatal(err)
+	}
+	records := testserver.SearchRecordsWhere(t, w.Db, "words = $1", "hull paint")
+	for _, record := range records {
+		if record.Source != searchorigin.AnswererSource || record.CallerID != apitest.CommandWitnessAlice {
+			t.Errorf("the planner's search is recorded for %q from %q, want %s from the bar", record.CallerID, record.Source, apitest.CommandWitnessAlice)
+		}
+	}
+	if len(records) == 0 {
+		t.Error("the planner's search left no record")
+	}
+	if _, err := core.ChangeWorkReadForTest(work, ctx, "/api/v2/search-results", url.Values{"q": {"unsaid"}, "limit": {"-1"}}, new(struct{})); err == nil || strings.Contains(err.Error(), "unsaid") {
+		t.Fatalf("a refused read says %v, want an error without the person's words", err)
+	}
+
+	for owner, readable := range map[string]bool{apitest.CommandWitnessAlice: true, apitest.CommandWitnessBob: false} {
+		apitest.SeedExec(t, w.Db, "make the project private", `update projects set visibility = 'private', owner = $2 where key = $1`, apitest.CommandWitnessProject, owner)
+		if _, found, err := work.Issue(ctx, issue); err != nil || found != readable {
+			t.Errorf("in a private project of %s the planner finds the issue: %t, %v; want %t", owner, found, err, readable)
+		}
+	}
+}
+
+func TestThePlannerFindsSubIssuesInEachProjectThePersonMaySee(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	for project, owner := range map[string]*string{"SHOAL": nil, "HIDDEN": new(apitest.CommandWitnessBob)} {
+		apitest.SeedExec(t, w.Db, "another project", `insert into projects (key, name, default_assignee, visibility, owner)
+			select $1, $1, $2, case when $3::text is null then 'public' else 'private' end, $3`, project, apitest.CommandWitnessAlice, owner)
+	}
+	for _, project := range []string{apitest.CommandWitnessProject, "SHOAL", "HIDDEN"} {
+		apitest.SeedExec(t, w.Db, "a sub-issue", `insert into issues (key, project_key, number, title, created_by, rank, parent_key)
+			values ($1 || '-50', $1, 50, 'Paint the hull', '{"kind":"user","id":"alice@d.example"}', 'U50', $2)`, project, parent)
+	}
+	w.Ask(t, api.GoingRunInputForTest{Words: "close its sub-issues", Line: "do"})
+	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "source-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})
+	children, _, err := work.Issues(ctx, changeplan.Filter{Parent: parent})
+	var keys []string
+	for _, child := range children {
+		keys = append(keys, child.Key)
+	}
+	slices.Sort(keys)
+	if want := []string{apitest.CommandWitnessProject + "-50", "SHOAL-50"}; err != nil || !slices.Equal(keys, want) {
+		t.Fatalf("the sub-issues are %q, %v; want %q", keys, err, want)
+	}
+	if _, _, err := work.Issues(ctx, changeplan.Filter{Project: "HIDDEN"}); err == nil {
+		t.Fatal("a list the person may not read answers as an empty one")
+	}
+}
+
+func TestARunThatRepliedBeforeARestartRepliesOnce(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	path := w.Ask(t, api.GoingRunInputForTest{Words: "what changed this week?", Line: "ask"})
+	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	if err := core.ChangeWorkReplyForTest(core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run}), ctx, "Said before the restart."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, claim.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	claim, refusal = core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "after-restart"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run after the restart: %+v, %v", claim, refusal)
+	}
+	core.AgentListenerWorkChangeForTest(planner, ctx, "after-restart", *claim.Run)
+	w.Reaches(t, path, "done")
+	if got := w.Replies(t, path); got != "Said before the restart." {
+		t.Fatalf("replies = %q, want the one from before the restart", got)
+	}
+}
+
+func TestCommandBarFilesLikeTitlesOfOnePlanButNoCopyOfAnOlderIssue(t *testing.T) {
+	t.Parallel()
+	const basket = "Checkout loses basket after voucher redemption"
+	for name, tc := range map[string]struct {
+		older  string
+		titles []string
+	}{
+		"two like titles": {"Dashboard: slow first load", []string{"CSV export: quote comma-containing fields in parser",
+			"CSV export: quote comma-containing fields in writer", "Dashboard: slow first load"}},
+		"five closer titles before the copy": {basket, []string{basket + " Safari iPhone", basket + " Chrome Android",
+			basket + " Firefox Linux", basket + " Edge Windows", basket + " Opera macOS", basket}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			older := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, tc.older)
+			var issues []map[string]string
+			for _, title := range tc.titles {
+				issues = append(issues, map[string]string{"title": title})
+			}
+			written, err := json.Marshal(map[string]any{"issues": issues})
+			if err != nil {
+				t.Fatal(err)
+			}
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:create"}}, string(written))
+			path := w.Ask(t, api.GoingRunInputForTest{Words: "file these for " + apitest.CommandWitnessProject, Line: "do"})
+			w.Approve(t, path)
+			rows := w.Reaches(t, path, "done").Plan.Rows
+			if len(rows) != len(tc.titles) {
+				t.Fatalf("the plan has %d rows, want %d", len(rows), len(tc.titles))
+			}
+			for at, row := range rows[:len(rows)-1] {
+				if row.State != "done" || row.Created == "" {
+					t.Errorf("row %d, like the others of its plan, is %s %q, want it filed", at, row.State, row.Reason)
+				}
+			}
+			if last := rows[len(rows)-1]; last.State != "failed" || !strings.HasPrefix(last.Reason, "possible duplicate of "+older) {
+				t.Errorf("the copy of %s is %s %q, want it refused as its duplicate", older, last.State, last.Reason)
+			}
+		})
+	}
+}
+
+func TestARunOfAPersonalTokenReadsOnlyTheTokensProjects(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	listed := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	other := testserver.CreateTestIssue(t, w.Alice, "HARBOUR", "Repaint the pier")
+	apitest.SeedExec(t, w.Db, "a restricted member", `update people set member_kind = 'restricted' where email = $1`, apitest.CommandWitnessAlice)
+	apitest.SeedExec(t, w.Db, "who owns both projects", `update projects set owner = $1`, apitest.CommandWitnessAlice)
+	minted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "command starter", "projects": []string{apitest.CommandWitnessProject}}, "")
+	apitest.RequireCommandStatus(t, "make a token for one of them", minted, http.StatusCreated)
+	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted)
+	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "close " + listed, Line: "do"}, token.Token)
+	apitest.RequireCommandStatus(t, "start a run with the token", created, http.StatusCreated)
+	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "token-witness"})
+	if refusal != nil || claim.Run == nil {
+		t.Fatalf("claim the run: %+v, %v", claim, refusal)
+	}
+	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})
+	for key, readable := range map[string]bool{listed: true, other: false} {
+		if _, found, err := work.Issue(ctx, key); err != nil || found != readable {
+			t.Errorf("the token's run finds %s: %t, %v; want %t", key, found, err, readable)
+		}
+	}
+}
+
+func TestAFaultInARowsChecksIsNotAMissingApproval(t *testing.T) {
+	t.Parallel()
+	for want, faults := range map[string][]error{
+		agentwire.CodeWriteNotApproved:  {goingplan.Refusal{Reason: "gone"}, core.GoingGrantEndedForTest{Reason: core.GoingGrantSessionEndedForTest}, core.ErrorfForTest(apicode.GoingPlanChanged, "your sign-in ended")},
+		agentwire.CodeSignInUnavailable: {fmt.Errorf("confirm: %w", identity.ErrSignInUnavailable)},
+		agentwire.CodeCallFailed:        {errors.New("connection reset"), context.DeadlineExceeded},
+	} {
+		for _, fault := range faults {
+			if refusal := core.GoingRowCheckRefusalForTest("run", "gone", fault); refusal.Code != want {
+				t.Errorf("%v is %s, want %s", fault, refusal.Code, want)
+			}
+		}
+	}
+}
