@@ -300,16 +300,16 @@ fn tree() -> HashMap<i32, (i32, u64)> {
     pids.filter_map(|pid| Some((pid, process(pid)?))).collect()
 }
 
-/// A process that began at this time or later and still runs, below `by`, or as an orphan of the work. `first` is the first
-/// process of the work. `is_adopted` says of a parent and of the time at which its child began, whether it only took it in.
-/// `is_others` says of an orphan that something else than `by` made it.
+/// The processes that began at this time or later and still run, below `by`, or as orphans of the work, with when each began.
+/// `first` is the first process of the work. `is_adopted` says of a parent and of the time at which its child began, whether
+/// it only took it in. `is_others` says of an orphan that something else than `by` made it.
 pub fn started_below(
     by: i32,
     first: i32,
     at: u64,
     is_adopted: &dyn Fn(i32, u64) -> bool,
     is_others: &dyn Fn(i32) -> bool,
-) -> Option<i32> {
+) -> Vec<(i32, u64)> {
     let me = std::process::id().cast_signed();
     let all = tree();
     let is_below = |pid: i32| {
@@ -330,7 +330,8 @@ pub fn started_below(
     };
     // A process that has ended and that its parent did not bury yet can answer nobody.
     let runs = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| !text.contains(") Z "));
-    all.iter().find(|(pid, (_, began))| began + 1 >= at && is_below(**pid) && runs(**pid)).map(|(pid, _)| *pid)
+    let is_left = |pid: i32, began: u64| began + 1 >= at && is_below(pid) && runs(pid);
+    all.iter().filter(|(pid, (_, began))| is_left(**pid, *began)).map(|(pid, (_, began))| (*pid, *began)).collect()
 }
 
 /// The orphans of some work, which this process was given (`PR_SET_CHILD_SUBREAPER`), with all below them. They have a
