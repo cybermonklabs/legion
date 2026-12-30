@@ -34,9 +34,10 @@ const (
 //
 // Epoch and HeldSince are of the present hold. Reason says why the role gets no mail, and Since when that came
 // to hold. LastCall is the role's last call that ended, LastAnswer the result that it was answered, "none" or
-// "unreadable", and LastAt when. NextTry is when the next call goes, the zero time for none. WithHost is how
-// many items the host has, Unconfirmed how many answers of the host the service has not confirmed, and
-// NewerFormat how many messages wait for a newer release.
+// "unreadable", and LastAt when. NextTry is when the next call goes by what the session knows at that moment, the
+// zero time for none: a heartbeat can bring a look at the holder before it, and the call then waits for that
+// look's answer. WithHost is how many items the host has, Unconfirmed how many answers of the host the service has
+// not confirmed, and NewerFormat how many messages wait for a newer release.
 type RoleStatus struct {
 	Role        Role
 	Held        bool

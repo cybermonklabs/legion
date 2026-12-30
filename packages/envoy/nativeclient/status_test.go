@@ -382,6 +382,8 @@ func TestStatusTellsEachCallWithoutAnAnswer(t *testing.T) {
 		t.Run(verb, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := statusRig(t, statusEach(verb, treatment{loseRequest: true}))
+				// A heartbeat's look takes the place of a claim while it is out, so a try that is due then ends later.
+				r.config.Times.Heartbeat = 24 * time.Hour
 				r.svc.store(reviewer, "one")
 				r.start(t)
 				after(time.Second)
