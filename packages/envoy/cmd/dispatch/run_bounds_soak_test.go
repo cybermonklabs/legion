@@ -20,9 +20,10 @@ import (
 const (
 	// soakRuns is the runs of each of the soak's two batches that end with a plan that waits, and
 	// soakWarm those of the runs before them that fill the caches the runs fill; the runs of the
-	// other cases go beside them (soakSchedule). The approvals and their undoing change the issues the runs list, and
-	// the server keeps a list answer for each state of them it answered (listAnswerCacheBytes):
-	// its heap grows over the first 250 plans of the round and no more after them.
+	// other cases go beside them (soakSchedule). The approvals and their undoing change the issues
+	// the runs list, and the server keeps a list answer for each state of them it answered
+	// (listAnswerCacheBytes): its heap grows over the first 250 plans of the round and no more
+	// after them.
 	soakRuns = 1000
 	soakWarm = 250
 	// soakPerRun is the most the server's live heap may grow over the soak's second batch for

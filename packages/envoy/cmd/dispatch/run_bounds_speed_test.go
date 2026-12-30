@@ -423,20 +423,20 @@ func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bo
 // in its form of version 85). With every run place of the server in use - 4 Deep runs of 4
 // people working at once, kept full by more runs queued - the p99 of one fixed server read, an
 // issue, stays below twice its p99 with no run working and nothing owed by the database (settle),
-// and /livez answers each time in less than 1 s. The stand-in models take the times the real models took (speedDecision,
-// speedFirstStep, speedFirstWord), so the runs read as often as production's runs read; the
-// ratio with stand-ins that answer at once is logged beside it, and asserts nothing. The server
-// collects at Go's default GOGC, as production's does (speedGCPercent). Each window times the
-// read at least 500 times and for at least 3 s (timeWindow). The server holds as many issues as
-// production's largest project lists (5,000 of the 6,000 here), and each run reads them, a
-// search, the roster, and a spec of 1 MB with its newest comments. The test fails where fewer
+// and /livez answers each time in less than 1 s. The stand-in models take the times the real models
+// took (speedDecision, speedFirstStep, speedFirstWord), so the runs read as often as production's
+// runs read; the ratio with stand-ins that answer at once is logged beside it, and asserts nothing.
+// The server collects at Go's default GOGC, as production's does (speedGCPercent). Each window
+// times the read at least 500 times and for at least 3 s (timeWindow). The server holds as many
+// issues as production's largest project lists (5,000 of the 6,000 here), and each run reads them,
+// a search, the roster, and a spec of 1 MB with its newest comments. The test fails where fewer
 // than 90% of the loaded window's samples saw every place working, as that window measured less
-// than the check names. Twin windows beside the timed ones sample pg_stat_activity
-// (sampledWindow), so the sampling does not weigh on the windows the test times. A run on a
-// machine that other work holds busy measures nothing: where work of no process of the test's own
-// takes more than speedOtherWorkShare of its CPUs' time in the idle or the loaded window, the test
-// fails and says so, and asserts nothing of the read. Where speedExplainEnv is set, Postgres
-// explains the server's slow statements, and the test logs their plans for each window.
+// than the check names. Twin windows beside the timed ones sample pg_stat_activity (sampledWindow),
+// so the sampling does not weigh on the windows the test times. A run on a machine that other work
+// holds busy measures nothing: where work of no process of the test's own takes more than
+// speedOtherWorkShare of its CPUs' time in the idle or the loaded window, the test fails and says
+// so, and asserts nothing of the read. Where speedExplainEnv is set, Postgres explains the server's
+// slow statements, and the test logs their plans for each window.
 func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it times one server's reads, so it runs with no other test beside it
 	control := os.Getenv(speedControlEnv) == "1"
 	delayFile := filepath.Join(t.TempDir(), "fixed-read-delay")

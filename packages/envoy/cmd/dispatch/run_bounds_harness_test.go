@@ -11,10 +11,11 @@ package main
 // Each run the tests queue is a Deep run whose words name one issue and describe others ("set
 // MEM-2 and the issues about the harbour hull to P1"), and the fake decision model answers its
 // typed decisions so that the planner reads what a run of the bar reads through the server's
-// read routes, which the agent asks over its socket (AgentListener.serveRead): the projects, the roster (/api/v1/people),
-// the named issue, the project's labels, the project's issue listing (up to 5,000 issues in pages
-// of 200), a search for the issues closest to the words, and the named issue's spec and newest
-// comments. It plans one change, a new priority for the named issue, and waits for its person.
+// read routes, which the agent asks over its socket (AgentListener.serveRead): the projects, the
+// roster (/api/v1/people), the named issue, the project's labels, the project's issue listing (up
+// to 5,000 issues in pages of 200), a search for the issues closest to the words, and the named
+// issue's spec and newest comments. It plans one change, a new priority for the named issue, and
+// waits for its person.
 
 import (
 	"bytes"
