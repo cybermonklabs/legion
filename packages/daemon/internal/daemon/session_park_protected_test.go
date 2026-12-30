@@ -245,9 +245,9 @@ func (p *protectedParkRig) managingParkAndResume(t *testing.T, tree admittedPark
 	p.exits(t, "the managing parent's park of "+tree.child, child)
 	row, read := p.row(t, tree.child), readIssue(t, p.pool, tree.child)
 	t.Logf("after the managing parent's park, the daemon records %s at %s, status %s, stop mark %+v", tree.child, read.Phase, read.Status, row)
-	if row.stoppedBy != "" || record.InWorkflow(*read) {
-		t.Fatalf("after the managing parent's park, %s is stopped by %q and in the workflow %t, want it out of the workflow and unmarked, so that its managing parent may resume it",
-			tree.child, row.stoppedBy, record.InWorkflow(*read))
+	if record.InWorkflow(*read) || row.stoppedBy != "" && (row.stoppedBy != tree.child || row.stopActor != "session:"+architect || row.stopSeq != park.Seq) {
+		t.Fatalf("after the managing parent's park, %s is in the workflow %t with stop mark %+v; want it out of the workflow, unmarked or marked by its own park at sequence %d with the managing parent's session %s as actor, so that the managing parent alone may resume it",
+			tree.child, record.InWorkflow(*read), row, park.Seq, architect)
 	}
 	for _, worker := range roots {
 		if runs, how := worker.runs(); !runs {
