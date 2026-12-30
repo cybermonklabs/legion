@@ -27,7 +27,7 @@ func WritersEnded(ctx context.Context, q Queryer, writers []string) (bool, error
 	var ended bool
 	if err := q.QueryRow(ctx, `select case when exists (
 		select from pg_catalog.pg_locks where locktype = 'virtualxid' and granted
-		and mode = 'ExclusiveLock' and virtualxid = any($1::text[])) then false
+		and mode = 'ExclusiveLock' and virtualxid = any($1)) then false
 		else not exists (select from pg_catalog.pg_prepared_xacts where database = current_database()) end`,
 		writers).Scan(&ended); err != nil {
 		return false, fmt.Errorf("read whether the open transactions ended: %w", err)
