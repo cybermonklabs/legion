@@ -56,7 +56,9 @@ func (dr *openDocsDrive) collectMarkers(ctx context.Context, sockets []*openDocs
 					file.Documents[d] = document
 					return err
 				}
-				unread = document.Unread
+				if err == nil {
+					unread = document.Unread
+				}
 			}
 		})
 	}

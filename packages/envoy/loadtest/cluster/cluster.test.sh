@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays replicas roll outage counts help)
+readonly -a cluster_test_parts=(outage roll roll-runs daemons waits replicas open-docs refusals units render counts typing path module-archives help stored-order-overlays)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -3512,27 +3512,24 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the run with 2 replicas exited $RC"
 }
 
+readonly commit_new=cccccccccccccccccccccccccccccccccccccccc
+
+roll_copy_up() {
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-$1 FAKE_FAST_SLEEP="1 10"
+  reset_fake
+  fake_tree "$commit_new" "$(printf '%s\n' "$so_opener" "$so_census" "$so_entry" '}')" "${so_files[@]}"
+  write_pods 2
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-replicas 2
+  ((RC == 0)) || fail "up --dispatch-replicas 2 exited $RC"
+  run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+  run_cluster seed --namespace "$ns"
+  ((RC == 0)) || fail "seed exited $RC"
+  cp -- "$run_dir/state.json" "$tmp/roll-before.json"
+}
+
 part_roll() {
 
-local run_dir odir od_pid rc mark image patch watcher reader roll_pid reset_pid reset_rc held_rc
-local commit_new=cccccccccccccccccccccccccccccccccccccccc
-
-roll_drive_holding() {
-  local harness=$1 deadline=$2 dir=$fake/drive/work/logs pid rc=0
-  if ! kill -0 "$harness" 2>/dev/null; then
-    wait "$harness" || rc=$?
-    wait_impossible="open-docs ended with exit status $rc before the drive held its documents. Its output: $(cat "$tmp/open-docs.out")"
-  elif [ -f "$dir/drive.rc" ]; then
-    wait_impossible="the drive ended with exit status $(cat "$dir/drive.rc") before readiness. Its log: $(cat "$dir/drive.log" 2>/dev/null)"
-  elif [ -s "$dir/drive.pid" ] && pid=$(cat "$dir/drive.pid") && ! kill -0 "$pid" 2>/dev/null; then
-    wait_impossible="the drive process $pid ended before readiness. Its log: $(cat "$dir/drive.log" 2>/dev/null)"
-  elif grep -qs '^open-docs: holding ' "$dir/drive.log"; then
-    return 0
-  elif ((SECONDS >= deadline)); then
-    wait_impossible="the drive printed no holding line within 30 s. Harness output: $(cat "$tmp/open-docs.out"). Drive log: $(cat "$dir/drive.log" 2>/dev/null)"
-  fi
-  return 1
-}
+local run_dir watcher reader roll_pid reset_pid reset_rc held_rc
 
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -3764,16 +3761,7 @@ EOF
 )
 pass "a reading that begins or ends outside the drive's measured window is refused"
 
-export LOADTEST_CLUSTER_ROOT=$tmp/root-roll FAKE_FAST_SLEEP="1 10"
-reset_fake
-fake_tree "$commit_new" "$(printf '%s\n' "$so_opener" "$so_census" "$so_entry" '}')" "${so_files[@]}"
-write_pods 2
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-replicas 2
-((RC == 0)) || fail "up --dispatch-replicas 2 exited $RC"
-run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
-run_cluster seed --namespace "$ns"
-((RC == 0)) || fail "seed exited $RC"
-cp -- "$run_dir/state.json" "$tmp/roll-before.json"
+roll_copy_up roll
 FAKE_DISPATCH_PATCH_FAIL=1 run_cluster roll --namespace "$ns" --dispatch-commit "$commit_new"
 ((RC != 0)) || fail "roll accepted a rejected deployment patch"
 cmp -s -- "$run_dir/state.json" "$tmp/roll-before.json" || fail "a rejected rollout patch changed local state"
@@ -3835,6 +3823,50 @@ write_pods 2
 : >"$fake/dispatch-patches"
 pass "roll does not patch minReadySeconds after losing the ConfigMap guard"
 
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the refused rolls' run exited $RC"
+}
+
+roll_drive_holding() {
+  local harness=$1 deadline=$2 dir=$fake/drive/work/logs pid rc=0
+  if ! kill -0 "$harness" 2>/dev/null; then
+    wait "$harness" || rc=$?
+    wait_impossible="open-docs ended with exit status $rc before the drive held its documents. Its output: $(cat "$tmp/open-docs.out")"
+  elif [ -f "$dir/drive.rc" ]; then
+    wait_impossible="the drive ended with exit status $(cat "$dir/drive.rc") before readiness. Its log: $(cat "$dir/drive.log" 2>/dev/null)"
+  elif [ -s "$dir/drive.pid" ] && pid=$(cat "$dir/drive.pid") && ! kill -0 "$pid" 2>/dev/null; then
+    wait_impossible="the drive process $pid ended before readiness. Its log: $(cat "$dir/drive.log" 2>/dev/null)"
+  elif grep -qs '^open-docs: holding ' "$dir/drive.log"; then
+    return 0
+  elif ((SECONDS >= deadline)); then
+    wait_impossible="the drive printed no holding line within 30 s. Harness output: $(cat "$tmp/open-docs.out"). Drive log: $(cat "$dir/drive.log" 2>/dev/null)"
+  fi
+  return 1
+}
+
+part_roll_runs() {
+
+local run_dir odir od_pid roll_pid mark image patch rc
+
+roll_copy_up roll-runs
+
+: >"$fake/dispatch-patches"
+rm -f -- "$fake/rollout-started"
+FAKE_ROLLOUT_GATE=$fake/rollout-release bash "$cluster" roll --namespace "$ns" --dispatch-commit "$commit_new" >"$tmp/killed-roll.out" 2>&1 &
+roll_pid=$!
+wait_for "the roll to wait for its pods" test -e "$fake/rollout-started"
+kill -TERM "$roll_pid"
+: >"$fake/rollout-release"
+rc=0
+wait "$roll_pid" || rc=$?
+((rc == 143)) || fail "a roll that got a TERM exited $rc: $(cat "$tmp/killed-roll.out")"
+jq -se 'length == 2 and .[1].spec == {minReadySeconds: null}' "$fake/dispatch-patches" >/dev/null ||
+  fail "a TERM in the roll left its wait between two pods on the deployment: $(cat "$fake/dispatch-patches")"
+cp -- "$tmp/roll-before.json" "$run_dir/state.json"
+write_pods 2
+: >"$fake/dispatch-patches"
+pass "a TERM in a roll clears minReadySeconds"
+
 odir=$run_dir/steps/od-roll
 FAKE_DRIVE_HOLD=$fake/drive-release bash "$cluster" open-docs --namespace "$ns" od-roll --multiple 1 --warmup 0 --duration 2m >"$tmp/open-docs.out" 2>&1 &
 od_pid=$!
@@ -3883,20 +3915,6 @@ jq -e '(.reasons | length) == 1 and (.reasons[0] | .kind == "restart" and .role 
 ((rc == 1)) || fail "open-docs over a roll with a crash exited $rc"
 pass "a pod that crashes between the start of a roll and its own removal fails the open-docs run"
 
-: >"$fake/dispatch-patches"
-rm -f -- "$fake/rollout-started"
-FAKE_ROLLOUT_GATE=$fake/rollout-release bash "$cluster" roll --namespace "$ns" --dispatch-commit "$commit_new" >"$tmp/killed-roll.out" 2>&1 &
-roll_pid=$!
-wait_for "the roll to wait for its pods" test -e "$fake/rollout-started"
-kill -TERM "$roll_pid"
-: >"$fake/rollout-release"
-rc=0
-wait "$roll_pid" || rc=$?
-((rc == 143)) || fail "a roll that got a TERM exited $rc: $(cat "$tmp/killed-roll.out")"
-jq -se 'length == 2 and .[1].spec == {minReadySeconds: null}' "$fake/dispatch-patches" >/dev/null ||
-  fail "a TERM in the roll left its wait between two pods on the deployment: $(cat "$fake/dispatch-patches")"
-write_pods 2
-pass "a TERM in a roll clears minReadySeconds"
 
 cat >"$tmp/cluster-short-removal.sh" <<EOF
 source "$cluster"
@@ -3904,8 +3922,8 @@ ROLL_REMOVAL_SECONDS=1
 main "\$@"
 EOF
 rc=0
-FAKE_WATCH_LOST=dispatch-4w8z bash "$tmp/cluster-short-removal.sh" roll --namespace "$ns" --dispatch-commit "$commit_new" >"$tmp/out" 2>&1 || rc=$?
-{ ((rc == 1)) && grep -qF 'the watch did not see the removal of dispatch-4w8z' "$tmp/out"; } || fail "a roll whose watch missed a removal exited $rc"
+FAKE_WATCH_LOST=dispatch-7k2q bash "$tmp/cluster-short-removal.sh" roll --namespace "$ns" --dispatch-commit "$commit_new" >"$tmp/out" 2>&1 || rc=$?
+{ ((rc == 1)) && grep -qF 'the watch did not see the removal of dispatch-7k2q' "$tmp/out"; } || fail "a roll whose watch missed a removal exited $rc"
 pass "a roll whose watch missed the removal of a pod exits 1 and names the pod"
 
 run_cluster down --namespace "$ns"
@@ -4065,6 +4083,28 @@ run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC"
 printf '{"at":"2026-10-28T10:00:00Z","role":"%s","error":""}\n' postgres dispatch >>"$run_dir/cgroup.jsonl"
 
+: >"$fake/kubectl.log"
+FAKE_DRIVE_HOLD=$fake/drive-release bash "$cluster" open-docs --namespace "$ns" od-killed --multiple 1 --warmup 0 --duration 10m --nats-down 1m >"$tmp/open-docs.out" 2>&1 &
+od_pid=$!
+wait_for "the outage to stop NATS" grep -qF -- "patch statefulset nats " "$fake/kubectl.log"
+kill -TERM "$od_pid"
+wait "$od_pid" || true
+[ "$(nats_scales)" = "0 3 " ] || fail "a TERM in the outage left NATS at '$(nats_scales)'"
+[ ! -e "$fake/pods.role.drive.json" ] || fail "a TERM in the outage left the drive's Job"
+pass "a TERM in the outage starts NATS again and ends the drive"
+
+rm -f -- "$fake/nats-back"
+: >"$fake/kubectl.log"
+FAKE_STATEFULSET_RUN=$other_run FAKE_DRIVE_HOLD=$fake/drive-release-other run_cluster open-docs --namespace "$ns" od-foreign --multiple 1 --warmup 0 --duration 10m --nats-down 2s &
+od_pid=$!
+wait_for "the outage to refuse another run's NATS" grep -qF "statefulset nats does not name run" "$tmp/out"
+: >"$fake/drive-release-other"
+wait "$od_pid" || true
+[ -z "$(nats_scales)" ] || fail "the outage scaled another run's NATS: $(nats_scales)"
+jq -e '.reasons | any(.detail | contains("the NATS outage did not run to its end"))' "$run_dir/steps/od-foreign/step-failed.json" >/dev/null ||
+  fail "an outage that could not stop NATS did not fail its step"
+pass "an outage refuses a StatefulSet that another run labelled"
+
 odir=$run_dir/steps/od-outage
 : >"$fake/kubectl.log"
 FAKE_DRIVE_HOLD=$fake/nats-back run_cluster open-docs --namespace "$ns" od-outage --multiple 1 --warmup 0 --duration 10m --nats-down 2s
@@ -4105,28 +4145,6 @@ FAKE_AWARENESS_READ_FAIL=1 FAKE_DRIVE_HOLD=$fake/nats-back \
 ((RC == 1)) || fail "an outage whose metric read failed exited $RC"
 [ "$(nats_scales)" = "0 3 " ] || fail "a failed metric read left NATS at '$(nats_scales)'"
 pass "a failed server counter read fails the outage and restores NATS"
-
-: >"$fake/kubectl.log"
-FAKE_DRIVE_HOLD=$fake/drive-release bash "$cluster" open-docs --namespace "$ns" od-killed --multiple 1 --warmup 0 --duration 10m --nats-down 1m >"$tmp/open-docs.out" 2>&1 &
-od_pid=$!
-wait_for "the outage to stop NATS" grep -qF -- "patch statefulset nats " "$fake/kubectl.log"
-kill -TERM "$od_pid"
-wait "$od_pid" || true
-[ "$(nats_scales)" = "0 3 " ] || fail "a TERM in the outage left NATS at '$(nats_scales)'"
-[ ! -e "$fake/pods.role.drive.json" ] || fail "a TERM in the outage left the drive's Job"
-pass "a TERM in the outage starts NATS again and ends the drive"
-
-rm -f -- "$fake/nats-back"
-: >"$fake/kubectl.log"
-FAKE_STATEFULSET_RUN=$other_run FAKE_DRIVE_HOLD=$fake/drive-release-other run_cluster open-docs --namespace "$ns" od-foreign --multiple 1 --warmup 0 --duration 10m --nats-down 2s &
-od_pid=$!
-wait_for "the outage to refuse another run's NATS" grep -qF "statefulset nats does not name run" "$tmp/out"
-: >"$fake/drive-release-other"
-wait "$od_pid" || true
-[ -z "$(nats_scales)" ] || fail "the outage scaled another run's NATS: $(nats_scales)"
-jq -e '.reasons | any(.detail | contains("the NATS outage did not run to its end"))' "$run_dir/steps/od-foreign/step-failed.json" >/dev/null ||
-  fail "an outage that could not stop NATS did not fail its step"
-pass "an outage refuses a StatefulSet that another run labelled"
 
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the outage run exited $RC"

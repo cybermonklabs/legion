@@ -379,6 +379,7 @@ go_test(
         "continuation_run_test.go",
         "continuation_test.go",
         "durable_probe_test.go",
+        "editors_test.go",
         "events_test.go",
         "fixture_json_test.go",
         "guard_personal_linux_test.go",
