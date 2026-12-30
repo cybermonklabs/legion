@@ -79,35 +79,42 @@ func wayBackLeftTheReleaseBefore(t *testing.T, st *Store, below, through int) {
 		}
 		applyVersion(t, before, migration.Version)
 	}
-	added, removed := shapeChangesOf(t, overTheFence)
-	got := slices.DeleteFunc(schemaShape(t, st), func(line string) bool {
-		return severalMergesRollbackResidue(line) || keptAfterSliceRollback(line) || slices.Contains(added, line)
-	})
-	want := slices.DeleteFunc(schemaShape(t, before), func(line string) bool { return slices.Contains(removed, line) })
+	want := withShapeChangesOf(t, schemaShape(t, before), overTheFence)
 	if through == 0 || through >= quietTreeNoticeRecoveryVersion {
 		want = append(want, "version "+strconv.Itoa(quietTreeNoticeRecoveryVersion))
-		slices.Sort(want)
 	}
+	kept := func(line string) bool { return severalMergesRollbackResidue(line) || keptAfterSliceRollback(line) }
+	got, want := slices.DeleteFunc(schemaShape(t, st), kept), slices.DeleteFunc(want, kept)
+	slices.Sort(want)
 	if !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
 	}
 }
 
-func shapeChangesOf(t *testing.T, versions []int) (added, removed []string) {
+func withShapeChangesOf(t *testing.T, shape []string, versions []int) []string {
 	t.Helper()
 	if len(versions) == 0 {
-		return nil, nil
+		return shape
 	}
 	store := emptyStore(t)
 	for _, version := range versions {
 		migrateThrough(t, store, version-1)
 		before := schemaShape(t, store)
 		migrateThrough(t, store, version)
-		extra, missing := shapeDiff(schemaShape(t, store), before)
-		added, removed = append(added, extra...), append(removed, missing...)
+		added, removed := shapeDiff(schemaShape(t, store), before)
+		shape = slices.DeleteFunc(shape, func(line string) bool { return slices.Contains(removed, line) })
+		for _, line := range added {
+			if !treeFenceTrigger(line) {
+				shape = append(shape, line)
+			}
+		}
 	}
-	return added, removed
+	return shape
+}
+
+func treeFenceTrigger(line string) bool {
+	return strings.HasPrefix(line, "trigger ") && strings.Contains(line, " EXECUTE FUNCTION legion_tree_fence(")
 }
 
 func applyNoWayBackAbove(t *testing.T, store *Store, version int) {
