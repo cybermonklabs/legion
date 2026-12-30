@@ -61,7 +61,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	outboxSendTimes := outbox.NewSendTimes(met)
 	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
 		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
-	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Broker: broker}
+	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Broker: broker, SessionCopyForm: startup.boot.SessionCopyForm}
 	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}

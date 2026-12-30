@@ -46,13 +46,14 @@ var RoleUndeliveredReasons = []string{RoleUndeliveredExpired, RoleUndeliveredCop
 // times its copy was kept on the role's kept lane, when the last copy was kept and when Envoy
 // dropped it, and why the outbox stopped.
 type RoleUndeliveredEventPayload struct {
-	EventID   int64     `json:"event_id"`
-	EventType string    `json:"event_type"`
-	Role      string    `json:"role"`
-	Keeps     int       `json:"keeps"`
-	KeptAt    time.Time `json:"kept_at"`
-	DroppedAt time.Time `json:"dropped_at"`
-	Reason    string    `json:"reason"`
+	EventID       int64     `json:"event_id"`
+	EventType     string    `json:"event_type"`
+	Role          string    `json:"role"`
+	Keeps         int       `json:"keeps"`
+	KeptAt        time.Time `json:"kept_at"`
+	DroppedAt     time.Time `json:"dropped_at"`
+	Reason        string    `json:"reason"`
+	EventProjects []string  `json:"event_projects,omitempty"`
 }
 
 // ThreadFollowerEventPayload is the payload of thread.follower_added and thread.follower_removed:

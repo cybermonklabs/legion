@@ -680,12 +680,15 @@ func (c *Client) ReadStoredMessageAt(ctx context.Context, seq uint64) (StoredMes
 }
 
 // StoredCopyAt reads the message at stream sequence seq, on whatever subject it lies, for a caller
-// that was told of that message. The read names the sequence alone, so the server searches nothing for
-// it. A server that finds none can be one that no longer leads the stream, so a miss asks the leader
-// how far the stream reaches and reads once more: nats.ErrMsgNotFound then says that the server finds
-// no message there, since it left the stream or cannot be read, and ErrStreamWentBack that the stream
-// ends before seq.
-func (c *Client) StoredCopyAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+// that was told of that message and names the subjects, or the filters, that it can lie on. The read
+// names the sequence alone, so the server searches nothing for it. A server that finds none can be one
+// that no longer leads the stream, so a miss asks the leader how far the stream reaches and reads once
+// more: ErrStreamWentBack says that the stream ends before seq. After a second miss, each filter in
+// subjects is listed with StoredSubjects first and only names that ConcreteSubject accepts are kept,
+// so NextStoredMessage reads concrete subjects alone from seq, answering ErrUnreadableSubject where
+// the leader lists a message there and no read returns it. nats.ErrMsgNotFound then says that the
+// message left the stream, or that it cannot be read and a later message on its subject hides it.
+func (c *Client) StoredCopyAt(ctx context.Context, seq uint64, subjects ...string) (StoredMessage, error) {
 	read := func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
 			Seq uint64 `json:"seq"`
@@ -700,7 +703,11 @@ func (c *Client) StoredCopyAt(ctx context.Context, seq uint64) (StoredMessage, e
 		case info.State.LastSeq < seq:
 			return StoredMessage{}, fmt.Errorf("%w: %s ends at %d, before %d", ErrStreamWentBack, Stream, info.State.LastSeq, seq)
 		}
+		ctx = WithStreamReach(ctx, info.State.LastSeq)
 		stored, err = read()
+	}
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		stored, err = c.missedMessageAt(ctx, seq, subjects, err)
 	}
 	if err != nil {
 		return StoredMessage{}, err
@@ -709,6 +716,36 @@ func (c *Client) StoredCopyAt(ctx context.Context, seq uint64) (StoredMessage, e
 		return StoredMessage{}, otherSequence(seq, stored.Sequence)
 	}
 	return stored, nil
+}
+
+func (c *Client) missedMessageAt(ctx context.Context, seq uint64, subjects []string, missed error) (StoredMessage, error) {
+	for _, subject := range subjects {
+		names := []string{subject}
+		if strings.ContainsAny(subject, "*>") {
+			listed, end, err := c.StoredSubjects(ctx, subject)
+			if err != nil {
+				return StoredMessage{}, err
+			}
+			ctx = WithStreamReach(ctx, end.Sequence)
+			names = nil
+			for _, name := range listed {
+				if ConcreteSubject(name) {
+					names = append(names, name)
+				}
+			}
+			slices.Sort(names)
+		}
+		for _, name := range names {
+			next, err := c.NextStoredMessage(ctx, name, seq)
+			switch {
+			case err == nil && next.Sequence == seq:
+				return next, nil
+			case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
+				return StoredMessage{}, err
+			}
+		}
+	}
+	return StoredMessage{}, missed
 }
 
 // StoredMessageExists reports whether the notification stream answers with the message at stream
@@ -952,12 +989,13 @@ const KeptRoleClaimWindow = 60 * time.Second
 // kept-notices stream (topology.KeptNoticesStream) stored a given-up notice that covers it; GivenUp
 // names that notice's message id (KeptLaneGivenUp.MsgID) on the cursor that moved past it.
 type KeptRoleCursor struct {
-	Kept               uint64 `json:"kept"`
-	Claiming           uint64 `json:"claiming"`
-	DeadLetter         string `json:"dead_letter,omitempty"`
-	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
-	EndID              string `json:"end_id,omitempty"`
-	GivenUp            string `json:"given_up,omitempty"`
+	Kept               uint64         `json:"kept"`
+	Claiming           uint64         `json:"claiming"`
+	DeadLetter         string         `json:"dead_letter,omitempty"`
+	ForwardUnconfirmed uint64         `json:"forward_unconfirmed,omitempty"`
+	EndID              string         `json:"end_id,omitempty"`
+	Notice             NoticeIdentity `json:"notice,omitzero"`
+	GivenUp            string         `json:"given_up,omitempty"`
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {

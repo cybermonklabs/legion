@@ -419,7 +419,8 @@ func (r *hourRig) envoyLetters() []contracts.Envelope {
 }
 
 func isDeadLetter(item contracts.Envelope) bool {
-	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.")
+	return item.Source == "envoy" && (strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.") ||
+		strings.HasPrefix(item.DedupeKey, "publish.") && item.SourceEventID != item.EventID)
 }
 
 func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
@@ -2244,9 +2245,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 			sender = "ses_hour_wake_sender"
 		)
 		first := rig.listeners[0]
-		reporting, stopReporting := context.WithCancel(context.Background())
-		t.Cleanup(stopReporting)
-		first.route.wakes = newWakeReporter(reporting, first.harness.client)
+		first.route.wakes = newTestWakeReporter(t, first.harness.client)
 
 		stored := map[string]laneCopy{}
 		for _, role := range []string{routed, taken} {

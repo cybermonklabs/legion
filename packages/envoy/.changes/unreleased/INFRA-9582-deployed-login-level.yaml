@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  `envoy-infra barrier-read` and `step-read` start a fresh census of the hub and require every declared server to enforce the login level that promises the judged denies and named rules.
+  `barrier-read` also refuses a hub whose ConfigMap holds an `auth.conf` below that level, since a server takes it at its next restart.
+  They no longer inspect the login service's Deployment, ReplicaSets or image revision.
+  Outside a held writer hold, `barrier-read` also refuses old clients, using their signed level tags and per-server totals.
+  Ended clients count for one minute on a marked teardown-fixed NATS build and 30 minutes on other builds.
+  The census reads `census-files-v1`, preserves login service names and admitted-client totals, and rejects a supplied hold id unless it matches the broker's active prepare or held row before deleting another caller's census Job.
+  Each census reading names its hub by the StatefulSet's namespace, name, UID and generation, and a reading of another hub, or from before the last change of this one, is refused.
+  A census without a hold id reads the hold before it deletes another caller's finished census Job, and one during which the hub's StatefulSet changed gives no reading.
+  A kubeconfig whose server address carries user information is refused, and the error of a request that no server answers does not print the request's URL.
+  Both commands use explicit census credentials and one kubeconfig; `step-read` replaces `--auth-floor` with `--render-floor`, `--render-release` identifies the release that rendered its input file, and an input file below the needed login level is refused.
+  Both commands remove `--context` and `--kubectl`; their explicit kubeconfig selects the cluster and Kubernetes identity.
+time: 2026-12-29T08:00:00Z
+custom:
+  Issue: INFRA-9582

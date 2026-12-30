@@ -744,7 +744,7 @@ func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, from
 	if last == 0 || last < from || from == 0 {
 		return walk, false, nil
 	}
-	filter := bus.KeptTopicPrefix + ">"
+	filter := bus.KeptFilter()
 	paced := false
 	for next := from; next <= last; {
 		if paced {
@@ -1346,12 +1346,12 @@ func takenRoles(ctx context.Context, cfg *listenerDeliveryHandlerConfig) map[str
 		}
 	}
 	if len(taken) != 0 {
-		mail, err := listFormMail(ctx, cfg.client)
+		mail, err := listAllMail(ctx, cfg.client)
 		if err != nil && ctx.Err() == nil {
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not list the per-session forms that hold a message, so each of its takeover passes lists its own former holder's",
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not list the subjects that hold a session's mail, so each of its takeover passes lists its own former holder's",
 				slog.String("error", err.Error()))
 		}
-		cfg.formMail = mail
+		cfg.mailList = mail
 	}
 	return taken
 }

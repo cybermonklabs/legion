@@ -1,0 +1,51 @@
+kind: Added
+body: |-
+  Record handled relay messages, person turns, command states, told losses, follows and relay
+  positions as append-only `envoy-host-record` entries of the session's own journal, and answer `done`
+  only once the session's store holds a message's line and record. Handled messages stay handled for
+  the conversation's lifetime, at a restart, after an upgrade and after a rollback, for which the start
+  takes over what an older plugin recorded.
+  Messages stay open while the store does not answer, and a told loss is confirmed to the listener.
+  A message whose save a kill stopped comes again, with a line that it may be a repeat. On an Oh My Pi
+  without `flushSyncThenConfirm`, each line counts as saved once it is written.
+  An agent whose message, or whose start, has waited more than a minute for the records gets one
+  notice with the reason, and one more when they answer again.
+  A card for a session that Oh My Pi has left goes back to the stream and shows only in that session.
+  A session started with `/new` follows none of the topics of the one it replaces, and a resumed
+  session follows its own again. After a role ends, a post on its topics that was stored before the
+  end still shows, and a later one does not.
+  A message whose person was told of a Stop neither runs nor shows after a kill or a change of
+  session, and a withdrawal that was saved and never told is told when the session next opens.
+  A Stop of a possible-repeat message records an unknown outcome, not a withdrawal, even where the
+  current process takes back its waiting copy before Pi gets it; a new Retry follows the usual rules.
+  A Stop of a possible-repeat typed input is saved before its unknown-outcome reply, so a kill while
+  Dispatch is answering cannot replay that stopped attempt.
+  A Stop during a read of an earlier attempt reports an unknown outcome, without stopping later mail
+  while Dispatch refuses its reply. The pending reply is sent again after Dispatch recovers.
+  An accepted Retry after an unconfirmed card carries the repeat warning in its typed words too. A
+  Retry in another mode is the same possible repeat, also as a card and for a Stop.
+  A fork counts a copied card as shown, whether this build or an older release wrote it, but takes
+  no handled records or mail position from the original session.
+  Failed Stop-completion saves stay pending for retry, and a reopened store can show its restored notice.
+  A Stop takes back a `!` command that has not started, also while it waits for Dispatch or behind
+  another message's picture. No copy or Retry of a started command runs it again, and a `!` or `/`
+  command that the session could not start within 60 seconds does not run.
+  A command returned during a session move shares its pending refusal without holding later messages
+  behind the old acceptance continuation or its earlier journal save.
+  A Retry of a message that the session took before this update does not show for 72 hours after
+  that, and its person is told so.
+  A fork keeps the newest follows and unfollows without copying the original session's mail position.
+  A task subagent's message waits for its own journal save, and a refused save retries no message.
+  While that save gets no answer, the subagent gets no further message, and after a minute its own
+  conversation is told. A message that stands there without an answer comes once more, with the line
+  that it may be a repeat, and another message at the same stream place is never taken for it.
+  A saved parent notice identifies each message of an ended child and is not repeated after a restart.
+  A late side-question card and a card after a refused take retain the possible-repeat warning.
+  That card keeps its warning even where Dispatch would accept a new take after the restart.
+  A Stop also takes a recovered card back while its picture loads.
+  The command deadline and outage notice count from the unanswered store question.
+  A message that Dispatch never accepted is asked for again when it returns, also a command, unless
+  its card already stands in the conversation.
+time: 2026-12-27T09:15:00Z
+custom:
+  Issue: INFRA-8612

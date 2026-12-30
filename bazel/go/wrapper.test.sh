@@ -41,7 +41,7 @@ printf "ready\n" >&3
 wait "$!"
 ' &
 child=$!
-trap 'printf "%s\n" after-term; wait "$child"; exit 2' TERM
+trap 'printf "%s\n" after-term; wait "$child"; exit 3' TERM
 printf '%s\n' before-term
 printf 'ready\n' >&3
 wait "$child"
@@ -63,10 +63,24 @@ assert_timeout 1 LEGION_DEADLINE_END=995
 assert_timeout 300 LEGION_DEADLINE_END=
 diff -r "$work/timeout-21/casecap" "$work/timeout-1/casecap"
 
+cat > "$work/race-env" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${GORACE:-}"
+printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
+SH
+chmod +x "$work/race-env"
+mkdir -p "$work/race-unset/casecap" "$work/race-kept/casecap" "$work/race-added/casecap"
+if [[ $(env -u GORACE TEST_UNDECLARED_OUTPUTS_DIR="$work/race-unset" "$wrapper" "$work/race-env") != atexit_sleep_ms=0 ]]; then
+  echo 'inner inherited the race runtime exit delay instead of the wrapper default' >&2
+  exit 1
+fi
+[[ $(GORACE='halt_on_error=1 atexit_sleep_ms=40' TEST_UNDECLARED_OUTPUTS_DIR="$work/race-kept" "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=40' ]]
+[[ $(GORACE=halt_on_error=1 TEST_UNDECLARED_OUTPUTS_DIR="$work/race-added" "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=0' ]]
+
 TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
 outer=$!
 if ! read -r -t 5 -u 3 || ! read -r -t 5 -u 3; then
-  kill -TERM -- "-$outer" 2>/dev/null || true
+  kill -KILL -- "-$outer" "$outer" 2>/dev/null || true
   wait "$outer" || true
   echo 'inner and its child did not both become ready' >&2
   exit 1
@@ -74,7 +88,7 @@ fi
 kill -TERM -- "-$outer"
 status=0
 wait "$outer" || status=$?
-[ "$status" = 2 ]
+[ "$status" = 3 ]
 printf '%s\n' before-term after-term > "$work/expected"
 cmp "$work/expected" "$work/out"
 cmp "$work/expected" "$work/outputs/inner.log"

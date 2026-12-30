@@ -8,7 +8,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,8 +15,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type givenUpOp struct {
@@ -50,13 +51,14 @@ const (
 )
 
 type givenUpEpoch struct {
-	ever  map[keptLane][]uint64
-	ended map[uint64]bool
-	given map[keptLane][][2]uint64
+	byEvent map[string]uint64
+	ever    map[keptLane][]uint64
+	ended   map[uint64]bool
+	given   map[keptLane][][2]uint64
 }
 
 func newGivenUpEpoch() givenUpEpoch {
-	return givenUpEpoch{ever: map[keptLane][]uint64{}, ended: map[uint64]bool{}, given: map[keptLane][][2]uint64{}}
+	return givenUpEpoch{byEvent: map[string]uint64{}, ever: map[keptLane][]uint64{}, ended: map[uint64]bool{}, given: map[keptLane][][2]uint64{}}
 }
 
 func (e givenUpEpoch) clone() givenUpEpoch {
@@ -64,6 +66,7 @@ func (e givenUpEpoch) clone() givenUpEpoch {
 	for lane, seqs := range e.ever {
 		c.ever[lane] = slices.Clone(seqs)
 	}
+	maps.Copy(c.byEvent, e.byEvent)
 	maps.Copy(c.ended, e.ended)
 	for lane, ranges := range e.given {
 		c.given[lane] = slices.Clone(ranges)
@@ -133,6 +136,7 @@ func (r *givenUpRun) apply(op givenUpOp) {
 			return fmt.Sprint(err), err == nil
 		})
 		r.epoch.ever[lane] = append(r.epoch.ever[lane], ack.Sequence)
+		r.epoch.byEvent[item.EventID] = ack.Sequence
 		r.kept = append(r.kept, ack.Sequence)
 	case opFill:
 		for range op.n {
@@ -322,11 +326,14 @@ func (r *givenUpRun) uncovered(lane keptLane) ([]uint64, uint64) {
 	if err != nil {
 		r.t.Fatalf("read role %s's cursor on %s: %v", lane.role, lane.cursorSubject(), err)
 	}
-	for _, letter := range r.rig.envoyLetters() {
-		if seq, ok := strings.CutPrefix(letter.DedupeKey, deadLetterKeyPrefix+lane.role+"."); ok {
-			if n, err := strconv.ParseUint(seq, 10, 64); err == nil {
-				r.epoch.ended[n] = true
-			}
+	noticeSubject, err := native.NoticeSubject(contracts.NoProject, r.sender)
+	if err != nil {
+		r.t.Fatalf("build the notice subject for %s: %v", r.sender, err)
+	}
+	letters := append(r.rig.envoyLetters(), r.rig.envelopesOn(noticeSubject)...)
+	for _, letter := range letters {
+		if seq, ok := r.epoch.byEvent[letter.SourceEventID]; ok && isDeadLetter(letter) {
+			r.epoch.ended[seq] = true
 		}
 	}
 	expiries, err := readStored(ctx, client, bus.KeptExpiredSubject(lane.role))
