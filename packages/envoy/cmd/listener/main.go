@@ -903,7 +903,7 @@ func main() {
 
 	mux.Handle("/metrics", met.Handler())
 
-	var startingClient atomic.Pointer[bus.Client]
+	var startingClient atomic.Pointer[startingListener]
 	var privacy *privacyAnswer
 	start := newNATSStart(listenerCredentialWait)
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
@@ -955,7 +955,7 @@ func main() {
 	}
 
 	client := connectListener(cfg, edge, instance, logger, start)
-	startingClient.Store(client)
+	startingClient.Store(&startingListener{client: client, consumerNames: cfg.ConsumerNames})
 	starting := context.Background()
 	privacy = newPrivacyAnswer(client, logger)
 	if edge != nil || cfg.HostListener {

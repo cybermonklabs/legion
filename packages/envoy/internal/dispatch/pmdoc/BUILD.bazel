@@ -303,6 +303,7 @@ go_test(
         "schema_test.go",
         "search_origins_test.go",
         "span_escape_test.go",
+        "staged_manifest_bytes_hooks_test.go",
         "staged_test.go",
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",

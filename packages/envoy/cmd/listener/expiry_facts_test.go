@@ -95,6 +95,7 @@ func TestALossIsToldWhereItsAccessFactsChangedBeforeTheAnswerToTheMessageBeforeI
 				t.Parallel()
 				rig, first, second := change.owedBefore(t)
 				if handed {
+					leaveUnconfirmed(t, rig.consumers, rig.sessionID, 2)
 					standIn := rig.attach(t, nil)
 					frames := standIn.receive(t, 2)
 					standIn.reply(frames[1], bus.RelayReplyReceived)
@@ -117,6 +118,7 @@ func TestANoticeAfterChangedAccessFactsNamesOnlyTheMessageThatWasNotRead(t *test
 		t.Run(change.name, func(t *testing.T) {
 			t.Parallel()
 			rig, first, second := change.owedBefore(t)
+			leaveUnconfirmed(t, rig.consumers, rig.sessionID, 2)
 			standIn := rig.attach(t, nil)
 			frames := standIn.receive(t, 2)
 			standIn.reply(frames[0], bus.RelayReplyReceived)
