@@ -178,6 +178,27 @@ func TestTheInboxReadersPlanHoldsWhatItsHelpPromises(t *testing.T) {
 	}
 }
 
+func TestFlagSizesGiveTheInboxReaderOnlyUnderExpertPress(t *testing.T) {
+	t.Parallel()
+	const reader = "inbox-reader@example.com"
+	got, err := flagSizes(expertPressProfile, 0.001, " "+reader+" ")
+	if err != nil {
+		t.Fatalf("flagSizes(%q, 0.001, %q) = %v, want the reader's sizes", expertPressProfile, reader, err)
+	}
+	if want := heavyInboxReader(reader); got.reader != want {
+		t.Errorf("--inbox-reader %s gives the reader %+v, want %+v", reader, got.reader, want)
+	}
+	for _, refused := range []struct{ profile, login string }{
+		{"", reader},
+		{expertPressProfile, "inbox-reader"},
+		{expertPressProfile, "inbox reader@example.com"},
+	} {
+		if _, err := flagSizes(refused.profile, 0.001, refused.login); err == nil || !strings.Contains(err.Error(), "--inbox-reader") {
+			t.Errorf("flagSizes(%q, 0.001, %q) = %v, want the refusal of --inbox-reader", refused.profile, refused.login, err)
+		}
+	}
+}
+
 func unlistedReaderAsks(t *testing.T, database *store.Store, reader inboxReaderSizes, listed []inbox.AskRow) string {
 	t.Helper()
 	var opened []string

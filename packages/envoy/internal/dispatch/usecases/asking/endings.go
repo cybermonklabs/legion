@@ -51,8 +51,9 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 	var written Written
 	var appended []*model.Event
 	named := answer.Named(a.Origins)
-	if err := a.withDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		lock, current, err := a.holdAsk(joined, tx, ledger, askID, ToChange)
+	var lock store.OwnerLock
+	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
 		}
@@ -97,7 +98,11 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 
 // AnswerRequest answers an open approval request in the transaction of a review of its document.
 func (a *Asks) AnswerRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, selected []string, reason *string, who model.Actor) (asks.Ask, *model.Event, error) {
-	lock, current, err := a.holdAsk(ctx, tx, ledger, askID, ToChange)
+	lock, err := a.Server.HoldAsk(ctx, tx, askID, ToChange)
+	if err != nil {
+		return asks.Ask{}, nil, err
+	}
+	current, err := a.heldAsk(ctx, ledger, lock, askID)
 	if err != nil {
 		return asks.Ask{}, nil, err
 	}
@@ -152,8 +157,9 @@ func (a *Asks) closeOnce(
 ) (Written, error) {
 	var written Written
 	var event *model.Event
-	if err := a.withDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		lock, current, err := a.holdAsk(joined, tx, ledger, askID, ToChange)
+	var lock store.OwnerLock
+	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
+		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
 		}

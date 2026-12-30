@@ -1745,6 +1745,15 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginInTurn(ctx, opening)
+}
+
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose
 // every read answers 503 DATABASE_UNAVAILABLE. A rule that needs a read refuses then, and is never
 // left out.
