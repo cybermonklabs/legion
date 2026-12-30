@@ -97,19 +97,20 @@ func doorEvent(t *testing.T, issue record.Issue, kind, id, role, status, changed
 	return decoded
 }
 
-// refusedStopWriters are writers every door refuses: an agent's session of the tree, a session
-// Dispatch no longer names the controller, so its event carries no status_role, and an app.
-var refusedStopWriters = []struct{ name, kind, id string }{
+var refusedLabelWriters = []struct{ name, kind, id string }{
 	{"an agent's session", "session", "ses-" + stopChild + "-implementer"},
 	{"a replaced controller's session", "session", "ses-replaced-controller"},
 	{"an app", "app", "legion-github-app"},
 }
 
-// TestOnlyAPersonOrTheControllerStopsByRemovingTheLegionLabel is the labelRemoved door. The legion
-// label of a running child comes off. Removed by a refused writer, it stops nothing: the root, the
-// child and the grandchild beneath it keep their mark, standing and stop rows. Removed by a person
-// or by the controller's session (status_role controller), on the same rig, it stops the child and
-// the grandchild, each stopped by the child.
+// TestOnlyAPersonOrTheControllerStopsByRemovingTheLegionLabel is the labelRemoved door. R36: only a
+// person or the project's controller can remove the legion label, and Dispatch refuses other
+// writers with HTTP 403. The legion label of a running child comes off. Removed by another writer
+// (an agent's session, a session Dispatch no longer names the controller, so its event carries no
+// status_role, or an app), it stops nothing: the root, the child and the grandchild beneath it keep
+// their mark, standing and stop rows. Removed by a person or by the controller's session
+// (status_role controller), on the same rig, it stops the child and the grandchild, each stopped by
+// the child.
 func TestOnlyAPersonOrTheControllerStopsByRemovingTheLegionLabel(t *testing.T) {
 	t.Parallel()
 	removal := func(t *testing.T) (*stopRig, record.Issue) {
@@ -118,7 +119,7 @@ func TestOnlyAPersonOrTheControllerStopsByRemovingTheLegionLabel(t *testing.T) {
 		rig.claimOf(stopGrandchild, claim.RoleImplementer)
 		return rig, *issueRecord(t, rig.pool, stopChild)
 	}
-	for _, writer := range refusedStopWriters {
+	for _, writer := range refusedLabelWriters {
 		t.Run("refused: "+writer.name, func(t *testing.T) {
 			t.Parallel()
 			rig, child := removal(t)
@@ -144,16 +145,16 @@ func TestOnlyAPersonOrTheControllerStopsByRemovingTheLegionLabel(t *testing.T) {
 	}
 }
 
-// authorizedStatusWriters write a move whose stop holds: a person, the daemon's own write the
-// controller asked for (as own-write attribution settles it), and the controller's own session,
-// which Dispatch names with status_role controller.
-var authorizedStatusWriters = []struct {
+type statusWriter struct {
 	name string
 	move func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue
-}{
-	{"a person", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
-		return doorEvent(t, issue, "user", "a-person", "", status, "status")
-	}},
+}
+
+var personStatusWriter = statusWriter{"a person", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
+	return doorEvent(t, issue, "user", "a-person", "", status, "status")
+}}
+
+var controllerStatusWriters = []statusWriter{
 	{"the daemon's own write for the controller", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
 		fact := doorEvent(t, issue, "session", dispatch.DaemonSession(issue.Key), "", status, "status")
 		fact.Requester, fact.StatusMoveSeq = claim.RoleController, fact.Seq
@@ -164,67 +165,116 @@ var authorizedStatusWriters = []struct {
 	}},
 }
 
-// TestOnlyAPersonOrTheControllerHoldsWhatIsBeneathAMoveOutOfTheWorkflow is the status door of
-// dispatchIssue's leaveHolding. A running child moves to backlog, icebox or triage. Dispatch's
-// status stands whoever wrote it, so the child leaves the workflow; moved by a refused writer it
-// takes no mark, and the grandchild beneath it and the root keep their mark, standing and stop
-// rows. Moved by an authorized writer, on the same rig, the grandchild is stopped by the child.
-// The status itself is the mirror's to record (recordTheStatusAMoveShows), not the engine's.
-func TestOnlyAPersonOrTheControllerHoldsWhatIsBeneathAMoveOutOfTheWorkflow(t *testing.T) {
+var sessionParkWriters = []struct{ name, id string }{
+	{"an agent's session", "ses-" + stopChild + "-implementer"},
+	{"a replaced controller's session", "ses-replaced-controller"},
+}
+
+func sessionStatusWriter(name, id string) statusWriter {
+	return statusWriter{name, func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
+		return doorEvent(t, issue, "session", id, "", status, "status")
+	}}
+}
+
+var movesThatAreNoPark = []statusWriter{
+	{"an app's move", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
+		return doorEvent(t, issue, "app", "legion-github-app", "", status, "status")
+	}},
+	{"a session's edit that carries a park it did not make", func(t *testing.T, issue record.Issue, status string) intake.DispatchIssue {
+		return doorEvent(t, issue, "session", "ses-"+stopChild+"-implementer", "", status, "title")
+	}},
+}
+
+func stopActorOf(t *testing.T, pool *pgxpool.Pool, key string) string {
+	t.Helper()
+	var actor string
+	if err := pool.QueryRow(t.Context(), `select stop_actor from issues where key = $1`, key).Scan(&actor); err != nil {
+		t.Fatalf("read the stop actor of %s: %v", key, err)
+	}
+	return actor
+}
+
+// TestTheEngineHoldsWhatIsBeneathEachParkDispatchCommitted is the status door of dispatchIssue's
+// leaveHolding. A running child moves to backlog, icebox or triage. Dispatch decides who may write
+// that move (R35, R36, R38) and refuses other writers with HTTP 403; the engine does not check the
+// writer again. It holds what is beneath each park Dispatch committed: the grandchild is stopped by
+// the child, and the child by itself. A person's or the controller's park holds as it did. A
+// session's park holds as that session's own stop: its actor names the session, and it gains no
+// controller authority. An app's move, and a session's edit that only carries a status the session
+// did not move, are no park: the child leaves the workflow with no mark, and the grandchild and the
+// root keep their mark, standing and stop rows. The status itself is the mirror's to record
+// (recordTheStatusAMoveShows), not the engine's.
+func TestTheEngineHoldsWhatIsBeneathEachParkDispatchCommitted(t *testing.T) {
 	t.Parallel()
 	moving := func(t *testing.T) (*stopRig, record.Issue) {
 		rig := newStopRig(t, phase.Implementing, "in_progress", false)
 		rig.claimOf(stopGrandchild, claim.RoleImplementer)
 		return rig, *issueRecord(t, rig.pool, stopChild)
 	}
+	held := func(t *testing.T, writer statusWriter, status string) *stopRig {
+		t.Helper()
+		rig, child := moving(t)
+		before := doorTraceOf(t, rig.pool, stopGrandchild)
+		rig.apply("move", writer.move(t, child, status))
+		doorStopped(t, rig.pool, stopGrandchild, stopChild, before)
+		if got := issueRecord(t, rig.pool, stopChild); got.StoppedBy != stopChild || record.InWorkflow(*got) {
+			t.Errorf("%s after %s's %s stands at %s/%s, stopped by %q; want it out of the workflow, stopped by %s",
+				stopChild, writer.name, status, got.Phase, got.Status, got.StoppedBy, stopChild)
+		}
+		return rig
+	}
 	for _, status := range []string{"backlog", "icebox", "triage"} {
-		for _, writer := range refusedStopWriters {
-			t.Run(status+"/refused: "+writer.name, func(t *testing.T) {
+		for _, writer := range movesThatAreNoPark {
+			t.Run(status+"/no park: "+writer.name, func(t *testing.T) {
 				t.Parallel()
 				rig, child := moving(t)
-				doorUntouched(t, rig.pool, func() {
-					rig.apply("move", doorEvent(t, child, writer.kind, writer.id, "", status, "status"))
-				}, stopRoot, stopGrandchild)
+				doorUntouched(t, rig.pool, func() { rig.apply("move", writer.move(t, child, status)) }, stopRoot, stopGrandchild)
 				if got := issueRecord(t, rig.pool, stopChild); got.StoppedBy != "" || record.InWorkflow(*got) {
-					t.Errorf("%s after %s's %s stands at %s/%s, stopped by %q; want it out of the workflow with no mark",
+					t.Errorf("%s after %s to %s stands at %s/%s, stopped by %q; want it out of the workflow with no mark",
 						stopChild, writer.name, status, got.Phase, got.Status, got.StoppedBy)
 				}
 			})
 		}
-		for _, writer := range authorizedStatusWriters {
-			t.Run(status+"/control: "+writer.name, func(t *testing.T) {
+		for _, writer := range sessionParkWriters {
+			t.Run(status+"/holds: "+writer.name, func(t *testing.T) {
 				t.Parallel()
-				rig, child := moving(t)
-				before := doorTraceOf(t, rig.pool, stopGrandchild)
-				rig.apply("move", writer.move(t, child, status))
-				doorStopped(t, rig.pool, stopGrandchild, stopChild, before)
-				if got := issueRecord(t, rig.pool, stopChild); got.StoppedBy != stopChild {
-					t.Errorf("%s after %s's %s is stopped by %q, want %s", stopChild, writer.name, status, got.StoppedBy, stopChild)
+				rig := held(t, sessionStatusWriter(writer.name, writer.id), status)
+				if got, want := stopActorOf(t, rig.pool, stopChild), "session:"+writer.id; got != want {
+					t.Errorf("the stop of %s after %s's %s keeps the actor %q, want %q", stopChild, writer.name, status, got, want)
 				}
+			})
+		}
+		for _, writer := range append([]statusWriter{personStatusWriter}, controllerStatusWriters...) {
+			t.Run(status+"/holds: "+writer.name, func(t *testing.T) {
+				t.Parallel()
+				held(t, writer, status)
 			})
 		}
 	}
 }
 
-// TestOnlyTheParkDispatchNamesForTheManagingParentHoldsWhatIsBeneathTheChild is the
-// managingParentPark door. A running child moves out of the workflow: to backlog by a session
-// Dispatch does not name the child's current managing parent (no status_role), to icebox with
-// status_role managing_parent (R35's park is a move to backlog), or to backlog with that role by an
-// app, which is no session's park. None holds anything: the child takes no mark, and the
-// grandchild and the root keep their mark, standing and stop rows. On the same rig the park Dispatch
-// names for the managing parent's session holds the grandchild, stopped by the unmarked child.
-func TestOnlyTheParkDispatchNamesForTheManagingParentHoldsWhatIsBeneathTheChild(t *testing.T) {
+// TestTheManagingParentsParkHoldsWhatIsBeneathTheChildAndLeavesTheChildUnmarked is the
+// managingParentPark door. A running child moves out of the workflow. Dispatch names the managing
+// parent (status_role managing_parent) only on the move to backlog it verified for that parent's
+// session (R35). That park holds the grandchild, stopped by the child, and leaves the child itself
+// unmarked. A park Dispatch committed without that role, an unrelated session's backlog or the
+// managing parent's session moving the child to icebox, holds as that session's own stop, which
+// marks the child too. An app's backlog that carries the role is no park: the child takes no mark,
+// and the grandchild and the root keep their mark, standing and stop rows.
+func TestTheManagingParentsParkHoldsWhatIsBeneathTheChildAndLeavesTheChildUnmarked(t *testing.T) {
 	t.Parallel()
 	const managing = "ses-current-managing-architect"
 	for _, tc := range []struct {
-		name, kind, id, role, status string
-		parks                        bool
+		name, kind, id, role, status, childStop string
+		holds                                   bool
 	}{
-		{name: "refused: a session Dispatch does not name the managing parent", kind: "session", id: managing, status: "backlog"},
-		{name: "refused: the managing parent's role on icebox", kind: "session", id: managing, role: "managing_parent", status: "icebox"},
-		{name: "refused: the managing parent's role on an app's backlog", kind: "app", id: "legion-github-app", role: "managing_parent",
+		{name: "holds as its own stop: an unrelated session's backlog", kind: "session", id: "ses-unrelated-agent", status: "backlog",
+			childStop: stopChild, holds: true},
+		{name: "holds as its own stop: the managing parent's session on icebox", kind: "session", id: managing, role: "managing_parent",
+			status: "icebox", childStop: stopChild, holds: true},
+		{name: "no park: an app's backlog with the managing parent's role", kind: "app", id: "legion-github-app", role: "managing_parent",
 			status: "backlog"},
-		{name: "control: the managing parent's park", kind: "session", id: managing, role: "managing_parent", status: "backlog", parks: true},
+		{name: "the managing parent's park", kind: "session", id: managing, role: "managing_parent", status: "backlog", holds: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,46 +282,65 @@ func TestOnlyTheParkDispatchNamesForTheManagingParentHoldsWhatIsBeneathTheChild(
 			rig.claimOf(stopGrandchild, claim.RoleImplementer)
 			child := *issueRecord(t, rig.pool, stopChild)
 			move := func() { rig.apply("move", doorEvent(t, child, tc.kind, tc.id, tc.role, tc.status, "status")) }
-			if tc.parks {
+			if tc.holds {
 				before := doorTraceOf(t, rig.pool, stopGrandchild)
 				move()
 				doorStopped(t, rig.pool, stopGrandchild, stopChild, before)
 			} else {
 				doorUntouched(t, rig.pool, move, stopRoot, stopGrandchild)
 			}
-			if got := issueRecord(t, rig.pool, stopChild); got.StoppedBy != "" || record.InWorkflow(*got) {
-				t.Errorf("%s after the move stands at %s/%s, stopped by %q; want it out of the workflow with no mark", stopChild, got.Phase,
-					got.Status, got.StoppedBy)
+			if got := issueRecord(t, rig.pool, stopChild); got.StoppedBy != tc.childStop || record.InWorkflow(*got) {
+				t.Errorf("%s after the move stands at %s/%s, stopped by %q; want it out of the workflow, stopped by %q", stopChild,
+					got.Phase, got.Status, got.StoppedBy, tc.childStop)
 			}
 		})
 	}
 }
 
 // TestOnlyTheControllersParkOfAVerifyingIssueKeepsItInVerificationStopped is the verificationPark
-// door. A merged child whose production check runs moves to backlog or icebox. Moved by a refused
-// writer it is no park: the child leaves the workflow with no mark and is not held in verifying,
-// and the root keeps its mark, standing and stop rows. Moved by the controller, through the
-// daemon's own write or its own session, on the same rig, it is the park: the child stays in
-// verifying at the park's status, stopped by itself, with a released end of its sessions.
+// door. A merged child whose production check runs moves to backlog or icebox. The controller's
+// park, through the daemon's own write or its own session, keeps the child in verifying at the
+// park's status, stopped by itself, with a released end of its sessions. A person's or a session's
+// park that Dispatch committed holds the child, stopped by itself with a released end of its
+// sessions, but out of the workflow rather than parked in verifying. An app's move, and a session's
+// edit that only carries a status the session did not move, are no park: the child leaves the
+// workflow with no mark and is not held in verifying. Each move leaves the root's mark, standing and
+// stop rows as they stood.
 func TestOnlyTheControllersParkOfAVerifyingIssueKeepsItInVerificationStopped(t *testing.T) {
 	t.Parallel()
+	outOfVerification := []statusWriter{personStatusWriter}
+	for _, writer := range sessionParkWriters {
+		outOfVerification = append(outOfVerification, sessionStatusWriter(writer.name, writer.id))
+	}
 	for _, status := range []string{"backlog", "icebox"} {
-		for _, writer := range refusedStopWriters {
-			t.Run(status+"/refused: "+writer.name, func(t *testing.T) {
+		for _, writer := range movesThatAreNoPark {
+			t.Run(status+"/no park: "+writer.name, func(t *testing.T) {
 				t.Parallel()
 				rig := parkedCheckRig(t)
 				child := rig.issue(waitChild)
-				doorUntouched(t, rig.pool, func() {
-					rig.fact(doorEvent(t, child, writer.kind, writer.id, "", status, "status"))
-				}, waitRoot)
+				doorUntouched(t, rig.pool, func() { rig.fact(writer.move(t, child, status)) }, waitRoot)
 				if got := rig.issue(waitChild); got.StoppedBy != "" || record.VerificationParked(got) || record.InWorkflow(got) {
-					t.Errorf("%s after %s's %s stands at %s/%s, stopped by %q; want it out of the workflow, unmarked and not parked",
+					t.Errorf("%s after %s to %s stands at %s/%s, stopped by %q; want it out of the workflow, unmarked and not parked",
 						waitChild, writer.name, status, got.Phase, got.Status, got.StoppedBy)
 				}
 			})
 		}
-		for _, writer := range authorizedStatusWriters[1:] {
-			t.Run(status+"/control: "+writer.name, func(t *testing.T) {
+		for _, writer := range outOfVerification {
+			t.Run(status+"/holds out of verification: "+writer.name, func(t *testing.T) {
+				t.Parallel()
+				rig := parkedCheckRig(t)
+				child := rig.issue(waitChild)
+				before := doorTraceOf(t, rig.pool, waitChild)
+				doorUntouched(t, rig.pool, func() { rig.fact(writer.move(t, child, status)) }, waitRoot)
+				doorStopped(t, rig.pool, waitChild, waitChild, before)
+				if got := rig.issue(waitChild); record.VerificationParked(got) || record.InWorkflow(got) {
+					t.Errorf("%s after %s's %s stands at %s/%s; want it out of the workflow, not parked in verifying", waitChild,
+						writer.name, status, got.Phase, got.Status)
+				}
+			})
+		}
+		for _, writer := range controllerStatusWriters {
+			t.Run(status+"/parks in verification: "+writer.name, func(t *testing.T) {
 				t.Parallel()
 				rig := parkedCheckRig(t)
 				child := rig.issue(waitChild)
