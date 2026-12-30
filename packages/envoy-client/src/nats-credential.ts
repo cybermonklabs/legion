@@ -131,6 +131,7 @@ export interface NatsTokenFunctions {
   readonly drop: (token: NatsToken) => void;
   readonly tradeBeforeRedial?: boolean | undefined;
   readonly stood?: ((token: NatsToken) => void) | undefined;
+  readonly refused?: ((token: NatsToken) => void) | undefined;
 }
 
 /** @internal */
@@ -315,7 +316,11 @@ export function brokerNatsCredential(
     refusedNow,
     listDiffers,
     awaitsAdmission,
-    refused: (error) => (presented === undefined ? undefined : refusals.refused(error)),
+    refused: (error) => {
+      if (presented === undefined) return undefined;
+      if (natsRefusal(error) === REFUSAL_OF_THE_CREDENTIAL) tokens.refused?.(presented);
+      return refusals.refused(error);
+    },
     admitted: (dialedAt?: number) => {
       admissions = { count: admissions.count + 1, dialedAt };
       presentedAdmitted = true;
