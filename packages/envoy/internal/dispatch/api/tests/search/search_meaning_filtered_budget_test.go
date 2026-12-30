@@ -317,7 +317,7 @@ func eachFilteredBudget(t *testing.T, check func(t *testing.T, kind, project str
 
 func eachFilteredBudgetTogether(t *testing.T, world func(t *testing.T) *filteredWorld, check func(t *testing.T, w *filteredWorld, kind, project string)) {
 	t.Helper()
-	run, wait := apitest.SideBySide(t)
+	run, wait := apitest.SideBySide(t, 4)
 	for _, kind := range filteredKinds {
 		for _, project := range []string{filteredFar, ""} {
 			run(fmt.Sprintf("%s, %s", kind, filteredScope(project)), func(t *testing.T) { check(t, world(t), kind, project) })
@@ -612,7 +612,7 @@ func TestFilteredSlicesShareOnePreparationPass(t *testing.T) {
 						{name: "the later slice past its share", far: 4 * time.Second, near: 3*time.Second + core.MeaningShareReserveForTest/2, omitted: []string{filteredNear}},
 					}
 				}
-				start, wait := apitest.SideBySide(t)
+				start, wait := apitest.SideBySide(t, 4)
 				for _, side := range sides {
 					start(side.name, func(t *testing.T) {
 						w := newFilteredWorld(t)
