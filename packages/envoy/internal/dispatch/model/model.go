@@ -513,7 +513,7 @@ type Issue struct {
 	Project          string   `json:"project"`
 	Number           int      `json:"number"`
 	Title            string   `json:"title"`
-	Status           string   `json:"status"`
+	Status           string   `json:"status" closedset:"issue_status"`
 	Priority         *int     `json:"priority"`
 	ResolvedPriority *int     `json:"resolved_priority"`
 	PriorityFrom     *string  `json:"priority_from"`
@@ -854,10 +854,10 @@ type Ask struct {
 	Question        string             `json:"question"`
 	Options         []AskOption        `json:"options"`
 	Multiple        bool               `json:"multiple"`
-	Urgency         string             `json:"urgency"`
+	Urgency         string             `json:"urgency" closedset:"urgency"`
 	Anchor          *Anchor            `json:"anchor"`
 	AnchorPosition
-	State             string             `json:"state"`
+	State             string             `json:"state" closedset:"ask_state"`
 	Answer            *AskAnswer         `json:"answer"`
 	Resolution        *AskResolution     `json:"resolution,omitempty"`
 	OpenedEventID     *int64             `json:"opened_event_id,omitempty"`
@@ -958,13 +958,7 @@ type AskEditPrevious struct {
 	Question string      `json:"question"`
 	Options  []AskOption `json:"options"`
 	Multiple bool        `json:"multiple"`
-	Urgency  string      `json:"urgency"`
-}
-
-// NewAskEditPrevious is the mutable content ask asks as it stands: what an edit records as the
-// ask's previous content, and what a copied ask block is compared with.
-func NewAskEditPrevious(ask Ask) AskEditPrevious {
-	return AskEditPrevious{Question: ask.Question, Options: ask.Options, Multiple: ask.Multiple, Urgency: ask.Urgency}
+	Urgency  string      `json:"urgency" closedset:"urgency"`
 }
 
 // AskEdit is one recorded rewording of an ask, read back from its ask.edited
