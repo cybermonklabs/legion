@@ -427,6 +427,7 @@ An address ending at a closing bracket, a `|` or a backtick gets a following spa
 For addresses left in text or code, white space, quotes, backticks, `<`, `>` and `|` end the address, as does a closing bracket that the address did not open.
 An item that has just lost the number loses the lead at once.
 A newly added plain-text occurrence leads immediately if the indexed text already matches the number, for example through an old `?run=` address; otherwise it waits until indexing supplies that match.
+A number that stands only in a document's name gives no lead: the search finds the document by it and ranks it like any other match.
 Visible link labels count as text, and a candidate found only by meaning receives the same lead.
 This classification reads only the finished candidates and shares the answering search's snapshot and deadline.
 The source read reuses the selected identities without reapplying request filters or indexed project labels, so a pending index update cannot withhold the lead from a candidate selected by its current fields.
