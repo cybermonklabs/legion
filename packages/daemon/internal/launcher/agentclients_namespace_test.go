@@ -38,11 +38,14 @@ func openSocket(path string) string {
 	return "opened"
 }
 
-func TestTheAgentCannotOpenTheSocketOfItsClients(t *testing.T) {
+func TestTheSocketOfTheClientsIsHidden(t *testing.T) {
 	t.Parallel()
-	for name, microVM := range map[string]bool{"in a microVM": true, "outside one": false} {
+	for name, microVM := range map[string]bool{"microVM": true, "gVisor": false} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if microVM {
+				requireNamespaceParents(t)
+			}
 			r := newRoleCommandRig(t)
 			r.m.cfg.MicroVM = microVM
 			r.m.private = filepath.Join(r.cover.RolesDir, r.role, RolePrivateDir)
@@ -90,7 +93,8 @@ func TestTheAgentCannotOpenTheSocketOfItsClients(t *testing.T) {
 			defer cancel()
 			active := &child{generation: 5, unproven: make(chan struct{}), done: make(chan struct{}), agentSpawned: make(chan struct{})}
 			process, err := (&agentHost{m: r.m, generation: 5, active: active}).Start(ctx, agentrun.Command{
-				Argv: []string{self}, Environment: append(os.Environ(), openSocketsEnv+"="+strings.Join(paths, string(filepath.ListSeparator))),
+				Argv:        []string{"/usr/bin/env", openSocketsEnv + "=" + strings.Join(paths, string(filepath.ListSeparator)), self},
+				Environment: os.Environ(),
 			})
 			if err != nil {
 				t.Fatal(err)

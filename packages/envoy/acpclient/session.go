@@ -12,6 +12,7 @@ import (
 )
 
 // ReopenRequest is what Resume and Load need beside the session's ID.
+// An agent does not keep the system prompt of session/new, so a caller that wants it gives it again.
 type ReopenRequest struct {
 	// Cwd is the session's working directory. An agent that holds the session open keeps the
 	// directory it was opened with: Codex answers a resume with another Cwd without an error and
@@ -21,9 +22,7 @@ type ReopenRequest struct {
 	// McpServers are the servers to connect for the session, and nil is none. The SDK writes an
 	// empty list where session/load states one and nothing where session/resume does not, so this
 	// package passes the caller's list on unchanged.
-	McpServers []acp.McpServer
-	// SystemPrompt is the session's system prompt. An agent does not keep that of session/new, so a
-	// caller that wants it again gives it again.
+	McpServers   []acp.McpServer
 	SystemPrompt *acp.SystemPrompt
 	// Meta goes in the request's _meta.
 	Meta map[string]any
@@ -31,9 +30,10 @@ type ReopenRequest struct {
 
 // Session is one conversation with the agent.
 type Session struct {
-	c    *Conn
-	id   acp.SessionId
-	meta map[string]any
+	c       *Conn
+	id      acp.SessionId
+	meta    map[string]any
+	options []acp.SessionConfigOption
 }
 
 // ID is the session's ID, as the agent gave it.
@@ -46,13 +46,17 @@ func (s *Session) Meta() map[string]any { return s.meta }
 // Session is the session id that this connection has joined with Attach.
 func (c *Conn) Session(id acp.SessionId) *Session { return &Session{c: c, id: id} }
 
+// ConfigOptions are the settings in the answer that opened the session, with the value of each at that
+// time. A later change comes only as an update.
+func (s *Session) ConfigOptions() []acp.SessionConfigOption { return s.options }
+
 // New opens a new session. Nothing else in this package does.
 func (c *Conn) New(ctx context.Context, r acp.NewSessionRequest) (*Session, error) {
 	resp, err := request(ctx, c, func(ctx context.Context) (acp.NewSessionResponse, error) { return c.csc.NewSession(ctx, r) })
 	if err != nil {
 		return nil, err
 	}
-	return &Session{c: c, id: resp.SessionId, meta: metaMap(resp.Meta)}, nil
+	return &Session{c: c, id: resp.SessionId, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, nil
 }
 
 // Resume sends session/resume and nothing else. It fails with ErrNotOffered where the agent does
@@ -82,7 +86,7 @@ func (c *Conn) Resume(ctx context.Context, id acp.SessionId, r ReopenRequest) (*
 	if err != nil {
 		return nil, reopenError(err)
 	}
-	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
+	return &Session{c: c, id: id, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, c.settle(ctx)
 }
 
 // Load sends session/load and nothing else, also where the agent offers session/resume. A caller
@@ -108,7 +112,7 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 	if err != nil {
 		return nil, reopenError(err)
 	}
-	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
+	return &Session{c: c, id: id, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, c.settle(ctx)
 }
 
 // Prompt starts a turn and returns when that turn ends, well or with an error, after the handler

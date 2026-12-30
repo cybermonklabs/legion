@@ -23,6 +23,7 @@ type viewer struct {
 	conn net.Conn
 	log  string
 	last int64
+	held []string
 
 	mu      sync.Mutex
 	asked   int
@@ -39,10 +40,22 @@ func (r *rig) view(access string) *viewer {
 		Meta struct {
 			Log  string `json:"dev.theorem.legion/log"`
 			Last int64  `json:"dev.theorem.legion/last"`
+			Held []struct {
+				Update struct {
+					Options []struct {
+						Value string `json:"currentValue"`
+					} `json:"configOptions"`
+				} `json:"update"`
+			} `json:"dev.theorem.legion/state"`
 		} `json:"_meta"`
 	}
 	v.call(&joined, legionacp.MethodAttach, map[string]any{"_meta": map[string]any{legionacp.KeyAccess: access}})
 	v.log, v.last = joined.Meta.Log, joined.Meta.Last
+	for _, line := range joined.Meta.Held {
+		for _, option := range line.Update.Options {
+			v.held = append(v.held, option.Value)
+		}
+	}
 	return v
 }
 
@@ -219,6 +232,25 @@ func TestAClientStopsTheTurnThatItNames(t *testing.T) {
 		v.stop(turn)
 		v.wants(`begins `+turn+` for "m-1"`, "in: Do it.", "ends "+turn+" with cancelled")
 		wantReasons(t, r, launcherwire.EndReasonStopped)
+	})
+}
+
+func TestAClientSeesTheModelOfAnAgentThatHasNotChangedIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Model = "fast"
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
+		r.launch()
+		if got := r.view("watch").held; !slices.Equal(got, []string{"fast"}) {
+			t.Fatalf("a new conversation shows the models %q, want fast", got)
+		}
+		r.turn("m-1", "Do it.").next()
+		r.crash()
+		r.agent.Model = "deep"
+		r.launch()
+		if got := r.view("watch").held; !slices.Equal(got, []string{"deep"}) {
+			t.Fatalf("the loaded conversation shows the models %q, want deep", got)
+		}
 	})
 }
 

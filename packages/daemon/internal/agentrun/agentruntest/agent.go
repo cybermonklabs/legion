@@ -27,6 +27,7 @@ const Model = "claude-scripted-1"
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
 	ConfigDir string
+	Model     string
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
 
@@ -185,6 +186,16 @@ func (l *live) raw(message map[string]any) {
 	}})
 }
 
+func (l *live) options() []any {
+	if l.agent.Model == "" {
+		return nil
+	}
+	return []any{map[string]any{
+		"id": "model", "name": "Model", "type": "select", "currentValue": l.agent.Model,
+		"options": []any{map[string]any{"name": l.agent.Model, "value": l.agent.Model}},
+	}}
+}
+
 func (l *live) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var asked struct {
 		Session string             `json:"sessionId"`
@@ -208,7 +219,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		})
 	case acp.AgentMethodSessionNew:
 		l.store = store{directory: l.agent.ConfigDir, conversation: uuid.NewString()}
-		l.reply(id, map[string]any{"sessionId": l.store.conversation})
+		l.reply(id, map[string]any{"sessionId": l.store.conversation, "configOptions": l.options()})
 	case acp.AgentMethodSessionLoad, acp.AgentMethodSessionResume:
 		kept := store{directory: l.agent.ConfigDir, conversation: asked.Session}
 		rows, err := kept.rows()
@@ -226,7 +237,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 				l.replay(row)
 			}
 		}
-		l.reply(id, map[string]any{})
+		l.reply(id, map[string]any{"configOptions": l.options()})
 	case acp.AgentMethodSessionSetConfigOption:
 		l.reply(id, map[string]any{"configOptions": []any{}})
 	case acp.AgentMethodSessionPrompt:

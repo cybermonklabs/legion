@@ -338,7 +338,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
-	r.hub.Open(opened.ID, conn.Agent())
+	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions())
 	if !r.owes() {
 		r.calls = nil
 	}
