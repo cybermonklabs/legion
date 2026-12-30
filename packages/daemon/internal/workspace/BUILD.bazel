@@ -152,6 +152,7 @@ go_test(
         "x86_64",
     ],  # keep
     tools = [
+        "codegraph",
         "git",
         "jj",
     ],  # keep

@@ -204,6 +204,7 @@ under **Closed**.
 
 A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 A picture that Markdown names on another site does not show, since the browser loads pictures from Dispatch alone: paste or upload it instead.
+A picture inside a link, such as a README badge, keeps its link, also where the picture itself does not show.
 
 ### Suggestions
 

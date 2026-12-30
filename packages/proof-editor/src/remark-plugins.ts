@@ -8,6 +8,7 @@ import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
 import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
+import { remarkLinkedImages } from "./editor/schema/linked-image.js";
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "./html-blocks.js";
 import type { RawHtml, SoftBreaks } from "./lib-headless.js";
 import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
@@ -172,6 +173,7 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkRawHtmlPolicy, fromPolicy: ({ rawHtml }) => ({ rawHtml }) },
   { plugin: remarkHtmlBlockParagraphs },
   { plugin: remarkInlineLinks },
+  { plugin: remarkLinkedImages, writesSyntax: true },
   { plugin: remarkHoistNestedLinks },
   { plugin: remarkSoftBreakPolicy, fromPolicy: ({ softBreaks }) => ({ softBreaks }) },
   { plugin: remarkTypedBlocksPolicy, fromPolicy: ({ typedBlocks }) => typedBlocks },

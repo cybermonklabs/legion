@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,8 +26,7 @@ import (
 
 func joinPage(t *testing.T, serverURL, artifactID string, page *crdt.Doc) *docstest.Peer {
 	t.Helper()
-	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID +
-		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID + "?" + schemapage.Query()
 	return docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, page)
 }
 

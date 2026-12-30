@@ -170,17 +170,18 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		wroteClosedStates = closedStates.repairLive(tree)
 	}
-	var canonical string
-	var offsets []pmdoc.BlockOffset
-	if from != FromStoredUpdates {
-		if canonical, offsets, err = renderTreeWithOffsets(tree); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
+	rebuilt := renderedTree{tree: tree}
+	switch from {
+	case FromSavedVersion:
+		rebuilt.markdown, rebuilt.offsets, err = renderTreeWithOffsets(tree)
+	case FromMarkdown:
+		rebuilt, err = wholeDocumentRendering(tree, s.stillWorkingIn(ctx))
 	}
+	if err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	tree, canonical, offsets := rebuilt.tree, rebuilt.markdown, rebuilt.offsets
 	if markdown != nil {
-		if err := weighRendering("", canonical); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
 		latestTree, err := latest.stored().Tree()
 		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, rebuildOfNewerContent(newer)
@@ -225,6 +226,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
 	}
+	s.logDroppedImageLinks(artifactID, rebuilt.droppedLinks)
 	report.Source = from
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
