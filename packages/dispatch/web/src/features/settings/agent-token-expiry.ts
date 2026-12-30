@@ -81,12 +81,6 @@ export function expiryDateRange(now: number): { readonly max: string; readonly m
   };
 }
 
-export function dateOutOfRange(now: number): string {
-  const first = fullDate(new Date(now + DAY_MS));
-  const last = fullDate(new Date(now + LONGEST_DAYS * DAY_MS));
-  return `Choose a date from ${first} to ${last}.`;
-}
-
 export function expiryOf(choice: ExpiryChoice, date: string, now: number): Date | undefined {
   if (choice !== "date")
     return new Date(Math.min(now + Number(choice) * DAY_MS, latestExpiry(now)));

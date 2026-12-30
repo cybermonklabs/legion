@@ -1,24 +1,45 @@
-import { Button } from "@legion/design/ui";
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { Button, Field, Input } from "@legion/design/ui";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
-import type { AgentToken } from "../../api/types";
-import { borderDefault, card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+import type { AgentToken, DispatchTokenScope } from "../../api/types";
+import { heldChoice, heldField } from "../../components/held-press";
+import { MultiSelect } from "../../components/MultiSelect";
+import {
+  hasFocusVisibleRing,
+  selectedCardBg,
+  selectedCardBorder,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  inputClasses,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { ModalForm } from "../shell/ModalForm";
-import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";
-import { useDialog } from "../shell/useDialog";
-import { daysLeftLabel, fullDate, readExpiry } from "./agent-token-expiry";
+import {
+  DEFAULT_EXPIRY,
+  daysLeftLabel,
+  EXPIRY_CHOICES,
+  type ExpiryChoice,
+  expiryDateRange,
+  expiryOf,
+  fullDate,
+  readExpiry,
+} from "./agent-token-expiry";
 import {
   heldScopes,
+  NEW_TOKEN_SCOPES,
   ReadOnlyScopes,
   TokenScopeChoices,
   WRITING_TOKEN_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { dialogGroupLegend } from "./classes";
 import type { DispatchScopeChoice } from "./dispatch-scope-choices";
-import type { NewTokenDialogBody, NewTokenDialogProps, NewTokenInput } from "./NewTokenDialogBody";
 
-export type { NewTokenInput };
+const groupLegend = `text-xs font-semibold ${textSecondaryOnSurface}`;
 
 export function tokenPrefix(token: AgentToken): string {
   return `dsp_${token.prefix}`;
@@ -75,7 +96,7 @@ export function EditTokenDialog({
         {standing === undefined ? null : ` · ${standing}`}
       </p>
       <fieldset className="space-y-2">
-        <legend className={dialogGroupLegend}>Scopes</legend>
+        <legend className={groupLegend}>Scopes</legend>
         {editable ? (
           <TokenScopeChoices
             chosen={chosen}
@@ -105,72 +126,167 @@ export function EditTokenDialog({
   );
 }
 
-let pending: Promise<typeof NewTokenDialogBody> | undefined;
-let ready: typeof NewTokenDialogBody | undefined;
-
-function loadNewToken(): Promise<typeof NewTokenDialogBody> {
-  pending ??= import("./NewTokenDialogBody")
-    .then(({ NewTokenDialogBody }) => (ready = NewTokenDialogBody))
-    .catch((error: unknown) => {
-      pending = undefined;
-      throw error;
-    });
-  return pending;
+export interface NewTokenInput {
+  readonly expiresAt: Date;
+  readonly name: string;
+  readonly projects: readonly string[];
+  readonly scopes: readonly DispatchTokenScope[];
 }
 
-export function warmNewTokenDialog(): void {
-  void loadNewToken().catch(() => undefined);
-}
-
-export function NewTokenDialog(props: NewTokenDialogProps): ReactNode {
-  const [view, setView] = useState<{ body?: typeof NewTokenDialogBody; failed?: true }>(() =>
-    ready === undefined ? {} : { body: ready }
-  );
-  const Body = view.body;
-  const failed = view.failed === true;
-  const reload = usePersonReload();
-  const panel = useDialog<HTMLElement>({ onClose: props.onCancel, open: failed });
-  useEffect(() => {
-    if (Body !== undefined || failed) return;
-    let watching = true;
-    void loadNewToken().then(
-      (body) => {
-        if (watching) setView({ body });
-      },
-      () => {
-        if (watching) setView({ failed: true });
-      }
-    );
-    return () => {
-      watching = false;
-    };
-  }, [Body, failed]);
-  if (Body !== undefined) return <Body {...props} />;
-  if (!failed) {
-    return (
-      <p className="sr-only" role="status">
-        Loading New token…
-      </p>
-    );
-  }
+export function NewTokenDialog({
+  callerPending,
+  limited,
+  minting,
+  offered,
+  onCancel,
+  onLabelChange,
+  onMint,
+  projectError,
+  projectKeys,
+  refusal,
+}: {
+  callerPending: boolean;
+  limited: boolean;
+  minting: boolean;
+  offered: readonly DispatchScopeChoice<DispatchTokenScope>[];
+  onCancel: () => void;
+  onLabelChange: () => void;
+  onMint: (input: NewTokenInput) => void;
+  projectError: boolean;
+  projectKeys: readonly string[] | undefined;
+  // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
+  refusal: ReactNode;
+}): ReactNode {
+  const labelRef = useRef<HTMLInputElement>(null);
+  const dateRef = useRef<HTMLInputElement>(null);
+  const [name, setName] = useState("");
+  const [scopes, setScopes] = useState<readonly DispatchTokenScope[]>(NEW_TOKEN_SCOPES);
+  const [projects, setProjects] = useState<string[]>([]);
+  const [choosingProjects, setChoosingProjects] = useState(false);
+  const projectRequired = limited && projects.length === 0;
+  const createHeld = minting || callerPending || projectRequired;
+  const [choice, setChoice] = useState<ExpiryChoice>(DEFAULT_EXPIRY);
+  const [date, setDate] = useState("");
+  const now = Date.now();
+  const range = expiryDateRange(now);
+  const expiry = expiryOf(choice, date, now);
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (name.trim() === "" || createHeld) return;
+    const expiresAt = expiryOf(choice, date, Date.now());
+    if (expiresAt === undefined) {
+      dateRef.current?.reportValidity();
+      return;
+    }
+    const drawn = scopes.filter((scope) => offered.some(({ id }) => id === scope));
+    onMint({ expiresAt, name, projects, scopes: drawn });
+  };
   return (
-    <section
-      aria-label="New token"
-      className={`fixed top-1/2 left-1/2 z-(--layer-modal) -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-lg border p-4 shadow-lg ${card} ${borderDefault}`}
-      ref={panel.containerRef}
-    >
-      <p role="alert">
-        Could not load New token. Check your connection, then reload the page and try again.
-      </p>
-      {reload.held ? (
-        <p className={`text-sm ${dangerText}`} role="status">
-          {UNSAVED_HOLD_WORDS}
-        </p>
-      ) : null}
+    <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
+      <Field label="Label">
+        <Input
+          onChange={(event) => {
+            onLabelChange();
+            setName(event.target.value);
+          }}
+          ref={labelRef}
+          required
+          value={name}
+        />
+      </Field>
+      <fieldset className="space-y-2">
+        <legend className={groupLegend}>Scopes</legend>
+        <TokenScopeChoices
+          chosen={scopes}
+          held={minting}
+          offered={offered}
+          onChoose={setScopes}
+          subject="new token"
+        />
+      </fieldset>
+      {!limited && scopes.includes("read") ? null : (
+        <div className="space-y-1">
+          {limited ? <p className="text-sm">Choose at least one project.</p> : null}
+          <MultiSelect
+            ariaDisabled={minting}
+            emptyMessage={projectKeys === undefined ? "Loading projects…" : "No matching project."}
+            error={projectError ? "Could not load projects." : null}
+            label={limited ? "Projects for new token" : "Projects for private access"}
+            onChange={setProjects}
+            onOpenChange={setChoosingProjects}
+            open={choosingProjects}
+            options={projectKeys ?? []}
+            searchLabel="Search projects"
+            selected={projects}
+          />
+        </div>
+      )}
+      <fieldset className="space-y-2">
+        <legend className={groupLegend}>Expires</legend>
+        <div className="flex flex-wrap gap-2">
+          {EXPIRY_CHOICES.map(({ id, label }) => (
+            <label
+              className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 text-sm has-focus-visible:ring-2 has-refused:opacity-50 ${hasFocusVisibleRing} ${
+                choice === id
+                  ? `${selectedCardBorder} ${selectedCardBg} ${textPrimaryOnSurface}`
+                  : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`
+              }`}
+              key={id}
+            >
+              {/* biome-ignore lint/plugin: a native radio input; the shared design's migration replaces it */}
+              <input
+                {...heldChoice(minting, () => setChoice(id))}
+                checked={choice === id}
+                className="sr-only"
+                name="agent-token-expiry"
+                type="radio"
+                value={id}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        {choice === "date" ? (
+          // biome-ignore lint/plugin: a native date input; the shared design's migration replaces it
+          <input
+            {...heldField(minting)}
+            aria-invalid={date !== "" && expiry === undefined ? true : undefined}
+            aria-label="Expiry date"
+            className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none refused:opacity-50 ${inputClasses(true)} ${textPrimaryOnSurface}`}
+            max={range.max}
+            min={range.min}
+            onChange={(event) => setDate(event.target.value)}
+            ref={dateRef}
+            required
+            type="date"
+            value={date}
+          />
+        ) : null}
+        {expiry === undefined ? null : (
+          <p className={`text-sm ${textSecondaryOnSurface}`}>
+            Expires{" "}
+            <span className={`font-semibold ${textPrimaryOnSurface}`}>{fullDate(expiry)}</span>
+          </p>
+        )}
+      </fieldset>
+      {refusal}
       <div className="flex items-center justify-end gap-2">
-        <Button onClick={props.onCancel}>Close</Button>
-        <Button onClick={reload.press}>Reload to retry</Button>
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button
+          pending={minting}
+          refused={
+            callerPending
+              ? "Dispatch has not checked which projects the new token needs."
+              : projectRequired
+                ? "The new token needs a project."
+                : undefined
+          }
+          type="submit"
+          variant="primary"
+        >
+          {minting ? "Creating token…" : "Create token"}
+        </Button>
       </div>
-    </section>
+    </ModalForm>
   );
 }
