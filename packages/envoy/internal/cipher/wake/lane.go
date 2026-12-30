@@ -39,7 +39,7 @@ func NewLane(urls []string, tokenFile, setting string) (*Lane, error) {
 // it. So a caller starts that service first.
 func (l *Lane) Dial() error {
 	conn, err := bus.Dial("envoy-broker-wake", l.urls, func(string) (string, bool) { return "", false },
-		bus.WithCredential(natscred.Service(l.token)), bus.WithInboxPrefix(bus.BrokerWakeInbox),
+		bus.WithCredential(natscred.Service(l.token), nil), bus.WithInboxPrefix(bus.BrokerWakeInbox),
 		bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 	if err != nil {
 		return fmt.Errorf("the broker's wake lane: %w", err)
