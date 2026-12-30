@@ -75,6 +75,26 @@ async function sample(
       });
     }
     if (profile.cpu > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: profile.cpu });
+    const trace = new Map<string, { end?: number; bytes?: number; priority: string; start: number; type: string; url: string }>();
+    let origin: number | undefined;
+    if (run < 2) {
+      cdp.on("Network.requestWillBeSent", (event) => {
+        origin ??= event.timestamp;
+        trace.set(event.requestId, {
+          priority: event.request.initialPriority,
+          start: event.timestamp,
+          type: event.type ?? "",
+          url: event.request.url,
+        });
+      });
+      cdp.on("Network.loadingFinished", (event) => {
+        const row = trace.get(event.requestId);
+        if (row !== undefined) {
+          row.end = event.timestamp;
+          row.bytes = event.encodedDataLength;
+        }
+      });
+    }
     await watch(tab, card);
     await tab.goto(path, { timeout: 120_000 });
     await tab.locator(card).first().waitFor({ state: "visible", timeout: 120_000 });
@@ -102,6 +122,23 @@ async function sample(
     console.log(
       `CARDTIME ${JSON.stringify({ dist: LABEL, errors, page, profile: profile.name, run, ...read })}`
     );
+    if (origin !== undefined) {
+      const zero = origin;
+      const rows = [...trace.values()].map((row) => {
+        const url = new URL(row.url);
+        return {
+          bytes: row.bytes ?? -1,
+          end: row.end === undefined ? -1 : Math.round((row.end - zero) * 1000),
+          path: (url.pathname + url.search).slice(0, 90),
+          priority: row.priority,
+          start: Math.round((row.start - zero) * 1000),
+          type: row.type,
+        };
+      });
+      console.log(
+        `CARDTRACE ${JSON.stringify({ card: read.card, dist: LABEL, fcp: read.fcp, page, profile: profile.name, rows, run })}`
+      );
+    }
   } finally {
     await context.close();
   }
