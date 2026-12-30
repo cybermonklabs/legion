@@ -1,5 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { type MutationKey, type QueryClient } from "@tanstack/react-query";
+import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 

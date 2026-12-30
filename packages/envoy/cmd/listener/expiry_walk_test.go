@@ -459,7 +459,7 @@ func (r *expiryRig) readPlace(t *testing.T) session.ExpiryWalk {
 	return walk
 }
 
-func (r *expiryRig) readExpiry(t *testing.T, sessionID string) session.KnownExpiry {
+func (r *expiryRig) readExpiry(t testing.TB, sessionID string) session.KnownExpiry {
 	t.Helper()
 	record, found, err := r.deps.known.Read(testwait.Context(t), sessionID)
 	if err != nil || !found || record.Expiry == nil {

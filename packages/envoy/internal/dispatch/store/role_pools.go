@@ -18,7 +18,6 @@ const (
 	OutboxListenerApplicationName       = "dispatch-outbox-listen"
 	CommitStampsListenerApplicationName = "dispatch-commit-stamps-listen"
 	CommitStampsSenderApplicationName   = "dispatch-commit-stamps"
-	TestHooksListenerApplicationName    = "dispatch-test-hooks"
 	ListenerApplicationPrefix           = "dispatch-listener "
 	RoomSyncSenderApplicationPrefix     = "dispatch-sender "
 )
@@ -119,7 +118,7 @@ func LeaseCallersFor(set roles.Set) int {
 		count int
 	}{
 		{roles.Set(roles.API), 3},
-		{roles.Set(roles.Worker), 45},
+		{roles.Set(roles.Worker), 49},
 	} {
 		if set&callers.roles != 0 {
 			count += callers.count

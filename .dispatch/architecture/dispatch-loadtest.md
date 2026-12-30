@@ -5,6 +5,7 @@ depends_on:
   clock: build
   contracts: build
   dispatch-asks: build
+  dispatch-asks-rows: build
   dispatch-checks: build
   dispatch-corpora: build
   dispatch-delivery: build
@@ -26,6 +27,7 @@ depends_on:
   dispatch-search: build
   dispatch-store: build
   dispatch-text: build
+  dispatch-usecases: build
   dispatch-versions: build
   envoy: build
   envoy-ci-evidence: build

@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -1756,7 +1755,6 @@ var twoBuildCLIDir string
 const serverTag = "testhooks"
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
 		os.Exit(0)
@@ -1883,8 +1881,8 @@ func requireReportCounts(t *testing.T, output string, want map[string]int) {
 func TestWriteAnchorBlockBackfillReport(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Asks: 2, Comments: 3, Skipped: 1})
-	requireReportCounts(t, output.String(), map[string]int{"asks": 2, "comments": 3, "skipped": 1})
+	writeAnchorBlockBackfillReport(&output, docs.AnchorBlockBackfill{Comments: 3, Skipped: 1})
+	requireReportCounts(t, output.String(), map[string]int{"comments": 3, "skipped": 1})
 }
 
 func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
@@ -2734,7 +2732,7 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDeni
 	if !errors.Is(explained, original) {
 		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
 	}
-	for _, want := range []string{"dispatch_reader", "deployment's bootstrap"} {
+	for _, want := range []string{"dispatch_reader", "dispatch_app", "dispatch_row_limited", "deployment's bootstrap"} {
 		if !strings.Contains(explained.Error(), want) {
 			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
 		}

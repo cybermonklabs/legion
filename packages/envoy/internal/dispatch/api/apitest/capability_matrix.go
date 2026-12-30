@@ -19,8 +19,10 @@ type MatrixWant struct {
 	Writable                                   bool
 }
 
-func WantAllowed() MatrixWant           { return MatrixWant{Verdict: "allowed"} }
+func WantAllowed() MatrixWant { return MatrixWant{Verdict: "allowed"} }
+
 func WantDenied(code string) MatrixWant { return MatrixWant{Verdict: "denied", Code: code} }
+
 func WantRuleAtCall(code string) MatrixWant {
 	return MatrixWant{Verdict: "at-call", Reason: "RULE_AT_CALL", Code: code}
 }

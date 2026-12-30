@@ -390,18 +390,18 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 	}
 
 	request := testserver.WithAdmittedCaller(t, rig.Served, rig.Caller.Presenting(t, http.MethodGet, "/api/v1/events/log", apitest.ScopedToken, nil))
-	who := rig.Served.RequestReader(request)
+	who := api.ServerRequestReaderForTest(rig.Served, request)
 	ctx := core.WithRequestViewerForTest(context.WithValue(request.Context(), apitest.CountedRead{}, true), who)
-	viewer, err := rig.Served.RequestViewer(ctx)
+	viewer, err := api.ServerRequestViewerForTest(rig.Served, ctx)
 	if err != nil {
 		t.Fatalf("resolve what the reader sees: %v", err)
 	}
-	stored, err := api.ServerReadEventsAfterIDForTest(rig.Served, core.WithHeldViewer(ctx, *model.ServerViewer), model.Actor{}, first-1, first+100, core.MaxEventReplay)
+	stored, err := api.ServerReadEventsAfterIDForTest(rig.Served, core.WithHeldViewerForTest(ctx, *model.ServerViewer), model.Actor{}, first-1, first+100, core.MaxEventReplayForTest)
 	if err != nil || len(stored) != 2*len(shapes) {
 		t.Fatalf("the log holds %d plans, want %d: %v", len(stored), 2*len(shapes), err)
 	}
 	alone := func(event *model.Event) error {
-		_, err := rig.Served.ProjectEventRelationships(ctx, event, viewer, func() bool { return false })
+		_, err := api.ServerProjectEventRelationshipsForTest(rig.Served, ctx, event, viewer, func() bool { return false })
 		return err
 	}
 	want := slices.Clone(stored)
@@ -449,7 +449,7 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 	record(`{"kind": "user", "id": "alice"}`, `, "tasks": "no list"`)
 	broken := model.Event{ID: apitest.EventHead(t, rig.Database), Type: model.PlanRecordedEventType, Payload: json.RawMessage(`{"tasks": "no list"}`)}
 	fault := alone(&broken)
-	if _, err := api.ServerReadEventsAfterIDForTest(rig.Served, ctx, who, first-1, first+100, core.MaxEventReplay); fault == nil || err == nil || err.Error() != fault.Error() {
+	if _, err := api.ServerReadEventsAfterIDForTest(rig.Served, ctx, who, first-1, first+100, core.MaxEventReplayForTest); fault == nil || err == nil || err.Error() != fault.Error() {
 		t.Errorf("a page with a plan whose tasks are no list fails with %v, want %v", err, fault)
 	}
 }

@@ -11,10 +11,55 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
+func ActorPerson(actor model.Actor) (string, bool) {
+	if actor.Kind == "user" {
+		return model.CanonicalLogin(actor.ID), true
+	}
+	if actor.Owner != nil {
+		return model.CanonicalLogin(*actor.Owner), true
+	}
+	return "", false
+}
+
+func defaultAssignee(actor model.Actor, parent *string, projectDefault string) *string {
+	if login, acts := ActorPerson(actor); acts {
+		return &login
+	}
+	if parent != nil {
+		return parent
+	}
+	return &projectDefault
+}
+
+func WhoamiScopes(credential *model.Credential) []string {
+	switch {
+	case credential == nil:
+		return []string{}
+	case credential.DeploysOnly:
+		return []string{ciphertoken.ScopeDeploys}
+	case credential.ReadOnly:
+		return append(slices.Clip(credential.Scopes), model.ScopeRead)
+	case len(credential.Scopes) == 0:
+		return []string{}
+	}
+	return credential.Scopes
+}
+
+func MemberKindOf(viewer model.Viewer, resolved bool) *string {
+	switch {
+	case !resolved || viewer.Person == "":
+		return nil
+	case viewer.Restricted:
+		return new(string(model.MemberRestricted))
+	}
+	return new(string(model.MemberFull))
+}
+
 func parseIssueAssignee(ctx context.Context, q Queryer, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
-	return DecodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var login string
 		if err := json.Unmarshal(raw, &login); err != nil {
 			return nil, Errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
@@ -73,48 +118,4 @@ func signedIn(ctx context.Context, q Queryer, canonical string) (bool, error) {
 		return false, fmt.Errorf("read whether a person has signed in: %w", err)
 	}
 	return known, nil
-}
-
-func ActorPerson(actor model.Actor) (string, bool) {
-	if actor.Kind == "user" {
-		return model.CanonicalLogin(actor.ID), true
-	}
-	if actor.Owner != nil {
-		return model.CanonicalLogin(*actor.Owner), true
-	}
-	return "", false
-}
-
-func defaultAssignee(actor model.Actor, parent *string, projectDefault string) *string {
-	if login, acts := ActorPerson(actor); acts {
-		return &login
-	}
-	if parent != nil {
-		return parent
-	}
-	return &projectDefault
-}
-
-func WhoamiScopes(credential *model.Credential) []string {
-	switch {
-	case credential == nil:
-		return []string{}
-	case credential.DeploysOnly:
-		return []string{ciphertoken.ScopeDeploys}
-	case credential.ReadOnly:
-		return append(slices.Clip(credential.Scopes), model.ScopeRead)
-	case len(credential.Scopes) == 0:
-		return []string{}
-	}
-	return credential.Scopes
-}
-
-func MemberKindOf(viewer model.Viewer, resolved bool) *string {
-	switch {
-	case !resolved || viewer.Person == "":
-		return nil
-	case viewer.Restricted:
-		return new(string(model.MemberRestricted))
-	}
-	return new(string(model.MemberFull))
 }

@@ -17,7 +17,6 @@ import {
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
-import { newestReplayState } from "../src/missed-messages";
 import { peer } from "../test/consumer-delivery-session";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -43,6 +42,7 @@ import {
   TEST_STREAM_ID,
 } from "../test/listener-stand-in";
 import type { SessionContext, ToolResult } from "../test/stand-in-host";
+import { followsIn } from "../test/stored-records";
 
 useExtensionHarness();
 useListenerRetryDelay(0);
@@ -389,7 +389,7 @@ async function withToolTopics<T>(
                 each.content.includes("Envoy topics refused") &&
                 each.content.includes(topic)
             ).length,
-          remembered: () => rememberedTopics(newestReplayState(host.fixture.entries)?.topics),
+          remembered: () => rememberedTopics(followsIn(host.fixture.entries)?.topics),
         });
       }
     );
@@ -1347,6 +1347,7 @@ describe("envoy OMP extension", () => {
         try {
           let claims = 0;
           let failTopics = true;
+          const branch: unknown[] = [];
           const carried: boolean[] = [];
           globalThis.fetch = standInFetch(async (input, init) => {
             const url = new URL(input.toString());
@@ -1356,12 +1357,6 @@ describe("envoy OMP extension", () => {
             }
             if (url.pathname === "/v1/roles/set") {
               claims += 1;
-              if (claims === 1) {
-                return Response.json(
-                  { error: `role ${role} is held by ${sessionID}`, role, holder: sessionID },
-                  { status: 409 }
-                );
-              }
               return claimGranted(sessionID, role);
             }
             if (url.pathname === "/v1/interests/subscribe") {
@@ -1382,7 +1377,7 @@ describe("envoy OMP extension", () => {
             ...base,
             sessionManager: {
               ...base.sessionManager,
-              getBranch: () => [{ type: "custom", customType: "envoy-role-claim", data: { role } }],
+              getBranch: () => branch,
             },
             setInterval: (run) => intervals.push(run),
             setTimeout: (run) => {
@@ -1391,12 +1386,13 @@ describe("envoy OMP extension", () => {
           };
           await envoyExtension(fixture.pi);
           await fixture.handlers.get("session_start")?.({}, context);
-          expect(claims).toBe(1);
+          expect(claims).toBe(0);
+          branch.push({ type: "custom", customType: "envoy-role-claim", data: { role } });
 
           intervals[0]?.();
           await until(
             "the pass's claim",
-            rowProbe(() => claims === 2)
+            rowProbe(() => claims === 1)
           );
           await until(
             "the retry the topics' registration owes",
@@ -2035,29 +2031,50 @@ describe("envoy OMP extension", () => {
     test(
       "a topic a tool followed successfully is still followed when the session returns after a switch away",
       inRow(() =>
-        withToolTopics("tool-topic-public-return", async (session) => {
-          const answered = await session.tool("envoy_subscribe", { topics: [FIRST] });
-          await awayAndBack(session, "ses_tool_topic_public_return_b");
-          expect({
-            added: answered.details.added,
-            followed: (await session.followed()).includes(FIRST),
-          }).toEqual({ added: [FIRST], followed: true });
-        })
+        withToolTopics(
+          "tool-topic-public-return",
+          async (session) => {
+            const answered = await session.tool("envoy_subscribe", { topics: [FIRST] });
+            await awayAndBack(session, "ses_tool_topic_public_return_b");
+            expect({
+              added: answered.details.added,
+              followed: (await session.followed()).includes(FIRST),
+            }).toEqual({ added: [FIRST], followed: true });
+          },
+          { transcripts: true }
+        )
       )
     );
 
     test(
-      "a private stream subject a tool followed successfully is still followed when the session returns after a switch away",
+      "a private stream subject, which no registration carries, is not followed again when the session returns after a switch away",
       inRow(() =>
-        withToolTopics("tool-topic-private-return", async (session) => {
-          const peerSubject = "notifications.agent.ses_tool_topic_peer";
-          const answered = await session.tool("envoy_subscribe", { topics: [peerSubject] });
-          await awayAndBack(session, "ses_tool_topic_private_return_b");
-          expect({
-            added: answered.details.added,
-            followed: (await session.followed()).includes(peerSubject),
-          }).toEqual({ added: [peerSubject], followed: true });
-        })
+        withToolTopics(
+          "tool-topic-private-return",
+          async (session) => {
+            const peerSubject = "notifications.agent.ses_tool_topic_peer";
+            const answered = await session.tool("envoy_subscribe", {
+              topics: [FIRST, peerSubject],
+            });
+            const before = await session.followed();
+            const onReturn = await awayAndBack(session, "ses_tool_topic_private_return_b");
+            const after = await session.followed();
+            expect({
+              added: answered.details.added,
+              followedBefore: before.includes(peerSubject),
+              publicFollowedAfter: after.includes(FIRST),
+              privateFollowedAfter: after.includes(peerSubject),
+              carriedOnReturn: onReturn.some(({ topics }) => topics.includes(peerSubject)),
+            }).toEqual({
+              added: [FIRST, peerSubject],
+              followedBefore: true,
+              publicFollowedAfter: true,
+              privateFollowedAfter: false,
+              carriedOnReturn: false,
+            });
+          },
+          { transcripts: true }
+        )
       )
     );
   });

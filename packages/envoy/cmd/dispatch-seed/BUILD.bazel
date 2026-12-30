@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "dispatch-seed_lib",
@@ -13,6 +13,7 @@ go_library(
         "search_plan.go",
         "settle.go",
         "sizes.go",
+        "stored_questions.go",
         "term_statistics.go",
         "text.go",
         "words.go",
@@ -30,7 +31,6 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/delivery",
@@ -49,6 +49,8 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
@@ -64,6 +66,8 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+EMBEDDING_STATE = ["TestTheSeedLeavesEveryItemsEmbeddingState"]
+
 go_test(
     name = "dispatch-seed_test",
     size = "small",
@@ -71,6 +75,7 @@ go_test(
         "ask_nodes_test.go",
         "ask_rebuild_test.go",
         "decision_step_tick_test.go",
+        "embeddings_test.go",
         "expert_press_test.go",
         "inbox_reader_test.go",
         "issue_created_test.go",
@@ -91,28 +96,35 @@ go_test(
         "write_legion_test.go",
         "write_lock_steps_test.go",
         "write_object_nodes_lock_steps_test.go",
+        "write_stored_questions_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(EMBEDDING_STATE),
+    ],  # keep
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":dispatch-seed_lib"],
     services = ["postgres_dispatch"],
-    shards = 6,  # keep
+    shards = 15,  # keep
     tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/inbox",
+        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/model",
@@ -120,11 +132,14 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
@@ -135,4 +150,16 @@ go_test(
         "@com_github_jackc_pgx_v5//pgtype",
         "@org_golang_x_sync//errgroup",
     ],
+)
+
+# keep
+go_test_part(
+    name = "dispatch-seed_embedding_state_test",
+    size = "small",
+    of = "dispatch-seed_test",
+    args = [
+        "-test.run",
+        anchored(EMBEDDING_STATE),
+    ],
+    services = ["postgres"],
 )

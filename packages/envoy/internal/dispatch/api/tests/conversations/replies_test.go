@@ -11,13 +11,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
@@ -449,7 +448,7 @@ func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) 
 			func() *httptest.ResponseRecorder { return apitest.MarkThreadRead(t, handler, "alice", askID, mark) },
 			func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-					"selected": []string{selected}, "expected_answer_at": core.TimestampValueForTest(answerAt),
+					"selected": []string{selected}, "expected_answer_at": apiform.Timestamp(answerAt),
 				}, "alice")
 			})
 		if marked.Code != http.StatusNoContent || answered.Code != http.StatusOK {
