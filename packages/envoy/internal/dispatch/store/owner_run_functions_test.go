@@ -25,6 +25,7 @@ var ownerRunFunctions = []string{
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
 	"priority_members_recompute",
+	"search_upkeep_emit_issue_text",
 	"workflow_run_launch_team_lifecycle",
 }
 
