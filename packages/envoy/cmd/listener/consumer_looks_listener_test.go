@@ -375,6 +375,8 @@ func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
 			t.Run(fmt.Sprintf("names %s, %s", mode, row.name), func(t *testing.T) {
 				t.Parallel()
 				r, _ := newLandedCreateRig(t, mode)
+				startSessionStandIn(t, r.url, landedCreateSession, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
+				since := streamLastSeq(t, r.harness.client)
 				r.relays.runExited(r.run, relayCancelNotOurs)
 				release := r.holdLoop(t)
 				r.relays.looks.relaysBy(r.relays.wanted)
@@ -382,7 +384,7 @@ func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
 					t.Fatal("the plant did not take: the listener remembers no consumer of the session")
 				}
 				old := r.awaitStarted(t, landedCreateSession)
-				begun := streamLastSeq(t, r.harness.client)
+				begun := r.createRead(t, since)
 				counted := &restartRig{landedCreateRig: r}
 				counted.counts = counted.reasons(t)
 				var before float64
@@ -729,6 +731,7 @@ func TestARegistrationReplaysNoReadFromBeforeItLetTheLockGo(t *testing.T) {
 			if code := testwait.Receive(t, "the registration to answer", answered); code != http.StatusOK {
 				t.Fatalf("the registration was answered %d", code)
 			}
+			r.restarted(t, byStart)
 			want := []countedRestart{row.wants}
 			readings := r.readings(want)
 			r.starts(t)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -88,30 +89,47 @@ func TestAStoppedSessionIsJudgedByTheScopeOfItsLastBrokerClaim(t *testing.T) {
 	})
 }
 
-func TestATakeoverFaultNamesNoHolderTheCallerMayNotSee(t *testing.T) {
+func TestTheAnswerOfARoleClaimsUnwrittenRecordNamesNoSession(t *testing.T) {
 	t.Parallel()
-	refused := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: %w", bus.TakeoverSubject("lead-reviewer", privOwner, "attempt1"), bus.ErrStreamFull)}
-	unanswered := takeoverUnrecordedError{previous: privOwner, err: errors.New("nothing answered the record's write")}
+	const role, claimant = "lead-reviewer", "ses_fault_claimant"
+	refused := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: %w", bus.TakeoverSubject(role, privOwner, "attempt1"), bus.ErrStreamFull)}
+	unanswered := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: nothing answered", bus.TakeoverSubject(role, privOwner, "attempt2"))}
+	contended := fmt.Errorf("%w: role %s", store.ErrRoleClaimContended, role)
+	inRole := " (role " + role + ")"
 	for _, row := range []struct {
-		name   string
-		err    error
-		named  bool
-		names  bool
-		prefix bool
+		name string
+		text string
+		want string
 	}{
-		{"a refused record of a hidden holder", refused, false, false, false},
-		{"an unanswered record of a hidden holder", unanswered, false, false, true},
-		{"a refused record of a holder the caller sees (control)", refused, true, true, false},
-		{"a contended claim (control)", fmt.Errorf("claim: %w", errors.New("contended")), false, false, false},
+		{"a refused takeover record", takeoverRefusalText(refused, role), errTakeoverUnrecorded.Error() + inRole},
+		{"an unanswered takeover record", takeoverRefusalText(unanswered, role), busUnansweredPrefix + ": " + errTakeoverUnrecorded.Error() + inRole},
+		{"a contended claim (control)", takeoverRefusalText(contended, role), contended.Error()},
+		{"an unwritten handover record", handoverRefusalText(fmt.Errorf("%w: write %s", errHandoverUnrecorded, bus.HandoverSubject(role, privOwner, claimant)), role), errHandoverUnrecorded.Error() + inRole},
+		{"a handover whose principals could not be read", handoverRefusalText(fmt.Errorf("%w: read the principal %s last registered as", errHandoverUnjudged, privOwner), role), errHandoverUnjudged.Error() + inRole},
 	} {
-		text := takeoverRefusalText(row.err, row.named)
-		if got := strings.Contains(text, privOwner); got != row.names {
-			t.Errorf("%s: the answer %q names the holder: %t, want %t", row.name, text, got, row.names)
-		}
-		if got := strings.HasPrefix(text, busUnansweredPrefix); got != row.prefix {
-			t.Errorf("%s: the answer %q opens with the unanswered prefix: %t, want %t", row.name, text, got, row.prefix)
+		if row.text != row.want {
+			t.Errorf("%s: the answer reads %q, want %q", row.name, row.text, row.want)
 		}
 	}
+}
+
+func requireClaimFaultAnswered(t *testing.T, recorder *httptest.ResponseRecorder, logs, code, text, role, previous, claimant, failure string) {
+	t.Helper()
+	if answer := requireRoleNamedAlone(t, recorder, http.StatusServiceUnavailable, text, previous, claimant); answer.Code != code {
+		t.Errorf("the claim answered the code %q, want %s", answer.Code, code)
+	}
+	for line := range strings.Lines(logs) {
+		var record struct {
+			Role     string `json:"role"`
+			Previous string `json:"previous_session_id"`
+			Claimant string `json:"session_id"`
+			Error    string `json:"error"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Role == role && record.Previous == previous && record.Claimant == claimant && strings.Contains(record.Error, failure) {
+			return
+		}
+	}
+	t.Errorf("no log line names role %s, the session %s it is taken from, the claimant %s and %q, so nobody can tell what failed:\n%s", role, previous, claimant, failure, logs)
 }
 
 func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) {

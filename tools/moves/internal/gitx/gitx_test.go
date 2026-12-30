@@ -17,6 +17,10 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
+func TestMain(m *testing.M) {
+	os.Exit(testrepo.Run(m))
+}
+
 func open(t *testing.T, dir string) *gitx.Repo {
 	t.Helper()
 	r, err := gitx.Open(testrepo.Context(context.Background()), dir)

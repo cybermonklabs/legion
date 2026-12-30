@@ -272,19 +272,29 @@ func processMetrics(port int) func(t *testing.T) string {
 		t.Helper()
 		ctx, cancel := liveRequestContext(t)
 		defer cancel()
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, listenerOrigin(port)+"/metrics", nil)
+		body, err := readMetrics(ctx, port)
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, body, err := listenerTestRequest(request)
-		if err != nil {
-			t.Fatalf("GET /metrics: %v", err)
-		}
-		if status != http.StatusOK {
-			t.Fatalf("GET /metrics answered %d: %s", status, body)
-		}
 		return body
 	}
+}
+
+func readMetrics(ctx context.Context, port int) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, liveRequestBound)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, listenerOrigin(port)+"/metrics", nil)
+	if err != nil {
+		return "", err
+	}
+	status, body, err := listenerTestRequest(request)
+	if err != nil {
+		return "", fmt.Errorf("GET /metrics: %w", err)
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("GET /metrics answered %d: %s", status, body)
+	}
+	return body, nil
 }
 
 func chainMetrics(met *metrics.Registry) func(t *testing.T) string {
@@ -1070,7 +1080,11 @@ type consumerSeries struct {
 
 func readConsumerSeries(t *testing.T, port int) consumerSeries {
 	t.Helper()
-	text := processMetrics(port)(t)
+	return consumerSeriesIn(t, processMetrics(port)(t))
+}
+
+func consumerSeriesIn(t *testing.T, text string) consumerSeries {
+	t.Helper()
 	series := consumerSeries{
 		without:  seriesOf(t, text, sessionsWithoutConsumerMetric)[""],
 		missing:  seriesOf(t, text, consumerMissingMetric)[""],
@@ -1108,8 +1122,13 @@ func (s *relayedSession) loseConsumer(t *testing.T) consumerSeries {
 	}
 	s.store(t, "stored while the session has no consumer")
 	var series consumerSeries
+	ctx := testwait.ReadingContext(t)
 	testwait.Until(t, "the relay to find the session's consumer gone", func() (string, bool) {
-		series = readConsumerSeries(t, s.listener.port)
+		text, err := readMetrics(ctx, s.listener.port)
+		if err != nil {
+			return err.Error(), false
+		}
+		series = consumerSeriesIn(t, text)
 		return fmt.Sprintf("%+v", series), series.missing > 0
 	})
 	return series

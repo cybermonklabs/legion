@@ -81,7 +81,7 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		const arrival = "notifications.role.ORIGIN.arrival"
 		claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "origin-stale-forward")
-		forward, ok := resolveRoleForward(harness.config, item, arrival)
+		forward, ok := resolveRoleForward(harness.config, item, arrival, 0)
 		if !ok {
 			t.Fatal("the role's live holder was not resolved")
 		}

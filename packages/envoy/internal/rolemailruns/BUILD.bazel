@@ -21,6 +21,7 @@ go_test(
     name = "rolemailruns_test",
     size = "small",  # keep
     srcs = [
+        "attempts_test.go",
         "runs_test.go",
         "sample_client_test.go",
         "words_test.go",

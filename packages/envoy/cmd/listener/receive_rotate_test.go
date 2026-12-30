@@ -18,8 +18,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -107,7 +107,7 @@ func (b *releasedBuild) writePolicy(read natsgo.ConsumerConfig) error {
 }
 
 func (b *releasedBuild) bind() error {
-	binding, err := b.client.Subscribe("", bus.Stream, b.consumer, b.handle, natsgo.ManualAck())
+	binding, err := b.client.JS().Subscribe("", b.handle, natsgo.Bind(bus.Stream, b.consumer), natsgo.ManualAck())
 	if err != nil {
 		return err
 	}
@@ -462,7 +462,14 @@ func TestTwoBuildsTheOldBuildsLinkDropDoublesNoMessage(t *testing.T) {
 			relay := startListenerRelay(t, uri)
 			old := startReleasedBuild(t, relay.relayed, bus.ListenerDurable(row.machineID), "outstanding")
 			rolled := startRolledSession(t, uri, relay.relayed)
-			handle, received := recordingHandler()
+			record, received := recordingHandler()
+			handle := func(ctx context.Context, msg *natsgo.Msg) {
+				if msg.Subject == bus.SessionResumeSubject(rolled.id) {
+					deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.finalize(false)
+					return
+				}
+				record(ctx, msg)
+			}
 			next := newReceiverRig(t, uri, row.machineID, "pod-new", handle, testReceiveTiming(), patientLeaseTiming())
 			next.lease.now = clocktest.New(time.Now()).Now
 			next.receiver.relays = rolled.next.relays
@@ -1421,75 +1428,43 @@ func TestAPodLeavingTheDurableHandsItsQueuedMessagesBack(t *testing.T) {
 	requireEachHandledOnceBy(t, "old", old.handled, nil, queued)
 }
 
-func TestAFreshlyNamedDurableUnderAnOldBuildsPolicyMoves(t *testing.T) {
+func TestARefusedClaimLeavesTheBindNoEvidence(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		leave func(t *testing.T, r *durableRig) (name, subject string)
-	}{
-		{name: "the selection's current", leave: func(t *testing.T, r *durableRig) (string, string) {
-			if err := r.bind(t).Unsubscribe(); err != nil {
-				t.Fatalf("end the first binding: %v", err)
-			}
-			current := r.current(t)
-			info := awaitDurableInfo(t, r.client, current, false)
-			config := releasedPolicy(info.Config)
-			if _, err := r.client.JS().UpdateConsumer(bus.Stream, &config); err != nil {
-				t.Fatalf("write the old build's policy on %s: %v", current, err)
-			}
-			return current, info.Config.DeliverSubject
-		}},
-		{name: "a candidate the pod adopts", leave: func(t *testing.T, r *durableRig) (string, string) {
-			name := r.durable + "~PRECREATEDBYANOLDBUILD"
-			config := releasedPolicy(durableCreateConfig(r.client, name, r.durable))
-			config.DeliverPolicy, config.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
-			if _, err := r.client.JS().AddConsumer(bus.Stream, &config); err != nil {
-				t.Fatalf("create the old build's candidate: %v", err)
-			}
-			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "an old build before its crash", Candidate: name, ReservedAt: time.Now().Add(-time.Minute)}
-			if _, err := r.client.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
-				t.Fatalf("record the old build's candidate: %v", err)
-			}
-			return name, config.DeliverSubject
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newDurableRig(t, consumernames.ModeFresh)
-			name, subject := row.leave(t, r)
-			if _, err := ensureFreshDurable(testwait.Context(t), r.client, r.durable, nil, ""); err != nil {
-				t.Fatalf("resolve the durable before receiving: %v", err)
-			}
-			before := awaitDurableInfo(t, r.client, name, false)
-			if before.Config.AckWait != time.Minute {
-				t.Fatalf("resolving the fresh name erased the old build's policy before a subscription proved the move: %+v", before.Config)
-			}
-			handle, received := recordingHandler()
-			receiver := newDurableReceiver(durableReceiverOptions{
-				client:    r.client,
-				consumer:  r.durable,
-				undecided: newUndecidedMessages(&firstReadiness{}),
-				handle:    handle,
-				refused:   func(err error) { t.Errorf("the receive loop refused the durable: %v", err) },
-				logger:    listenerRigLogger(t, "fresh rotation receiver"),
-				timing:    testReceiveTiming(),
-			})
-			receiver.Start(nil)
-			t.Cleanup(func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				receiver.Stop(ctx)
-			})
-			awaitReceiving(t, receiver, "the pod to receive the durable the old build left")
-			if current := r.current(t); current != name {
-				t.Fatalf("the pod receives %q, want the durable the old build left, %q", current, name)
-			}
-			requireEachHandledOnceBy(t, "new", nil, received, publishNumbered(t, r.client, "on the fresh name"))
-			info := awaitDurableInfo(t, r.client, name, true)
-			if report := receiver.report(); info.Config.DeliverSubject == subject || info.Config.DeliverSubject != report.Subject || info.Config.AckWait != consumerAckWait {
-				t.Fatalf("%s delivers to %q with an ack wait of %s and the pod is subscribed on %q, want both on one subject other than the old build's %q, under this build's policy",
-					name, info.Config.DeliverSubject, info.Config.AckWait, report.Subject, subject)
-			}
-		})
+	_, uri := testnats.Start(t)
+	handle, _ := recordingHandler()
+	rig := newReceiverRig(t, uri, "refused-claim-evidence", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	ctx := testwait.Context(t)
+	holder, between := &bindEvidenceHolder{}, &leaseBetween{unread: true}
+	rig.receiver.bindings, rig.lease.between = holder, between
+	acquisition := holder.acquire()
+	acquisition.underLease(between, func(*natsgo.ConsumerInfo) bool { return true })
+	durable, err := rig.receiver.prepare(ctx, durableRead, acquisition)
+	if err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	subject := durable.Config.DeliverSubject
+	released := releasedPolicy(durable.Config)
+	if _, err := rig.client.JS().UpdateConsumer(bus.Stream, &released); err != nil {
+		t.Fatalf("write an old build's policy on the durable: %v", err)
+	}
+	if err := rig.receiver.begin(ctx, subject, 0, 0, acquisition); !errors.Is(err, errDurableHeld) {
+		t.Fatalf("the bind of a durable under an old build's policy = %v, want %v", err, errDurableHeld)
+	}
+	if _, err := rig.client.JS().UpdateConsumer(bus.Stream, &durable.Config); err != nil {
+		t.Fatalf("write this build's policy on the durable again: %v", err)
+	}
+	if holder.evidence() != nil || acquisition.held != nil || holder.acquire() != acquisition || rig.lease.Status().Between != between {
+		t.Errorf("the refused claim left the bind %+v, the holder %+v and the lease's pod between %+v, want no bind, no holder and %+v",
+			holder.evidence(), acquisition.held, rig.lease.Status().Between, between)
+	}
+	if err := clock.Real().Sleep(ctx, durableProbeConfirm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.receiver.prepare(ctx, durableRead, acquisition); err != nil {
+		t.Fatalf("read the durable again: %v", err)
+	}
+	acquisition.bound(subject)
+	if evidence := holder.evidence(); evidence.heldBefore || evidence.holder != nil {
+		t.Errorf("the bind after the refused claim = %+v with the holder %+v, want a first bind that no other holder preceded", evidence, evidence.holder)
 	}
 }

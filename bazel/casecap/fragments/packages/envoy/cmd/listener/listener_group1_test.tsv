@@ -416,7 +416,6 @@
 ["TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection"]	270
 ["TestRunSelfHealthMonitor_RetriesPastTransientFailures"]	270
 ["TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError"]	270
-["TestRunSelfHealthMonitor_TerminatesAfterSustainedDisconnection"]	270
 ["TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish"]	270
 ["TestSendHandlerAllowsAdvertisedFrameModeAndUntaggedSends"]	270
 ["TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode"]	270

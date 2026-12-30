@@ -1463,13 +1463,19 @@ func TestAHungRepositoryReadStillRenewsTheEdgeSession(t *testing.T) {
 	rig.tick(t)
 	fake := clocktest.New(time.Now().Add(time.Hour))
 	rig.deps.clock = fake
-	const sessionID, pub = "ses_edge_hung_broker", "notifications.github.acme.pub.>"
+	const sessionID, pub, role = "ses_edge_hung_broker", "notifications.github.acme.pub.>", "legion-priv-priv-1-tester"
 	token := rig.personToken(sessionID, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sessionID, pub), http.StatusOK, "the registration following acme/pub")
 	_, registered := storedEdgeSessionRecord(t, rig, sessionID)
+	granted := mustGrantEpochRole(t, rig.deps.registry, sessionID, holdingProcess, role)
+	var body listenerwire.SubscribeRequest
+	if err := json.Unmarshal([]byte(consumerRegistration(sessionID, "epoch-1", pub)), &body); err != nil {
+		t.Fatal(err)
+	}
+	body.ClientInstanceID = holdingProcess
 
 	useHungEdgeRepositoryRead(rig)
-	request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", token, consumerRegistration(sessionID, "epoch-1", pub))
+	request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", token, string(mustJSON(t, body)))
 	heartbeat := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {
@@ -1483,6 +1489,9 @@ func TestAHungRepositoryReadStillRenewsTheEdgeSession(t *testing.T) {
 	requireEdgeRefusal(t, heartbeat, http.StatusServiceUnavailable, "repositories_unknown", "the heartbeat while the broker never answers")
 	if _, got := storedEdgeSessionRecord(t, rig, sessionID); got <= registered {
 		t.Fatalf("the heartbeat while the broker never answers left the session entry at revision %d, the registration's %d: the entry ages out", got, registered)
+	}
+	if after := epochLeaderClaim(t, rig.deps.registry, role); after.Revision <= granted.Revision || after.HolderEpoch() != granted.HolderEpoch() {
+		t.Errorf("the heartbeat while the broker never answers left %+v for %s, want %+v renewed at its epoch", after, role, granted)
 	}
 }
 

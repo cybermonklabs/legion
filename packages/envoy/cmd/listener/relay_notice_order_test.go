@@ -269,7 +269,8 @@ func TestACopySentAfterItsNoticeSettledTheMessageIsANewDelivery(t *testing.T) {
 			t.Parallel()
 			const role, key = "ntr", "k"
 			r := newNoticeOrderRig(t, row.holder, role, key)
-			earlier, _ := r.storeEvent(t, contracts.LegacyAgentSubject(row.holder))
+			r.answerFirst(t, r.session, row.holder)
+			earlier, earlierSeq := r.storeEvent(t, contracts.LegacyAgentSubject(row.holder))
 			requireFrames(t, r.session.receive(t, 1), earlier)
 			oweRepositoryGap(r.relays, row.holder)
 			seq := storeOwed(t, r.relayRig, row.holder, r.message.item, r.message.header)
@@ -277,19 +278,19 @@ func TestACopySentAfterItsNoticeSettledTheMessageIsANewDelivery(t *testing.T) {
 			requireNoticeOf(t, first, seq)
 			r.session.reply(first, bus.RelayReplyReceived)
 			r.session.reply(first, bus.RelayReplyDone)
-			awaitAckState(t, r.consumers, row.holder, 1, 0)
+			awaitAckState(t, r.consumers, row.holder, 1, earlierSeq-1)
 			leavePullWaiting(t, r.harness.client.Conn, row.holder)
 			r.subscribe(t, consumerRegistration(row.holder, "epoch-2"))
 			again := requireEventuallyDelivered(t, r.session, earlier, listenerWaitBound(t))
-			whole := requireEventuallyDelivered(t, r.session, r.message.item, listenerWaitBound(t))
-			r.message.requireWholeFitsAndMarkedDoesNot(t, whole)
 			r.session.reply(again, bus.RelayReplyReceived)
 			r.session.reply(again, bus.RelayReplyDone)
+			whole := requireEventuallyDelivered(t, r.session, r.message.item, listenerWaitBound(t))
+			r.message.requireWholeFitsAndMarkedDoesNot(t, whole)
 			for _, answer := range row.answers {
 				r.session.reply(whole, answer)
 			}
 			r.requireSettledBeforeFence(t, r.session, row.holder, seq)
-			requireCounts(t, r.met, outcomeCounts{receivedOutcome: 1, handoverReceiptsMetric: 2, doneOutcome: 3, refusedOutcome: 1, tooLargeRefusal: 1, openReceiptsMetric: 0, awaitingReceiptMetric: 0})
+			requireCounts(t, r.met, outcomeCounts{receivedOutcome: 2, handoverReceiptsMetric: 2, doneOutcome: 4, refusedOutcome: 1, tooLargeRefusal: 1, openReceiptsMetric: 0, awaitingReceiptMetric: 0})
 			requireReceipt(t, r.relayRig, r.message.item, r.message.id, key, row.holder, role)
 		})
 	}

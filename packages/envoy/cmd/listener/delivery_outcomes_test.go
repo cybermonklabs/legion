@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,6 +22,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -44,8 +47,8 @@ func refusalSeries(reason string) string {
 	return deliveryRefusalsMetric + `{reason="` + reason + `"}`
 }
 
-func expirySeries(reason string) string {
-	return deliveryExpiriesMetric + `{reason="` + reason + `"}`
+func expirySeries[R ~string](reason R) string {
+	return deliveryExpiriesMetric + `{reason="` + string(reason) + `"}`
 }
 
 func owedSeries(state string) string {
@@ -232,7 +235,7 @@ func viewOf(record *relayRecord) relayView {
 	slices.Sort(view.identities)
 	slices.Sort(view.kept)
 	for _, done := range record.done {
-		view.done = append(view.done, *done...)
+		view.done = append(view.done, done.all...)
 	}
 	return view
 }
@@ -525,63 +528,31 @@ func TestANewRunOfTheSameRelayCountsNoSecondReceipt(t *testing.T) {
 	})
 }
 
-// Another process can make the session's consumer again, under the same name and from an earlier
-// message, while a relay's restart keeps the one it read. The new consumer delivers a message again
-// that the relay had completed, and the relay counts no second receipt or completion of it: the
-// start names the floor of the consumer that stands, so the relay still knows the message as done.
-func TestAConsumerMadeAgainUnderARelaysRestartCountsNoMessageTwice(t *testing.T) {
+// A relay's first start takes its boundary from the stream's end as its create read it, so a message
+// that is stored after that read, before the restart puts its resume record back, was handed to no
+// relay. Control: a boundary at that record.
+func TestAMessageStoredWhileAStartMakesTheConsumerAgainIsNoReceiptAfterAHandOver(t *testing.T) {
 	t.Parallel()
-	rig := startOutcomeRig(t)
-	const sessionID = "ses_outcome_made_again"
+	rig := newOutcomeRig(t)
+	const sessionID = "ses_outcome_stored_in_start"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
-	rig.awaitStarted(t, sessionID)
-	done, doneSeq := storeAs(t, rig.relayRig, sessionID, "done-")
-	requireFrames(t, standIn.receive(t, 1), done)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
-	awaitAckState(t, rig.consumers, sessionID, 0, doneSeq)
-	open, _ := storeAs(t, rig.relayRig, sessionID, "open-")
-	requireFrames(t, standIn.receive(t, 1), open)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2})
+	held, heldSeq := storeAs(t, rig.relayRig, sessionID, "done-")
+	pullAsAnEndedListener(t, rig.relayRig, sessionID, heldSeq)
+	leavePullRequest(t, rig.relayRig, sessionID)
 
-	var made atomic.Bool
-	consumers := rig.deps.consumers.consumers
-	other, err := bus.ConnectSessionConsumers([]string{rig.url}, 0, nil, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the other process: %v", err)
-	}
-	t.Cleanup(other.Close)
-	consumers.SetRequeueHold(func(ctx context.Context) error {
-		if made.Swap(true) {
-			return nil
-		}
-		before, err := consumers.Info(ctx, sessionID)
-		if err != nil {
-			return err
-		}
-		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, before.Name); err != nil {
-			return err
-		}
-		start, err := other.Ensure(ctx, sessionID, before.Config.FilterSubjects, before.Config.OptStartSeq)
-		if err == nil && (!start.Created || start.StartSeq > doneSeq) {
-			err = fmt.Errorf("the other process's create = %+v, want one from message %d or before", start, doneSeq)
-		}
-		return err
+	consumers, stored := rig.deps.consumers.consumers, make(chan contracts.Envelope, 1)
+	consumers.SetCreateFault(func(string) error {
+		consumers.SetCreateFault(nil)
+		later, _ := storeAs(t, rig.relayRig, sessionID, "done-")
+		stored <- later
+		return nil
 	})
-	t.Cleanup(func() { consumers.SetRequeueHold(nil) })
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	requireFrames(t, standIn.receive(t, 2), done, open)
-	if !made.Load() {
-		t.Fatal("the plant did not take: the restart came to no second update of its consumer")
-	}
-	marker, _ := storeAs(t, rig.relayRig, sessionID, "done-")
-	requireFrames(t, standIn.receive(t, 1), marker)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 5, outcomeSeries(outcomeRedelivered): 2})
-	awaitAckState(t, rig.consumers, sessionID, 1, doneSeq)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 3})
-	requireCounts(t, rig.met, outcomeCounts{
-		outcomeSeries(outcomeDone): 2, handoverReceiptsMetric: 0, openReceiptsTotalMetric: 0, openReceiptsMetric: 1,
-	})
+	rig.relays.setOwned(true)
+	later := testwait.Receive(t, "the relay's first start to come to its create", stored)
+	requireFrames(t, standIn.receive(t, 2), held, later)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 1})
 }
 
 // A pass that a pause ends leaves the run, and the relay: the session's registration with the
@@ -635,6 +606,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
 	first := rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	unanswered, unansweredSeq := storeAs(t, rig.relayRig, sessionID, "manual-")
 	answered, answeredSeq := storeAs(t, rig.relayRig, sessionID, "manual-")
 	frames := standIn.receive(t, 2)
@@ -643,7 +615,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 		t.Fatalf("the messages are at %d and %d, want both above the first start's boundary %d", unansweredSeq, answeredSeq, first.boundary)
 	}
 	standIn.reply(frames[1], bus.RelayReplyReceived)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2})
 
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	expireReceiptWait(t, rig.fake)
@@ -651,19 +623,19 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
-	copies := standIn.receive(t, 2)
-	requireFrames(t, copies, unanswered, answered)
-	for _, copied := range copies {
+	for _, item := range []contracts.Envelope{unanswered, answered} {
+		copied := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{copied}, item)
 		if got := copied.msg.Header.Get(bus.RelayHeaderDelivered); got != "1" {
 			t.Fatalf("the copy of %s after the recreation carries %s %q, want 1", copied.item.EventID, bus.RelayHeaderDelivered, got)
 		}
 		standIn.reply(copied, bus.RelayReplyReceived)
 		standIn.reply(copied, bus.RelayReplyDone)
 	}
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeSent): 4})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeSent): 5})
 	requireCounts(t, rig.met, outcomeCounts{
-		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 1, openReceiptsMetric: 0, openReceiptsTotalMetric: 0,
+		outcomeSeries(outcomeReceived): 2, handoverReceiptsMetric: 1, openReceiptsMetric: 0, openReceiptsTotalMetric: 0,
 	})
 	if view, _ := rig.relayOf(sessionID); view.boundary < answeredSeq {
 		t.Fatalf("after the recreation the relay's boundary is %d, want it at or above %d", view.boundary, answeredSeq)
@@ -749,14 +721,15 @@ func testARecreationRaisesTheBoundary(t *testing.T, refused bool) {
 	if refused {
 		awaitFrameOrRetry(t, standIn, rig.fake)
 	}
-	frames := standIn.receive(t, 2)
-	requireFrames(t, frames, unanswered.item, late)
+	firstCopy := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{firstCopy}, unanswered.item)
 	if view, _ := rig.relayOf(sessionID); view.boundary < lateSeq {
 		t.Fatalf("after the recreation the relay's boundary is %d, want it raised to the stream's last sequence, at or above %d", view.boundary, lateSeq)
 	}
-	for _, frame := range frames {
-		standIn.reply(frame, bus.RelayReplyReceived)
-	}
+	standIn.reply(firstCopy, bus.RelayReplyReceived)
+	lateFrame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{lateFrame}, late)
+	standIn.reply(lateFrame, bus.RelayReplyReceived)
 	awaitCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 2})
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0, consumerRestartsMetric + `{reason="` + consumerRestartRedeliver + `"}`: 1})
 	if records := relayRecordsIn(logged.String(), relayEventConsumerRecreated, map[string]any{"session_id": sessionID}); len(records) != 1 {
@@ -770,6 +743,7 @@ var leaderlessStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_in
 func refuseStreamReadAfterCreate(t *testing.T, stall *subjectStallRelay, consumers *bus.SessionConsumers, admin *natsgo.Conn, answer []byte) func() {
 	t.Helper()
 	const read = "$JS.API.STREAM.INFO." + bus.Stream
+	stall.pass(`"subjects_filter"`)
 	consumers.SetCreateFault(func(string) error {
 		consumers.SetCreateFault(nil)
 		stall.stallFirst(1, read)
@@ -1217,6 +1191,7 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	probed, probedSeq := storeAs(t, rig.relayRig, sessionID, "silent-")
 	probe := standIn.receive(t, 1)
 	requireFrames(t, probe, probed)
@@ -1234,8 +1209,8 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 
 	standIn.reply(unanswered, bus.RelayReplyReceived)
 	standIn.reply(unanswered, bus.RelayReplyDone)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, openReceiptsMetric: 0, awaitingReceiptMetric: 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2, openReceiptsMetric: 0, awaitingReceiptMetric: 1})
 	awaitAckState(t, rig.consumers, sessionID, 2, probedSeq-1)
 }
 
@@ -1251,6 +1226,7 @@ func TestANakRepeatedOnAForgottenTokenCountsOneNak(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	probed, _ := storeAs(t, rig.relayRig, sessionID, "silent-")
 	requireFrames(t, standIn.receive(t, 1), probed)
 	unanswered, _ := rig.pauseOn(t, standIn, sessionID)
@@ -1261,8 +1237,8 @@ func TestANakRepeatedOnAForgottenTokenCountsOneNak(t *testing.T) {
 	standIn.reply(unanswered, bus.RelayReplyNak)
 	standIn.reply(unanswered, bus.RelayReplyNak)
 	standIn.reply(unanswered, bus.RelayReplyDone)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): 1, outcomeSeries(outcomeReceived): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeNak): 1, outcomeSeries(outcomeReceived): 2})
 }
 
 // The record keeps the reply tokens of a message's newest four copies a forget dropped, and none
@@ -1793,16 +1769,17 @@ func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 	standIn.silent.Store(false)
 	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
-	frames := standIn.receive(t, 2)
-	requireFrames(t, frames, unanswered, outOfOrder)
+	again := standIn.receive(t, 1)
+	requireFrames(t, again, unanswered)
+	standIn.reply(again[0], bus.RelayReplyReceived)
+	requireFrames(t, standIn.receive(t, 1), outOfOrder)
 	view := rig.awaitRelay(t, sessionID, "drop the done ranges at or below the restart's floor", func(view relayView) bool {
 		return slices.Equal(view.done, []seqRange{{outOfOrderSeq, outOfOrderSeq}})
 	})
 	if !slices.Equal(view.identities, []uint64{unansweredSeq}) {
 		t.Fatalf("after the restart the relay holds unsettled messages %v, want %d alone", view.identities, unansweredSeq)
 	}
-	standIn.reply(frames[0], bus.RelayReplyReceived)
-	standIn.reply(frames[0], bus.RelayReplyDone)
+	standIn.reply(again[0], bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 2})
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 2, handoverReceiptsMetric: 1})
@@ -2151,6 +2128,141 @@ func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) 
 	}
 }
 
+func holdFloorReads(relays *sessionRelays, record *relayRecord) (release func()) {
+	setReadAt := func(at time.Time) {
+		relays.framesMu.Lock()
+		defer relays.framesMu.Unlock()
+		record.floorReadAt = at
+	}
+	setReadAt(relays.clk().Now().Add(relays.floorReadInterval))
+	return func() { setReadAt(time.Time{}) }
+}
+
+func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_floor_removed"
+		bound     = 2
+		rounds    = 5
+	)
+	url := testnats.URL(t)
+	rig := newOutcomeRigOnAStillBus(t, url, url)
+	rig.relays.doneRangesBound = bound
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	streamID, err := rig.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	holdFloorReads(rig.relays, rig.ownerOf(t, sessionID).relay)
+	var kept seqRanges
+	for round := range rounds {
+		item, sequence := storeAs(t, rig.relayRig, sessionID, "done-")
+		gone, removed := storeAs(t, rig.relayRig, sessionID, "open-")
+		if round < bound {
+			kept = append(kept, seqRange{sequence, sequence})
+		}
+		requireFrames(t, standIn.receive(t, 2), item, gone)
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): float64(round + 1), outcomeSeries(outcomeReceived): float64(2 * (round + 1))})
+		rig.awaitRelay(t, sessionID, "count the send of the message to delete", func(view relayView) bool {
+			return slices.Equal(view.identities, []uint64{removed}) && view.sends == 1
+		})
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, removed, natsgo.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("delete message %d: %v", removed, err)
+		}
+		rig.relays.presenceRemoved(streamID, removed)
+		run := rig.ownerOf(t, sessionID)
+		rig.relays.framesMu.Lock()
+		done := run.relay.done[streamID]
+		settled, answered := slices.Clone(done.all), slices.Clone(done.answered)
+		rig.relays.framesMu.Unlock()
+		if len(settled) > 1 {
+			t.Fatalf("UNKNOWN: after round %d the settled ranges are %v, want one", round+1, settled)
+		}
+		if !slices.Equal(answered, kept) {
+			t.Fatalf("after round %d the relay holds the answered ranges %v, want %v: the first %d and no later one", round+1, answered, kept, bound)
+		}
+	}
+}
+
+func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
+	t.Parallel()
+	const bound, rounds = 2, 4
+	for _, row := range []struct {
+		name, sessionID string
+		settle          func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error
+		leavesBetween   bool
+		ranges          func(done *settledRanges) seqRanges
+	}{
+		{"answered from memory", "ses_floor_repeated", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
+			relays.repeatAnswered(run.sessionID, session.ExpiryKey{StreamID: streamID, Sequence: msg.StreamSeq})
+			return msg.Ack()
+		}, false, func(done *settledRanges) seqRanges { return done.answered }},
+		{"withheld between messages that left the stream", "ses_floor_withheld", func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error {
+			held := relays.messageHeld(run, streamID, msg.StreamSeq)
+			relays.refuse(run, streamID, msg, "", withheldProjectNotHeld, relays.acknowledgeWithheld(run.sessionID, streamID, msg, withheldProjectNotHeld), held)
+			return nil
+		}, true, func(done *settledRanges) seqRanges { return done.withheld }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			rig := newOutcomeRigOnAStillBus(t, url, url)
+			rig.relays.doneRangesBound = bound
+			rig.register(t, row.sessionID)
+			run := &relayRun{sessionID: row.sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
+			rig.relays.relayFor(row.sessionID, nil, run, relayStartRegistration)
+			start, pull, _ := rig.relays.restart(testwait.Context(t), run)
+			if pull == nil {
+				t.Fatal("the relay pulls no messages")
+			}
+			defer pull.Stop()
+			holdFloorReads(rig.relays, run.relay)
+			take := func(round int) bus.SessionMessage {
+				_, sequence := storeAs(t, rig.relayRig, row.sessionID, "open-")
+				msg, err := pull.Next(testwait.Context(t))
+				if err != nil || msg.StreamSeq != sequence {
+					t.Fatalf("round %d pulled message %d: %v, want %d", round, msg.StreamSeq, err, sequence)
+				}
+				return msg
+			}
+			var kept seqRanges
+			for round := range rounds {
+				var settled seqRange
+				for range 2 {
+					msg := take(round + 1)
+					if err := row.settle(rig.relays, run, start.StreamID, msg); err != nil {
+						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
+					}
+					settled = seqRange{msg.StreamSeq - 1, msg.StreamSeq}
+				}
+				if round < bound {
+					kept = append(kept, settled)
+				}
+				if row.leavesBetween {
+					msg := take(round + 1)
+					rig.relays.framesMu.Lock()
+					rig.relays.settleLocked(run.relay, rig.relays.identityLocked(run.relay, relayIdentityKey{streamID: start.StreamID, seq: msg.StreamSeq}))
+					rig.relays.framesMu.Unlock()
+					if err := msg.Ack(); err != nil {
+						t.Fatalf("acknowledge message %d: %v", msg.StreamSeq, err)
+					}
+				} else {
+					rig.storeEvent(t, contracts.LegacyAgentSubject("ses_floor_unfollowed"))
+				}
+				rig.relays.framesMu.Lock()
+				ranges := slices.Clone(row.ranges(run.relay.settledOn(start.StreamID)))
+				rig.relays.framesMu.Unlock()
+				if !slices.Equal(ranges, kept) {
+					t.Fatalf("after round %d the relay holds the ranges %v, want %v: the first %d whole and no later one", round+1, ranges, kept, bound)
+				}
+			}
+		})
+	}
+}
+
 // A read the relay makes of its own consumer (readFloor) that the server answers only once the
 // consumer was made again, on a stream made again, offers nothing. The read began for the done
 // ranges of the old stream, and the consumer it finds is the one the relay's latest start left
@@ -2259,6 +2371,12 @@ func newFloorRig(created time.Time) *floorRig {
 	return rig
 }
 
+func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerStart) bus.SessionConsumerStart {
+	started, publish := m.recordRelayStart(run, start)
+	publish()
+	return started
+}
+
 func makes(m *sessionRelays, run *relayRun, start bus.SessionConsumerStart) bus.SessionConsumerStart {
 	createsOwn(m, run, start)
 	return m.relayStarted(run, start)
@@ -2305,7 +2423,7 @@ func (r *floorRig) done(streamID string) []seqRange {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	if done := r.run.relay.done[streamID]; done != nil {
-		return slices.Clone(*done)
+		return slices.Clone(done.all)
 	}
 	return nil
 }
@@ -2380,6 +2498,26 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 		outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeDone): 7,
 		openReceiptsMetric: 0, awaitingReceiptMetric: 0,
 	})
+}
+
+// An acknowledgement whose call returns after the relay started again puts its message back among
+// the done ones, behind the floor that this start learned. A consumer made lower hands the message
+// out again, and only the done ranges then keep it from being counted a second time.
+func TestAMessageAcknowledgedBehindALearnedFloorCountsOnceWhenAConsumerStartsLower(t *testing.T) {
+	t.Parallel()
+	created := presenceStart.Add(-time.Hour)
+	rig := newFloorRig(created)
+	first := rig.frame(floorStream, 5)
+	rig.reply(first, bus.RelayReplyReceived)
+	held := rig.relays.messageHeld(rig.run, floorStream, 5)
+	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created, AckFloor: 5, LastSeq: 5})
+	rig.relays.acknowledged(held)
+	rig.reply(first, bus.RelayReplyDone)
+	want := outcomeCounts{outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1}
+	requireCounts(t, rig.met, want)
+	makes(rig.relays, rig.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created.Add(time.Hour), Created: true, StartSeq: 4, AckFloor: 3, LastSeq: 5})
+	rig.complete(floorStream, 5)
+	requireCounts(t, rig.met, want)
 }
 
 // A start that has messages put back can bring the relay what another relay framed, up to the
@@ -2554,7 +2692,7 @@ func TestAnAcknowledgementOfAWithheldCopyEndsTheAfterNakException(t *testing.T) 
 	rig.relays.replyCountedLocked(held.whole, held.relay, held.identity, bus.RelayReplyDone, true, true, true, withheldProjectNotHeld)
 	rig.relays.framesMu.Unlock()
 	rig.reply(held, bus.RelayReplyNak)
-	rig.relays.refuse(rig.run, floorStream, bus.SessionMessage{StreamSeq: 5, StoredAt: presenceStoredAt(5)}, withheldProjectNotHeld, true,
+	rig.relays.refuse(rig.run, floorStream, bus.SessionMessage{StreamSeq: 5, StoredAt: presenceStoredAt(5)}, "", withheldProjectNotHeld, true,
 		rig.relays.messageHeld(rig.run, floorStream, 5))
 	rig.frame(floorStream, 5)
 	requireCounts(t, rig.met, outcomeCounts{
@@ -2756,10 +2894,11 @@ func TestTheAwaitingReceiptGaugeCountsDistinctMessagesNotCopies(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
+	rig.answerFirst(t, standIn, sessionID)
 	first, _ := storeAs(t, rig.relayRig, sessionID, "manual-")
 	second, _ := storeAs(t, rig.relayRig, sessionID, "manual-")
 	requireFrames(t, standIn.receive(t, 2), first, second)
-	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2, outcomeSeries(outcomeSent): 2})
+	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2, outcomeSeries(outcomeSent): 3})
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	expireReceiptWait(t, rig.fake)
 	deadline := rig.fake.Now().Add(relayPauseFirst)
@@ -2767,13 +2906,13 @@ func TestTheAwaitingReceiptGaugeCountsDistinctMessagesNotCopies(t *testing.T) {
 	rig.fake.Set(deadline)
 	probe := standIn.receive(t, 1)
 	requireFrames(t, probe, first)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 3, outcomeSeries(outcomeRedelivered): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 4, outcomeSeries(outcomeRedelivered): 1})
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2})
 	standIn.reply(probe[0], bus.RelayReplyReceived)
 	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1, openReceiptsMetric: 1})
 	copies := standIn.receive(t, 2)
 	requireFrames(t, copies, first, second)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 5, outcomeSeries(outcomeRedelivered): 3})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 6, outcomeSeries(outcomeRedelivered): 3})
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1})
 	standIn.reply(copies[1], bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0, openReceiptsMetric: 1})
@@ -3020,11 +3159,11 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeNak): 0})
 		}},
 
-		"expiry/" + expiryKeptHour: {"a kept role copy dropped at its hour (keptRoleDroppedReport)", func(t *testing.T) {
+		"expiry/" + string(expiryKeptHour): {"a kept role copy dropped at its hour (keptRoleDroppedReport)", func(t *testing.T) {
 			met := keptHourRow(t)
 			requireCounts(t, met, outcomeCounts{expirySeries(expiryKeptHour): 1, outcomeSeries(outcomeExpired): 1})
 		}},
-		"expiry/" + expiryStreamRemoved: {"the presence observer's cycle (presenceObserver.cycle)", func(t *testing.T) {
+		"expiry/" + string(expiryStreamRemoved): {"the presence observer's cycle (presenceObserver.cycle)", func(t *testing.T) {
 			rig, _, frame := sentFrame(t)
 			if err := rig.harness.client.JS().PurgeStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("purge the stream of the framed message %d: %v", frame.seq, err)
@@ -3033,7 +3172,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			observer.cycle(testwait.Context(t))
 			requireCounts(t, rig.met, outcomeCounts{expirySeries(expiryStreamRemoved): 1, outcomeSeries(outcomeExpired): 1})
 		}},
-		"expiry/" + expirySessionGone: {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
+		"expiry/" + string(expirySessionGone): {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
 			met := sessionGoneRow(t)
 			requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): 2})
 		}},
@@ -3232,8 +3371,8 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		case withheldAnotherSessionForm:
 			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
 		case withheldSessionList:
-			subject, header = bus.ListTopicPrefix+sessionID, natsgo.Header{}
-			addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+			subject, header = native.SessionListPrefix+sessionID, natsgo.Header{}
+			addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
 			rig.awaitStarted(t, sessionID)
 			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
 		case bus.LaneRefusedHeaderBlock:
@@ -3507,4 +3646,210 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 		handoverReceiptsMetric: 0, openReceiptsMetric: 0,
 	})
 	client.none(time.Second, "the frame the socket withheld")
+}
+
+// Each outcome of deliveryOutcomeValues is counted by a method of deliveryOutcomes that writes the
+// outcome's line in the same call, with the delivery it counts: one case for each value, each the
+// one line of that outcome its method writes, its keys besides the stamp, and the count beside it.
+// A role's message names the role as its recipient; an outcome of many messages, or of none, names
+// the session and the number of messages. A value with no case fails, as does a case of no value.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestEachDeliveryOutcomeWritesOneLine(t *testing.T) {
+	const session, role = "ses_outcome_line", "outcome-line-role"
+	message := countedDelivery{streamSeq: 41, subject: contracts.LegacyAgentSubject(session), session: session, deliveryCount: 2}
+	roleMessage := message
+	roleMessage.role = role
+	kept := countedDelivery{streamSeq: 42, subject: "notifications.envoy.kept." + role, role: role}
+	one := func(seq uint64, family, kind, recipient, outcome string, count uint64) map[string]any {
+		return map[string]any{"stream_seq": float64(seq), "subject_family": family, "recipient_kind": kind, "recipient": recipient,
+			"outcome": outcome, "delivery_count": float64(count)}
+	}
+	sessionLine := func(outcome string) map[string]any { return one(41, "agent", "session", session, outcome, 2) }
+	roleLine := func(outcome string) map[string]any { return one(41, "agent", "role", role, outcome, 2) }
+	cases := map[string]struct {
+		count func(o *deliveryOutcomes)
+		want  []map[string]any
+	}{
+		outcomeSent:        {func(o *deliveryOutcomes) { o.sent(message, false) }, []map[string]any{sessionLine("sent")}},
+		outcomeRedelivered: {func(o *deliveryOutcomes) { o.sent(roleMessage, true) }, []map[string]any{roleLine("sent"), roleLine("redelivered")}},
+		outcomeReceived: {func(o *deliveryOutcomes) {
+			o.received(message, true)
+			o.received(message, false)
+		}, []map[string]any{sessionLine("received")}},
+		outcomeDone:    {func(o *deliveryOutcomes) { o.done(roleMessage) }, []map[string]any{roleLine("done")}},
+		outcomeNak:     {func(o *deliveryOutcomes) { o.nak(message) }, []map[string]any{sessionLine("nak")}},
+		outcomeRefused: {func(o *deliveryOutcomes) { o.refused(message, refusalTooLarge) }, []map[string]any{sessionLine("refused")}},
+		outcomeExpired: {func(o *deliveryOutcomes) {
+			o.expired(session, expirySessionGone, 3)
+			o.expired(session, expiryStreamRemoved, 0)
+			o.keptExpired(kept)
+		}, []map[string]any{
+			{"messages": float64(3), "recipient_kind": "session", "recipient": session, "outcome": "expired", "reason": "session_gone"},
+			{"stream_seq": float64(42), "subject_family": "envoy_kept", "recipient_kind": "role", "recipient": role, "outcome": "expired",
+				"reason": "kept_hour", "delivery_count": float64(0)},
+		}},
+		outcomeDeadLetter: {func(o *deliveryOutcomes) { o.deadLetter(kept) }, []map[string]any{one(42, "envoy_kept", "role", role, "dead_letter", 0)}},
+		outcomeGap: {func(o *deliveryOutcomes) { o.gap(session) }, []map[string]any{
+			{"messages": float64(1), "recipient_kind": "session", "recipient": session, "outcome": "gap"},
+		}},
+	}
+	for value := range cases {
+		if !slices.Contains(deliveryOutcomeValues, value) {
+			t.Errorf("the case %s is of no value of deliveryOutcomeValues", value)
+		}
+	}
+	for _, value := range deliveryOutcomeValues {
+		c, ok := cases[value]
+		if !ok {
+			t.Errorf("%s has no case", value)
+			continue
+		}
+		t.Run(value, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "outcome-lines", time.Hour)
+			met := metrics.New()
+			outcomes := newDeliveryOutcomes(met)
+			c.count(outcomes)
+			var got []map[string]any
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] != "envoy.delivery" {
+					continue
+				}
+				for _, key := range []string{"time", "severity", "message", "event", "program", "replica", "lifetime_id", "lifetime_start", "line"} {
+					delete(entry, key)
+				}
+				got = append(got, entry)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(c.want) {
+				t.Errorf("the %s lines are\n%v\nwant\n%v", value, got, c.want)
+			}
+			if counted := seriesValue(t, met, outcomeSeries(value)); counted == 0 {
+				t.Errorf("%s counted nothing beside its line", value)
+			}
+		})
+	}
+}
+
+// A reply's lines carry the delivery count of the copy the reply answers, the copy its token
+// names, whichever copy the relay framed last: copy 1's received, heard from its frame still live
+// once copy 2 went out, and copy 1's nak and done, heard through the token a forget kept
+// (forgetFrameLocked) once copy 2 went out, each name copy 1's count.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestALateReplyToAnEarlierCopyWritesThatCopysDeliveryCount(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "late-reply-lines", time.Hour)
+	rig := newFloorRig(presenceStart.Add(-time.Hour))
+	relays := rig.relays
+	relays.replyPrefix = "late.reply."
+	relays.frames = map[string]*relayFrame{}
+	const subject = "notifications.agent.ses_floor"
+	sent := func(seq, delivered uint64, token string) {
+		frame := &relayFrame{run: rig.run, streamID: floorStream, streamSeq: seq, subject: subject, delivered: delivered, relay: rig.run.relay, whole: &relayToken{name: token}}
+		frame.whole.copied = frame.counted()
+		relays.framesMu.Lock()
+		relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: subject, StreamSeq: seq, Delivered: delivered, StoredAt: presenceStoredAt(seq)})
+		relays.frames[token] = frame
+		relays.framesMu.Unlock()
+		relays.framePublished(frame, true)
+	}
+	forget := func(token string) {
+		relays.framesMu.Lock()
+		defer relays.framesMu.Unlock()
+		relays.forgetFrameLocked(token, relays.frames[token])
+		delete(relays.frames, token)
+	}
+	reply := func(token, word string) {
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + rig.run.sessionID + "." + token, Data: []byte(word)})
+	}
+	sent(7, 1, "live-1")
+	sent(7, 2, "live-2")
+	reply("live-1", bus.RelayReplyReceived)
+	sent(8, 1, "kept-1")
+	forget("kept-1")
+	sent(8, 2, "kept-2")
+	reply("kept-1", bus.RelayReplyNak)
+	reply("kept-1", bus.RelayReplyDone)
+
+	var got []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] != "envoy.delivery" || entry["outcome"] == "sent" || entry["outcome"] == "redelivered" {
+			continue
+		}
+		got = append(got, fmt.Sprintf("%v %v at delivery %v", entry["stream_seq"], entry["outcome"], entry["delivery_count"]))
+	}
+	want := []string{"7 received at delivery 1", "8 nak at delivery 1", "8 received at delivery 1", "8 done at delivery 1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the replies to the first copies wrote %q, want %q", got, want)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestANakOfACompletedMessagesReplayNamesTheMessage(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "replay-nak-lines", time.Hour)
+	rig := newFloorRig(presenceStart.Add(-time.Hour))
+	relays := rig.relays
+	relays.replyPrefix = "replay.nak."
+	relays.logger = logging.NewWithWriter("test", io.Discard)
+	relays.frames = map[string]*relayFrame{}
+	const seq, subject = 9, "notifications.agent.ses_floor"
+	for index, reply := range []string{bus.RelayReplyDone, bus.RelayReplyNak, bus.RelayReplyDone} {
+		delivered := uint64(index + 1)
+		token := fmt.Sprintf("copy-%d", delivered)
+		frame := &relayFrame{run: rig.run, acker: &countingAcker{}, streamID: floorStream, streamSeq: seq, subject: subject, role: "reviewer", delivered: delivered, relay: rig.run.relay, whole: &relayToken{name: token}}
+		frame.whole.copied = frame.counted()
+		relays.framesMu.Lock()
+		relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: subject, StreamSeq: seq, Delivered: delivered, StoredAt: presenceStoredAt(seq)})
+		relays.frames[token] = frame
+		relays.framesMu.Unlock()
+		relays.framePublished(frame, true)
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + rig.run.sessionID + "." + token, Data: []byte(reply)})
+	}
+
+	var got []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.delivery" && entry["outcome"] != "sent" && entry["outcome"] != "redelivered" {
+			got = append(got, fmt.Sprintf("%v of %v %v at delivery %v for %v %v", entry["outcome"], entry["subject_family"], entry["stream_seq"],
+				entry["delivery_count"], entry["recipient_kind"], entry["recipient"]))
+		}
+	}
+	want := []string{"received of agent 9 at delivery 1 for role reviewer", "done of agent 9 at delivery 1 for role reviewer",
+		"nak of agent 9 at delivery 2 for role reviewer"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the replies to a message's first copy and to its replays wrote %q, want %q", got, want)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
+	const sessionID = "ses_outcome_subject_line"
+	for _, row := range []struct{ name, subject, reason string }{
+		{"another session's form", formSubject(t, "INFRA", "ses_outcome_subject_line_other"), withheldAnotherSessionForm},
+		{"the session's list", native.SessionListPrefix + sessionID, withheldSessionList},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "refused-by-subject", time.Hour)
+			rig := startOutcomeRig(t)
+			startSessionStandIn(t, rig.url, sessionID, answerDone)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
+			if row.reason == withheldSessionList {
+				addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+				rig.awaitStarted(t, sessionID)
+				filterOnLists(t, rig.sessionConsumerRig, sessionID, row.subject)
+			}
+			item := listenerTestEnvelope(contracts.RoleSubject("INFRA", "reviewer"), "refused-by-subject-"+id.New())
+			if _, err := rig.harness.client.JS().Publish(row.subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatalf("store the role message on %s: %v", row.subject, err)
+			}
+			awaitCounts(t, rig.met, outcomeCounts{refusalSeries(row.reason): 1})
+			var got []string
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] == "envoy.delivery" {
+					got = append(got, fmt.Sprintf("%v for %v %v", entry["outcome"], entry["recipient_kind"], entry["recipient"]))
+				}
+			}
+			if want := []string{"refused for session " + sessionID}; !slices.Equal(got, want) {
+				t.Errorf("the refused copy wrote %q, want %q", got, want)
+			}
+		})
+	}
 }

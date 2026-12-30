@@ -27,6 +27,7 @@
 # TYPE envoy_listener_proxy_refusals_total counter
 # TYPE envoy_listener_record_writes_total counter
 # TYPE envoy_listener_registrations_total counter
+# TYPE envoy_listener_reports_dropped_total counter
 # TYPE envoy_listener_requests_total counter
 # TYPE envoy_listener_start_time_seconds gauge
 # TYPE envoy_listener_wakes_without_project_total counter
@@ -89,6 +90,21 @@ envoy_listener_interest_row_held_total{writer="unanswered registration",cause="a
 envoy_listener_interest_row_held_total{writer="unanswered registration",cause="undecodable"}
 envoy_listener_interest_row_held_total{writer="unsubscribe",cause="absent"}
 envoy_listener_interest_row_held_total{writer="unsubscribe",cause="undecodable"}
+envoy_listener_reports_dropped_total{kind="agent_message",cause="full"}
+envoy_listener_reports_dropped_total{kind="agent_message",cause="refused"}
+envoy_listener_reports_dropped_total{kind="agent_message",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="delivery_exception",cause="full"}
+envoy_listener_reports_dropped_total{kind="delivery_exception",cause="refused"}
+envoy_listener_reports_dropped_total{kind="delivery_exception",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="listener_ready",cause="full"}
+envoy_listener_reports_dropped_total{kind="listener_ready",cause="refused"}
+envoy_listener_reports_dropped_total{kind="listener_ready",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="refusal_exception",cause="full"}
+envoy_listener_reports_dropped_total{kind="refusal_exception",cause="refused"}
+envoy_listener_reports_dropped_total{kind="refusal_exception",cause="stopped"}
+envoy_listener_reports_dropped_total{kind="role_message",cause="full"}
+envoy_listener_reports_dropped_total{kind="role_message",cause="refused"}
+envoy_listener_reports_dropped_total{kind="role_message",cause="stopped"}
 envoy_listener_start_time_seconds{machine="served-series"}
 envoy_listener_wakes_without_project_total{kind="agent_message",cause="no_entry"}
 envoy_listener_wakes_without_project_total{kind="agent_message",cause="unread"}
@@ -110,6 +126,7 @@ envoy_origin_headers_dropped_total{path="drain",source="github"}
 envoy_origin_headers_dropped_total{path="drain",source="human"}
 envoy_origin_headers_dropped_total{path="drain",source="legion-daemon"}
 envoy_origin_headers_dropped_total{path="drain",source="other"}
+envoy_origin_headers_dropped_total{path="drain",source="program"}
 envoy_origin_headers_dropped_total{path="drain",source="slack"}
 envoy_origin_headers_dropped_total{path="drain",source="whatsapp"}
 envoy_origin_headers_dropped_total{path="handover",source="agent"}
@@ -121,6 +138,7 @@ envoy_origin_headers_dropped_total{path="handover",source="github"}
 envoy_origin_headers_dropped_total{path="handover",source="human"}
 envoy_origin_headers_dropped_total{path="handover",source="legion-daemon"}
 envoy_origin_headers_dropped_total{path="handover",source="other"}
+envoy_origin_headers_dropped_total{path="handover",source="program"}
 envoy_origin_headers_dropped_total{path="handover",source="slack"}
 envoy_origin_headers_dropped_total{path="handover",source="whatsapp"}
 envoy_origin_headers_dropped_total{path="keep",source="agent"}
@@ -132,6 +150,7 @@ envoy_origin_headers_dropped_total{path="keep",source="github"}
 envoy_origin_headers_dropped_total{path="keep",source="human"}
 envoy_origin_headers_dropped_total{path="keep",source="legion-daemon"}
 envoy_origin_headers_dropped_total{path="keep",source="other"}
+envoy_origin_headers_dropped_total{path="keep",source="program"}
 envoy_origin_headers_dropped_total{path="keep",source="slack"}
 envoy_origin_headers_dropped_total{path="keep",source="whatsapp"}
 envoy_origin_headers_dropped_total{path="lane",source="agent"}
@@ -143,6 +162,7 @@ envoy_origin_headers_dropped_total{path="lane",source="github"}
 envoy_origin_headers_dropped_total{path="lane",source="human"}
 envoy_origin_headers_dropped_total{path="lane",source="legion-daemon"}
 envoy_origin_headers_dropped_total{path="lane",source="other"}
+envoy_origin_headers_dropped_total{path="lane",source="program"}
 envoy_origin_headers_dropped_total{path="lane",source="slack"}
 envoy_origin_headers_dropped_total{path="lane",source="whatsapp"}
 envoy_origin_headers_dropped_total{path="late",source="agent"}
@@ -154,6 +174,7 @@ envoy_origin_headers_dropped_total{path="late",source="github"}
 envoy_origin_headers_dropped_total{path="late",source="human"}
 envoy_origin_headers_dropped_total{path="late",source="legion-daemon"}
 envoy_origin_headers_dropped_total{path="late",source="other"}
+envoy_origin_headers_dropped_total{path="late",source="program"}
 envoy_origin_headers_dropped_total{path="late",source="slack"}
 envoy_origin_headers_dropped_total{path="late",source="whatsapp"}
 envoy_origin_headers_dropped_total{path="other",source="agent"}
@@ -165,6 +186,7 @@ envoy_origin_headers_dropped_total{path="other",source="github"}
 envoy_origin_headers_dropped_total{path="other",source="human"}
 envoy_origin_headers_dropped_total{path="other",source="legion-daemon"}
 envoy_origin_headers_dropped_total{path="other",source="other"}
+envoy_origin_headers_dropped_total{path="other",source="program"}
 envoy_origin_headers_dropped_total{path="other",source="slack"}
 envoy_origin_headers_dropped_total{path="other",source="whatsapp"}
 envoy_origin_headers_dropped_total{path="relay",source="agent"}
@@ -176,6 +198,7 @@ envoy_origin_headers_dropped_total{path="relay",source="github"}
 envoy_origin_headers_dropped_total{path="relay",source="human"}
 envoy_origin_headers_dropped_total{path="relay",source="legion-daemon"}
 envoy_origin_headers_dropped_total{path="relay",source="other"}
+envoy_origin_headers_dropped_total{path="relay",source="program"}
 envoy_origin_headers_dropped_total{path="relay",source="slack"}
 envoy_origin_headers_dropped_total{path="relay",source="whatsapp"}
 envoy_origin_headers_dropped_total{path="route",source="agent"}
@@ -187,6 +210,7 @@ envoy_origin_headers_dropped_total{path="route",source="github"}
 envoy_origin_headers_dropped_total{path="route",source="human"}
 envoy_origin_headers_dropped_total{path="route",source="legion-daemon"}
 envoy_origin_headers_dropped_total{path="route",source="other"}
+envoy_origin_headers_dropped_total{path="route",source="program"}
 envoy_origin_headers_dropped_total{path="route",source="slack"}
 envoy_origin_headers_dropped_total{path="route",source="whatsapp"}
 envoy_origin_headers_dropped_total{path="takeover",source="agent"}
@@ -198,6 +222,7 @@ envoy_origin_headers_dropped_total{path="takeover",source="github"}
 envoy_origin_headers_dropped_total{path="takeover",source="human"}
 envoy_origin_headers_dropped_total{path="takeover",source="legion-daemon"}
 envoy_origin_headers_dropped_total{path="takeover",source="other"}
+envoy_origin_headers_dropped_total{path="takeover",source="program"}
 envoy_origin_headers_dropped_total{path="takeover",source="slack"}
 envoy_origin_headers_dropped_total{path="takeover",source="whatsapp"}
 envoy_registrations_refused_total{cause="answer_store_error"}

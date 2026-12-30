@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -273,8 +274,13 @@ func TestTheRelaySaysItCopiedARoleMessageOnlyWhereItStoredTheCopy(t *testing.T) 
 			}
 			before := len(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(role)))
 			relays := &sessionRelays{cfg: cfg, logger: cfg.logger}
-			taken := relays.takeOverFrame(ctx, reader, "stream-1", bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: marshalListenerEnvelope(t, item),
-				StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}, nil)
+			message := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: marshalListenerEnvelope(t, item),
+				StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}
+			frame, err := roleframe.Read(message.Data)
+			if err != nil {
+				t.Fatalf("read the message's role mark: %v", err)
+			}
+			taken := relays.takeOverFrame(ctx, reader, "stream-1", message, frame, nil)
 			if !taken.handled || taken.ended {
 				t.Fatalf("the relay handled the message %t and acknowledged it %t, want it handled and its acknowledgement refused", taken.handled, taken.ended)
 			}
@@ -791,6 +797,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		deferredUnplaceable: newUnplaceableDeferrals(0),
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
+		reports:             newTestReportKeeper(b, held),
 		now:                 time.Now,
 		consumerGrant:       &consumerGrantAnswer{},
 	})

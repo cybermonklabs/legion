@@ -211,6 +211,7 @@ const (
 	endUnread          walkEnd = "never sent, since the read before it failed"
 	endReserved        walkEnd = "stays reserved"
 	endGone            walkEnd = "goes before its next read"
+	endFails           walkEnd = "fails once it found that one"
 	endReplaced        walkEnd = "another process replaces before its next read"
 	endMadeAgain       walkEnd = "goes before its next read, as another process makes one before the read after it"
 )
@@ -392,7 +393,9 @@ type walkUpdate string
 const (
 	updateGone          walkUpdate = "is gone at an update"
 	updateMadeAgain     walkUpdate = "is another process's new one at an update"
-	updateGoneMadeAgain walkUpdate = "is gone at an update and another process's new one at the next"
+	updateGoneMadeAgain walkUpdate = "is gone at an update and, once another process wrote the resume record first, that one's new one"
+	updateMadeAgainGone walkUpdate = "is another process's new one at an update, and that one is gone at the next"
+	updateGoneTwice     walkUpdate = "is gone at an update, and so is the new one of another process that wrote the resume record first"
 )
 
 func (w *walkWorld) recreatesGone(a *walkAnswer, call walkCall, deletes walkDelete, end walkEnd) {
@@ -451,6 +454,15 @@ func (w *walkWorld) restarts(pass *walkPass, how walkRestart) (a walkAnswer) {
 	}
 	a.found(w.current)
 	switch how.updates {
+	case updateGoneTwice, updateMadeAgainGone:
+		if how.updates == updateGoneTwice {
+			a.none(w.pending)
+			w.pending = true
+		}
+		w.publish(w.consumer(w.current.name, nil))
+		a.found(w.current)
+		w.recreatesGone(&a, call, deletes, end)
+		return a
 	case updateGone:
 		w.recreatesGone(&a, call, deletes, end)
 		return a
@@ -460,6 +472,10 @@ func (w *walkWorld) restarts(pass *walkPass, how walkRestart) (a walkAnswer) {
 		}
 		w.publish(w.consumer(w.current.name, nil))
 		a.found(w.current)
+		if end == endFails {
+			w.pending = w.pending || how.updates == updateGoneMadeAgain
+			return a
+		}
 	}
 	if !replaces {
 		w.pending = false

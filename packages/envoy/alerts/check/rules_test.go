@@ -80,6 +80,10 @@ type servedBy struct {
 	samples       []labels.Labels
 }
 
+func (by *servedBy) carries(label, value string) bool {
+	return slices.ContainsFunc(by.samples, func(s labels.Labels) bool { return s.Get(label) == value })
+}
+
 func servedSeries(t *testing.T) map[string]*servedBy {
 	t.Helper()
 	series := make(map[string]*servedBy)
@@ -163,7 +167,7 @@ func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *se
 			}
 		}
 		for _, v := range values {
-			if !slices.ContainsFunc(by.samples, func(s labels.Labels) bool { return s.Get(m.Name) == v }) {
+			if !by.carries(m.Name, v) {
 				problems = append(problems, fmt.Sprintf("%s: its matcher %s names %s=%q, which no sample of %s carries in %s, the %s's scrape", rule, m, m.Name, v, name, by.file, by.program))
 			}
 		}
@@ -172,12 +176,12 @@ func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *se
 }
 
 // Each series a rule's expression names, by exactly one __name__ matcher of its selector, an
-// equality, is one the listener or the probe serves, each value a label matcher of it selects or
-// excludes is that label's value on a sample the program's list holds for the series, from its
-// scrape, where a sample without the label reads "", and each rule's thresholds are its
-// parameters, each compared at its production value. A matcher on a label the scrape adds, not
-// the process (labelsTheScrapeAdds, Managed Prometheus's target labels), is not read against the
-// list, which holds the process's own labels only. A regular expression's values are the strings
+// equality, is one the listener or the probe serves. Each value a label matcher of it selects or
+// excludes is that label's value on a sample the program's list holds for the series, from its scrape,
+// where a sample without the label reads "", and each rule's thresholds are its parameters, each
+// compared at its production value. A matcher on a label the scrape adds, not the process
+// (labelsTheScrapeAdds, Managed Prometheus's target labels), is not read against the list, which
+// holds the process's own labels only. A regular expression's values are the strings
 // labels.Matcher.SetMatches lists for it, and one whose values it cannot list is refused.
 // Control: the selector of a served series by its __name__ equality passes, and so does it with
 // namespace="${namespace}"; the same selector with a second __name__ matcher, __name__=~".+",
