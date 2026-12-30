@@ -1,5 +1,11 @@
-import { captureCommand, captureKeyedDispatchCreate, dispatchCreateKey } from "./commands.ts";
+import { captureCommand, dispatchCreateKey } from "./commands.ts";
 import { asObject } from "./json.ts";
+import {
+  attributeCommittedLearningCreate,
+  type LearningDispatchCreate,
+  postLearningCreate,
+  savedLearningCommit,
+} from "./learning-dispatch-create.ts";
 import { type FileReviewJournal, publishReviewedFile } from "./learning-file-review.ts";
 import { learningDispatchGet, type ReviewPublisher } from "./learning-review-ask.ts";
 import { type DirectDestination, type Lesson, renderLesson } from "./learning-types.ts";
@@ -21,6 +27,11 @@ interface LearningDocument {
   issue?: string;
 }
 
+interface ArtifactResponse {
+  status: number;
+  body: unknown;
+}
+
 export { learningDispatchGet } from "./learning-review-ask.ts";
 
 function artifactLocation(ref: string) {
@@ -33,9 +44,11 @@ function artifactLocation(ref: string) {
   return { collection, path: `${collection}/${match[2] ?? match[3]}`, issue };
 }
 
-export async function learningArtifact(ref: string): Promise<LearningDocument> {
-  const { path, issue } = artifactLocation(ref);
-  const result = await learningDispatchGet(path);
+function readLearningDocument(
+  result: ArtifactResponse,
+  ref: string,
+  issue?: string
+): LearningDocument {
   const artifact = asObject(result.body);
   if (
     result.status !== 200 ||
@@ -55,6 +68,11 @@ export async function learningArtifact(ref: string): Promise<LearningDocument> {
     .sort((a, b) => a.number - b.number);
   if (versions.length === 0) throw new Error(`Dispatch did not return a version of ${ref}`);
   return { id: artifact.id, versions, issue };
+}
+
+export async function learningArtifact(ref: string): Promise<LearningDocument> {
+  const { path, issue } = artifactLocation(ref);
+  return readLearningDocument(await learningDispatchGet(path), ref, issue);
 }
 
 export function documentLessonVersion(document: LearningDocument, lessonId: string) {
@@ -105,16 +123,50 @@ export async function documentLessonReverted(
   return false;
 }
 
+function normalizeSnapshotMarkdown(markdown: string) {
+  return markdown.replace(/\r\n?/g, "\n").trimEnd();
+}
+
 async function ensureSnapshot(
   scope: string,
   name: string,
   content: string,
-  stop: () => Promise<void>
+  stop: () => Promise<void>,
+  journal: FileReviewJournal
 ) {
-  const ref = `dispatch://${scope}/artifact/${name.replace(/\.md$/, "-md")}`;
-  const { collection, path: route } = artifactLocation(ref);
-  const first = await learningDispatchGet(route);
-  if (first.status !== 200) {
+  const slug = name.replace(/\.md$/, "-md");
+  const ref = `dispatch://${scope}/artifact/${slug}`;
+  const { collection, path: route, issue } = artifactLocation(ref);
+  const write: LearningDispatchCreate = {
+    key: dispatchCreateKey("learning-snapshot", scope, name),
+    ref,
+    operation: "learning_snapshot",
+  };
+  const readSnapshot = async (result: ArtifactResponse, requireName = false) => {
+    const document = readLearningDocument(result, ref, issue);
+    const artifact = asObject(result.body);
+    if (
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(document.id) ||
+      !Array.isArray(artifact?.versions) ||
+      artifact.versions.length !== document.versions.length ||
+      document.versions.some(({ number }) => !Number.isSafeInteger(number) || number < 1) ||
+      ((requireName || artifact?.name !== undefined) && artifact?.name !== name) ||
+      (artifact?.slug !== undefined && artifact.slug !== slug) ||
+      (artifact?.issue_key !== undefined && artifact.issue_key !== (issue ?? null)) ||
+      (!issue && artifact?.project !== undefined && artifact.project !== scope)
+    ) {
+      throw new Error(`Dispatch did not return the named review snapshot ${ref}`);
+    }
+    const { markdown } = await readDocumentText(learningDispatchGet, document.id, ref);
+    if (normalizeSnapshotMarkdown(markdown) !== normalizeSnapshotMarkdown(content)) {
+      throw new Error(`The review snapshot ${ref} did not read back`);
+    }
+    return { ref, id: document.id };
+  };
+  const previous = savedLearningCommit(await journal.read(), write);
+  if (!previous) {
+    const first = await learningDispatchGet(route);
+    if (first.status === 200) return readSnapshot(first);
     if (
       first.status !== 404 &&
       !String(asObject(first.body)?.error).startsWith("ARTIFACT_NOT_FOUND:")
@@ -122,28 +174,25 @@ async function ensureSnapshot(
       throw new Error(`Cannot read the review snapshot ${ref}`);
     }
     await stop();
-    await captureKeyedDispatchCreate(
-      collection,
-      dispatchCreateKey("learning-snapshot", scope, name),
-      { name, content },
-      { timeoutMs: 30_000 }
-    );
+    if (
+      (await postLearningCreate(collection, write, { name, content })) !== "committed_no_receipt"
+    ) {
+      return readSnapshot(await learningDispatchGet(route));
+    }
   }
-  const document = await learningArtifact(ref);
-  if (
-    !(await readDocumentText(learningDispatchGet, document.id, ref)).markdown.includes(
-      content.trim()
-    )
-  ) {
-    throw new Error(`The review snapshot ${ref} did not read back`);
-  }
-  return { ref, id: document.id };
+  return attributeCommittedLearningCreate(
+    write,
+    previous,
+    async () => readSnapshot(await learningDispatchGet(route), true),
+    (fields) => journal.append(fields)
+  );
 }
 
 export async function publishUnverifiedReview(
   lesson: Lesson,
   stop: () => Promise<void>,
-  publishReview: ReviewPublisher
+  publishReview: ReviewPublisher,
+  journal: FileReviewJournal
 ): Promise<DirectReceipt> {
   const issue = /^[A-Z][A-Z0-9]*-\d+$/.test(lesson.issue) ? lesson.issue : undefined;
   if (!issue && !/^[A-Z][A-Z0-9]*$/.test(lesson.project))
@@ -153,7 +202,8 @@ export async function publishUnverifiedReview(
     issue ?? lesson.project,
     `owner-proxy-lesson-${lesson.id.toLowerCase()}-unverified.md`,
     `# Unverified principle\n\n${publishedLine}`,
-    stop
+    stop,
+    journal
   );
   const reviewAsk = await publishReview(
     issue ? `/api/v1/issues/${issue}/asks` : `/api/v1/artifacts/${snapshot.id}/asks`,
@@ -190,9 +240,10 @@ export async function publishDirect(
       scope,
       `${name}-old.md`,
       previousLine ?? "No principle line was present.",
-      stop
+      stop,
+      fileJournal
     );
-    const next = await ensureSnapshot(scope, `${name}-new.md`, publishedLine, stop);
+    const next = await ensureSnapshot(scope, `${name}-new.md`, publishedLine, stop, fileJournal);
     const reviewAsk = await publishReview(
       issue ? `/api/v1/issues/${issue}/asks` : `/api/v1/artifacts/${next.id}/asks`,
       issue ? `dispatch://${issue}` : next.ref,

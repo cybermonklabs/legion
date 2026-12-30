@@ -74,6 +74,7 @@ test.each([
             assert.equal(cmd[1], 'api');
             const path = arg('--path');
             if (path === '/api/v1/projects/SMOKE/artifacts' && arg('--method') === 'POST') {
+              assert(cmd.includes('--keyed-outcome'));
               const { name, content } = JSON.parse(await options.stdin.text());
               const slug = name.replace(/\\.md$/, '-md');
               const key = arg('--idempotency-key');
@@ -84,12 +85,14 @@ test.each([
               if (mode === 'reuse the snapshot key after a failed create' && previous === undefined && slug.endsWith('-old-md'))
                 return { code: 1, status: 503, body: {} };
               assert(!docs.has(slug), 'a known snapshot must not be created again');
-              docs.set(slug, { markdown: content, id: slug.endsWith('-new-md') ? artifact : 'da24ea29-422f-424d-9cd8-7c0c896ca329' });
-              return { body: {} };
+              const id = slug.endsWith('-new-md') ? artifact : 'da24ea29-422f-424d-9cd8-7c0c896ca329';
+              const doc = { id, name, slug, issue_key: null, project: 'SMOKE', kind: 'doc', versions: [{ number: 1 }] };
+              docs.set(slug, { ...doc, markdown: content });
+              return { body: { status: 'created', receipt: doc } };
             }
             if (path.startsWith('/api/v1/projects/SMOKE/artifacts/')) {
               const doc = docs.get(path.split('/').at(-1));
-              return doc ? { body: { id: doc.id, kind: 'doc', versions: [{ number: 1 }] } }
+              return doc ? { body: doc }
                 : { code: 1, status: 404, body: { code: 'ARTIFACT_NOT_FOUND', error: 'fixture does not yet exist' } };
             }
             if (path.includes('/text?')) {
@@ -99,15 +102,17 @@ test.each([
             }
             if (path === reviewPath + '?state=all') return { body: asks };
             if (path === reviewPath && arg('--method') === 'POST') {
+              assert(cmd.includes('--keyed-outcome'));
               const key = arg('--idempotency-key');
               assert.match(key, /^owner-proxy:[0-9a-f]{64}$/);
               assert.equal(new Set([...snapshotKeys.values(), key]).size, 3);
               if (mode === 'refuse a write when Dispatch refuses its review')
-                return { code: 1, status: 403, body: { code: 'FORBIDDEN', error: 'fixture cannot ask for review' } };
+                return { code: 1, body: { status: 'refused', code: 'FORBIDDEN' } };
               const payload = JSON.parse(await options.stdin.text());
-              const row = { ...payload, asked_of: payload.asked_of.toLowerCase(), id: ask, kind: 'question', author: { ...payload.actor, proven: true } };
+              const row = { ...payload, asked_of: payload.asked_of.toLowerCase(), id: ask, kind: 'question',
+                issue_key: null, artifact_id: artifact, author: { ...payload.actor, proven: true } };
               asks.push(row);
-              return { body: row };
+              return { body: { status: 'created', receipt: row } };
             }
             assert.equal(path, '/api/v1/asks/' + ask);
             if (interruptAfterWrite && !failedAfterWrite && (await Bun.file(file).text()).includes(publishedLine)) {
@@ -146,7 +151,7 @@ test.each([
             assert.equal(await Bun.file(file).text(), base);
           }
           if (mode === 'refuse a write when Dispatch refuses its review') {
-            await assert.rejects(publish(), /owner review ask.*did not read back/);
+            await assert.rejects(publish(), /FORBIDDEN/);
             console.log(JSON.stringify({ asks, text: await Bun.file(file).text() }));
           } else if (mode === 'honor Revert before an interrupted file write') {
             await assert.rejects(publish(async () => {

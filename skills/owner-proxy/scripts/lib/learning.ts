@@ -256,17 +256,22 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
             recordReviewIntent(ledger, plan),
             fileReviewJournal(ledger, line)
           )
-      : await publishUnverifiedReview(lesson, stop, (parent, ref, ...request) => {
-          const reviewPlan = newEntry({
-            ...actorFields(),
-            type: "principle_target",
-            project: line.project,
-            principle_id: reviewId,
-            publication_id: lesson.id,
-            target: { kind: "document", ref },
-          });
-          return recordReviewIntent(ledger, reviewPlan)(parent, ref, ...request);
-        });
+      : await publishUnverifiedReview(
+          lesson,
+          stop,
+          (parent, ref, ...request) => {
+            const reviewPlan = newEntry({
+              ...actorFields(),
+              type: "principle_target",
+              project: line.project,
+              principle_id: reviewId,
+              publication_id: lesson.id,
+              target: { kind: "document", ref },
+            });
+            return recordReviewIntent(ledger, reviewPlan)(parent, ref, ...request);
+          },
+          fileReviewJournal(ledger, { id: reviewId, project: line.project })
+        );
   if (!receipt) return { skipped: true, reason: "lesson_inactive", principle: line.id };
   const destination = receipt.destination.kind;
   if (destination === "document" && "ownerReverted" in receipt && receipt.ownerReverted) {

@@ -3,7 +3,13 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { SUBJECT_TOKEN_TYPE_GITHUB } from "@legion/cipher-client/wire";
-import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
+import {
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+  IDEMPOTENCY_REPLAYED_HEADER,
+} from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { runDispatchCli } from "../dispatch-cli";
 import { type ResultEntry, readResultsSince } from "../dispatch-session-state";
@@ -581,6 +587,247 @@ describe("a request", () => {
     expect(sent?.headers.get("Content-Type")).toBe("application/json");
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
     expect(claimsOf(sent?.headers.get("DPoP") ?? null).htm).toBe("POST");
+  });
+
+  test("an explicit idempotency key is sent unchanged on each raw API POST", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const env = jobEnvironment(broker.url, server.url, tempDir());
+    const key = "fixture:daily-review-ask";
+    const args = [
+      "api",
+      "--path",
+      "/api/v1/issues/ACME-1/comments",
+      "--method",
+      "POST",
+      "--idempotency-key",
+      key,
+      "--body-file",
+      "-",
+    ];
+    expect((await dispatch(args, env, COMMENT)).code).toBe(0);
+    expect((await dispatch(args, env, COMMENT)).code).toBe(0);
+    expect(
+      server.sent.map((request) => [request.headers.get(IDEMPOTENCY_KEY_HEADER), request.body])
+    ).toEqual([
+      [key, COMMENT],
+      [key, COMMENT],
+    ]);
+  });
+
+  test.each([
+    ["created", "created"],
+    ["replayed", "replayed"],
+    ["committed", "committed_no_receipt"],
+    ["answer-not-kept", "committed_no_receipt"],
+    ["in-flight", "in_flight"],
+    ["in-flight-then-replay", "replayed"],
+    ["refused", "refused"],
+    ["wrong-key", undefined],
+    ["no-key", undefined],
+    ["credential-echo", undefined],
+  ] as const)(
+    "reports the typed outcome for a keyed Inbox create: %s",
+    async (scenario, status) => {
+      const broker = stubBroker(300);
+      const key = "fixture:inbox-create";
+      const path = "/api/v1/issues/ACME-1/asks";
+      const body = JSON.stringify({ question: "Can we ship?", asked_of: "tester@example.com" });
+      const seen: { key: string | null; path: string; body: string }[] = [];
+      const receipt = { id: "4a7d210d-29a7-43a7-aedc-e2c67edc6f9b", opened_event_id: 42 };
+      let echoedCredential: string | null = null;
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request) {
+          seen.push({
+            key: request.headers.get(IDEMPOTENCY_KEY_HEADER),
+            path: new URL(request.url).pathname,
+            body: await request.text(),
+          });
+          const headers = { [IDEMPOTENCY_KEY_HEADER]: key };
+          if (
+            scenario === "in-flight" ||
+            (scenario === "in-flight-then-replay" && seen.length === 1)
+          ) {
+            return Response.json(
+              { code: IDEMPOTENCY_KEY_IN_FLIGHT, error: "The first request is still running." },
+              { status: 409, headers: { ...headers, "Retry-After": "1" } }
+            );
+          }
+          if (scenario === "committed") {
+            return Response.json(
+              {
+                code: IDEMPOTENCY_KEY_COMMITTED,
+                error: "The request committed without a saved answer.",
+              },
+              { status: 409, headers }
+            );
+          }
+          if (scenario === "answer-not-kept") {
+            return Response.json(
+              { code: IDEMPOTENCY_ANSWER_NOT_KEPT },
+              { status: 201, headers: { ...headers, [IDEMPOTENCY_REPLAYED_HEADER]: "?1" } }
+            );
+          }
+          if (scenario === "wrong-key") {
+            return Response.json(
+              { code: IDEMPOTENCY_KEY_COMMITTED, error: "A different key committed." },
+              { status: 409, headers: { [IDEMPOTENCY_KEY_HEADER]: "fixture:other" } }
+            );
+          }
+          if (scenario === "no-key") return Response.json(receipt, { status: 201 });
+          if (scenario === "credential-echo") {
+            echoedCredential = request.headers.get("authorization");
+            return Response.json({ ...receipt, echoedCredential }, { status: 201, headers });
+          }
+          if (scenario === "refused") {
+            return Response.json(
+              { code: "ASSIGNEE_NOT_ALLOWED", error: "The addressee is unknown." },
+              { status: 400, headers }
+            );
+          }
+          return Response.json(receipt, {
+            status: 201,
+            headers:
+              scenario === "created"
+                ? headers
+                : { ...headers, [IDEMPOTENCY_REPLAYED_HEADER]: "?1" },
+          });
+        },
+      });
+      try {
+        const answer = await dispatch(
+          [
+            "api",
+            "--method",
+            "POST",
+            "--path",
+            path,
+            "--idempotency-key",
+            key,
+            "--keyed-outcome",
+            "--body-file",
+            "-",
+          ],
+          jobEnvironment(broker.url, server.url.origin, tempDir()),
+          body
+        );
+        expect(answer.code, answer.stdout).toBe(
+          status === undefined || status === "refused" ? 1 : 0
+        );
+        if (status === undefined) {
+          expect(() => JSON.parse(answer.stdout)).toThrow();
+        } else {
+          expect(JSON.parse(answer.stdout)).toEqual(
+            status === "created" || status === "replayed"
+              ? { status, receipt }
+              : status === "refused"
+                ? { status, code: "ASSIGNEE_NOT_ALLOWED" }
+                : { status }
+          );
+        }
+        if (scenario === "credential-echo") {
+          expect(echoedCredential).toBeTruthy();
+          expect(`${answer.stdout}${answer.stderr}`).not.toContain(echoedCredential ?? "");
+        }
+        expect(seen.length).toBeGreaterThanOrEqual(scenario.startsWith("in-flight") ? 2 : 1);
+        for (const request of seen) expect(request).toEqual({ key, path, body });
+        if (scenario !== "in-flight")
+          expect(seen).toHaveLength(scenario === "in-flight-then-replay" ? 2 : 1);
+      } finally {
+        server.stop(true);
+      }
+    },
+    25_000
+  );
+
+  test.each([
+    ["GET", "/api/v1/issues/ACME-1/comments", "fixture-key"],
+    ["PUT", "/api/v1/issues/ACME-1/comments", "fixture-key"],
+    ["POST", "/api/v2/session-moves", "fixture-key"],
+    ["POST", "/api/v1/issues/ACME-1/comments", "contains spaces"],
+  ])(
+    "refuses an explicit idempotency key on %s %s with %s before opening a connection",
+    async (method, path, key) => {
+      const broker = stubBroker(300);
+      const server = stubDispatch();
+      const args = ["api", "--path", path, "--idempotency-key", key];
+      if (method !== "GET") args.push("--method", method);
+      const answer = await dispatch(args, jobEnvironment(broker.url, server.url, tempDir()));
+      expect(answer.code).toBe(2);
+      expect(server.sent).toEqual([]);
+    }
+  );
+
+  test("a typed POST without an idempotency key sends nothing", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const answer = await dispatch(
+      ["api", "--method", "POST", "--path", "/api/v1/issues/ACME-1/asks", "--keyed-outcome"],
+      jobEnvironment(broker.url, server.url, tempDir())
+    );
+    expect(answer.code).toBe(2);
+    expect(server.sent).toEqual([]);
+  });
+
+  test("only the keyed v2 approval correction route can send a typed v2 POST", async () => {
+    const broker = stubBroker(300);
+    const key = "fixture:approval-correction";
+    const ask = "4a7d210d-29a7-43a7-aedc-e2c67edc6f9b";
+    const path = `/api/v2/asks/${ask}/approval-review-corrections?session=fixture`;
+    const receipt = { ask: { id: ask }, reviews: [{ id: "correction-review" }] };
+    const sent: { method: string; path: string; key: string | null; body: string }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const { pathname, search } = new URL(request.url);
+        sent.push({
+          method: request.method,
+          path: pathname + search,
+          key: request.headers.get(IDEMPOTENCY_KEY_HEADER),
+          body: await request.text(),
+        });
+        return Response.json(receipt, { status: 201, headers: { [IDEMPOTENCY_KEY_HEADER]: key } });
+      },
+    });
+    const env = jobEnvironment(broker.url, server.url.origin, tempDir());
+    const keyed = ["--idempotency-key", key, "--keyed-outcome"];
+    try {
+      const denied = [
+        ["POST", path, []],
+        ["POST", path, ["--idempotency-key", key]],
+        ["POST", path, ["--keyed-outcome"]],
+        ["POST", path.replace(ask, "not-a-uuid"), keyed],
+        ["POST", `/api/v2/asks/${ask}/answer`, keyed],
+        ["PATCH", path, keyed],
+        ["POST", `${path}#unwanted-fragment`, keyed],
+      ] as const;
+      for (const [method, target, options] of denied) {
+        const result = await dispatch(
+          ["api", "--method", method, "--path", target, ...options],
+          env
+        );
+        expect(result.code, result.stdout).toBe(2);
+      }
+      expect(sent).toEqual([]);
+
+      const body = JSON.stringify({
+        state: "changes_requested",
+        reason: "Use the settled version.",
+      });
+      const result = await dispatch(
+        ["api", "--method", "POST", "--path", path, ...keyed, "--body-file", "-"],
+        env,
+        body
+      );
+      expect(result.code, result.stdout).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ status: "created", receipt });
+      expect(sent).toEqual([{ method: "POST", path, key, body }]);
+    } finally {
+      server.stop(true);
+    }
   });
 
   test("--method POST sends standard input with --body-file -, and reads none without it", async () => {

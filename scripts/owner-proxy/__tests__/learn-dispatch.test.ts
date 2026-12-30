@@ -25,13 +25,14 @@ const request = new URL(path, 'http://dispatch.fixture.invalid');
 const route = request.pathname;
 let answer;
 if (args[0] !== 'api') throw new Error('Unexpected Dispatch command ' + args[0]);
+if (args.includes('--method')) throw new Error('Unexpected Dispatch write ' + path);
 if (route === '/api/v1/events/log') {
-  answer = request.searchParams.get('after') === '10'
+  answer = !state.empty && request.searchParams.get('after') === '10'
     ? [{ id: 11, type: 'ask.answered', kind: 'question', project: 'SMOKE' }] : [];
 } else if (route === '/api/v2/events/11' && request.searchParams.get('assignee') === 'me' && request.searchParams.get('kind') === 'ask') {
   answer = state;
 } else if (route === '/api/v1/inbox' && request.searchParams.get('kind') === 'ask' && request.searchParams.get('waiting_on') === 'human') {
-  answer = [];
+  answer = state.empty && request.searchParams.get('confirm_empty') === 'true' ? { status: 'none_waiting' } : [];
 } else if (route === '/api/v1/asks/' + state.payload.id) {
   answer = { ask: state.payload };
 } else {
@@ -47,6 +48,7 @@ async function executable(path: string, content: string) {
 
 test.each([
   "token",
+  "empty_day",
   "browser",
   "correction",
   "agreeing_sample",
@@ -135,6 +137,7 @@ console.log(JSON.stringify(output));
             }
           : previous;
       const agreeingSample = variant === "agreeing_sample";
+      const empty = variant === "empty_day";
       const statePath = join(dir, `${variant}.json`);
       const ledgerPath = join(dir, `${variant}.md`);
       const config = join(dir, `${variant}.yaml`);
@@ -143,6 +146,7 @@ console.log(JSON.stringify(output));
       await writeFile(
         statePath,
         JSON.stringify({
+          empty,
           id: 11,
           type: "ask.answered",
           project: "SMOKE",
@@ -186,6 +190,21 @@ console.log(JSON.stringify(output));
           session: "fixture",
         })
       );
+      const seeded = empty
+        ? await ledger.append(
+            newEntry({
+              type: "principle_line",
+              kind: "proxy",
+              actor: "agent:fixture",
+              session: "fixture",
+              project: "SMOKE",
+              line: "Keep the rollout reversible.",
+              destination: "report",
+              answer_id: "fixture-prior-answer",
+              answer_link: item,
+            })
+          )
+        : undefined;
       const confirm = async () =>
         ledger.append(
           newEntry({
@@ -287,6 +306,18 @@ console.log(JSON.stringify(output));
         return JSON.parse(stdout);
       };
       let wake = await invoke("wake");
+      if (seeded) {
+        expect(wake.work.filter((row: { reason: string }) => row.reason === "teach")).toEqual([]);
+        const entries = await ledger.readDays();
+        expect(entries.filter((entry) => entry.type === "principle_line")).toEqual([seeded]);
+        expect(
+          entries.filter((entry) =>
+            ["owner_answer", "principle_update", "principle_retired"].includes(entry.type)
+          )
+        ).toEqual([]);
+        expect(await readFile(config, "utf8")).toBe(configText);
+        return;
+      }
       expect(wake.cursor).toBe(11);
       if (variant === "late_confirmation") {
         expect(wake.work.filter((row: { reason: string }) => row.reason === "teach")).toEqual([]);

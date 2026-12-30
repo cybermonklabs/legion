@@ -165,29 +165,42 @@ export function dispatchLesson(
           : latest,
       undefined
     );
+  const checkpoint =
+    sent?.type === "review_repaired"
+      ? records.findLast(
+          (entry) =>
+            entry.type === "review_repair_attempt" &&
+            entry.stage === "repaired" &&
+            entry.repair_of === sent.entry_id &&
+            typeof entry.correction_id === "string" &&
+            entry.correction_id === sent.correction_id
+        )
+      : undefined;
+  if (
+    sent &&
+    checkpoint &&
+    (!checkpointIds.has(checkpoint.id) || !isCompletedRepairAlias(sent, checkpoint))
+  )
+    return;
+  const source = checkpoint ?? sent;
   const priorAnswer = asObject(event.previousAnswer);
   let trigger: Trigger = "direct";
   let corrects: string | undefined;
-  if (sent || asObject(priorAnswer?.act)) {
+  if (source || asObject(priorAnswer?.act)) {
     if (
-      !sent ||
+      !source ||
       !priorAnswer ||
       !(
-        (sent.type === "confirmed" &&
-          matchesConfirmedDispatchAnswer(sent, priorAnswer, event.id)) ||
-        ((sent.type === "review_repaired" || checkpointIds.has(sent.id)) &&
-          matchesRepairedDispatchAnswer(sent, priorAnswer, event.id, ref, owner))
+        (source.type === "confirmed" &&
+          matchesConfirmedDispatchAnswer(source, priorAnswer, event.id)) ||
+        ((source.type === "review_repaired" || checkpointIds.has(source.id)) &&
+          matchesRepairedDispatchAnswer(source, priorAnswer, event.id, ref, owner))
       ) ||
-      sameDispatchAnswer(answer, priorAnswer, sent.type !== "confirmed") !== false
+      sameDispatchAnswer(answer, priorAnswer) !== false
     )
       return;
     trigger = "correction";
-    const checkpoint = checkpoints.findLast(
-      (entry) =>
-        isCompletedRepairAlias(sent, entry) &&
-        matchesRepairedDispatchAnswer(entry, priorAnswer, event.id, ref, owner)
-    );
-    corrects = checkpoint?.id ?? sent.id;
+    corrects = source.id;
   } else if (verdict?.sample === true) {
     if (comparedDecision(kind, answer, verdict) !== false) return;
     trigger = "sampled_disagreement";

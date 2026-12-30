@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { coverHadStopped } from "../../../skills/owner-proxy/scripts/lib/learning-github-answer.ts";
+import task6Rows from "./fixtures/t7-task6-captured-rows.json";
 
 const module = new URL(
   "../../../skills/owner-proxy/scripts/lib/learning-github-answer.ts",
@@ -119,6 +120,7 @@ function observeReviews(probe: string) {
     const at = "2026-01-02T11:00:00.000Z";
     const repo = ${JSON.stringify(repo)};
     const responses = new Map();
+    const reads = [];
     const observation = (id, body, number = 7, project = "SMOKE") => {
       const kind = "code_owner_reviews";
       const item = "https://github.com/" + repo + "/pull/" + number;
@@ -134,6 +136,7 @@ function observeReviews(probe: string) {
       const path = cmd.at(-1);
       if (cmd.slice(0, -1).join(" ") !== "gh api --hostname github.com --include --method GET" ||
           !responses.has(path)) throw new Error("Unexpected local command: " + cmd.join(" "));
+      reads.push(path);
       const review = responses.get(path);
       const status = review ? "200 OK" : "403 Forbidden";
       return {
@@ -197,4 +200,35 @@ test("an unreadable review is reported and the next project's review is still le
     },
   ]);
   expect(writes).toMatchObject([{ type: "owner_answer", link: `${pull}#pullrequestreview-18` }]);
+});
+
+test("captured Task 6 receipts teach from the later personal review on the same head", () => {
+  const { before, writes, replay, reads } = observeReviews(`
+    config.owner = { github: "reviewer", email: "reviewer@example.test" };
+    const rows = ${JSON.stringify(task6Rows)};
+    const personal = rows.find((row) => row.decision?.outcome === "changes_requested");
+    const proxy = rows.find((row) => row.decision?.outcome === "approved");
+    if (!personal || !proxy || personal.revision !== proxy.revision) throw new Error("Missing same-head receipts");
+    responses.set("repos/" + repo + "/pulls/23/reviews/305", {
+      id: 305, state: "CHANGES_REQUESTED", user: { login: "reviewer" },
+      body: "Please update the patch.", commit_id: personal.revision,
+      html_url: personal.decision.receipt, submitted_at: personal.decision.at,
+    });
+    const before = await observe(rows.filter((row) => row !== personal));
+    const writes = await observe(rows);
+    const replay = await observe([...rows, ...writes]);
+    return { before, writes, replay, reads };
+  `);
+  expect(before).toEqual([]);
+  expect(writes).toMatchObject([
+    {
+      type: "owner_answer",
+      trigger: "correction",
+      answer: "Please update the patch.",
+      link: `https://github.com/${repo}/pull/23#pullrequestreview-305`,
+      corrects: task6Rows.find((row) => row.type === "confirmed")?.id,
+    },
+  ]);
+  expect(replay).toEqual([]);
+  expect(reads).toEqual([`repos/${repo}/pulls/23/reviews/305`]);
 });

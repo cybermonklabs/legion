@@ -1,6 +1,5 @@
 import {
   captureCommand,
-  captureKeyedDispatchCreate,
   type DispatchGet,
   dispatchApiAnswer,
   dispatchCreateKey,
@@ -8,6 +7,13 @@ import {
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession } from "./failure-report.ts";
 import { asObject } from "./json.ts";
+import {
+  attributeCommittedLearningCreate,
+  type LearningDispatchCreate,
+  postLearningCreate,
+  reportCommittedLearningCreate,
+  savedLearningCommit,
+} from "./learning-dispatch-create.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 import type { Owner } from "./learning-types.ts";
 import type { Ledger } from "./ledger.ts";
@@ -73,13 +79,19 @@ async function findReviewAsk(intents: readonly ReviewIntent[]) {
   const asks = asObject(response.body)?.asks ?? response.body;
   if (response.status !== 200 || !Array.isArray(asks))
     throw new Error(`Cannot read prior review asks for ${first.ref}`);
+  const container = first.parent.split("/").at(-2);
+  const containerField = first.parent.startsWith("/api/v1/issues/") ? "issue_key" : "artifact_id";
   const matches = new Set<string>();
   for (const value of asks) {
     const ask = asObject(value);
     const author = asObject(ask?.author);
+    const askContainer = ask?.[containerField];
+    const target = ask?.asked_of ?? ask?.waiting_on_person;
     if (
       ask?.kind !== "question" ||
-      String(ask.asked_of ?? ask.waiting_on_person ?? "").toLowerCase() !== first.owner ||
+      (askContainer !== undefined && askContainer !== container) ||
+      typeof target !== "string" ||
+      target.toLowerCase() !== first.owner ||
       author?.kind !== "session" ||
       author.proven !== true ||
       !intents.some((intent) => intent.session === author.id)
@@ -121,6 +133,18 @@ function reviewKey(row: ProxyEntry) {
   return JSON.stringify([row.principle_id, row.publication_id]);
 }
 
+function reviewWrite(plan: ProxyEntry, ref: string): LearningDispatchCreate {
+  return {
+    key: dispatchCreateKey(
+      "learning-review",
+      String(plan.principle_id ?? plan.id),
+      String(plan.publication_id)
+    ),
+    ref,
+    operation: "learning_review_ask",
+  };
+}
+
 export function recordReviewIntent(ledger: Ledger, plan: ProxyEntry) {
   return async (
     parent: string,
@@ -131,14 +155,42 @@ export function recordReviewIntent(ledger: Ledger, plan: ProxyEntry) {
     options?: { label: string; description: string }[],
     recoverOnly = false
   ) => {
-    const records = (await ledger.readDays()).filter((row) => reviewKey(row) === reviewKey(plan));
+    const all = await ledger.readDays();
+    const records = all.filter((row) => reviewKey(row) === reviewKey(plan));
     const previous = records.flatMap((row) => reviewIntent(row) ?? []);
     const request = { parent, ref, question, owner: owner.email.toLowerCase() };
     if (previous.some((intent) => !sameReviewContainer(intent, request)))
       throw new Error("The owner or parent of the saved review ask changed");
-    const savedAsk = records.findLast(learningReviewAskId)?.review_ask;
-    if (typeof savedAsk === "string") return savedAsk;
-    let ask = await findReviewAsk(previous);
+    const write = reviewWrite(plan, ref);
+    const committed = savedLearningCommit(all, write);
+    const recordCommit = (fields: Record<string, unknown>) => {
+      const session = proxySession();
+      return ledger.append(
+        newEntry({
+          ...fields,
+          kind: "proxy",
+          session,
+          actor: `agent:${session}`,
+          project: plan.project,
+          principle_id: plan.principle_id,
+        })
+      );
+    };
+    const saved = records.findLast(learningReviewAskId)?.review_ask;
+    if (typeof saved === "string") {
+      if (committed) {
+        await attributeCommittedLearningCreate(write, committed, async () => saved, recordCommit);
+      }
+      return saved;
+    }
+    let ask = committed
+      ? await attributeCommittedLearningCreate(
+          write,
+          committed,
+          () => findReviewAsk(previous),
+          recordCommit
+        )
+      : await findReviewAsk(previous);
     if (!ask && recoverOnly) return undefined;
     if (!ask && previous.length)
       throw new Error(`Delivery of the owner review ask for ${ref} remains uncertain`);
@@ -147,22 +199,21 @@ export function recordReviewIntent(ledger: Ledger, plan: ProxyEntry) {
       await stop();
       await saveIntent(ledger, plan, intent);
       await stop();
-      await captureKeyedDispatchCreate(
-        parent,
-        dispatchCreateKey(
-          "learning-review",
-          String(plan.principle_id ?? plan.id),
-          String(plan.publication_id)
-        ),
-        {
-          asked_of: owner.email,
-          question: intent.question,
-          options,
-          actor: { kind: "session", id: intent.session },
-        },
-        { timeoutMs: 30_000 }
-      );
-      ask = await findReviewAsk([intent]);
+      const outcome = await postLearningCreate(parent, write, {
+        asked_of: owner.email,
+        question: intent.question,
+        options,
+        actor: { kind: "session", id: intent.session },
+      });
+      ask =
+        outcome === "committed_no_receipt"
+          ? await attributeCommittedLearningCreate(
+              write,
+              undefined,
+              () => findReviewAsk([intent]),
+              recordCommit
+            )
+          : await findReviewAsk([intent]);
     }
     if (!ask) throw new Error(`The owner review ask for ${ref} did not read back`);
     if (!records.some((row) => learningReviewAskId(row) === reviewAskId(ask))) {
@@ -206,6 +257,9 @@ export async function recoverReviewAsks(
     else pending.set(key, { plan: row, intents: [intent] });
   }
   for (const { plan, intents } of pending.values()) {
+    const write = reviewWrite(plan, intents[0].ref);
+    const committed = savedLearningCommit(records, write);
+    if (committed) await reportCommittedLearningCreate(write, committed);
     let ask: string | undefined;
     try {
       ask = await findReviewAsk(intents);

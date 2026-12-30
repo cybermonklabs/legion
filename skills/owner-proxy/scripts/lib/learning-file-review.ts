@@ -4,6 +4,7 @@ import { asObject } from "./json.ts";
 import {
   commitPrinciplesEdit,
   discardPrinciplesStage,
+  discardUnreferencedPrinciplesStages,
   isPrinciplesStage,
   principlesRenameCommitted,
   stagePrinciplesEdit,
@@ -106,7 +107,15 @@ async function appendFileEdit(
 
 async function readFileReviewState(journal: FileReviewJournal, path: string, stop: Stop) {
   await stop();
-  const records = (await journal.read()).filter(
+  const history = await journal.read();
+  if (
+    !history.some(
+      (row) =>
+        row.id === journal.principleId || (row.principle_id ?? row.line_id) === journal.principleId
+    )
+  )
+    throw new Error("The principles file review is missing from the ledger");
+  const records = history.filter(
     (row) => (row.principle_id ?? row.line_id) === journal.principleId
   );
   const complete = records.some((row) => restoredFilePrinciple(row) === journal.principleId);
@@ -144,7 +153,7 @@ async function readFileReviewState(journal: FileReviewJournal, path: string, sto
     if (row.state === "committed") committed.add(operation);
     if (row.state === "unchanged") unchanged.add(operation);
     if (row.state === "prepared") {
-      if (!isPrinciplesStage(row.stage))
+      if (!isPrinciplesStage(path, row.stage))
         throw new Error("Missing principles file staging directory");
       if (settled.has(row.id)) {
         await discardPrinciplesStage(path, row.stage);
@@ -155,6 +164,14 @@ async function readFileReviewState(journal: FileReviewJournal, path: string, sto
       if (moved) committed.add(operation);
     }
   }
+  await discardUnreferencedPrinciplesStages(
+    path,
+    new Set(
+      history.flatMap((row) =>
+        row.type === "principle_file_change" && typeof row.stage === "string" ? [row.stage] : []
+      )
+    )
+  );
   return { complete, retirement, legacy, committed, unchanged };
 }
 
@@ -167,7 +184,7 @@ async function finishFileRestore(
   state: ReviewState,
   stop: Stop
 ) {
-  if (!state.retirement) {
+  if (state.retirement?.reason !== "owner_reverted_file") {
     await stop();
     await journal.append({
       type: "principle_retired",
@@ -195,9 +212,11 @@ export async function reconcileReviewedFile(
 ): Promise<void> {
   await withPrinciplesFileLock(review.path, async (path) => {
     const state = await readFileReviewState(journal, path, stop);
-    if (state.complete || (state.retirement && state.retirement.reason !== "owner_reverted_file"))
-      return;
-    if (state.retirement || (await ownerRevertedFile(review, owner)))
+    if (state.complete) return;
+    if (
+      state.retirement?.reason === "owner_reverted_file" ||
+      (await ownerRevertedFile(review, owner))
+    )
       await finishFileRestore(path, review, journal, state, stop);
   });
 }
@@ -212,12 +231,16 @@ export async function publishReviewedFile(
   await stop();
   return withPrinciplesFileLock(review.path, async (path) => {
     const state = await readFileReviewState(journal, path, stop);
-    if (state.retirement && state.retirement.reason !== "owner_reverted_file") return "retired";
     if (state.complete) return "owner_reverted";
-    if (state.retirement || reverted || (await ownerRevertedFile(review, owner))) {
+    if (
+      state.retirement?.reason === "owner_reverted_file" ||
+      reverted ||
+      (await ownerRevertedFile(review, owner))
+    ) {
       await finishFileRestore(path, review, journal, state, stop);
       return "owner_reverted";
     }
+    if (state.retirement) return "retired";
     if (!state.committed.has("publish") && !state.unchanged.has("publish")) {
       if (
         !state.legacy ||

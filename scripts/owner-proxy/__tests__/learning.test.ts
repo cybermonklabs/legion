@@ -157,7 +157,7 @@ test("a replaced answer without an ID must carry the confirmed judge's proven se
 });
 
 test("matching the actual confirmed answer teaches nothing even if the earlier verdict differs", () => {
-  const applied = { ...earlierAnswer, selected: ["Keep"] };
+  const applied = { ...earlierAnswer, selected: ["Keep"], text: "Use the reversible option." };
   const confirmed = { ...earlierAct, receipt: { answer: applied } };
   const agreeing = { ...event, previousAnswer: applied };
   expect(dispatchLesson(agreeing, "questions", owner, [earlierVerdict, confirmed])).toBeUndefined();

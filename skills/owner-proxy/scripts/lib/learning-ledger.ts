@@ -140,15 +140,23 @@ export async function reconcileLearning(
       .filter((row) => row.type === "principle_retired" && row.reason === "owner_reverted_file")
       .map((row) => row.principle_id ?? row.line_id)
   );
-  const revertedLines = records
+  const replaced = new Set(
+    records
+      .filter((row) => row.type === "principle_retired" && row.reason === "replaced")
+      .map((row) => row.principle_id ?? row.line_id)
+  );
+  const retiredReviews = records
     .filter(
-      (line) => line.type === "principle_line" && reverted.has(line.id) && !restored.has(line.id)
+      (line) =>
+        line.type === "principle_line" &&
+        (reverted.has(line.id) || replaced.has(line.id)) &&
+        !restored.has(line.id)
     )
     .reverse();
   const stop = async () => {
     await requireLearningLive(config, ledger);
   };
-  for (const line of [...revertedLines, ...activePrincipleLines(records)]) {
+  for (const line of [...retiredReviews, ...activePrincipleLines(records)]) {
     if (project !== undefined && line.project !== project) continue;
     const publication = latestPublication(records, line.id);
     const plan = publication?.receipt
@@ -188,6 +196,7 @@ export async function reconcileLearning(
         );
         continue;
       }
+      if (replaced.has(line.id)) continue;
       if (plan) {
         const pending = await checkPendingDirect(plan, line, config.owner);
         review = pending?.review;

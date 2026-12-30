@@ -3,6 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
+import { t7AnswerRegressions } from "./fixtures/t7-answer-regressions.ts";
+import { t7KeyedRegressions } from "./fixtures/t7-keyed-attribution.ts";
+import { t7PriorRegressions } from "./fixtures/t7-prior-regressions.ts";
 
 const lib = (file: string) =>
   new URL(`../../../skills/owner-proxy/scripts/lib/${file}.ts`, import.meta.url).pathname;
@@ -11,6 +14,12 @@ const cases = [
   { name: "before the first file plan", legacy: "no plan" },
   { name: "a plan before review delivery", legacy: "no ask" },
   { name: "publish stage before intent", operation: "publish", cut: "before intent" },
+  {
+    name: "cleanup removes an intentless stage at publisher restart",
+    operation: "publish",
+    cut: "before intent",
+    reapStage: true,
+  },
   { name: "publish intent without read-back", operation: "publish", cut: "after intent append" },
   { name: "publish intent before rename", operation: "publish", cut: "before rename" },
   {
@@ -26,6 +35,7 @@ const cases = [
   { name: "an owner-authored line already present before publication", legacy: "new no-op" },
   { name: "Revert before a new publisher acquires the lock", legacy: "new fenced" },
   { name: "replacement retires a new publisher without an owner Revert", legacy: "new replaced" },
+  { name: "Round 6 native Revert wins over replacement", legacy: "new native revert" },
   { name: "restore stage before intent", operation: "restore", cut: "before intent" },
   { name: "restore intent without read-back", operation: "restore", cut: "after intent append" },
   { name: "restore intent before rename", operation: "restore", cut: "before rename" },
@@ -60,16 +70,15 @@ const cases = [
   { name: "an edited path points to another file", legacy: "changed path" },
 ];
 
-test.each(cases)(
-  "principles file restart preserves the expected text after $name",
-  async (scenario) => {
-    const dir = await mkdtemp(join(tmpdir(), "owner-proxy-file-recovery-"));
-    try {
-      const program = `
+async function runFileScenario(scenario: (typeof cases)[number]) {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-file-recovery-"));
+  try {
+    const program = `
       import assert from 'node:assert/strict';
       import { readdir, rename, symlink, unlink, writeFile } from 'node:fs/promises';
       import { join } from 'node:path';
       import { newEntry } from ${JSON.stringify(lib("entry"))};
+      import { stagePrinciplesEdit, withPrinciplesFileLock } from ${JSON.stringify(lib("learning-file"))};
       import { publishReviewedFile } from ${JSON.stringify(lib("learning-file-review"))};
       import { fileReviewJournal, reconcileLearning } from ${JSON.stringify(lib("learning-ledger"))};
       const dir = ${JSON.stringify(dir)};
@@ -92,6 +101,7 @@ test.each(cases)(
       const principle = newEntry({ ...metadata, type: 'principle_line', line, answer_links: [answer] });
       const rows = [principle];
       let reverted = false;
+      let hideHistory = false;
       let armed = false;
       let hit = false;
       let reads = 0;
@@ -118,6 +128,7 @@ test.each(cases)(
       const ledger = {
         append,
         readDays: async () => {
+          if (hideHistory) return [];
           const last = rows.at(-1);
           if (last?.operation === 'restore' && last.state === 'prepared' &&
               (trip('before rename', last) || trip('before sync', last))) {
@@ -166,6 +177,8 @@ test.each(cases)(
         return errors;
       };
       const publisher = () => publishReviewedFile(review, owner, stop, journal);
+      const stages = async () => (await readdir(dir)).filter((name) => name.startsWith('.owner-proxy-learn-'));
+      const preservedStages = [];
       const retry = async (crashedOperation, state) => {
         if (scenario.cut) {
           const expected = scenario.cut === 'file changed' ? /file changed during the edit/ :
@@ -216,7 +229,8 @@ test.each(cases)(
           intent_id: 'missing-intent' });
       if (legacy === 'restore marker') await record({ type: 'principle_file_restored', link: ref });
       const staleActive = rows.filter((row) => row.type !== 'principle_retired' && row.type !== 'principle_file_restored');
-      await writeFile(path, legacy && legacy !== 'new fenced' && legacy !== 'new replaced' ? published : base);
+      const startsPublished = legacy && !['new fenced', 'new replaced', 'new native revert'].includes(legacy);
+      await writeFile(path, startsPublished ? published : base);
       if (legacy === 'changed path') {
         const other = join(dir, 'owner-edited.md');
         await writeFile(other, published);
@@ -230,6 +244,32 @@ test.each(cases)(
         const committed = !['before intent','after intent append','before rename','file changed'].includes(scenario.cut);
         let expected = scenario.cut === 'file changed' ? neighbor(base) : base;
         assert.equal(await Bun.file(path).text(), committed ? published : expected);
+        if (scenario.reapStage) {
+          const abandoned = await stages();
+          assert.equal(abandoned.length, 1, 'The crash left one private stage');
+          assert(!rows.some((row) => row.state === 'prepared'));
+          const sibling = join(dir, 'sibling.md');
+          await writeFile(sibling, base);
+          const stage = (file) => withPrinciplesFileLock(file, (locked) => stagePrinciplesEdit(locked, publishedLine));
+          const foreign = await stage(sibling);
+          const referenced = await stage(path);
+          assert(foreign && referenced);
+          preservedStages.push(foreign.name, referenced.name);
+          await record({ type: 'principle_file_change', principle_id: 'different-principle',
+            path, operation: 'publish', state: 'prepared', stage: referenced.name });
+          reverted = true;
+          hideHistory = true;
+          await assert.rejects(publisher(), /principles file review is missing from the ledger/);
+          assert.equal(await Bun.file(path).text(), base);
+          assert((await stages()).includes(abandoned[0]));
+          hideHistory = false;
+          assert.equal(await publisher(), 'owner_reverted');
+          assert.equal(await Bun.file(path).text(), base);
+          assert.deepEqual((await stages()).sort(), preservedStages.slice().sort(),
+            'Restart removes only the unreferenced stage belonging to this file');
+          assert.equal(await Bun.file(join(dir, foreign.name, 'staged')).text(), published);
+          assert.equal(await Bun.file(join(dir, referenced.name, 'staged')).text(), published);
+        }
         if (!committed) {
           expected = scenario.cut === 'file changed' ? neighbor(published) : published;
           await writeFile(path, expected);
@@ -254,6 +294,27 @@ test.each(cases)(
         assert.deepEqual(await reconcile(), []);
         assert.equal(await Bun.file(path).text(), committed
           ? (scenario.replace ? neighbor(published) : published) : base);
+      } else if (legacy === 'new native revert') {
+        assert.equal(await publisher(), 'published');
+        const successor = newEntry({ ...metadata, type: 'principle_line', line: 'Check backups.' });
+        await append(successor);
+        const active = rows.slice();
+        await record({ type: 'principle_retired', reason: 'replaced', replaced_by: successor.id, link: ref });
+        const retired = rows.slice();
+        assert.deepEqual(await reconcile(), []);
+        assert.equal(await Bun.file(path).text(), published, 'Proxy replacement cannot restore the file');
+        reverted = true;
+        for (const snapshot of [retired, active]) {
+          rows.splice(0, rows.length, ...retired);
+          await writeFile(path, published);
+          assert.deepEqual(await reconcile(snapshot.slice()), []);
+          assert.equal(await Bun.file(path).text(), base, 'Native Revert removes the superseded line');
+          assert(rows.some((row) => row.type === 'principle_retired' && row.reason === 'owner_reverted_file'));
+        }
+        rows.splice(0, rows.length, ...retired);
+        await writeFile(path, published);
+        assert.equal(await publisher(), 'owner_reverted');
+        assert.equal(await Bun.file(path).text(), base);
       } else if (legacy === 'new replaced') {
         assert.equal(await publisher(), 'retired');
         assert.equal(await Bun.file(path).text(), base);
@@ -300,28 +361,47 @@ test.each(cases)(
         }
         assert.equal(rows.filter((row) => row.type === 'principle_file_restored').length, 1);
       }
-      const pending = legacy === 'lost stage' ? [] : rows.filter((row) => row.state === 'prepared');
+      const pending = legacy === 'lost stage' ? [] : rows.filter((row) =>
+        row.state === 'prepared' && row.principle_id === principle.id);
       for (const intent of pending) {
         assert.equal(rows.filter((row) => row.intent_id === intent.id).length, 1);
       }
-      const stages = (await readdir(dir)).filter((name) => name.startsWith('.owner-proxy-learn-'));
-      const orphanCount = scenario.cut === 'before intent' ? 1 : 0;
-      assert.equal(stages.length, orphanCount, 'Only an unjournaled, uncommitted stage may be left after interruption');
+      const remaining = await stages();
+      if (scenario.cut === 'before intent' && !scenario.reapStage) {
+        assert(remaining.length <= 1 && remaining.every((name) => !pending.some((row) => row.stage === name)));
+      } else {
+        assert.deepEqual(remaining.sort(), preservedStages.sort());
+      }
       console.log('recovery verified');
     `;
-      const result = Bun.spawnSync([process.execPath, "-e", program], {
-        env: {
-          ...process.env,
-          ...attestDispatchFixture(dir, "http://127.0.0.1:32587"),
-          OMP_SESSION_ID: "fixture-file-recovery",
-          XDG_STATE_HOME: dir,
-        },
-      });
-      expect(result.exitCode, result.stderr.toString()).toBe(0);
-      expect(result.stdout.toString()).toContain("recovery verified");
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  },
-  30_000
-);
+    const result = Bun.spawnSync([process.execPath, "-e", program], {
+      env: {
+        ...process.env,
+        ...attestDispatchFixture(dir, "http://127.0.0.1:32587"),
+        OMP_SESSION_ID: "fixture-file-recovery",
+        XDG_STATE_HOME: dir,
+      },
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stdout.toString()).toContain("recovery verified");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const learningRegressions = [
+  ...cases.map((scenario) => ({
+    name: `principles file restart preserves the expected text after ${scenario.name}`,
+    run: () => runFileScenario(scenario),
+    timeout: 30_000,
+    concurrent: false,
+  })),
+  ...t7AnswerRegressions.map((row) => ({ ...row, timeout: 30_000, concurrent: false })),
+  ...t7KeyedRegressions.map((row) => ({ ...row, timeout: 30_000, concurrent: false })),
+  ...t7PriorRegressions.map((row) => ({ ...row, concurrent: true })),
+];
+
+for (const { name, run, timeout, concurrent } of learningRegressions) {
+  const register = concurrent ? test.concurrent : test;
+  register(name, run, timeout);
+}

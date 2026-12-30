@@ -360,29 +360,37 @@ test.each([
       const askPaths = ['/api/v1/issues/EX-7/asks', '/api/v1/artifacts/' + artifact + '/asks'];
       let response;
       if (['/api/v1/issues/EX-7/artifacts', '/api/v1/projects/EX/artifacts'].includes(route) && arg('--method') === 'POST') {
+        if (!args.includes('--keyed-outcome')) throw new Error('Review snapshot needs a typed outcome');
         if (state.snapshot) throw new Error('Repeated review snapshot write');
         const { name, content } = JSON.parse(await Bun.stdin.text());
         const key = arg('--idempotency-key');
         if (!/^owner-proxy:[0-9a-f]{64}$/.test(key)) throw new Error('Review snapshot needs a stable key');
-        state.snapshot = { slug: name.replace(/\\.md$/, '-md'), markdown: content, key };
-        response = {};
+        const slug = name.replace(/\\.md$/, '-md');
+        const doc = { id: artifact, name, slug, project: 'EX',
+          issue_key: route.includes('/issues/') ? 'EX-7' : null, kind: 'doc', versions: [{ number: 1 }] };
+        state.snapshot = { ...doc, markdown: content, key };
+        response = { status: 'created', receipt: doc };
       } else if (/^\\/api\\/v1\\/(?:issues\\/EX-7|projects\\/EX)\\/artifacts\\//.test(route)) {
         if (!state.snapshot || !route.endsWith('/' + state.snapshot.slug)) {
           console.error('dispatch: status: 404');
           process.exit(1);
         }
-        response = { id: artifact, kind: 'doc', versions: [{ number: 1 }] };
+        response = state.snapshot;
       } else if (route.startsWith('/api/v1/artifacts/' + artifact + '/text')) {
         response = { markdown: state.snapshot.markdown, token: 'snapshot', blocks: [] };
       } else if (askPaths.some((path) => route === path + '?state=all')) {
         response = state.asks;
       } else if (askPaths.includes(route) && arg('--method') === 'POST') {
+        if (!args.includes('--keyed-outcome')) throw new Error('Review ask needs a typed outcome');
         const key = arg('--idempotency-key');
         if (!/^owner-proxy:[0-9a-f]{64}$/.test(key) || key === state.snapshot?.key)
           throw new Error('Review ask needs its own stable key');
         const input = JSON.parse(await Bun.stdin.text());
-        response = { ...input, id, kind: 'question', author: { ...input.actor, proven: true } };
-        state.asks.push(response);
+        const ask = { ...input, id, kind: 'question', author: { ...input.actor, proven: true },
+          issue_key: route.includes('/issues/') ? 'EX-7' : null,
+          artifact_id: route.includes('/artifacts/') ? artifact : null };
+        state.asks.push(ask);
+        response = { status: 'created', receipt: ask };
       } else {
         throw new Error('Unexpected fixture request ' + JSON.stringify(args));
       }

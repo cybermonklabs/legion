@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import {
   lstat,
   mkdtemp,
   open,
+  readdir,
   readFile,
   realpath,
   rename,
@@ -13,9 +15,17 @@ import { basename, dirname, join, resolve } from "node:path";
 import { replacePrinciple } from "./learning-types.ts";
 
 const stagePrefix = ".owner-proxy-learn-";
+const stageSuffix = /^[a-zA-Z0-9]{6}$/;
 
-export function isPrinciplesStage(name: unknown): name is string {
-  return typeof name === "string" && /^\.owner-proxy-learn-[a-zA-Z0-9]{6}$/.test(name);
+function fileStagePrefix(path: string): string {
+  return `${stagePrefix}${createHash("sha256").update(path).digest("hex")}-`;
+}
+
+export function isPrinciplesStage(path: string, name: unknown): name is string {
+  if (typeof name !== "string") return false;
+  if (/^\.owner-proxy-learn-[a-zA-Z0-9]{6}$/.test(name)) return true;
+  const prefix = fileStagePrefix(path);
+  return name.startsWith(prefix) && stageSuffix.test(name.slice(prefix.length));
 }
 
 async function requireCanonicalPath(path: string): Promise<void> {
@@ -66,7 +76,7 @@ async function syncDirectory(path: string): Promise<void> {
 }
 
 function stageDirectory(path: string, name: string): string {
-  if (!isPrinciplesStage(name)) throw new Error("Invalid principles file staging directory");
+  if (!isPrinciplesStage(path, name)) throw new Error("Invalid principles file staging directory");
   return join(dirname(path), name);
 }
 
@@ -86,6 +96,31 @@ export async function discardPrinciplesStage(path: string, name: string): Promis
   await unlinkIfPresent(join(dir, "staged"));
   await rmdir(dir);
   await syncDirectory(dirname(path));
+}
+
+export async function discardUnreferencedPrinciplesStages(
+  path: string,
+  referenced: ReadonlySet<string>
+): Promise<void> {
+  const prefix = fileStagePrefix(path);
+  const parent = dirname(path);
+  for (const entry of await readdir(parent, { withFileTypes: true })) {
+    const name = entry.name;
+    if (
+      !entry.isDirectory() ||
+      !name.startsWith(prefix) ||
+      !stageSuffix.test(name.slice(prefix.length)) ||
+      referenced.has(name)
+    )
+      continue;
+    const directory = join(parent, name);
+    const info = await lstat(directory);
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700)
+      continue;
+    const children = await readdir(directory);
+    if (children.some((child) => child !== "staged")) continue;
+    await discardPrinciplesStage(path, name);
+  }
 }
 
 export async function principlesRenameCommitted(path: string, name: string): Promise<boolean> {
@@ -123,7 +158,7 @@ export async function stagePrinciplesEdit(
     next = replacePrinciple(current, line, previous);
   }
   if (next === current) return;
-  const dir = await mkdtemp(join(dirname(path), stagePrefix));
+  const dir = await mkdtemp(join(dirname(path), fileStagePrefix(path)));
   const name = basename(dir);
   try {
     const handle = await open(join(dir, "staged"), "wx", (await stat(path)).mode & 0o777);

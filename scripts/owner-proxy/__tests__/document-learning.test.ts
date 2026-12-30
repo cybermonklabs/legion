@@ -86,6 +86,7 @@ for (const [scope, key, reviewPath, reviewRef] of [
             return { code: 0, body: { markdown: history.get(Number(path.split('/').at(-1))) } };
           if (path === reviewPath + '?state=all') return { code: 0, body: hideAsk ? [] : asks };
           if (path === reviewPath && arg('--method') === 'POST') {
+            assert(cmd.includes('--keyed-outcome'));
             assert.match(arg('--idempotency-key'), /^owner-proxy:[0-9a-f]{64}$/);
             const payload = JSON.parse(await stdin.text());
             assert.equal(payload.asked_of, lesson.owner.email);
@@ -94,10 +95,12 @@ for (const [scope, key, reviewPath, reviewRef] of [
             const row = {
               ...payload, id: asks.length === 0 ? ${JSON.stringify(ask)} : 'd77f829e-71e9-4ba5-96f8-6d3d7dd7b164',
               kind: 'question', author: {...payload.actor, proven:true},
+              issue_key: ${JSON.stringify(scope === "issues" ? key : null)},
+              artifact_id: ${JSON.stringify(scope === "projects" ? artifact : null)},
               waiting_on_person: payload.asked_of, asked_of: null
             };
             asks.push(row);
-            return { code: 0, body: row };
+            return { code: 0, body: { status: 'created', receipt: row } };
           }
           return { code: 1, body: 'ARTIFACT_LINKED: Asks on issue documents must use the issue route. ' + path };
         })();

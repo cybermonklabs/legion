@@ -1,0 +1,157 @@
+{
+  "owner": "owner@example.test",
+  "event": {
+    "id": 11,
+    "at": "2026-12-30T08:24:20.000Z",
+    "state": "closed",
+    "item": {
+      "item": "dispatch://SMOKE-297/ask/861ed017-ac56-4ae6-9b40-65f4da98dd6b",
+      "project": "SMOKE",
+      "revision": null,
+      "arrived": null
+    },
+    "previousAnswer": {
+      "at": "2026-12-30T08:24:19.000Z",
+      "user": "owner@example.test",
+      "act": {
+        "session": "delegated-writer",
+        "token_id": "79b2dd96-1d0f-4a49-922d-be74efed494b"
+      },
+      "selected": ["Remove"],
+      "text": "Remove the old replica immediately."
+    },
+    "ownerAnswer": {
+      "at": "2026-12-30T08:24:20.000Z",
+      "user": "owner@example.test",
+      "selected": ["Keep"],
+      "text": "Verify the restore before removal."
+    }
+  },
+  "original": {
+    "id": "01MB4KJ5ZFP7E3KENY1SRHGV2K",
+    "at": "2026-12-30T08:24:18.000Z",
+    "actor": "agent:fixture",
+    "session": "fixture",
+    "item": "dispatch://SMOKE-297/ask/861ed017-ac56-4ae6-9b40-65f4da98dd6b",
+    "project": "SMOKE",
+    "kind": "questions",
+    "revision": null,
+    "mode": "shadow",
+    "type": "confirmed",
+    "source_event_id": 9
+  },
+  "authorization": {
+    "id": "01MB4KJ5ZW4YEQBK7KC19MVCZW",
+    "at": "2026-12-30T08:24:18.000Z",
+    "actor": "person:owner@example.test",
+    "session": "fixture",
+    "item": "dispatch://SMOKE-297/ask/861ed017-ac56-4ae6-9b40-65f4da98dd6b",
+    "project": "SMOKE",
+    "kind": "questions",
+    "revision": null,
+    "mode": "shadow",
+    "type": "owner_answer",
+    "source": "daily_review",
+    "trigger": "correction",
+    "answer": "Remove the old replica immediately.",
+    "answered_at": "2026-12-30T08:24:18.000Z",
+    "corrects": "01MB4KJ5ZFP7E3KENY1SRHGV2K",
+    "link": "dispatch://SMOKE-297/ask/861ed017-ac56-4ae6-9b40-65f4da98dd6b"
+  },
+  "attempt": {
+    "id": "01MB4KJ61QV7853HJJ831T4KMK",
+    "at": "2026-12-30T23:11:31.895Z",
+    "type": "review_repair_attempt",
+    "kind": "questions",
+    "state": "final",
+    "stage": "repair",
+    "repair_of": "01MB4KJ5ZFP7E3KENY1SRHGV2K",
+    "correction_id": "01MB4KJ5ZW4YEQBK7KC19MVCZW",
+    "item": "dispatch://SMOKE-297/ask/861ed017-ac56-4ae6-9b40-65f4da98dd6b",
+    "project": "SMOKE",
+    "revision": null,
+    "mode": "shadow",
+    "session": "delegated-writer",
+    "actor": "agent:delegated-writer",
+    "write_request": {
+      "source": "dispatch",
+      "authority": "owner",
+      "path": "/api/v1/asks/861ed017-ac56-4ae6-9b40-65f4da98dd6b/answer"
+    }
+  },
+  "checkpoint": {
+    "id": "01MB4KJ61R2FP5YBWK5CMNMP5V",
+    "at": "2026-12-30T23:11:31.896Z",
+    "type": "review_repair_attempt",
+    "kind": "questions",
+    "state": "final",
+    "stage": "repaired",
+    "repair_of": "01MB4KJ5ZFP7E3KENY1SRHGV2K",
+    "correction_id": "01MB4KJ5ZW4YEQBK7KC19MVCZW",
+    "item": "dispatch://SMOKE-297/ask/861ed017-ac56-4ae6-9b40-65f4da98dd6b",
+    "project": "SMOKE",
+    "revision": null,
+    "mode": "shadow",
+    "session": "delegated-writer",
+    "actor": "agent:delegated-writer",
+    "attempt_id": "01MB4KJ61QV7853HJJ831T4KMK",
+    "receipt": {
+      "id": "861ed017-ac56-4ae6-9b40-65f4da98dd6b:2026-12-30T08:24:19.000Z",
+      "at": "2026-12-30T08:24:19.000Z",
+      "link": "/api/v1/issues/SMOKE-297/events?ids=10",
+      "source_event_id": 10,
+      "decision": "Remove, Remove the old replica immediately."
+    },
+    "judge_session": "delegated-writer",
+    "token_id": "79b2dd96-1d0f-4a49-922d-be74efed494b"
+  },
+  "completion": {
+    "id": "01MB4KJ6238ER8ZWRCEJRHKJN7",
+    "at": "2026-12-30T08:24:18.000Z",
+    "actor": "agent:fixture",
+    "session": "fixture",
+    "type": "review_repaired",
+    "kind": "questions",
+    "entry_id": "01MB4KJ5ZFP7E3KENY1SRHGV2K",
+    "correction_id": "01MB4KJ5ZW4YEQBK7KC19MVCZW",
+    "repair": {
+      "id": "861ed017-ac56-4ae6-9b40-65f4da98dd6b:2026-12-30T08:24:19.000Z",
+      "at": "2026-12-30T08:24:19.000Z",
+      "link": "/api/v1/issues/SMOKE-297/events?ids=10",
+      "source_event_id": 10,
+      "decision": "Remove, Remove the old replica immediately."
+    }
+  },
+  "producerCommit": "7a414c3b49e87868c2fd17a2400e3baa5d1b5e67",
+  "label": {
+    "id": "01MB4KJ625HTAB55KC0G2KJ0JD",
+    "at": "2026-12-30T08:24:21.000Z",
+    "session": "fixture",
+    "actor": "person:owner@example.test",
+    "type": "owner_answer",
+    "kind": "questions",
+    "project": "SMOKE",
+    "item": "dispatch://SMOKE-297/ask/861ed017-ac56-4ae6-9b40-65f4da98dd6b",
+    "revision": null,
+    "mode": "shadow",
+    "trigger": "correction",
+    "source": "dispatch",
+    "answer_event_id": "11",
+    "answered_at": "2026-12-30T08:24:20.000Z",
+    "corrects": "01MB4KJ61R2FP5YBWK5CMNMP5V",
+    "answer": "Verify the restore before removal.",
+    "previous_answer": {
+      "at": "2026-12-30T08:24:19.000Z",
+      "user": "owner@example.test",
+      "act": {
+        "session": "delegated-writer",
+        "token_id": "79b2dd96-1d0f-4a49-922d-be74efed494b"
+      },
+      "selected": ["Remove"],
+      "text": "Remove the old replica immediately."
+    },
+    "link": "dispatch://SMOKE-297/ask/861ed017-ac56-4ae6-9b40-65f4da98dd6b",
+    "feedback": "disagree",
+    "cost": 0
+  }
+}
