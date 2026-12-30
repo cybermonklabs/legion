@@ -359,10 +359,12 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 			return droppedEdit{dropped: dropped, undo: undo}
 		}},
 		{name: "issue-closed-refuses-the-run-whole", drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
+			setProcessRoomFaults(t, r.pair.a, processRoomFaults{RereadOff: true})
 			closeIssueUnheard(t, r.pair, r.issue, closedLongAgo)
 			return droppedEdit{dropped: r.browser.send(t, r.ledger.marker(browserWriter))}
 		}},
 		{name: "past-the-close-cut", drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
+			setProcessRoomFaults(t, r.pair.a, processRoomFaults{RereadOff: true})
 			r.pair.a.holdPersistence(t, r.artifactID, droppedHold)
 			inTime := r.sendApplied(t)
 			closeIssueUnheard(t, r.pair, r.issue, 0)
