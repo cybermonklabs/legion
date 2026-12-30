@@ -1,6 +1,11 @@
 package main
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+)
 
 type documentsBootConfig struct {
 	SpecRoots       string
@@ -15,6 +20,9 @@ func collectBootDocumentsCore(env settingValues, boot bootConfig, problems *sett
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	boot.VersionPassOff, err = fillOff(env, "DISPATCH_VERSION_PASS")
 	problems.invalid("DISPATCH_VERSION_PASS", err)
+	pauseBackends, _, err := integerSetting(env, "DISPATCH_TEXT_FILL_PAUSE_BACKENDS")
+	problems.invalid("DISPATCH_TEXT_FILL_PAUSE_BACKENDS", err)
+	boot.TextFillPauseBackends = cmp.Or(int(pauseBackends), textversions.DefaultPauseBackends)
 	return boot
 }
 

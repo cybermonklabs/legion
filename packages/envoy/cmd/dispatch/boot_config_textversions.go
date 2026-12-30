@@ -1,7 +1,8 @@
 package main
 
 type textversionsBootConfig struct {
-	SearchFillOff bool
+	SearchFillOff         bool
+	TextFillPauseBackends int
 }
 
 func collectBootTextversionsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

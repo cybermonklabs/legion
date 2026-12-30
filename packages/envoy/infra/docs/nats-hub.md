@@ -1997,6 +1997,58 @@ Without `heldRender` the hub writes the release render: no marker line, and ever
 It refuses a user whose kind it does not know, naming `heldRender` and the user, since it cannot tell whether that user has a stop path; every user the hub builds carries its kind.
 With a layout step, the verifier judges the held grants.
 
+### The file that each server runs
+
+A clustered hub's `auth.conf` names itself where it has a login level or a layout step.
+Its `server_metadata` line then holds the entry `envoy-file`: the name of the ConfigMap that holds the file, and the SHA-256 of the file without the entry.
+Each server reports the entry at `/varz`, as `metadata."envoy-file"`, and in its answers to the system account.
+So a server that has not taken the file of now names another one.
+The entry changes with every change of the file and rolls no pod.
+A program that changes the text of the file writes the entry anew with `natslayout.RenewFileEntry`, which keeps the name.
+
+**Before the component writes the entry on a stack,** run a release that knows it everywhere the hub's file is read: `barrier-read`, `step-read` and the legacy-subjects gate.
+An older release refuses a file with the entry.
+
+**To show that every server runs the accounts of the file,** a program calls `natsproof.Compare`, or `natsproof.Prove` to keep the result.
+`Prove` keeps it in the ConfigMap `envoy-deny-proofs`, under the key `layout`: the digest of the file's accounts.
+The key stands only while the last comparison passed.
+A refusal names each server, each account and the kind of what differs:
+
+- A server that names another file until the caller's time ends has not taken the file.
+  Read its log for the refused reload.
+  The refusal names it also while another server does not answer.
+- A server that names the file and runs other accounts met an error while it took them in.
+  Restart it.
+  nats-server also keeps the top-level `mappings` of a file on the server when the next file has no such block.
+- A server that "took the hub's file while it was read" named another file before its first answer.
+  Run the comparison again.
+- "No second reading shows again" says that the caller's time ended while only one reading had shown a difference.
+  Run the comparison again with more time.
+- "The comparison takes no file with" names each form of the file that the comparison does not take.
+  Another run does not help: change the file.
+  It takes what the component renders, and mappings:
+  - In an account: `exports`, `imports`, `users`, `mappings` and `jetstream: enabled`.
+    `$SYS` may have `users` alone.
+    The name of another account is `$G`, or has only the letters `A` to `Z` and `a` to `z`, digits, `_` and `-`.
+  - In an export: one subject, and `accounts` with at least one name, each of an account in the file.
+    An account exports a subject once as a service and once as a stream at the most.
+    An export of a service may have a `response_type` of `singleton` or `stream`, and a `response_threshold`.
+  - In an import: an account and exactly the subject of one of its exports, of the same kind.
+    Where that subject has no wildcard, the import may have a `to` without one.
+    An account may import one subject more than once only under different names.
+  - In a subject: words between dots, `*` for one word, and `>` at the end.
+    A word is `$` with capital letters, such as `$JS`, or plain text.
+    In plain text, a `%` has two hex digits after it, as in `%2E`.
+    Plain text has no byte that is not UTF-8, and no U+FFFD, since a server shows each such byte as that character.
+    So the name of a machine cannot have `$`, `{`, `}`, `"`, U+FFFD or an invisible character here, though the component takes it.
+  - In a mapping: one target, or a list of targets with a whole number as the `weight` of each.
+    A target may have `$1` as a word, for what the first wildcard of its source took, and so on.
+    No two mappings of one account overlap.
+  - Beside the accounts: `leafnodes`, `mappings`, and the settings that the digest leaves out, such as `authorization`.
+    A file with `mappings` there declares no account `$G`, since nats-server makes that account from them.
+- No server reports an export's `response_threshold`, the `leafnodes` block, the users, or what it kept of an earlier file at a reload, such as a limit of `$SYS`.
+  For these, only the entry `envoy-file` speaks.
+
 ### The login level
 
 `loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this
