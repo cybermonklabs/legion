@@ -655,6 +655,11 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
+// KeptFilter names the whole kept lane, including role copies, cursors and notices.
+func KeptFilter() string {
+	return KeptTopicPrefix + ">"
+}
+
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
 // sweep reads the role back from each default copy's subject after this prefix
 // (ParseKeptRoleSubject).

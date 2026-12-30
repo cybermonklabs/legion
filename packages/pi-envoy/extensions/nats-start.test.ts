@@ -208,7 +208,7 @@ describe("envoy OMP extension", () => {
             ...topLevelSession,
             getSessionId: () => "ses_woken",
             getBranch: () => earlier,
-            getEntries: () => earlier,
+            getEntries: () => [...earlier, ...fixture.lines],
           },
           ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
         };
