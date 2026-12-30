@@ -23,6 +23,11 @@ type QueuedGitHubHead struct {
 }
 
 func EncodeLiveEvent(event model.Event) ([]byte, error) {
+	payload, err := EventAnswerPayload(event)
+	if err != nil {
+		return nil, err
+	}
+	event.Payload = payload
 	event.Trees = eventDisplayTrees(event)
 	return json.Marshal(event)
 }
