@@ -817,9 +817,11 @@ func (s *runServer) agentPID(t *testing.T) (pid, started int) {
 }
 
 // signalLeaks asks the goleak hook (runBoundsLeaksEnv) of the server, or of the agent process it
-// started last, for its line and answers it.
+// started last, for its line and answers it. It first closes this test's idle connections to the
+// server, so the server's goroutine that waits on one is not read as a goroutine a run left.
 func (s *runServer) signalLeaks(t *testing.T, process string) leakLine {
 	t.Helper()
+	http.DefaultClient.CloseIdleConnections()
 	pid := s.command.Process.Pid
 	if process == runBoundsAgent {
 		pid, _ = s.agentPID(t)
