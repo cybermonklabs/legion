@@ -30,6 +30,7 @@ import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
 import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
+import { agreeTarget, agreeWrite } from "./agree-write";
 import {
   answeredThroughApproveToken,
   handledWord,
@@ -112,8 +113,6 @@ interface AgreePress {
   readonly eventId: number;
 }
 
-const agreeTarget = (askId: string) => `agreement:${askId}`;
-
 function useClaimedRefusal(
   owns: (key: string) => boolean,
   standing: "here" | "left" | "saved"
@@ -138,17 +137,12 @@ function useClaimedRefusal(
 function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
   const view = useContext(DoneViewContext);
   const queryClient = useQueryClient();
-  const writes = useWrites();
   const drawn = useDrawn(true);
   const write = useKeyedWrite<Result<"/api/v1/asks/{id}/agreement", "put">, AgreePress>({
+    ...agreeWrite,
     inline: () => drawn.current === true && "claim",
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
-    onSuccess: (_saved, press) => {
-      for (const row of writes.rows()) {
-        if (row.target === agreeTarget(press.askId)) writes.supersede(row.id);
-      }
-      return queryClient.invalidateQueries({ queryKey: myAgreementsKey });
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: myAgreementsKey }),
     request: (press) =>
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
     target: (press) => agreeTarget(press.askId),
