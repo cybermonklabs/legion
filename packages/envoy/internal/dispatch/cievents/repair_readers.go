@@ -65,41 +65,6 @@ func readStatusContext(ctx context.Context, client *githubapp.Client, token stri
 	return answers, nil
 }
 
-// readStatusListFirst reads one commit status context from the first page of its commit's REST
-// status list. The matching entries keep their GitHub IDs so the loss repair can check the
-// receipt's version. A page without the requested context gives an empty status list.
-func readStatusListFirst(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
-	answers, err := readOne(o, contracts.GithubStatusKind, func(owner, repo string) ([]byte, int, error) {
-		return client.CommitStatusPageJSON(ctx, token, owner, repo, o.HeadSHA)
-	})
-	if err != nil || answers[0].Status != http.StatusOK || answers[0].TooLarge {
-		return answers, err
-	}
-	var page []struct {
-		ID          int64   `json:"id"`
-		State       string  `json:"state"`
-		Context     string  `json:"context"`
-		CreatedAt   string  `json:"created_at"`
-		TargetURL   *string `json:"target_url"`
-		Description *string `json:"description"`
-	}
-	if err := json.Unmarshal(answers[0].Body, &page); err != nil {
-		return nil, fmt.Errorf("cievents: decode the status list of %s at %s: %w", o.Repo, o.HeadSHA, err)
-	}
-	var listed []contracts.StatusListEntry
-	for _, status := range page {
-		if status.Context != o.Name {
-			continue
-		}
-		listed = append(listed, contracts.StatusListEntry{
-			ID: &status.ID, State: &status.State, Context: &status.Context, CreatedAt: &status.CreatedAt,
-			TargetURL: &status.TargetURL, Description: &status.Description,
-		})
-	}
-	answers[0].Body = contracts.StatusListAnswerBody(listed)
-	return answers, nil
-}
-
 func statusContextAsList(body []byte) ([]contracts.StatusListEntry, error) {
 	var answer struct {
 		Data *struct {

@@ -153,6 +153,13 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			rig.storeStatus(guid, readerSHA, 50, time.Hour)
 			rig.lose("ready", "")
 		}, awaitedStream, 50, false, false},
+		{"lost, a versioned status after an older release claimed its unversioned sibling", func() {
+			rig.storeStatus("earlier", readerSHA, 45, 2*time.Hour)
+			rig.exec(`update ci_receipt_debts set claimed_through = 1000, answered_through = 45`)
+			rig.storeStatus(guid, readerSHA, 50, time.Hour)
+			rig.exec(`update ci_receipt_debts set status_created_at = $1, status_id = 701 where delivery_guid = $2`, stamp(80), guid)
+			rig.lose("ready", "")
+		}, awaitedStream, 50, true, true},
 		{"lost, and passed over by the repair", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("ready", "")
