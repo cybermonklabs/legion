@@ -676,6 +676,7 @@ export async function unreadMail(scenarios: CodexScenarios, dir: string): Promis
   const host = await scenarios.started(dir);
   await unreadLosses({
     relay: scenarios.relay,
+    listener: scenarios.rig.listener,
     session: host.id,
     stackCommand: scenarios.context.stackCommand,
     leave: () => host.kill(),

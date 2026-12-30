@@ -1257,6 +1257,7 @@ export class Scenarios {
         case "unread-losses":
           await unreadLosses({
             relay: this.relay,
+            listener: this.rig.listener,
             session: host.id,
             stackCommand: this.stackCommand,
             leave: () => host.kill(),
