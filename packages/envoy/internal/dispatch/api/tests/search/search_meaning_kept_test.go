@@ -156,9 +156,7 @@ func writeKeptBase(t testing.TB, handler http.Handler, database *store.Store, de
 		written["issue"][own.triage], written["issue"][own.backlog] = triage.written(), backlog.written()
 		threads[project] = own
 	}
-	testserver.MakeProjectPrivate(t, database, deps, keptHidden)
 	testserver.SeedMember(t, database, deps, keptAuthor, "full", "")
-	testserver.SeedMember(t, database, deps, keptAuthor, "full", keptHidden)
 	for _, project := range projects {
 		for _, seed := range keptSeeds(project) {
 			login, issue := "alice", threads[project].triage
@@ -177,6 +175,7 @@ func writeKeptBase(t testing.TB, handler http.Handler, database *store.Store, de
 			written["message"][apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": seed.text("message") + "."}, login).ID] = seed.written()
 		}
 	}
+	testserver.MakeProjectPrivate(t, database, deps, keptHidden)
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, filteredEmbedder{})
