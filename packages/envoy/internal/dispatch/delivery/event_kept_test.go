@@ -1,0 +1,258 @@
+package delivery
+
+import (
+	"fmt"
+	"net/http"
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const (
+	firstEventNumber     = 70001
+	eventDeliveryLimit   = 3
+	deliveriesOfAnOutage = 3 * eventDeliveryLimit
+)
+
+type eventRig struct {
+	pool      *store.Pool
+	failing   *failingCalls
+	client    *envoybustest.Client
+	reconcile *Reconcile
+	logs      func() []map[string]any
+}
+
+func startEventRig(t *testing.T) *eventRig {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `create table pushed_branches_test (repo text, branch text, primary key (repo, branch))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	records := windowLegacyRead(func() (cirecord.State, bool, error) {
+		return cirecord.State{Checks: map[string]cirecord.Check{"acme-unit": {
+			Name: "acme-unit", CheckRunID: 901, Status: "completed", Conclusion: "success", AppID: "15368",
+		}}}, true, nil
+	})
+
+	rig := &eventRig{pool: pool, failing: &failingCalls{}, client: intakeTestClient(t), logs: captureIntakeLogs(t)}
+	tuning := tuningFor(t)
+	tuning.headWriteRedeliverAfter, tuning.headWriteMaxDeliveries = 20*time.Millisecond, eventDeliveryLimit
+	traced := storetest.Traced(t, pool, rig.failing, nil)
+	intake := newIntake(tuning, rig.client, traced, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.windowRepos, intake.cancels = []string{deliveryRepo}, cancelTestEntries
+	intake.pushes, intake.mergedHeadRecords, intake.windowCI = branchPushes{traced}, records, records
+	startIntake(t, intake)
+	awaitBoundDurable(t, rig.client)
+	rig.reconcile = NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records)
+	return rig
+}
+
+func eventGUID(number int) string { return fmt.Sprintf("event-of-%d", number) }
+
+func (r *eventRig) deliver(t *testing.T, event eventCase, number int) {
+	t.Helper()
+	event.seed(t, r.pool, number)
+	r.publish(t, event, number)
+}
+
+func (r *eventRig) publish(t *testing.T, event eventCase, number int) {
+	t.Helper()
+	if err := r.client.Publish(*event.envelope(t, eventGUID(number), number)); err != nil {
+		t.Fatalf("publish the event of #%d: %v", number, err)
+	}
+}
+
+func (r *eventRig) factsWhereNothingFails(t *testing.T, event eventCase, number int) map[string][]string {
+	t.Helper()
+	event.seed(t, r.pool, number)
+	before := databaseFacts(t, r.pool, number)
+	r.publish(t, event, number)
+	awaitAcknowledged(t, r.client)
+	facts := databaseFacts(t, r.pool, number)
+	if factsApart(facts, before) == "" {
+		t.Fatalf("the event changed nothing in the database, which holds %v", before)
+	}
+	return facts
+}
+
+func (r *eventRig) kept(t *testing.T, number int) []string {
+	t.Helper()
+	rows, err := r.pool.Query(t.Context(), `select coalesce(last_error, '') from delivery_owed_envelopes where delivery_guid = $1`, eventGUID(number))
+	if err != nil {
+		t.Fatalf("read the kept event of #%d: %v", number, err)
+	}
+	kept, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the kept event of #%d: %v", number, err)
+	}
+	return kept
+}
+
+func TestAnEventSurvivesEachDatabaseFailure(t *testing.T) {
+	t.Parallel()
+	t.Skip("fails until the intake keeps each event")
+	for _, event := range eventCases() {
+		t.Run(event.name, func(t *testing.T) {
+			t.Parallel()
+			rig := startEventRig(t)
+			want := rig.factsWhereNothingFails(t, event, firstEventNumber)
+			for n := 1; ; n++ {
+				number := firstEventNumber + n
+				rig.failing.failNth(eventGUID(number), n)
+				rig.deliver(t, event, number)
+				awaitAcknowledged(t, rig.client)
+				refused := rig.failing.refused(eventGUID(number))
+				if apart := factsApart(databaseFacts(t, rig.pool, number), want); apart != "" {
+					t.Errorf("after call %d of the handling failed once, the database is not as where nothing fails.\nThe call that failed: %q\n%s", n, refused, apart)
+				}
+				if len(refused) == 0 {
+					if n == 1 {
+						t.Error("the event's handling made no database call that the test could fail")
+					}
+					return
+				}
+			}
+		})
+	}
+}
+
+func TestAnEventWhoseWriteKeepsFailingIsKeptAndReplayed(t *testing.T) {
+	t.Parallel()
+	t.Skip("fails until the intake keeps each event")
+	for _, event := range eventCases() {
+		if event.group {
+			continue
+		}
+		t.Run(event.name, func(t *testing.T) {
+			t.Parallel()
+			rig := startEventRig(t)
+			want := rig.factsWhereNothingFails(t, event, firstEventNumber)
+			const number = firstEventNumber + 1
+			rig.failing.failMatching(eventGUID(number), event.write)
+			rig.deliver(t, event, number)
+			awaitAcknowledged(t, rig.client)
+			if refused := rig.failing.refused(eventGUID(number)); len(refused) < eventDeliveryLimit {
+				t.Errorf("the write failed %d times before the event was acknowledged, want at each of %d deliveries", len(refused), eventDeliveryLimit)
+			}
+			if kept := rig.kept(t, number); len(kept) != 1 || kept[0] == "" {
+				t.Errorf("at the limit the database keeps %q for the event, want one row with its error", kept)
+			}
+			var lines []map[string]any
+			for _, line := range rig.logs() {
+				if line["level"] == "INFO" && line["delivery_guid"] == eventGUID(number) && line["error"] != nil {
+					lines = append(lines, line)
+				}
+			}
+			if len(lines) != 1 {
+				t.Errorf("the lines that say the event is kept are %v, want one with its id and its error", lines)
+			}
+
+			rig.failing.release()
+			rig.reconcile.runOnce(t.Context())
+			if apart := factsApart(databaseFacts(t, rig.pool, number), want); apart != "" {
+				t.Errorf("after the next pass the database is not as where nothing fails.\n%s", apart)
+			}
+			if kept := rig.kept(t, number); len(kept) != 0 {
+				t.Errorf("after the next pass the event is still kept: %q", kept)
+			}
+		})
+	}
+}
+
+func TestAHeadAndAWindowThatBothFailAreBothKept(t *testing.T) {
+	t.Parallel()
+	t.Skip("fails until the intake keeps each event")
+	rig := startEventRig(t)
+	rig.failing.failMatching(eventGUID(firstEventNumber), eitherOf(writesHead, writesWindowFacts))
+	rig.deliver(t, eventCases()[0], firstEventNumber)
+	awaitAcknowledged(t, rig.client)
+	rig.failing.release()
+	rig.reconcile.runOnce(t.Context())
+	facts := databaseFacts(t, rig.pool, firstEventNumber)
+	if len(facts["pull_request_heads"]) != 1 {
+		t.Errorf("after the next pass the pull request has no head; the calls that failed: %q", rig.failing.refused(eventGUID(firstEventNumber)))
+	}
+	if len(facts["pull_request_window_facts"]) == 0 && len(facts["merge_window_repairs"]) == 0 {
+		t.Error("after the next pass the window holds neither the pull request's facts nor a repair row for it")
+	}
+}
+
+func TestAnEventIsNotAcknowledgedUntilItIsKept(t *testing.T) {
+	t.Parallel()
+	t.Run("the kept event's own write", func(t *testing.T) {
+		t.Parallel()
+		t.Skip("fails until the intake keeps each event")
+		requireNoAcknowledgementUntilKept(t, writesHead, regexp.MustCompile(`insert into delivery_owed_envelopes`),
+			`select exists (select from pull_request_heads where number = $1)
+				or exists (select from delivery_owed_envelopes where delivery_guid = 'event-of-' || $1::integer)`)
+	})
+	t.Run("the window's repair row", func(t *testing.T) {
+		t.Parallel()
+		t.Skip("fails until the intake keeps each event")
+		requireNoAcknowledgementUntilKept(t, writesWindowFacts, regexp.MustCompile(`insert into merge_window_repairs`),
+			`select exists (select from pull_request_window_facts where number = $1)
+				or exists (select from merge_window_repairs where number = $1)`)
+	})
+}
+
+func requireNoAcknowledgementUntilKept(t *testing.T, apply, keep *regexp.Regexp, keptOrDone string) {
+	t.Helper()
+	rig := startEventRig(t)
+	guid := eventGUID(firstEventNumber)
+	before := deliveryConsumerInfo(t, rig.client).Delivered.Consumer
+	rig.failing.failMatching(guid, eitherOf(apply, keep))
+	rig.deliver(t, eventCases()[0], firstEventNumber)
+	last := streamLastSeq(t, rig.client)
+	var deliveries uint64
+	acknowledged := false
+	waitFor(t, func() bool {
+		info := deliveryConsumerInfo(t, rig.client)
+		deliveries, acknowledged = info.Delivered.Consumer-before, info.AckFloor.Stream >= last
+		return acknowledged || deliveries >= deliveriesOfAnOutage
+	}, func() string { return fmt.Sprintf("the event was delivered %d times", deliveries) })
+	refused := rig.failing.refused(guid)
+	keeps := 0
+	for _, call := range refused {
+		if keep.MatchString(call) {
+			keeps++
+		}
+	}
+	if acknowledged {
+		t.Errorf("the event was acknowledged after %d deliveries, while its writes still failed: %d calls failed, %d of them the write that keeps it",
+			deliveries, len(refused), keeps)
+	} else if keeps == 0 {
+		t.Errorf("in %d deliveries no write that keeps the event was tried; the calls that failed: %q", deliveries, refused)
+	}
+
+	rig.failing.release()
+	awaitAcknowledged(t, rig.client)
+	var held bool
+	if err := rig.pool.QueryRow(t.Context(), keptOrDone, firstEventNumber).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if !held {
+		t.Error("once the database worked, the event was neither kept nor done")
+	}
+}
+
+func eitherOf(one, other *regexp.Regexp) *regexp.Regexp {
+	return regexp.MustCompile(one.String() + "|" + other.String())
+}
