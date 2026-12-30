@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -115,16 +116,16 @@ func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
 }
 
 func markedKeptMsgID(msgID, role, mark string) (key string, seq uint64, ok bool) {
-	marked := bus.KeptMsgID("", role) + mark
-	at := strings.LastIndex(msgID, marked)
-	if at < 0 {
+	key, rest, kept := bus.CutKeptMsgID(msgID, role)
+	number, marked := strings.CutPrefix(rest, mark)
+	if !kept || !marked {
 		return "", 0, false
 	}
-	seq, err := strconv.ParseUint(msgID[at+len(marked):], 10, 64)
+	seq, err := strconv.ParseUint(number, 10, 64)
 	if err != nil {
 		return "", 0, false
 	}
-	return msgID[:at], seq, true
+	return key, seq, true
 }
 
 func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
@@ -137,7 +138,7 @@ func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
 
 func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 	sum := sha256.Sum256([]byte(dedupeKey + keptFrameMark + strconv.FormatUint(seq, 10)))
-	prefix := takenFrameKeyPrefix
+	prefix := contracts.TakeoverKeyPrefix
 	if strings.HasPrefix(dedupeKey, bus.PublishDedupePrefix) {
 		prefix = bus.PublishDedupePrefix
 		if source == "dispatch" {
@@ -146,8 +147,6 @@ func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 	}
 	return prefix + hex.EncodeToString(sum[:16])
 }
-
-const takenFrameKeyPrefix = "agent.takeover."
 
 func takenFrameKeyIs(candidate, frameKey string, seq uint64) bool {
 	return candidate == takenFrameDedupeKey(frameKey, "", seq) || candidate == takenFrameDedupeKey(frameKey, "dispatch", seq)
@@ -390,6 +389,22 @@ const takeoverPlaceWindow = 10 * time.Second
 
 const takeoverPlaceUnreadLine = "listener takeover copy could not search for the place to save; its record keeps the place that the pass reached"
 
+func (m *mailList) settledPlace(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) uint64 {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverPlaceWindow)
+	defer cancel()
+	first, err := cfg.client.FirstSequenceSince(ctx, m.lastStored.Add(-cmp.Or(cfg.placeAge, takeoverPlaceAge)))
+	if err != nil {
+		if !errors.Is(err, nats.ErrMsgNotFound) {
+			cfg.logger.Warn(takeoverPlaceUnreadLine,
+				slog.String("role", record.Role),
+				slog.String("previous_session_id", record.Previous),
+				slog.String("error", err.Error()))
+		}
+		return 0
+	}
+	return min(first, m.last+1)
+}
+
 type takeoverPassResult struct {
 	record        bus.StoredTakeoverRecord
 	done          bool
@@ -407,7 +422,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	lifeOver := started.Sub(lifeFrom) > life
 	if lifeOver {
-		cfg.formMail = nil
+		cfg.mailList = nil
 	}
 	result := takeoverPassResult{record: stored}
 	written := func(record bus.TakeoverRecord, done bool, err error) (takeoverPassResult, error) {
@@ -510,7 +525,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	base := takeoverBase(record)
 	next := record.Next
-	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.formMail)
+	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.mailList)
 	if next == 0 {
 		start, missed, err := takeoverStart(reads, cfg, scan, record, base.Add(-maxRoleKeepWindow), handover)
 		if err != nil {
@@ -929,6 +944,8 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID s
 			slog.String("role", role),
 			slog.String("event_id", eventID),
 			slog.String("error", err.Error()))
+	} else {
+		m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
 	}
 	if uncopied {
 		return roleFrameResult{handled: true, ended: ended}

@@ -291,16 +291,20 @@ func TestATokenFileHandsOnThePathAndItsProblem(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, extra, path, problem, differs string
+		place                               *int64
 		malformed                           bool
 	}{
 		{name: "an older file", extra: ``},
 		{name: "a path", extra: `,"envoy_path":"native"`, path: "native"},
+		{name: "the path of a session that never moved", extra: `,"envoy_path":"legacy","envoy_path_place":0`, path: "legacy", place: new(int64(0))},
+		{name: "the path of a session that moved there and back", extra: `,"envoy_path":"legacy","envoy_path_place":2`, path: "legacy", place: new(int64(2))},
 		{name: "a path and a problem", extra: `,"envoy_path":"native","envoy_path_problem":"program_too_old"`, path: "native", problem: "program_too_old"},
 		{name: "another list", extra: `,"envoy_path":"native","envoy_path_problem":"another_list","envoy_list_differs":"projects identity"`,
 			path: "native", problem: "another_list", differs: "projects identity"},
 		{name: "a problem alone", extra: `,"envoy_path_problem":"try_again"`, problem: "try_again"},
 		{name: "a path that is no text", extra: `,"envoy_path":1`, malformed: true},
 		{name: "a problem that is no text", extra: `,"envoy_path_problem":["try_again"]`, malformed: true},
+		{name: "a place that is no number", extra: `,"envoy_path":"native","envoy_path_place":"1"`, malformed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -313,6 +317,7 @@ func TestATokenFileHandsOnThePathAndItsProblem(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, []string{"file-token", row.path, row.problem, row.differs}, []string{token.AccessToken, token.Path, token.PathProblem, token.ListDiffers})
+			require.Equal(t, row.place, token.PathPlace)
 		})
 	}
 }

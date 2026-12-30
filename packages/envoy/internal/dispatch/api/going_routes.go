@@ -69,6 +69,7 @@ type createGoingRequestInput struct {
 type goingCapability struct {
 	ModelConfigured bool                  `json:"model_configured"`
 	Answer          goingAnswerCapability `json:"answer"`
+	CanChange       bool                  `json:"can_change"`
 }
 
 type goingAnswerCapability struct {
@@ -208,10 +209,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		}
 		return err
 	}
-	search := s.goingSearch(origin, request.Project, request.Author, caller)
-	if s.Deps.GoingFrozenSearch != nil {
-		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
-	}
+	search := s.goingSeed(request.ID, request.Project, request.Words, s.goingSearch(origin, request.Project, request.Author, caller))
 	err := s.Deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
 		Page:   page,
@@ -456,6 +454,7 @@ func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
 		Answer:          goingAnswerCapability{Configured: configured, Model: s.Deps.AnswerModel},
+		CanChange:       s.PlansChanges(),
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -45,6 +46,7 @@ var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild"
 const (
 	exceptionPublishFailedLine = "listener exception publish failed"
 	programTopicRefusedLine    = "listener ended a message on a program's topic whose envelope names another topic"
+	keptExceptionPublishedLine = "listener exception published after it was kept"
 	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
 )
 
@@ -62,7 +64,7 @@ type listenerDeliveryHandlerConfig struct {
 	laneRefused                *metrics.Counter
 	originCopiesTooLarge       *metrics.FixedCounter
 	originsDropped             *metrics.FixedCounter
-	formMail                   *formMail
+	mailList                   *mailList
 	edge                       *edgeGrant
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
@@ -70,6 +72,7 @@ type listenerDeliveryHandlerConfig struct {
 	registry                   *store.Registry
 	sessions                   *session.SessionRegistry
 	followedWakes              *followedWakeMemo
+	reports                    *reportKeeper
 	undecided                  *undecidedMessages
 	wakesWithoutProject        *metrics.Counter
 	known                      *session.KnownSessions
@@ -290,10 +293,7 @@ func (message deliveryMessage) retryAfter(delay time.Duration) {
 
 func (cfg listenerDeliveryHandlerConfig) lastTry(message deliveryMessage) bool {
 	metadata := message.metadata
-	if metadata == nil || metadata.NumDelivered >= durableMaxDeliver {
-		return true
-	}
-	return metadata.NumDelivered >= consumerMaxDeliver && !message.cancelled() && !cfg.undecided.youngTerm(cfg.now())
+	return metadata == nil || metadata.NumDelivered >= consumerMaxDeliver && !message.cancelled() && !cfg.undecided.youngTerm(cfg.now())
 }
 
 const lastTryFailedLine = "listener ended a message whose last try failed"
@@ -404,29 +404,59 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 	return exception, nil
 }
 
-func publishDeliveryException(clk clock.Clock, client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
-	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, 0)
+func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item contracts.Envelope, reason, recipientSession string, bound int, lost func()) (*listenerReport, bool) {
+	client, logger, clk := cfg.client, cfg.logger, cfg.reports.clock
+	item.Topic, item.EventID = strings.Clone(item.Topic), strings.Clone(item.EventID)
+	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, bound)
 	if err != nil {
-		return err
+		logger.Error(exceptionPublishFailedLine, slog.String("kind", kind), slog.String("topic", item.Topic),
+			slog.String("event_id", item.EventID), slog.String("error", err.Error()))
+		if lost != nil {
+			lost()
+		}
+		return nil, false
 	}
-	if client.UsesCoreTransport(exception.Topic) {
-		err = client.Publish(exception)
-	} else {
-		err = storeException(clk, client, exception)
-	}
-	if err != nil {
-		return fmt.Errorf("publish delivery exception: %w", err)
-	}
-	return nil
+	attrs := []slog.Attr{slog.String("topic", item.Topic), slog.String("event_id", item.EventID)}
+	core := client.UsesCoreTransport(exception.Topic)
+	return &listenerReport{
+		kind:      kind,
+		topic:     exception.Topic,
+		key:       exception.DedupeKey,
+		attrs:     attrs,
+		logger:    logger,
+		lostLine:  exceptionPublishFailedLine,
+		lostLevel: slog.LevelError,
+		bytes:     reportBytes(exception, item.Topic, item.EventID, item.DedupeKey, recipientSession),
+		core:      core,
+		send: func(ctx context.Context) error {
+			ctx, cancel := clock.WithShownTimeout(clk, ctx, bus.PublishBound)
+			defer cancel()
+			var err error
+			if core {
+				_, err = client.PublishAckAsKeptFor(ctx, exception.Topic, exception, bus.KeyedMsgID(exception, exception.Topic), bus.Keep{})
+			} else {
+				err = storeException(ctx, clk, client, exception)
+			}
+			if err != nil {
+				return fmt.Errorf("publish delivery exception: %w", err)
+			}
+			return nil
+		},
+		sent: func(tries int) {
+			if tries > 1 {
+				logger.Info(keptExceptionPublishedLine, append(slices.Clip(attrs), slog.String("dedupe_key", exception.DedupeKey), slog.Int("attempts", tries))...)
+			}
+		},
+		lost: lost,
+	}, true
 }
 
-func storeException(clk clock.Clock, client *bus.Client, exception contracts.Envelope) error {
-	whole, end := clock.WithShownTimeout(clk, context.Background(), bus.PublishBound)
-	defer end()
+func storeException(whole context.Context, clk clock.Clock, client *bus.Client, exception contracts.Envelope) error {
+	msgID := bus.KeyedMsgID(exception, exception.Topic)
 	for try := 1; ; try++ {
 		ctx, cancel := clock.WithShownTimeout(clk, whole, bus.PublishBound/exceptionTries)
 		_, err := publishPastInProcess(ctx, clk, func() (bus.StoredAck, error) {
-			return client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+			return client.PublishAckAsKeptFor(ctx, exception.Topic, exception, msgID, bus.Keep{})
 		})
 		unanswered := ctx.Err() != nil || mayHaveStored(err) || errors.Is(err, nats.ErrNoStreamResponse)
 		cancel()
@@ -442,9 +472,8 @@ type deliveryOutcome struct {
 	duration     *metrics.Timer
 	log          func(logger *logging.Logger)
 
-	exceptionReason               string
-	fanoutRefusal                 bool
-	exceptionFailureClearsAttempt bool
+	exceptionReason string
+	fanoutRefusal   bool
 
 	recordAttempt bool
 	clearAttempt  bool
@@ -454,8 +483,9 @@ type deliveryOutcome struct {
 
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
 	key := bus.MsgIDKey(item)
+	var attempt uint64
 	if outcome.recordAttempt {
-		cfg.attemptCache.Record(key, outcome.sessionID)
+		attempt = cfg.attemptCache.Record(key, outcome.sessionID)
 	}
 	if outcome.metricStatus != "" {
 		cfg.messagesDelivered.Inc([2]string{"delivery_status", outcome.metricStatus})
@@ -469,10 +499,16 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 	if outcome.exceptionReason != "" && !isExceptionsTopic(item.Topic) && (isControlTopic(item.Topic) || outcome.fanoutRefusal) {
 		if !cfg.edge.publishesException(item) {
 			cfg.edge.withhold(cfg.logger, item, outcome.exceptionReason)
-		} else if err := publishDeliveryException(cfg.clk(), cfg.client, item, outcome.exceptionReason, outcome.sessionID); err != nil {
-			cfg.logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
-			if outcome.exceptionFailureClearsAttempt {
-				cfg.attemptCache.Clear(key, outcome.sessionID)
+		} else {
+			var lost func()
+			if outcome.recordAttempt {
+				owned := item
+				owned.DedupeKey = strings.Clone(item.DedupeKey)
+				attempts, key, sessionID := cfg.attemptCache, bus.MsgIDKey(owned), strings.Clone(outcome.sessionID)
+				lost = func() { attempts.ClearTurn(key, sessionID, attempt) }
+			}
+			if report, ok := newExceptionReport(cfg, reportKindDelivery, item, outcome.exceptionReason, outcome.sessionID, 0, lost); ok {
+				cfg.reports.send(context.Background(), report)
 			}
 		}
 	}
@@ -495,10 +531,17 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 	if cfg.followedWakes == nil {
 		panic("listener delivery handler built without its followed-topic wake memo (followedWakes)")
 	}
+	if cfg.reports == nil {
+		panic("listener delivery handler built without its report keeper (reports)")
+	}
 	return func(message deliveryMessage) {
+		if !cfg.reports.raising.TryAdd() {
+			return
+		}
+		defer cfg.reports.raising.Done()
 		var item contracts.Envelope
 		if err := decodeStoredEnvelope(message.data, &item); err != nil {
-			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))
+			cfg.logger.Error("listener decode failed", slog.String("topic", message.subject), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 			message.finalize(false)
 			return
 		}
@@ -507,7 +550,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			return
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
-		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID))
 		if message.mode == coreDelivery {
 			writeCoreLaneRoleSend(item)
 		}
@@ -820,20 +863,14 @@ func readAgentSession(cfg listenerDeliveryHandlerConfig, item contracts.Envelope
 
 func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read agentSessionRead) {
 	deliveryTimer := metrics.NewTimer()
-	outcome := session.HandleAgentMessage(cfg.machineID, read.interest, read.err)
+	outcome := session.HandleAgentMessage(cfg.machineID, read.interest, read.err, func() bool { return readsSessionConsumers(cfg) })
 	switch outcome {
 	case session.AgentOwnedElsewhere:
 		cfg.logger.DeliveryLog(slog.LevelDebug, "listener agent session owned by another listener", sessionID, item.Topic, item.EventID, "owned_elsewhere")
+		cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 		message.finalize(false)
 		return
 	case session.AgentHasRecord:
-		// The session's own consumer holds this message, or the consumer its next registration
-		// starts will. A copy that consumer holds (SessionEntry.ConsumerHoldsStored) is held in
-		// the stream until it takes it, and reported where it did not (decideConsumerCopy); one
-		// no consumer of the session holds is acknowledged. Either way any attempt recorded for
-		// it is rolled back and no dedupe key is written: this path handed the message to nobody,
-		// and a record of it would have the next copy of the same event, or a redelivery of this
-		// one, skipped as already taken or already on its way.
 		if read.entry.ConsumerHoldsStored(message.storedSeq()) {
 			decideConsumerCopy(cfg, message, item, sessionID, &deliveryTimer)
 			return
@@ -932,10 +969,9 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelWarn, "listener delivery mode cannot be read unambiguously", sessionID, item.Topic, item.EventID, "failed")
 			},
-			exceptionReason:               "delivery_failed",
-			fanoutRefusal:                 true,
-			recordAttempt:                 recorded,
-			exceptionFailureClearsAttempt: recorded,
+			exceptionReason: "delivery_failed",
+			fanoutRefusal:   true,
+			recordAttempt:   recorded,
 		}
 	default:
 		return deliveryOutcome{
@@ -944,13 +980,14 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelWarn, "listener subscriber does not advertise delivery mode", sessionID, item.Topic, item.EventID, "failed", slog.String("mode", mode))
 			},
-			exceptionReason:               "delivery_failed",
-			fanoutRefusal:                 true,
-			recordAttempt:                 recorded,
-			exceptionFailureClearsAttempt: recorded,
+			exceptionReason: "delivery_failed",
+			fanoutRefusal:   true,
+			recordAttempt:   recorded,
 		}
 	}
 }
+
+const storedBeforeReaderLine = "listener skipped a message stored before the session's consumer starts"
 
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
@@ -1004,6 +1041,18 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 				sessionID:    interest.SessionID,
 				metricStatus: "skipped",
 				duration:     &deliveryTimer,
+			})
+			continue
+		}
+		if errors.Is(err, session.ErrBeforeConsumerStart) {
+			applyDeliveryOutcome(cfg, item, deliveryOutcome{
+				sessionID:    interest.SessionID,
+				metricStatus: "skipped",
+				duration:     &deliveryTimer,
+				log: func(logger *logging.Logger) {
+					logger.DeliveryLog(slog.LevelInfo, storedBeforeReaderLine, interest.SessionID, item.Topic, item.EventID, "skipped",
+						slog.Uint64("stream_seq", message.storedSeq()), slog.Uint64("consumer_start", target.ConsumerStart))
+				},
 			})
 			continue
 		}

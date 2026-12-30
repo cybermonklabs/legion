@@ -4,11 +4,11 @@
 # must fail: TestAPersonWhoBecomesLimitedComesBackLimited/colleague-without-a-row
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -616,7 +616,6 @@
- 			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
+@@ -619,7 +619,6 @@
  			Log: slog.Default(), Metrics: natsMetrics,
- 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
--			Member:           paths.member,
+ 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+ 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
+-			Member:              paths.member,
  		}
  		if cfg.NATS.HoldRead {
- 			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
+ 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)

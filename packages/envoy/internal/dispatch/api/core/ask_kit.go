@@ -40,7 +40,7 @@ func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	if !ok {
 		return askroutes.Caller{}, ErrNoAdmittedCaller
 	}
-	caller := askroutes.Caller{Actor: actor, Human: human, Credential: actor.Credential}
+	caller := askroutes.Caller{Actor: actor, Human: human, Credential: actor.Credential, SessionParameter: RequestSession(r)}
 	if caller.Credential == nil {
 		caller.Credential = scopelessCredential
 	}
@@ -65,7 +65,13 @@ func (k AskKit) ChargeActing(r *http.Request, session string) {
 	accesslog.NoteActingSession(r.Context(), session)
 }
 
-func (k AskKit) SessionParameter(r *http.Request) string { return RequestSession(r) }
+func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return model.Actor{}, ErrNoAdmittedCaller
+	}
+	return k.underReaderOf(r.Context(), caller)
+}
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
 	return k.mayNameSession(ctx, person, session)
@@ -80,11 +86,11 @@ func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing erro
 }
 
 func (k AskKit) MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error) {
-	return AllowedProjectLogin(ctx, k.Deps.Store.Pool, login, project)
+	return AllowedProjectLogin(ctx, k.Database(), login, project)
 }
 
 func (k AskKit) SignedIn(ctx context.Context, login string) (string, error) {
-	return AllowedLogin(ctx, k.Deps.Store.Pool, login)
+	return AllowedLogin(ctx, k.Database(), login)
 }
 
 func (k AskKit) Wrote(ctx context.Context, askID string, texts []string, events ...model.Event) {

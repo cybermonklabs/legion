@@ -118,17 +118,23 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 			reading(err)
 			return told, err
 		},
-		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
-			if p.rules.Offer == sessionpath.Restoring {
-				return p.store.Stored(ctx, p.rules, l)
-			}
-			reading := p.reading(ctx)
-			standing, err := p.store.Stored(ctx, p.rules, l)
-			reading(err)
-			return standing, err
-		},
+		Stored:      p.standing(p.store.Stored),
+		Serves:      p.standing(p.store.Serves),
+		Hub:         config.NATSAuthReader(),
 		ListDiffers: p.listDiffers,
 		Install:     p.text,
+	}
+}
+
+func (p sessionPaths) standing(ask func(context.Context, sessionpath.Rules, sessionpath.Login) (sessionpath.Standing, error)) func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {
+	return func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
+		if p.rules.Offer == sessionpath.Restoring {
+			return ask(ctx, p.rules, l)
+		}
+		reading := p.reading(ctx)
+		standing, err := ask(ctx, p.rules, l)
+		reading(err)
+		return standing, err
 	}
 }
 

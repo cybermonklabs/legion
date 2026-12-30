@@ -1,27 +1,27 @@
 [
   {
     "Package": "cmd/listener",
-    "Function": "correctFreshDurable",
+    "Function": "correctListenerDurable",
     "Helper": "bus.namedRequests",
     "Calls": 1,
     "RecoversIn": "durableReceiver.prepare and resubscribe/probe through correctJudged; an unanswered active correction ends the subscription, then serveOnce reads the durable again",
     "Kind": "write",
     "OnLoss": "reads-back",
     "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
-    "Source": "#2404"
+    "Test": "cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
+    "Source": "INFRA-8447"
   },
   {
     "Package": "cmd/listener",
-    "Function": "correctListenerDurable",
+    "Function": "createListenerDurable",
     "Helper": "bus.namedRequests",
-    "Calls": 2,
-    "RecoversIn": "durableReceiver.prepare and resubscribe/probe through correctJudged; an unanswered active correction ends the subscription, then serveOnce reads the durable again",
+    "Calls": 1,
+    "RecoversIn": "durableReceiver.prepare reads the durable again before creating it after a lost answer",
     "Kind": "write",
     "OnLoss": "reads-back",
     "Holds": "none",
     "Test": "cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
-    "Source": "INFRA-8447"
+    "Source": "main"
   },
   {
     "Package": "cmd/listener",
@@ -37,42 +37,6 @@
   },
   {
     "Package": "cmd/listener",
-    "Function": "durableNames",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "consumernames.Names' lastFloorStart under Step 0 of an open delete (recordDeleteFloor); the step answers the loss and durableReceiver.prepare tries again once the connection is back",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
-    "Source": "main"
-  },
-  {
-    "Package": "cmd/listener",
-    "Function": "durableServer.Delete",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "consumernames.Names' Step 0 of a convert's replace (finishFixedDelete); the loss keeps the replace open, and the next attempt of durableReceiver.prepare reads the fixed name and deletes it again",
-    "Kind": "write-twice-safe",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
-    "Source": "main"
-  },
-  {
-    "Package": "cmd/listener",
-    "Function": "durableServer.Info",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "consumernames.Names' read of the current or of an open operation's candidate, under ensureFreshDurable; durableReceiver.prepare tries again once the connection is back",
-    "Kind": "read",
-    "OnLoss": "sends-again",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
-    "Source": "main"
-  },
-  {
-    "Package": "cmd/listener",
     "Function": "streamReader.present",
     "Helper": "bus.namedRequests",
     "Calls": 1,
@@ -82,18 +46,6 @@
     "Holds": "none",
     "Test": "cmd/listener.TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers",
     "Source": "INFRA-8447"
-  },
-  {
-    "Package": "cmd/listener",
-    "Function": "ensureFreshDurable",
-    "Helper": "bus.namedRequests",
-    "Calls": 2,
-    "RecoversIn": "durableReceiver.prepare; a lost first read ends the attempt, and a lost create leaves its operation open, which the next attempt's Step 0 settles by reading the candidate and adopting the one the lost create made",
-    "Kind": "write",
-    "OnLoss": "reads-back",
-    "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
-    "Source": "main"
   },
   {
     "Package": "cmd/listener",
@@ -178,6 +130,18 @@
     "Holds": "none",
     "Test": "cmd/listener.TestAReceiveLostReleaseStandsThePodDownBeforeItWritesTheRelease",
     "Source": "#2404"
+  },
+  {
+    "Package": "cmd/listener",
+    "Function": "moveListenerDurable",
+    "Helper": "bus.namedRequests",
+    "Calls": 1,
+    "RecoversIn": "durableReceiver.moveDurable reads the durable back before receiving after an unanswered move",
+    "Kind": "write",
+    "OnLoss": "reads-back",
+    "Holds": "none",
+    "Test": "cmd/listener.TestAMoveWhoseAnswerIsLostHandlesNothingUntilTheDurableIsReadAgain",
+    "Source": "main"
   },
   {
     "Package": "cmd/listener",
@@ -529,18 +493,6 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.HeldEntries",
-    "Helper": "KeyValue.ReadStreamState",
-    "Calls": 1,
-    "RecoversIn": "HeldEntries' caller; returns the failed stream read",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/bus",
     "Function": "KeyValue.NewestFromLeader",
     "Helper": "bus.namedRequests",
     "Calls": 1,
@@ -550,6 +502,18 @@
     "Holds": "none",
     "Test": "internal/bus.TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound",
     "Source": "main"
+  },
+  {
+    "Package": "internal/bus",
+    "Function": "KeyValue.ReadLeadersState",
+    "Helper": "KeyValue.ReadStreamState",
+    "Calls": 1,
+    "RecoversIn": "HeldEntries, which goes on with another copy, privateProjects.refresh, PrivateProjects.Sync or Writer.ReadMarks; returns the failed stream read",
+    "Kind": "read",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
+    "Source": "INFRA-7328"
   },
   {
     "Package": "internal/bus",
@@ -577,10 +541,10 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.subjectsPageAt",
+    "Function": "KeyValue.requestStream",
     "Helper": "RequestConfirmedOnConn",
     "Calls": 1,
-    "RecoversIn": "StoredKeys or HeldEntries; returns the failed page",
+    "RecoversIn": "subjectsPageAt and nextFromLeader; returns the failed request",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -589,10 +553,10 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.subjectsPageAt",
+    "Function": "KeyValue.requestStream",
     "Helper": "requestConfirmed",
     "Calls": 1,
-    "RecoversIn": "StoredKeys or HeldEntries; returns the failed page",
+    "RecoversIn": "subjectsPageAt and nextFromLeader; returns the failed request",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -688,11 +652,11 @@
     "Function": "clientRequester.Request",
     "Helper": "requestConfirmedMsg",
     "Calls": 1,
-    "RecoversIn": "consumernames.Names under the receive loop's preparation of the listener's durable (durableReceiver.prepare) and the fresh mode's session consumers, and the marker gate; the call answers the loss, and the next one reads the record back before it writes",
+    "RecoversIn": "consumernames.Names under the fresh mode's session consumers, and the marker gate; the call answers the loss, and the next one reads the record back before it writes",
     "Kind": "write",
     "OnLoss": "reads-back",
     "Holds": "none",
-    "Test": "cmd/listener.TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
+    "Test": "cmd/listener.TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsBack",
     "Source": "main"
   },
   {

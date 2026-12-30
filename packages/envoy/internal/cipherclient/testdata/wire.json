@@ -194,6 +194,7 @@
           "token_type": "DPoP",
           "expires_in": 900,
           "envoy_path": "native",
+          "envoy_path_place": 0,
           "authority": {
             "scope": "named",
             "read_only": false,
@@ -213,6 +214,7 @@
           "expires_in": 900,
           "credential_id": "",
           "envoy_path": "native",
+          "envoy_path_place": 0,
           "authority": {
             "scope": "named",
             "read_only": false,

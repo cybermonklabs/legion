@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/login/people/rights",
         "//packages/envoy/listenerwire/native",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -27,6 +28,8 @@ go_test(
     srcs = [
         "change_test.go",
         "concurrent_test.go",
+        "fence_test.go",
+        "first_side_test.go",
         "refusal_test.go",
         "store_test.go",
     ],
@@ -34,6 +37,7 @@ go_test(
     embed = [":sessionpath"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",

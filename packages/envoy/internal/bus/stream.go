@@ -432,12 +432,9 @@ const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 // it is absent (EnsureClickHouseDurable), and never updates it.
 const ClickHouseDurable = "clickhouse-notifications"
 
-// ListenerDurable is the durable consumer of the stream that the listener of machine machineID
-// binds: the family table's prefix (consumernames.ListenerDurablePrefix, listener-), the one the
-// session store's key rule takes a durable's key by, then machineID in the listener's spelling
-// (listenerName).
+// ListenerDurable is the fixed durable consumer name of the listener of machine machineID.
 func ListenerDurable(machineID string) string {
-	return listenerName(consumernames.ListenerDurablePrefix, machineID)
+	return listenerName("listener-", machineID)
 }
 
 // ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
@@ -485,15 +482,7 @@ func listenerName(prefix, machineID string) string {
 	return b.String()
 }
 
-// CheckListenerMachineID refuses a machine id whose listener names (ListenerDurable,
-// ListenerQueue) can be the names of another id, or that NATS refuses, for a listener in the fixed
-// naming mode (consumernames.ModeFixed: ENVOY_CONSUMER_NAMES unset or fixed). An id that holds
-// machineIDEscape can spell the escape of a dot in another id, and then the two ids share one
-// durable and one queue group. An id whose durable is ListenerCIRepairsDurable would take the CI
-// repair reader's. An id whose durable, listener-<id>, is over NATS's 255-byte limit
-// for a consumer name names no durable: a plain id fits up to 246 bytes, each escape counting
-// three. CheckFreshListenerMachineID is the fresh naming mode's rule. The error does not name the
-// setting: the caller adds the name of the setting it read the id from.
+// CheckListenerMachineID refuses a machine id whose listener names collide with another id's or a reserved durable, or whose fixed durable exceeds NATS's 255-byte consumer-name limit.
 func CheckListenerMachineID(machineID string) error {
 	durable := ListenerDurable(machineID)
 	if err := checkMachineIDNames(machineID, durable); err != nil {
@@ -505,36 +494,6 @@ func CheckListenerMachineID(machineID string) error {
 	return nil
 }
 
-// CheckFreshListenerMachineID is CheckListenerMachineID for a listener in the fresh naming mode
-// (consumernames.ModeFresh), whose durable is a fresh name (consumernames.FreshName): listener-<id>,
-// '~' and consumernames.FreshSuffixLength characters. It refuses an id that holds machineIDEscape
-// or takes the CI repair reader's durable as CheckListenerMachineID does, and an id whose fresh
-// durable is over NATS's 255-byte limit for a consumer name, naming the mode: a plain id fits up to
-// 223 bytes, each escape counting three.
-// The error does not name the setting either.
-func CheckFreshListenerMachineID(machineID string) error {
-	durable := ListenerDurable(machineID)
-	if err := checkMachineIDNames(machineID, durable); err != nil {
-		return err
-	}
-	if n := len(durable) + len("~") + consumernames.FreshSuffixLength; n > maxConsumerNameBytes {
-		return fmt.Errorf("makes the fresh durable name listener-<id>~<%d characters> %d bytes long in the fresh naming mode (%s=%s), over NATS's %d-byte limit for a consumer name",
-			consumernames.FreshSuffixLength, n, consumernames.ModeEnvVar, consumernames.ModeFresh, maxConsumerNameBytes)
-	}
-	return nil
-}
-
-// CheckListenerMachineIDInMode is the rule for a listener's machine id in naming mode mode:
-// CheckFreshListenerMachineID's for consumernames.ModeFresh, CheckListenerMachineID's otherwise.
-func CheckListenerMachineIDInMode(machineID string, mode consumernames.Mode) error {
-	if mode == consumernames.ModeFresh {
-		return CheckFreshListenerMachineID(machineID)
-	}
-	return CheckListenerMachineID(machineID)
-}
-
-// checkMachineIDNames compares the durable the id spells, since a space and a hyphen spell the same
-// one. It holds in the fresh naming mode too: a grant names a listener's durable by its fixed name.
 func checkMachineIDNames(machineID, durable string) error {
 	if strings.ContainsRune(machineID, machineIDEscape) {
 		return fmt.Errorf("holds %q, which starts an escape in the listener's NATS names, so another machine id can give the same names", machineIDEscape)
@@ -668,13 +627,6 @@ const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 func KeptFilter() string {
 	return KeptTopicPrefix + ">"
 }
-
-// ListTopicPrefix begins each session's list of topics and rights, which the read service stores and
-// services alone read. A list is no message, so no session may register a topic under it, its own list
-// included (ReachesPrivateStreamSubject), and no consumer filter of the listener's covers it
-// (StreamSubjects). A session consumer can still hold a list that an older filter took in, so each
-// session relay refuses every list by its subject.
-const ListTopicPrefix = NotificationTopicPrefix + "envoy.list."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
 // sweep reads the role back from each default copy's subject after this prefix
@@ -879,7 +831,7 @@ var privateStreamSubjects = []string{
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
-	ListTopicPrefix + ">",
+	native.SessionListPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
@@ -953,7 +905,7 @@ func IsTaskSubagentAgentTopic(topic string) bool {
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
 // wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane and a list
-// (ListTopicPrefix), a session's own included, another project's controller notice lane, and
+// (native.SessionListPrefix), a session's own included, another project's controller notice lane, and
 // wildcards reaching any of them (notifications.>, notifications.*.<x>, notifications.envoy.>)
 // count. It permits an exact task-subagent subject that names this session as parent, with no
 // wildcard in either form. It also permits the session's agent subject, in either form
@@ -1751,7 +1703,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, err
 		}
 		limit := readLimitOf(ctx)
-		awaitReconnect(ctx, limit.clock, err)
+		awaitReconnect(ctx, limit.clock, nil, err)
 		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, read)
 		eventline.APIError("updateStream", "STREAM.INFO", readErr)
 		switch {
