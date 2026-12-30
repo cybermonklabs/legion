@@ -1,27 +1,14 @@
 package cievents
 
 import (
-	"context"
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-type statementCounter struct{ sent atomic.Int64 }
-
-func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	c.sent.Add(1)
-	return ctx
-}
-
-func (*statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // Each head of one read keeps its own rows and gaps, whichever table they come from, and more heads send no more statements.
 // A seeded row without a source time counts as made before the lane's activation.
@@ -89,16 +76,16 @@ func TestAReadOfManyHeadsAnswersEachAsAReadOfItAlone(t *testing.T) {
 	for i, row := range rows {
 		refs[i] = row.ref
 	}
-	counter := &statementCounter{}
+	counter := &storetest.StatementCounter{}
 	reader := StoreReader{Queryer: storetest.TracedStore(t, database, counter).Pool}
 	read := func(refs []HeadRef) ([]Head, int64) {
 		t.Helper()
-		before := counter.sent.Load()
+		before := counter.Count()
 		heads, err := reader.ReadHeads(t.Context(), refs)
 		if err != nil || len(heads) != len(refs) {
 			t.Fatalf("the read of %d heads answers %d: %v", len(refs), len(heads), err)
 		}
-		return heads, counter.sent.Load() - before
+		return heads, counter.Count() - before
 	}
 
 	heads, sent := read(refs)

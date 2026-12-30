@@ -94,7 +94,7 @@ func TestOnlyATransactionWithOneSnapshotReadsHeads(t *testing.T) {
 	sha := headSHA(8300)
 	wholeSuite(t, database.Pool, &sequence{}, 8310, 9310, sha, "build")
 	want := readHead(t, database.Pool, testRepo, sha)
-	counter := &statementCounter{}
+	counter := &storetest.StatementCounter{}
 	pool := storetest.TracedStore(t, database, counter).Pool
 	for _, row := range []struct {
 		isolation pgx.TxIsoLevel
@@ -106,9 +106,9 @@ func TestOnlyATransactionWithOneSnapshotReadsHeads(t *testing.T) {
 		{pgx.Serializable, true},
 	} {
 		err := pgx.BeginTxFunc(t.Context(), pool, pgx.TxOptions{IsoLevel: row.isolation}, func(tx pgx.Tx) error {
-			before := counter.sent.Load()
+			before := counter.Count()
 			evidence, err := ReadEvidence(t.Context(), tx, testRepo, sha)
-			if sent := counter.sent.Load() - before; err != nil || sent != 1 || !evidence.Known || len(evidence.Runs) != 1 {
+			if sent := counter.Count() - before; err != nil || sent != 1 || !evidence.Known || len(evidence.Runs) != 1 {
 				t.Errorf("%s: the evidence took %d statements and answers %+v (%v), want one statement and one run", row.isolation, sent, evidence, err)
 			}
 			head, err := Read(t.Context(), tx, testRepo, sha)
