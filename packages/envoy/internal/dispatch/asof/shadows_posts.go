@@ -375,7 +375,7 @@ func commentDeliveriesShadow(cut string) string {
 func PostsAttemptedTo(deliveries, post, session, since, cut string) string {
 	return `select distinct sent.` + post + ` from public.` + deliveries + ` sent
 		where sent.session_id = ` + session + ` and sent.created_at >= ` + since + `
-			and sent.created_at <= ` + cut + ` + ` + rowClockMargin
+			and sent.created_at <= ` + cut
 }
 
 // messageDeliveriesShadow is decision 2's message_deliveries, by the rule of

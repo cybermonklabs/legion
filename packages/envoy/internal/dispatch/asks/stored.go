@@ -22,7 +22,7 @@ import (
 func InBlocksUnchecked(ctx context.Context, q store.Queryer, artifactID string, blocks []string) (map[string]Ask, error) {
 	ofItsOwner := ""
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		ofItsOwner = ` and (a.issue_key = (select d.issue_key from artifacts d where d.id = $1) or a.artifact_id = $1)`
+		ofItsOwner = ` and (a.issue_key = (select d.issue_key from artifacts d where d.id = $1))`
 	}
 	found, err := q.Query(ctx, `
 		select `+Columns+`
