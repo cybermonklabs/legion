@@ -44,7 +44,7 @@ func TestTheKeyFillRunsNoFunctionThatNobodyJudged(t *testing.T) {
 		}
 	}
 	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
-		return withoutTriggers(t.Context(), tx, append(unkeyed, `delete from public.key_fills`)...)
+		return inReplicaRole(t.Context(), tx, append(unkeyed, `delete from public.key_fills`)...)
 	}); err != nil {
 		t.Fatal(err)
 	}

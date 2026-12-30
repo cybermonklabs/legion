@@ -79,7 +79,7 @@ func (c oldCatalog) read(t *testing.T, q Queryer, name string) (rows catalogRows
 	return rows
 }
 
-func withoutTriggers(ctx context.Context, tx pgx.Tx, statements ...string) error {
+func inReplicaRole(ctx context.Context, tx pgx.Tx, statements ...string) error {
 	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 		return err
 	}
@@ -143,13 +143,13 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	for _, name := range catalog.tables {
 		for way, step := range map[string]func(tx pgx.Tx) error{
 			"the fill": func(tx pgx.Tx) error {
-				if err := withoutTriggers(t.Context(), tx, unkeyed...); err != nil {
+				if err := inReplicaRole(t.Context(), tx, unkeyed...); err != nil {
 					return err
 				}
 				return fillAlone(t.Context(), tx, name)
 			},
 			"a save": func(tx pgx.Tx) error {
-				if err := withoutTriggers(t.Context(), tx, slices.Concat(unkeyed, takeAway(name))...); err != nil {
+				if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, takeAway(name))...); err != nil {
 					return err
 				}
 				return saveKept(t.Context(), tx, name)
@@ -170,7 +170,7 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	}
 
 	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
-		return withoutTriggers(t.Context(), tx, append(unkeyed, `delete from public.key_fills`)...)
+		return inReplicaRole(t.Context(), tx, append(unkeyed, `delete from public.key_fills`)...)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 		}
 
 		if err := catalog.rolledBack(t, func(tx pgx.Tx) error {
-			if err := withoutTriggers(t.Context(), tx, slices.Concat(unkeyed, lost)...); err != nil {
+			if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost)...); err != nil {
 				return err
 			}
 			if err := fillAlone(t.Context(), tx, name); err != nil {
@@ -388,7 +388,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 
 		held := false
 		if err := catalog.rolledBack(t, func(tx pgx.Tx) error {
-			if err := withoutTriggers(t.Context(), tx, slices.Concat(unkeyed, lost, takeAway(name))...); err != nil {
+			if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost, takeAway(name))...); err != nil {
 				return err
 			}
 			if err := saveKept(t.Context(), tx, name); err != nil {
@@ -410,7 +410,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 
 		for _, step := range []func(tx pgx.Tx) error{
 			func(tx pgx.Tx) error {
-				return withoutTriggers(t.Context(), tx, slices.Concat(unkeyed, lost, takeAway(name))...)
+				return inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost, takeAway(name))...)
 			},
 			func(tx pgx.Tx) error { return saveKept(t.Context(), tx, name) },
 			func(tx pgx.Tx) error {
