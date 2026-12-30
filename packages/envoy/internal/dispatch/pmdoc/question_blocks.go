@@ -115,9 +115,7 @@ type blockScan struct {
 	unclosedFrontMatter               bool
 	blocks                            []QuestionBlock
 	seen                              map[string]struct{}
-	// waitingTypes are the types that wait on a person in the manifest served when the scan began,
-	// so an install during the scan leaves it reading every line under one schema.
-	waitingTypes map[string]bool
+	waitingTypes                      map[string]bool
 	// readAnswers is that this scan records the byte range of each answer attribute of an ask
 	// opener (AnswerAttributeSpans), and answers those ranges, in line order.
 	readAnswers bool

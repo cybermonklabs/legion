@@ -127,6 +127,7 @@ type AppContextOptions struct {
 	Files                    files.Store
 	LargeFileStorage         string
 	TestHooks                core.TestHooks
+	InvocationsDeclared      bool
 	RouteRosterTTL           time.Duration
 	CredentialCheck          time.Duration
 	ListenerTakeoverWindow   time.Duration
@@ -225,6 +226,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooks:                opts.TestHooks,
+		InvocationsDeclared:      opts.InvocationsDeclared,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,

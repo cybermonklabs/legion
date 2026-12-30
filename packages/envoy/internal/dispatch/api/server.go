@@ -166,6 +166,8 @@ type DepsInput struct {
 	TestHooks core.TestHooks
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
+	// InvocationsDeclared is DISPATCH_INVOCATIONS. See Deps.InvocationsDeclared.
+	InvocationsDeclared bool
 	// Notices is the process's one shared LISTEN hub, on which register registers the relay's
 	// settle notices a waiting request reads (delivery_intent_wait.go); see Deps.Notices. Its
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
@@ -315,6 +317,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		Files:                    input.Files,
 		LargeFileStorage:         input.LargeFileStorage,
 		TestHooks:                input.TestHooks,
+		InvocationsDeclared:      input.InvocationsDeclared,
 		Notices:                  input.Notices,
 		CredentialCheck:          check,
 		RouteRosterTTL:           input.RouteRosterTTL,
@@ -654,6 +657,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 	composedV2 := servedAt(core.ApiV2, composed)
 	s.RouteIndexV2 = routeIndexV2Entries(composedV2)
 	s.openAPI.routes, s.CapabilityRoutes = s.servedOpenAPIRoutes(v2Routes), composedV2
+	s.openAPI.invocationsDeclared = s.Deps.InvocationsDeclared
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
@@ -696,6 +700,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 
 func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
+	handler = s.addInvocationStepsToRefusals(route, handler)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))

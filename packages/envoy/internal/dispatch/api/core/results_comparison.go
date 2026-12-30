@@ -71,6 +71,12 @@ func WithGitHubFacts(ctx context.Context, facts *gitHubFacts) context.Context {
 	return context.WithValue(ctx, gitHubFactsKey{}, facts)
 }
 
+// ShareGitHubFacts gives every check read under ctx one set of GitHub answers, so that a write
+// repeated after a schema install asks GitHub nothing twice.
+func ShareGitHubFacts(ctx context.Context) context.Context {
+	return WithGitHubFacts(ctx, newGitHubFacts())
+}
+
 type ComparisonReader struct {
 	*gitHubFacts
 	server            *Server

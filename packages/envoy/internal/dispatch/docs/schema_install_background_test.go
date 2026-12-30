@@ -325,7 +325,7 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			const moved = "# First\n\nA second paragraph.\n"
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 				insertStoredVersion(ctx, t, tx, id, 2, moved)
-				return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, reuseAlice, false)
+				return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, reuseAlice, true)
 			})
 		}},
 		{"approval carry", func(t *testing.T, service *Service, id string) error {
@@ -336,6 +336,12 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				insertStoredVersion(ctx, t, tx, id, 2, approved)
 				return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil)
 			})
+		}},
+		{"issue close", func(t *testing.T, service *Service, id string) error {
+			typeUnstampedBlock(t, newRoomPeer(t, service, id, 1, reuseAlice, nil), askTypedOnAPage)
+			waitForLandedAppends(t, service, id)
+			_, err := closeIssue(t, service, id)
+			return err
 		}},
 		{"settlement", func(t *testing.T, service *Service, id string) error {
 			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
