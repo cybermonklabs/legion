@@ -12,9 +12,8 @@ export interface Disk {
   readonly savedList?: SavedList;
 }
 
-/** The topics that a move put on the list: the one kind of return that `saved` can name. */
-export const movedOn = ({ takenOn }: SessionNews): readonly string[] =>
-  takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic);
+export const isEndOfMark = ({ gap, listAskIsOver }: SessionNews): boolean =>
+  listAskIsOver === true || gap?.followsSlept === true;
 
 export function takenOffByService({ takenOff }: SessionNews): readonly string[] {
   return takenOff.filter(({ reason }) => reason !== ELSEWHERE).map(({ topic }) => topic);
@@ -139,7 +138,7 @@ export class ListHost {
         : { savedList: without(list, news.followsGone ? list.topics : off) }),
       ...(news.list === undefined ? {} : { isNew: false }),
       ...(news.listWasAsked ? { listWasAsked: true } : {}),
-      ...(news.listAskIsOver ? { listWasAsked: false } : {}),
+      ...(isEndOfMark(news) ? { listWasAsked: false } : {}),
     };
     if (news.followsGone) this.#follows.clear();
     for (const { topic, kind } of done)

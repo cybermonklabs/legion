@@ -1,4 +1,5 @@
 import type { SessionGapId } from "@legion/contracts/envoy-native";
+import { SESSION } from "./mailbox-order-service";
 import type { Statement } from "./mailbox-order-statements";
 
 interface Gap {
@@ -13,6 +14,10 @@ interface GapFault {
 
 export class MailboxGaps {
   readonly #gaps = new Map<string, Gap>();
+
+  isNew(key: string): boolean {
+    return !this.#gaps.has(key);
+  }
 
   gives(key: string): Statement | undefined {
     const gap = this.#gaps.get(key);
@@ -49,6 +54,9 @@ export class MailboxGaps {
   }
 
   fault(gaps: readonly SessionGapId[]): GapFault | undefined {
+    for (const { session, gap_id, ...rest } of gaps)
+      if (session !== SESSION || Object.keys(rest).length > 0)
+        return { statement: "gapName", detail: gap_id };
     const named = new Set(gaps.map(({ gap_id }) => gap_id));
     for (const key of named)
       if ((this.#gaps.get(key)?.at ?? "open") === "open")

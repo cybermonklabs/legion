@@ -453,8 +453,12 @@ export function takePage(
   const ended = { ...giveUpRead(state, after), pages: state.pages + 1 };
   const through = page.through.get(state.session);
   const from = after.after.get(state.session);
+  const isFull = page.gaps_full === true;
   const isShort =
-    page.retry_after_ms === undefined && through !== undefined && through.seq < (after.reach ?? 0n);
+    !isFull &&
+    page.retry_after_ms === undefined &&
+    through !== undefined &&
+    through.seq < (after.reach ?? 0n);
   const goesOn = page.more || isShort;
   const isOfOther = after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id;
   if (
@@ -483,7 +487,7 @@ export function takePage(
   else if (through !== undefined) current = otherMailbox(ended, page.mailbox_id);
   if (current.store !== state.store) current = { ...current, storeFrom: after.moment };
   current = heldBack(renewGaps(current, page), after, page, now, random);
-  const hasMore = goesOn || page.retry_after_ms !== undefined;
+  const hasMore = goesOn || isFull || page.retry_after_ms !== undefined;
   if (through === undefined) {
     return {
       kind: "page",

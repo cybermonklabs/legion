@@ -1,97 +1,36 @@
-import type { ListCall } from "../../src/native/follows";
-import type { NewsEntry } from "../../src/native/session-news";
+import {
+  Believer,
+  FirstWordKeeper,
+  Hasty,
+  hearing,
+  Joiner,
+  Keeper,
+  Marker,
+  MoveNamer,
+  Mute,
+  Nagger,
+  Newcomer,
+  NumberReader,
+  OnceTeller,
+  Parter,
+  Repeater,
+  Rusher,
+  Splitter,
+  saving,
+  sending,
+  Warner,
+  withoutStay,
+} from "./list-order-broken-clients";
 import { BEAT, CALL, type Event, SAVE } from "./list-order-events";
-import { ELSEWHERE } from "./list-order-host";
 import { BACK, MARK_ENDS } from "./list-order-known";
-import { ListLibrary } from "./list-order-library";
+import type { ListLibrary } from "./list-order-library";
+import { MADE_AND_ENDED } from "./list-order-told";
 
 export interface BrokenList {
   readonly name: string;
   readonly statement: string;
   readonly Library: typeof ListLibrary;
   readonly order: readonly Event[];
-}
-
-type Answered = Parameters<ListLibrary["answer"]>;
-
-class Splitter extends ListLibrary {
-  readonly #told = new Set<number>();
-
-  override get saves(): readonly NewsEntry[] {
-    return super.saves.flatMap(({ id, news }) => {
-      const rest = { id: 2 * id, news: { ...news, answered: [] } };
-      if (news.list === undefined || news.answered.length === 0) return [{ id: 2 * id, news }];
-      const { answered, refused } = news;
-      const word = { answered, refused: [], takenOff: [], takenOn: [] };
-      const first = { id: 2 * id - 1, news: word };
-      return this.#told.has(first.id)
-        ? [rest]
-        : [first, { ...rest, news: { ...rest.news, refused } }];
-    });
-  }
-
-  override saved(id: number): void {
-    if (id % 2 === 0) super.saved(id / 2);
-    else this.#told.add(id);
-  }
-}
-
-class Hasty extends ListLibrary {
-  override answer(...[call, answer, , now]: Answered): void {
-    super.answer(call, answer, undefined, now);
-  }
-}
-
-class Repeater extends ListLibrary {
-  override get saves(): readonly NewsEntry[] {
-    const [first, ...later] = super.saves;
-    if (first === undefined) return [];
-    const back = first.news.takenOn.filter(({ reason }) => reason === ELSEWHERE);
-    return [
-      first,
-      ...later.map(({ id, news }) => ({
-        id,
-        news: { ...news, takenOn: [...news.takenOn, ...back] },
-      })),
-    ];
-  }
-}
-
-class Keeper extends ListLibrary {
-  override saved(): void {}
-}
-
-class Mute extends ListLibrary {
-  override get saves(): readonly NewsEntry[] {
-    return super.saves.map(({ id, news }) => ({ id, news: { ...news, takenOn: [] } }));
-  }
-}
-
-class Believer extends ListLibrary {
-  #newest?: ListCall;
-
-  override sends(isAgain: boolean, now: number): ListCall | undefined {
-    const call = super.sends(isAgain, now);
-    this.#newest = call ?? this.#newest;
-    return call;
-  }
-
-  override answer(...[call, ...rest]: Answered): void {
-    super.answer(this.#newest ?? call, ...rest);
-  }
-}
-
-const withoutSaved = (call: ListCall | undefined): ListCall | undefined =>
-  call === undefined ? undefined : { ...call, saved: [] };
-
-class Forgetter extends ListLibrary {
-  override offers(isAgain: boolean, now: number): ListCall | undefined {
-    return withoutSaved(super.offers(isAgain, now));
-  }
-
-  override sends(isAgain: boolean, now: number): ListCall | undefined {
-    return withoutSaved(super.sends(isAgain, now));
-  }
 }
 
 export const BROKEN: readonly BrokenList[] = [
@@ -147,7 +86,7 @@ export const BROKEN: readonly BrokenList[] = [
   {
     name: "never says that the host has saved a removal, after a heartbeat from before that save",
     statement: 'rule 10: the next list after a save does not name its topic in "saved"',
-    Library: Forgetter,
+    Library: sending((call) => ({ ...call, saved: [] })),
     order: [
       "the list is asked",
       "the list is judged",
@@ -176,5 +115,213 @@ export const BROKEN: readonly BrokenList[] = [
       "the list is asked once more",
       "the list is answered",
     ],
+  },
+  {
+    name: "saves a list without the gap of its answer",
+    statement: "rule 9: the gap of an answer is not saved with its list",
+    Library: saving(({ gap, ...news }) => news),
+    order: ["both stores come back under another name"],
+  },
+  {
+    name: "saves the gap of an answer apart from its list",
+    statement: "rule 9: the gap of an answer is saved apart from its list",
+    Library: Parter,
+    order: ["both stores come back under another name"],
+  },
+  {
+    name: "tells the gap of an answer again with the next list",
+    statement: "rule 9: a gap is told that no answer has named",
+    Library: Warner,
+    order: ["the host follows u", "both stores come back under another name"],
+  },
+  {
+    name: "gives the gap of an answer another time",
+    statement: "rule 9: the gap of an answer reaches the host in other words",
+    Library: saving((news) =>
+      news.gap === undefined ? news : { ...news, gap: { ...news.gap, since: 2 } }
+    ),
+    order: ["both stores come back under another name"],
+  },
+  {
+    name: "does not say that the follows slept",
+    statement: 'rule 9: "followsSlept" does not say whether a recovery is open',
+    Library: saving((news) => {
+      if (news.gap === undefined) return news;
+      const { followsSlept: _slept, ...gap } = news.gap;
+      return { ...news, gap };
+    }),
+    order: ["both stores come back under another name"],
+  },
+  {
+    name: "says of each gap that the follows slept",
+    statement: 'rule 9: "followsSlept" does not say whether a recovery is open',
+    Library: saving((news) =>
+      news.gap === undefined ? news : { ...news, gap: { ...news.gap, followsSlept: true } }
+    ),
+    order: [
+      "the log goes back by one list and gives its number again",
+      "another program follows t",
+    ],
+  },
+  {
+    name: "ends the mark beside the save of an answer's gap",
+    statement: "rule 9: the mark is ended apart from the save of an answer's gap",
+    Library: saving((news) => (news.gap?.followsSlept ? { ...news, listAskIsOver: true } : news)),
+    order: ["both stores come back under another name"],
+  },
+  {
+    name: "marks its record again after a further no_list",
+    statement: "rule 9: the mark is written without no_list",
+    Library: Marker,
+    order: ["the list is lost", "the next whole list is refused"],
+  },
+  {
+    name: "sends no last_write",
+    statement: 'rule 7: a whole list goes without the words of its "no_list"',
+    Library: sending((call) => (call.whole ? { ...call, last_write: null } : call)),
+    order: ["both stores come back under another name"],
+  },
+  {
+    name: "sends no came_by",
+    statement: 'rule 7: a whole list goes without the words of its "no_list"',
+    Library: sending((call) => (call.whole ? { ...call, came_by: null } : call)),
+    order: ["the session comes back by a new move"],
+  },
+  {
+    name: "keeps the words of the first no_list",
+    statement: 'rule 7: a whole list goes without the words of its "no_list"',
+    Library: FirstWordKeeper,
+    order: [
+      "the session comes back by a new move",
+      "the list is asked",
+      "the list is judged",
+      "the session comes back by a new move",
+    ],
+  },
+  {
+    name: "saves a list without its write",
+    statement: "rule 7: a list is saved under another number or write than its own",
+    Library: saving((news) =>
+      news.list === undefined
+        ? news
+        : { ...news, list: { ...news.list, at: { ...news.list.at, write: "" } } }
+    ),
+    order: [...CALL],
+  },
+  {
+    name: "saves a list without its stay",
+    statement: "rule 7: a list is saved under another stay than its own",
+    Library: saving((news) => {
+      if (news.list === undefined) return news;
+      const { cameBy: _stay, ...at } = news.list.at;
+      return { ...news, list: { ...news.list, at } };
+    }),
+    order: ["the session comes back by a new move"],
+  },
+  {
+    name: "names a list by its number alone",
+    statement: "rule 7: a list goes on another base than the last list taken in",
+    Library: sending((call) => ({
+      ...call,
+      base: call.base === null ? null : { ...call.base, write: "" },
+    })),
+    order: [...CALL],
+  },
+  {
+    name: "compares the lists of two stays",
+    statement: "rule 10: a topic that another program ended is told without a cause",
+    Library: hearing(withoutStay),
+    order: ["the session comes back by a new move", "another program signs in"],
+  },
+  {
+    name: "sends its saved list in another stay",
+    statement: "rule 7: the host is not asked for its list",
+    Library: hearing(withoutStay),
+    order: ["the session comes back by a new move"],
+  },
+  {
+    name: "reads the number alone in a heartbeat",
+    statement: "rule 13: another number in a heartbeat starts no list",
+    Library: NumberReader,
+    order: [
+      "the list is asked",
+      "the list is judged",
+      "the log goes back by one list and gives its number again",
+      "another program follows u",
+    ],
+  },
+  {
+    name: "names a topic that the service added in saved",
+    statement: 'rule 10: "saved" names a topic that the host has not saved',
+    Library: MoveNamer,
+    order: [
+      "the service takes t off",
+      ...BEAT,
+      ...SAVE,
+      "t is open again, and another program follows it",
+      "the program starts again",
+      "the list is asked",
+      "a move adds t",
+      "the list is judged",
+      "the list is answered",
+      ...SAVE,
+      "the list is asked",
+      "the host ends u",
+      "the list is judged",
+      "the log comes back under another name",
+    ],
+  },
+  {
+    name: "tells an added topic that the saved list has",
+    statement: "rule 25: a topic is told as added after a move without a cause",
+    Library: Newcomer,
+    order: ["the host ends t", "a move adds u"],
+  },
+  {
+    name: "tells the same refusal again",
+    statement: "rule 10: a topic is told as refused without a cause",
+    Library: Nagger,
+    order: [
+      "the service takes t off",
+      "a move adds t",
+      ...CALL,
+      ...SAVE,
+      ...CALL,
+      ...SAVE,
+      "a move adds t",
+    ],
+  },
+  {
+    name: "never tells a second refusal of a topic",
+    statement: "rule 10: a refused topic is not told",
+    Library: OnceTeller,
+    order: ["the service takes t off", "the host follows t", "the list is lost"],
+  },
+  {
+    name: "drops the waits of its follows with a remembered whole list",
+    statement: "rule 11: a follow goes before the time that the service named for its topic",
+    Library: Rusher,
+    order: [
+      "t cannot be judged",
+      "the host ends t",
+      ...CALL,
+      ...SAVE,
+      ...CALL,
+      ...SAVE,
+      "the host follows t",
+      ...CALL,
+      ...SAVE,
+      "the list is lost",
+      ...BEAT,
+      ...CALL,
+      ...SAVE,
+      ...CALL,
+    ],
+  },
+  {
+    name: "joins the save that makes a follow with the one that answers it",
+    statement: "rule 7: one save makes a wish and answers it",
+    Library: Joiner,
+    order: MADE_AND_ENDED,
   },
 ];
