@@ -853,6 +853,9 @@ func searchPathOf(t testing.TB, database *store.Store, parameters searchParamete
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
+	if parameters.matched, err = countAuthorFirst(ctx, tx, parameters, engine, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	path, err := searchBM25PathFor(ctx, tx, parameters, engine)
 	if err != nil {
 		t.Fatal(err)

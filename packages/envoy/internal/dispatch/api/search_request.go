@@ -48,6 +48,7 @@ type searchParameters struct {
 	engine         *searchEngine
 	versions       *store.TextVersions
 	missingIndexes store.SearchIndexSet
+	matched        *int64
 	builtin        bool
 	who            model.Actor
 	viewer         model.Viewer
