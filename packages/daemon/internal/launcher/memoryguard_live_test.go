@@ -268,6 +268,7 @@ print("probe: done", flush=True)
 
 //nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
 func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
+	var plantP5NotACompile int = "the live test no longer compiles"
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
 		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs the controller pod's guard on this machine's own memory, as the container's first process")
 	}
