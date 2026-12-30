@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { GoingBlockData } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   diffAddedBg,
@@ -33,6 +34,7 @@ import {
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { issueKeyPattern } from "../../refs/page-routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
+import { AnswerBlock } from "../blocks/AnswerBlock";
 import { HISTORY_LABEL } from "../history/history-route";
 import { Sparkle } from "./DoRow";
 import {
@@ -100,6 +102,7 @@ export interface RunModel {
   readonly plan: ChangePlan | undefined;
   readonly readable: boolean;
   readonly answer: string | undefined;
+  readonly blocks: readonly GoingBlockData[];
   readonly reply: string | undefined;
   readonly spoken?: string;
   readonly status: string;
@@ -1059,6 +1062,9 @@ export function RunView({
           {PLAN_MOVED_WORDS}
         </p>
       ) : null}
+      {model.blocks.map((block, at) => (
+        <AnswerBlock block={block} key={`${at}-${block.kind}`} />
+      ))}
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {plan === undefined ||
       phase === "working" ||

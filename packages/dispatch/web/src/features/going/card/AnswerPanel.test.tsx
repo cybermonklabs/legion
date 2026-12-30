@@ -20,7 +20,7 @@ import { installResizeObserver, type ResizeControl } from "../../../__tests__/sc
 import { api } from "../../../api/client";
 import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { AnswerBlock } from "../../search/blocks/AnswerBlock";
+import { AnswerBlock } from "../blocks/AnswerBlock";
 import { AnswerPanel } from "./AnswerPanel";
 import { freshAnswer, type GoingAnswer, type ShortGoingEvent, withFrame } from "./useGoingAnswer";
 

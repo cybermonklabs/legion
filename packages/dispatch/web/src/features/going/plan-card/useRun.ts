@@ -2,6 +2,7 @@ import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { ApiError } from "../../../api/client";
+import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
 import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
 import type { RunBusy, RunPhase } from "./PlanCard";
@@ -38,6 +39,7 @@ import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 export interface RunLocal {
   readonly answer: string | undefined;
   readonly approved: ChangePlan | undefined;
+  readonly blocks: readonly GoingBlockData[];
   readonly busy: RunBusy | undefined;
   readonly id: string | undefined;
   readonly note: string | undefined;
@@ -51,6 +53,7 @@ function freshLocal(id: string | undefined): RunLocal {
   return {
     answer: undefined,
     approved: undefined,
+    blocks: [],
     busy: undefined,
     id,
     note: undefined,
@@ -296,6 +299,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             return;
           case "reply":
             update(() => (event.beforePlan ? { answer: event.text } : { reply: event.text }));
+            return;
+          case "block":
+            update((current) => ({ blocks: [...current.blocks, event.block] }));
+            return;
+          case "replace":
+            if (event.blocks) update(() => ({ blocks: [] }));
             return;
           case "end":
             reread();

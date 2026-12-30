@@ -9,6 +9,7 @@ import type {
 
 import { ApiError, api, isRefusal, type WriteMethod, writeRequest } from "../../../api/client";
 import { readEventStream, type StreamEvent } from "../../../api/event-stream";
+import type { GoingBlockData } from "../../../api/types";
 import { ACTION_BOUND_MS } from "../../../components/focus-place";
 import { WriteBoundError } from "../../writes/keyed-write";
 import { type Attempt, plainWrite, type Writes } from "../../writes/write-store";
@@ -42,6 +43,8 @@ export interface NewRun {
 export type RunEvent =
   | { readonly kind: "call"; readonly label: string }
   | { readonly kind: "reply"; readonly text: string; readonly beforePlan: boolean }
+  | { readonly kind: "block"; readonly block: GoingBlockData }
+  | { readonly kind: "replace"; readonly blocks: boolean }
   | { readonly kind: "plan" }
   | { readonly kind: "row" }
   | { readonly kind: "end"; readonly reason: string; readonly state: string };
@@ -153,6 +156,16 @@ function textOf(data: unknown, name: string): string {
   return typeof value === "string" ? value : "";
 }
 
+function blockOf(data: unknown): RunEvent | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const kind = Reflect.get(data, "kind");
+  const title = Reflect.get(data, "title");
+  const rows = Reflect.get(data, "rows") ?? [];
+  if (typeof kind !== "string" || typeof title !== "string" || !Array.isArray(rows))
+    return undefined;
+  return { block: { ...(data as GoingBlockData), rows }, kind: "block" };
+}
+
 export function runEvent(event: StreamEvent): RunEvent | undefined {
   let data: unknown;
   try {
@@ -168,6 +181,13 @@ export function runEvent(event: StreamEvent): RunEvent | undefined {
         beforePlan: textOf(data, "then") === REPLY_BEFORE_PLAN,
         kind: "reply",
         text: textOf(data, "text"),
+      };
+    case "block":
+      return blockOf(data);
+    case "replace":
+      return {
+        blocks: typeof data === "object" && data !== null && Reflect.get(data, "blocks") === true,
+        kind: "replace",
       };
     case "plan":
       return { kind: "plan" };
