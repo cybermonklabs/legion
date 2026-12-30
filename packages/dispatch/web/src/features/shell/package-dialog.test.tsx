@@ -80,6 +80,36 @@ test("a package dialog is in the register that dialogOpen reads while it is open
   view.unmount();
 });
 
+function Controlled({ open }: { open: boolean }) {
+  const dialog = usePackageDialog({ onClose: () => undefined, open });
+  return (
+    <Dialog {...dialog.root}>
+      <DialogPopup {...dialog.popup} aria-label="Held">
+        <button type="button">Inside</button>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+test("a package dialog leaves the register as soon as it is told to close, before its popup goes", async () => {
+  const view = render(
+    <KeymapProvider>
+      <Controlled open />
+    </KeymapProvider>
+  );
+  await act(afterFrameAndTasks);
+  expect(dialogOpen()).toBe(true);
+  view.rerender(
+    <KeymapProvider>
+      <Controlled open={false} />
+    </KeymapProvider>
+  );
+  expect(dialogOpen()).toBe(false);
+  await act(afterFrameAndTasks);
+  expect(view.queryByRole("dialog")).toBeNull();
+  view.unmount();
+});
+
 test("opening a package dialog closes an open panel anchored outside it", async () => {
   const panel = document.createElement("div");
   const anchor = document.createElement("button");
