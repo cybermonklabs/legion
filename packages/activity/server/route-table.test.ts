@@ -199,7 +199,7 @@ test("each route path that a file of the package other than code names is a path
   ]).toEqual([]);
 });
 
-test("a path is found before /{, /: or a final slash, and after host:port or %s, but not in a word or as the bare /api/ prefix", () => {
+test("a path is found before /{, /: or a final slash, and after host:port or %s, but not in a word or as the bare /api/ prefix, and a link target keeps its full stops", () => {
   const { timeline } = apiRoutes;
   const found = [
     `Read ${timeline}/{issue} for an issue.`,
@@ -222,4 +222,14 @@ test("a path is found before /{, /: or a final slash, and after host:port or %s,
     `localhost${timeline}x or %d${timeline}`,
   ];
   expect(quiet.map(routePaths)).toEqual([[], [], [], []]);
+  const targets = [
+    `[it](${timeline}.) and [it](http://localhost:8790${timeline}..)`,
+    `<http://localhost:8790${timeline}.> and <a href="${timeline}.">it</a>`,
+    `Read ${timeline}. (Read ${timeline}.) [it](${timeline}).`,
+  ];
+  expect(targets.map(routePaths)).toEqual([
+    [`${timeline}.`, `${timeline}..`],
+    [`${timeline}.`, `${timeline}.`],
+    [timeline, timeline, timeline],
+  ]);
 });
