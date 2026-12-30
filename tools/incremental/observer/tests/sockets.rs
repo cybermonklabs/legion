@@ -371,7 +371,8 @@ fn is_in_its_own_network(test: &str) -> bool {
     }
     let (user, group) = unsafe { (format!("0 {} 1", libc::geteuid()), format!("0 {} 1", libc::getegid())) };
     let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
-    alone.args(["--exact", test, "--nocapture"]).env(INSIDE, "yes");
+    // An ignored test runs there too, where it was named.
+    alone.args(["--exact", test, "--nocapture", "--include-ignored"]).env(INSIDE, "yes");
     let enter = move || {
         if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
             return Err(std::io::Error::last_os_error());
@@ -629,11 +630,11 @@ fn where_nobody_listened_a_server_that_comes_there_changes_the_answer() {
     }
 }
 
-/// What the look at the call found is the first answer, and a later look does not stand in for it: with a server that came
-/// between the two, a later look would say that somebody listened, for a call that nobody answered, and the record would hold
-/// while that server is there. So the fact changed while the work ran, and that is a gap; the record says what is there now,
-/// as for each fact of the machine. The planted table is the look at the call here. It does not show the server of this test,
-/// which the call reaches and a later look finds.
+/// The look at the call reads the kernel's table, and where that shows nobody at a port of loopback it makes a call too: a
+/// packet rule (REDIRECT or DNAT) can pass the port on to a server that listens elsewhere, and the table does not show that.
+/// Here the planted table is the look at the call, and it misses the server of this test as it misses one behind a rule. The
+/// unit's call reaches that server, and so does the recorder's: what answers the unit is in no record, and no fact says
+/// `nobody`. Whether a later look stands in for the first one is the marks case "a stranger came and is there".
 #[test]
 fn what_the_look_at_the_call_found_is_the_answer() {
     let scratch = Scratch::new("sockets-look");
@@ -648,11 +649,80 @@ fn what_the_look_at_the_call_found_is_the_answer() {
     settings.variables = vec!["PATH".to_owned()];
     let (_, seen) = run(&scratch.at, &settings, &format!("{ODD} tcp {at} > said"));
     let said = std::fs::read_to_string(scratch.at.join("said")).expect("what it said");
-    let fact = answer_of(&seen, &what);
     // The control: the call reached the server, so the table was wrong for it.
     assert_eq!(said.trim(), "Ok(())");
-    assert_eq!(fact, Some(observer::Got::Found("somebody".to_owned())), "{:?}", seen.gaps);
-    assert_eq!(seen.gaps, vec![format!("host: {what}: it changed while the work ran")]);
+    assert_ne!(answer_of(&seen, &what), Some(observer::Got::Found("nobody".to_owned())), "{:?}", seen.gaps);
+    assert_eq!(seen.gaps, vec![format!("network: {at}: what it answers is not in the record")]);
+}
+
+/// Makes a packet rule in this network that passes calls over TCP to 127.0.0.1:`from` on to 127.0.0.1:`to`, with the first
+/// program on `PATH` that can: `nft`, or `iptables` of either kind. Gives which rule it made, or why none could be made.
+fn pass_on(from: u16, to: u16) -> Result<String, String> {
+    let (from, to) = (from.to_string(), to.to_string());
+    let nft = format!(
+        "add table ip pass; add chain ip pass out {{ type nat hook output priority -100; }}; \
+         add rule ip pass out ip daddr 127.0.0.1 tcp dport {from} redirect to :{to}"
+    );
+    let iptables = |program: &'static str| -> Vec<String> {
+        let rest =
+            ["-p", "tcp", "-d", "127.0.0.1", "--dport", from.as_str(), "-j", "REDIRECT", "--to-ports", to.as_str()];
+        [program, "-t", "nat", "-A", "OUTPUT"].into_iter().chain(rest).map(str::to_owned).collect()
+    };
+    let mut tried = Vec::new();
+    for rule in
+        [vec!["nft".to_owned(), nft], iptables("iptables-nft"), iptables("iptables-legacy"), iptables("iptables")]
+    {
+        match std::process::Command::new(&rule[0]).args(&rule[1..]).output() {
+            Ok(done) if done.status.success() => return Ok(rule.join(" ")),
+            Ok(done) => tried.push(format!("{}: {}", rule[0], String::from_utf8_lossy(&done.stderr).trim())),
+            Err(error) => tried.push(format!("{}: {error}", rule[0])),
+        }
+    }
+    Err(tried.join("; "))
+}
+
+/// The kernel's list of sockets shows nobody at a port that a packet rule passes on to a server elsewhere, as a container that
+/// publishes a port without a proxy process does, and a call there connects all the same. So `nobody` is an answer only where
+/// a call is refused. A record made before the rule came does not hold after it, and a unit that calls such a port while the
+/// rule is there has the gap of a server that is in no record.
+#[test]
+#[ignore = "it needs nft or iptables, which the build image lacks: a build Job fetches one and runs it with --ignored"]
+fn where_a_rule_passes_the_port_on_nobody_is_no_answer() {
+    if !is_in_its_own_network("where_a_rule_passes_the_port_on_nobody_is_no_answer") {
+        return;
+    }
+    Change::Up.happens();
+    let (from, to) = (7105, 7106);
+    let what = format!("listens tcp 127.0.0.1:{from}");
+    let (nobody, somebody) = (observer::Got::Found("nobody".to_owned()), observer::Got::Found("somebody".to_owned()));
+    let server = TcpListener::bind(("127.0.0.1", to)).unwrap();
+    // Before the rule: the call is refused, and the record holds on `nobody`.
+    let mut made = Vec::new();
+    for way in ways() {
+        let (said, seen) = net(way, &format!("to=127.0.0.1:{from}"));
+        assert_eq!((said.as_str(), &seen.gaps), ("111", &Vec::new()), "by {way:?}");
+        assert_eq!(answer_of(&seen, &what), Some(nobody.clone()), "by {way:?}");
+        assert!(still_holds(&seen), "by {way:?}");
+        made.push((way, seen));
+    }
+    assert_eq!(observer::answer::host(&what), nobody, "before the rule");
+    let rule = pass_on(from, to).unwrap_or_else(|why| panic!("UNKNOWN: no packet rule could be made here: {why}"));
+    // The scene: a plain call connects now, and the kernel's list still shows nobody at that port. Else it shows nothing.
+    assert!(TcpStream::connect(("127.0.0.1", from)).is_ok(), "{rule}: the rule passes nothing on");
+    assert_eq!(observer::answer::listeners_of(&what), Some(Ok(Vec::new())), "{rule}");
+    // So somebody answers there, and the records made before the rule do not hold.
+    assert_eq!(observer::answer::host(&what), somebody, "{rule}");
+    for (way, seen) in &made {
+        assert!(!still_holds(seen), "{rule}: the record made by {way:?} before the rule still holds");
+    }
+    // A unit that calls there now is answered by a server that is in no record.
+    for way in ways() {
+        let (said, seen) = net(way, &format!("to=127.0.0.1:{from}"));
+        let gap = format!("network: 127.0.0.1:{from}: what it answers is not in the record");
+        assert!(said == "0" && seen.gaps == [gap], "{rule}, by {way:?}: {said} {:?}", seen.gaps);
+        assert_ne!(answer_of(&seen, &what), Some(nobody.clone()), "{rule}, by {way:?}");
+    }
+    drop(server);
 }
 
 /// What the kernel refuses for a reason of the machine's own is a question or a gap, and never nothing.
