@@ -240,11 +240,11 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 	if err = h.inventory(ctx, warm); err != nil {
 		return err
 	}
-	if len(lines(warm.Logs(), runMessage, "")) != 0 {
-		return failed("seed_high_threshold", "warm server ran a vacuum")
-	}
 	if err = warm.Stop(); err != nil {
 		return err
+	}
+	if len(lines(warm.Logs(), runMessage, "")) != 0 {
+		return failed("seed_high_threshold", "warm server ran a vacuum")
 	}
 	held, err := HoldOrdinaryAutovacuum(ctx, h.DB)
 	if err != nil {

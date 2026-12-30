@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).putDecisionStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{"kept": keepDecisionStateInput{}}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{"kept": reflect.TypeFor[keepDecisionStateInput]()}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.DecisionKeep{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		IDs: &core.IdRoute{Reason: "a decision's block id, which names a block of one of the issue's documents; " +

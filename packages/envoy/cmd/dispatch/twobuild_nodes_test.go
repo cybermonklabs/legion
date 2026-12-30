@@ -135,10 +135,9 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		for _, ref := range forTheTick {
 			awaitThisBuildsCure(t, builds, ref)
 		}
-		var ticks []string
-		testwait.Until(t, fmt.Sprintf("this build's block-index ticks (object_nodes=) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
-			len(forTheTick)), func() (withOutput[int], bool) {
-			ticks = nil
+		logged := testwait.Until(t, fmt.Sprintf("this build's block-index ticks (object_nodes=) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
+			len(forTheTick)), func() (withOutput[string], bool) {
+			var ticks []string
 			written := 0
 			for _, line := range current.serverLines() {
 				if line.Message != "dispatch: block index" {
@@ -150,9 +149,10 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 					written += nodes
 				}
 			}
-			return readWith(written, current.Output), written >= len(forTheTick)
-		})
-		t.Logf("this build's block-index ticks: %q", ticks)
+			return readWith(fmt.Sprintf("%d node(s), by the block-index ticks %q", written, ticks),
+				current.Output), written >= len(forTheTick)
+		}).read
+		t.Logf("this build logged %s", logged)
 	})
 }
 
