@@ -96,6 +96,26 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
+- The intake runs without the notification stream's own metadata, so its NATS user needs no right to read it.
+  It does not look for messages that the stream lost.
+  Instead the daemon reads the current Dispatch roster at each start, at each NATS connect and whenever it makes a missing Dispatch consumer again, without waiting for a read of the stream.
+  An attempt to open that consumer that fails can have made it all the same, so the next one that succeeds has the roster read too.
+  That read repairs the state of issues; a wake report, a stored notice or a hand-off that the stream lost stays lost.
+  It takes the stream's age to be `subjectforms.NotificationRetention`, which Envoy makes the stream with; a deployed stream with another age is not noticed.
+  What a reconcile must know of the stream, it asks through a probe consumer on the Dispatch consumer's own subjects.
+  A probe with no answer is unknown: it never reads as idle or caught up, and the reconcile keeps its hold.
+  A stream that is made again takes its consumers with it and starts at sequence 1, so a sequence means something only together with the Dispatch consumers it was read through: their names, creation times and filters, and the rank projects that the daemon selected last (`intake.DispatchSource`).
+  Those are compared for equality alone, since a creation time comes from the clock of whichever server led.
+  A failed attempt to change the rank projects moves no source by itself; it only refuses the reads that it overlaps.
+  A read takes the count of attempts before the count of the changes that took effect (`fenceDispatch`): the other way round, it could pair an old selection with a fence that holds.
+  A target and a position of two sources release nothing.
+  What a read infers, that a consumer is idle or covers more than it acknowledged, releases only the hold it was read for, at the target the hold had then.
+  An acknowledgement stays true, so one that reaches the target also releases a hold that began, or took its target, after the read.
+  The hold poll applies a position once for each version of the hold, so held work that changed while its release committed stays held under a new version.
+  Where the held work's target is not of the consumers that run, the hold poll reads one new target for all of it, which can include events stored since.
+  A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
+  A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
+
 - Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
   Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
