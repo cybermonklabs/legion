@@ -30,6 +30,8 @@ const SHARES: Readonly<Record<StartName, number>> = {
   "a handled copy beside two open ones": 3,
   "a read service behind open mail": 3,
   "a lower list with its fan-out row": 3,
+  "a removal on its way to the host": 3,
+  "a whole list beside an unsaved removal": 3,
 };
 const RESTORED: StartName = "a remembered list on its way";
 

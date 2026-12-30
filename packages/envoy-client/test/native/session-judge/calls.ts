@@ -1,11 +1,21 @@
-import { callKey, type Facts, NONE, readingOf, UNANSWERED_MS, waitUntil } from "./facts";
+import {
+  callKey,
+  type Facts,
+  momentOf,
+  NONE,
+  readingOf,
+  UNANSWERED_MS,
+  waitUntil,
+} from "./facts";
 import { SESSION, sees } from "./context";
 import { gapName } from "./host";
 import type { Seen } from "./judge";
+import { endingFaults } from "./ending";
 import { listFaults } from "./lists";
 import type { SessionRequest } from "./types";
 import { droppedReach } from "./demands";
 import { restoredTopics } from "./restoration";
+import { receiptSent } from "./receipts";
 
 /** @internal Judges a send from observations made before that send, then records the request. */
 export function sentFacts(
@@ -18,7 +28,10 @@ export function sentFacts(
   const { now, host, copies } = seen;
   const { verb } = request;
   const key = callKey(request);
-  const faults: string[] = [];
+  const ended = endingFaults(facts, request, now);
+  if (verb === "list" && "end" in request.request)
+    return { facts: { ...facts, newest: call, ending: ended.ending }, faults: ended.faults };
+  const faults = [...ended.faults];
   const fail = (rule: string) => faults.push(`calls: ${rule} (${verb})`);
   if (
     verb !== "refuse" &&
@@ -52,6 +65,7 @@ export function sentFacts(
         (facts.noList === undefined || facts.noList <= (facts.storedList?.call ?? 0))
       )
         fail("whole");
+      next = { ...next, trying: new Set([...next.trying, ...list.add]) };
       if (list.start) next = { ...next, signIn: call };
       if (list.whole)
         next = {
@@ -104,6 +118,9 @@ export function sentFacts(
     fail("before_page");
   if (verb === "receipt") {
     const receipt = request.request;
+    const result = receiptSent(facts, receipt, now);
+    faults.push(...result.faults);
+    next = { ...next, receipts: result.receipts };
     const place = receipt.places.get(SESSION);
     if (place !== undefined && receipt.mailbox_id === facts.store) {
       if (reading !== undefined && place.seq > reading.seq) fail("beyond_reading");
@@ -182,6 +199,8 @@ export function sentFacts(
     link: facts.link,
     store: facts.store,
     target,
+    moment: momentOf(facts),
+    wishes: new Set(verb === "list" ? host.changes.map(({ id }) => id) : []),
   };
   return {
     facts: {

@@ -129,6 +129,6 @@ test("LO13: two passive programs adopt a newer list once and do not alternate wr
     expect(rig.acts.flatMap((act) => (act.kind === "save" ? act.news.takenOn : []))).toEqual([
       { topic: "T", reason: "changed_elsewhere" },
     ]);
-    expect(rig.state.follows.savedList?.at.listSeq).toBe(20n);
+    expect(rig.state.follows.savedList?.at?.listSeq).toBe(20n);
   }
 });

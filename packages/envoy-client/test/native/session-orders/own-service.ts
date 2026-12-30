@@ -72,10 +72,10 @@ export class OwnService {
   /** @internal The frames from `first` on never arrive anywhere. */
   loses(first: number): void {
     const { plain } = this;
-    this.#becomes({ ...plain, pending: plain.pending.slice(0, first) });
+    this.becomes({ ...plain, pending: plain.pending.slice(0, first) });
   }
 
-  #becomes(plain: ServiceState): void {
+  becomes(plain: ServiceState): void {
     this.#plain = plain;
     this.#live = undefined;
     this.#clock = new HeldClock(this.#clock.time);
