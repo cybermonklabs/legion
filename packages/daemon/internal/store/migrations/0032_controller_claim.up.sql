@@ -23,7 +23,9 @@
 --    its first boot, once step 3 has deleted the claim's row. The boot is done when the
 --    operator's token-keyed read, GET /legion/v1/operator/claims?token=legion-<project>-controller
 --    with the operator token as its bearer, shows that claim `queued`. If the boot is refused,
---    stop here and follow the refusal, which names the claim.
+--    stop here and follow the refusal, which names the claim. If the boot succeeds and the claim
+--    shows another state, such as `failed`, which this boot does not stop, stop here and ask the
+--    Legion owner.
 -- 2. Stop that daemon and wait for its pod to go before touching the row
 --    (kubectl -n <daemon namespace> scale deployment <daemon Deployment> --replicas=0, then
 --    kubectl -n <daemon namespace> wait --for=delete pod -l <daemon pod labels> --timeout=5m):
