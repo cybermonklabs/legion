@@ -275,24 +275,30 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 	for _, tc := range []struct {
 		name       string
 		role       string
+		verdict    string
+		passedHead bool
 		uncounted  bool
 		wantResult bool
 	}{
-		{name: "counted-newer-run-without-passed-head", role: "implementer"},
-		{name: "planning-only-newer-activity", role: "planner", wantResult: true},
-		{name: "uncounted-newer-activity", role: "implementer", uncounted: true, wantResult: true},
+		{name: "newer-passed-head-without-work-run", passedHead: true},
+		{name: "counted-newer-pass-without-passed-head", role: "implementer", verdict: "passed"},
+		{name: "counted-newer-run-without-passed-head", role: "implementer", verdict: "failed"},
+		{name: "planning-only-newer-activity", role: "planner", verdict: "failed", wantResult: true},
+		{name: "uncounted-newer-activity", role: "implementer", verdict: "failed", uncounted: true, wantResult: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stage, source := twoGenerationSource(t, twoGenerationPassedHead)
 			stage.Tasks = json.RawMessage(`[
 				{"id":"default","block_id":"b-default","role":"planner","generation":4,"legacy_task":"default","legacy_place":1,"merges":true}
 			]`)
-			source.Tasks[0].BlockID, source.Tasks[0].PassedHead = "b-default", ""
-			source.Tasks[1].BlockID = "b-default"
+			source.Tasks[0].BlockID, source.Tasks[1].BlockID = "b-default", "b-default"
+			if !tc.passedHead {
+				source.Tasks[0].PassedHead = ""
+			}
 			source.Runs[0].BlockID, source.Runs[1].BlockID = "b-default", "b-default"
 			older := reason802OlderRuns(source.Runs[0])[0]
-			newer := &source.Runs[0]
-			newer.Role, newer.Record.Result = tc.role, "failed"
+			newer := source.Runs[0]
+			newer.Role, newer.Record.Result, newer.Record.Report = tc.role, tc.verdict, ""
 			newer.EndCommit, newer.Record.EndCommit, newer.PRRepo, newer.PRNumber = "", "", "", 0
 			if tc.uncounted {
 				newer.Starts, newer.Record.ID = 0, ""
@@ -301,15 +307,36 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 			source.Tasks = append(source.Tasks, store.LegacyTaskState{
 				Task: twoGenerationTask, BlockID: "b-default", Generation: 2, State: "done", PassedHead: older.EndCommit,
 			})
-			source.Runs = append([]store.LegacyTaskRun{older}, source.Runs...)
-			imported, err := convertTaskWorkflow(twoGenerationIssue, stage, twoGenerationTeam, source, nil)
-			if err != nil {
-				t.Fatal(err)
+			source.Runs = []store.LegacyTaskRun{older, source.Runs[1]}
+			if tc.role != "" {
+				source.Runs = append(source.Runs, newer)
 			}
-			if kept := findImportAttempt(imported.Attempts, newerID); kept != nil {
-				t.Fatalf("failed run was imported as earlier delivery: %+v", kept)
+			assertResult := func(t *testing.T, want bool) {
+				t.Helper()
+				imported, err := convertTaskWorkflow(twoGenerationIssue, stage, twoGenerationTeam, source, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kept := findImportAttempt(imported.Attempts, newerID); kept != nil {
+					t.Fatalf("newer evidence supplied an imported delivery: %+v", kept)
+				}
+				requireReason802HistoricalAttempt(t, imported.Attempts, older, want)
 			}
-			requireReason802HistoricalAttempt(t, imported.Attempts, older, tc.wantResult)
+			if tc.wantResult {
+				assertResult(t, true)
+			} else {
+				t.Run("with-sole-newer-fact", func(t *testing.T) {
+					assertResult(t, false)
+				})
+				t.Run("clear-sole-newer-fact", func(t *testing.T) {
+					if tc.passedHead {
+						source.Tasks[0].PassedHead = ""
+					} else {
+						source.Runs[2].Record.Result = ""
+					}
+					assertResult(t, true)
+				})
+			}
 		})
 	}
 }
