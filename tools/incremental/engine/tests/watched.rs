@@ -27,6 +27,8 @@ struct Project {
     starter: Vec<&'static str>,
     /// The file of programs whose answers stand beside what the client accepts (`--answers`).
     answers: Option<PathBuf>,
+    /// The file of the key with which values are hidden (`--key`).
+    key: Option<PathBuf>,
     /// More variables that the engine gets.
     env: Vec<(&'static str, String)>,
 }
@@ -41,6 +43,7 @@ impl Project {
             hands_out: false,
             starter: Vec::new(),
             answers: None,
+            key: None,
             env: Vec::new(),
         }
     }
@@ -85,6 +88,9 @@ impl Project {
         engine.arg("--root").arg(self.scratch.path("")).args(&self.options);
         if let Some(file) = &self.answers {
             engine.arg("--answers").arg(file);
+        }
+        if let Some(file) = &self.key {
+            engine.arg("--key").arg(file);
         }
         engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&self.units);
         engine.output().unwrap()
@@ -763,6 +769,40 @@ fn a_variable_that_the_program_gets_is_in_no_record() {
     project.env.clear();
     let (_, errors) = project.said();
     assert!(errors.contains("it failed (exit status: 9)"), "{errors}");
+}
+
+/// What a program printed can be a connection string with a password, and its bytes and words are in the project. So the
+/// answer that goes into the store is a digest made with the key of `--key`, as for a variable, or with the store's own key
+/// where the run has none: whoever reads the store can not try outputs against it. Two keys give two answers, the plain digest
+/// of before is nowhere in the store, and a record still holds in the next run with the same key.
+#[test]
+fn the_answer_in_the_store_is_made_with_a_key() {
+    // The plain digest: of the program's bytes, its words as Rust writes a list, and what it printed.
+    let mut plain = format!("{}\n{:?}\n", digest(SERVER.as_bytes()), ["ident.sh", "an argument"]).into_bytes();
+    plain.extend_from_slice(b"one\n");
+    let plain = digest(&plain);
+    let stands = r#"{"accepted":"host: uname"},""#;
+    let mut answers = Vec::new();
+    for key in [None, Some("1"), Some("2")] {
+        let mut project = answered(SERVER);
+        if let Some(byte) = key {
+            project.scratch.write("../key", &byte.repeat(32));
+            project.key = Some(project.scratch.path("../key"));
+        }
+        assert_eq!(project.ran(), ["name"], "{key:?}");
+        let (again, errors) = project.said();
+        assert!(again["name"].starts_with("kept"), "{key:?}: {again:?} {errors}");
+        let record = project.records("name")[0].to_string();
+        let at = record.find(stands).unwrap_or_else(|| panic!("{record}")) + stands.len();
+        let answer = record[at..].split('"').next().unwrap_or_default().to_owned();
+        let stored = store_files(&project);
+        // The control: the search finds the answer as the store has it.
+        assert!(answer.starts_with("accepted ") && has(&stored, &answer), "{key:?}: {answer}");
+        assert!(!has(&stored, &plain), "{key:?}: the plain digest {plain} is in the store, in {answer}");
+        answers.push(answer);
+    }
+    assert_ne!(answers[1], answers[2], "two keys, one answer");
+    assert!(answers.iter().all(|answer| answer.starts_with("accepted hmac:")), "{answers:?}");
 }
 
 /// A run without `--answers`, as the runs of Lean and Pivot are, writes what it wrote before: no run in `by` and no `answers`
