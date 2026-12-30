@@ -47,7 +47,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 		}
 	}()
 	if err := s.askBeforeLock(ctx, artifactID); err != nil {
-		return nil, nil, s.failedBeforeLock("dispatch: the question to the other servers before a document edit's lock failed", artifactID, err)
+		return nil, nil, s.failedBeforeLock(ctx, "dispatch: the question to the other servers before a document edit's lock failed", artifactID, err)
 	}
 	defer s.hooks.parkBeforeLock(s.logger, artifactID)
 	edit, err := s.preload(ctx, artifactID)
@@ -61,7 +61,8 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 	return ctx, release, nil
 }
 
-func (s *Service) failedBeforeLock(message, artifactID string, err error) error {
+func (s *Service) failedBeforeLock(ctx context.Context, message, artifactID string, err error) error {
+	err = clientEndedLoad(ctx, err)
 	if blamesDocument(err) {
 		s.log().Warn(message, "room", artifactID, "error", roomFailureClass(err), roomFailureSQLState(err))
 	}
@@ -74,7 +75,7 @@ func (s *Service) preload(ctx context.Context, artifactID string) (*preloadedEdi
 	}
 	loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
 	if err != nil {
-		return nil, s.failedBeforeLock("dispatch: the load before a document edit's lock failed", artifactID, err)
+		return nil, s.failedBeforeLock(ctx, "dispatch: the load before a document edit's lock failed", artifactID, err)
 	}
 	if loaded.Doc == nil {
 		return &preloadedEdit{artifactID: artifactID, foldFirst: true}, nil

@@ -378,6 +378,13 @@ func (s *Service) loadForWrite(ctx context.Context, artifactID string) (loaded S
 	return loaded, err
 }
 
+func clientEndedLoad(ctx context.Context, err error) error {
+	if !errors.Is(err, context.Canceled) && store.ClientLeft(ctx, err) {
+		return fmt.Errorf("%w: %w", context.Canceled, err)
+	}
+	return err
+}
+
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
 	edit, err := s.coldDocument(ctx, write)
 	if err != nil {
@@ -397,7 +404,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (preloadedEdit, error) {
 	edit, err := s.preloaded(ctx, write)
 	if err != nil {
-		return preloadedEdit{}, s.coldLoadFailed(write.artifactID, err)
+		return preloadedEdit{}, s.coldLoadFailed(ctx, write.artifactID, err)
 	}
 	if edit != nil {
 		taken := *edit
@@ -411,7 +418,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (preloaded
 			return err
 		})
 		if err != nil {
-			return preloadedEdit{}, s.coldLoadFailed(write.artifactID, err)
+			return preloadedEdit{}, s.coldLoadFailed(ctx, write.artifactID, err)
 		}
 		if document.Doc != nil {
 			return preloadedEdit{loaded: document}, nil
@@ -419,7 +426,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (preloaded
 	}
 	loaded, err := s.loadForWrite(ctx, write.artifactID)
 	if err != nil {
-		return preloadedEdit{}, s.coldLoadFailed(write.artifactID, err)
+		return preloadedEdit{}, s.coldLoadFailed(ctx, write.artifactID, err)
 	}
 	fork, err := buildFork(write.clientID, loaded.Update)
 	if err != nil {
@@ -429,7 +436,8 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (preloaded
 	return preloadedEdit{loaded: LoadedDocument{Doc: fork, Stamp: DocumentStamp{Version: int64(loaded.Version)}, Generation: loaded.Generation}}, nil
 }
 
-func (s *Service) coldLoadFailed(room string, err error) error {
+func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) error {
+	err = clientEndedLoad(ctx, err)
 	if blamesDocument(err) {
 		s.failRoom(room, err)
 	}

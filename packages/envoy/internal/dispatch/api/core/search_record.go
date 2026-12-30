@@ -379,7 +379,7 @@ func searchOutcome(ctx context.Context, err error) string {
 	switch {
 	case err == nil:
 		return SearchOutcomeOK
-	case errors.Is(err, ErrSearchTimedOut):
+	case errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
 		return SearchOutcomeTimedOut
 	case ctx.Err() != nil:
 		return SearchOutcomeCanceled
