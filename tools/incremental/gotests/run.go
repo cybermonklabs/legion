@@ -146,9 +146,7 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 		return p, err
 	}
 	defer out.Close()
-	// Both outputs are one pipe, as under go test. With the standard error of this program, a test would see whether somebody has a
-	// terminal there, and a record that was made without one would not hold for them.
-	cmd.Stdout, cmd.Stderr = said, said
+	cmd.Stdout, cmd.Stderr = said, r.to
 	err = cmd.Start()
 	_ = said.Close()
 	if err != nil {
