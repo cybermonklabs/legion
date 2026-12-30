@@ -1166,7 +1166,7 @@ func (h *Horizon) WriterFloor(ctx context.Context, marks ...Mark) (floor int64, 
 	if err != nil {
 		return 0, false, fmt.Errorf("read the oldest transaction that can write the event log: %w", err)
 	}
-	if safe, of := h.ProvenLog(); of == log {
+	if safe, of := h.ProvenLog(); of == log || of != log {
 		floor = safe
 	}
 	for _, mark := range marks {
