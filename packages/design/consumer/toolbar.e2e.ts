@@ -31,6 +31,18 @@ test("a toolbar button shows the shared focus outline and runs its press by keyb
   await expect(page.getByRole("status")).toHaveText("Presses: 1");
 });
 
+test("a held Enter presses a toolbar button once", async ({ page }) => {
+  await open(page, 1440);
+  const compact = page.getByRole("region", { name: "compact" });
+  const button = compact.getByRole("button", { name: "Filter, folded · 2" });
+  await button.focus();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(page.getByRole("status")).toHaveText("Presses: 1");
+});
+
 for (const [width, high] of [
   [1440, 28],
   [390, 36],
@@ -60,20 +72,51 @@ for (const [width, high] of [
         .filter((face) => face.high !== high)
         .map(({ name, high: drawn }) => `${name} is ${drawn} px tall`)
     ).toEqual([]);
-    expect(
-      faces
-        .filter((face) => !/^(6px|0px)( (6px|0px)){3}$/.test(face.corners))
-        .map(({ name, corners }) => `${name} has ${corners}`)
-    ).toEqual([]);
-    const cornersOf = (name: string) =>
-      faces.find((face) => face.name.endsWith(name))?.corners ?? "no such button";
-    expect(cornersOf("Filtered")).toBe("6px 0px 0px 6px");
-    expect(cornersOf("Clear filters")).toBe("0px 6px 6px 0px");
+    const JOINED: readonly (readonly [string, string])[] = [
+      ["Filtered", "6px 0px 0px 6px"],
+      ["Clear filters", "0px 6px 6px 0px"],
+    ];
+    const shapeOf = (name: string) =>
+      JOINED.find(([end]) => name.endsWith(end))?.[1] ?? "6px 6px 6px 6px";
+    expect(faces.filter(({ name }) => shapeOf(name) !== "6px 6px 6px 6px").length).toBe(
+      JOINED.length * 3
+    );
+    expect(faces.map(({ corners, name }) => `${name} has ${corners}`)).toEqual(
+      faces.map(({ name }) => `${name} has ${shapeOf(name)}`)
+    );
   });
 }
 
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
+
+  for (const [width, high] of [
+    [1024, 28],
+    [390, 36],
+  ] as const) {
+    test(`an app's 44 px minimum for touch leaves every toolbar button ${high} px tall at ${width} px`, async ({
+      page,
+    }) => {
+      await open(page, width);
+      await page.addStyleTag({
+        content: `@media (width < 80rem) and (any-pointer: coarse) {
+          button { min-width: 44px; min-height: 44px; }
+        }`,
+      });
+      const { heights, plain } = await page.evaluate(() => {
+        const probe = document.createElement("button");
+        document.querySelector("main")?.append(probe);
+        const plain = Math.round(probe.getBoundingClientRect().height);
+        probe.remove();
+        const heights = [...document.querySelectorAll("main button")].map((button) =>
+          Math.round(button.getBoundingClientRect().height)
+        );
+        return { heights, plain };
+      });
+      expect(plain, "UNKNOWN: the app's minimum does not reach a plain button").toBe(44);
+      expect(heights).toEqual(Array.from({ length: 36 }, () => high));
+    });
+  }
 
   for (const width of [1440, 390]) {
     test(`each toolbar button keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
