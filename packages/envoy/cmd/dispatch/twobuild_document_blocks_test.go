@@ -16,14 +16,9 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, upkeepBlockIndexWake())
+	current := builds.startCurrent(t, upkeepBlockIndexWake())
 	project := uniqueProjectKey(t, "BLK")
-	previous.createProject(t, project, "Two builds' document blocks")
-	settle := func(artifact string) {
-		t.Helper()
-		waitForSettled(t, builds, artifact)
-		wakeTwoBuildBlockIndex(t, builds.database)
-		awaitReferencesSettled(t, builds, artifact)
-	}
+	current.createProject(t, project, "Two builds' document blocks")
 	stated := func(artifact string) (blocks, values int) {
 		t.Helper()
 		if err := builds.database.Pool.QueryRow(context.Background(), `
@@ -41,37 +36,32 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	const spec = "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n"
 	type written struct{ by, issue, artifact string }
 	var documents []written
-	write := func(p *dispatchProcess) string {
-		t.Helper()
-		issue, artifact := createDocument(t, p, project, "A document of the "+builds.buildName(p), spec)
-		p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+	for _, build := range []struct {
+		writer, other   *dispatchProcess
+		states, another int
+	}{{previous, current, 2, 0}, {current, previous, 0, 2}} {
+		by, other := builds.buildName(build.writer), builds.buildName(build.other)
+		issue, artifact := createDocument(t, build.writer, project, "A document of the "+by, spec)
+		documents = append(documents, written{by, issue, artifact})
+		blocks, values := stated(artifact)
+		if blocks == 0 || values != build.states*blocks {
+			t.Fatalf("the %s wrote %d blocks that state %d values, want blocks that state %d each", by, blocks, values, build.states)
+		}
+		appendParagraph(t, build.other, artifact, "A block that the "+other+" added.")
+		if after, still := stated(artifact); after != blocks+1 || still != values+build.another {
+			t.Errorf("once the %s added a block, the document of the %s has %d blocks that state %d values, want %d and %d",
+				other, by, after, still, blocks+1, values+build.another)
+		}
+		build.writer.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			jsonBody(t, map[string]any{"body": "See dispatch://" + issue + "/spec#b-r1."}), http.StatusCreated)
-		settle(artifact)
-		documents = append(documents, written{builds.buildName(p), issue, artifact})
-		return artifact
 	}
-	old := write(previous)
-	blocks, values := stated(old)
-	if blocks == 0 || values != 2*blocks {
-		t.Fatalf("the %s wrote %d blocks that state %d values, want two for each block: this test counts no rows", builds.previousName(), blocks, values)
+	for _, document := range documents {
+		waitForSettled(t, builds, document.artifact)
 	}
-	stop(t, previous)
-
-	current := builds.startCurrent(t, upkeepBlockIndexWake())
-	appendParagraph(t, current, old, "A block that the "+builds.currentName()+" added.")
-	settle(old)
-	if after, still := stated(old); after != blocks+1 || still != values {
-		t.Errorf("once the %s added a block, the document of the %s has %d blocks that state %d values, want %d and still %d",
-			builds.currentName(), builds.previousName(), after, still, blocks+1, values)
+	wakeTwoBuildBlockIndex(t, builds.database)
+	for _, document := range documents {
+		awaitReferencesSettled(t, builds, document.artifact)
 	}
-	added := write(current)
-	if blocks, values := stated(added); blocks == 0 || values != 0 {
-		t.Errorf("the %s wrote %d blocks that state %d values, want blocks that state none", builds.currentName(), blocks, values)
-	}
-
-	previous = builds.startPrevious(t, upkeepBlockIndexWake())
-	appendParagraph(t, previous, added, "A block that the "+builds.previousName()+" added.")
-	settle(added)
 
 	cut := databaseCutNow(t, builds.database)
 	for _, document := range documents {
