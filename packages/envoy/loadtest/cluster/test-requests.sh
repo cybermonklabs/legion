@@ -116,7 +116,7 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-requests-derive FAKE_FAST_SLEEP='70 30 10
 scratch_env "$(scratch_full hyper1)"
 bash "$cluster" derive --print-requests --namespace "$ns" --runner-cpu 9 >"$tmp/requests.json" 2>"$tmp/out" || fail "derive --print-requests failed: $(cat "$tmp/out")"
 printed=$(cat "$tmp/requests.json")
-run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" --prepared "$prep" --instance-part hyper1 --delete-after "$(delete_after 30)" "${tool_args[@]}" \
+run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" --prepared "$prep" --public-projects "$public_projects" --instance-part hyper1 --delete-after "$(delete_after 30)" "${tool_args[@]}" \
   --shapes n4-48 --prod-address "$cloudsql_prod_addr" --runner-cpu 9
 ((RC == 0)) || fail "derive exited $RC: $(cat "$tmp/out")"
 requests_equal "derive" "$printed"
