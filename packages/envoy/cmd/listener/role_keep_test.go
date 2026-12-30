@@ -984,9 +984,9 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 		})
 		return toFirst(subject, item, msgID, window)
 	})
-	clk := newClaimPauseClock()
+	clk := clocktest.New(time.Now())
 	second := harness.config
-	second.clock = clk
+	second.clock = clocktest.TimeoutsAtGiveUp(t, clk)
 	second.roleKeepDrains = newRoleKeepGuards()
 	second.forwardRole = inlineForward(hand("second"))
 
@@ -997,7 +997,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	secondCtx, cancelSecond := context.WithCancel(ctx)
 	defer cancelSecond()
 	ended := startDrain(secondCtx, second, role, clk.Now)
-	end := endedOrClaimPaused(t, clk, ended)
+	_, end := endedOrAsleep(t, clk, ended)
 	err := end.err
 	if end.paused {
 		cancelSecond()

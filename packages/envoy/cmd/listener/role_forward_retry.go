@@ -75,7 +75,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	if !read {
 		return held, stored, false, true
 	}
-	if s.vouched != nil && stored.Keep.Since.IsZero() && held.Source == "dispatch" && namesDispatchEvent(held) {
+	if s.vouched != nil && dispatchWrote(held, stored) {
 		return held, stored, false, false
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, stored, s.role)
@@ -90,6 +90,10 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 		return held, stored, false, true
 	}
 	return held, stored, withdrawn, false
+}
+
+func dispatchWrote(frame contracts.Envelope, stored bus.StoredMessage) bool {
+	return stored.Keep.Since.IsZero() && frame.Source == "dispatch" && namesDispatchEvent(frame)
 }
 
 const withdrawnFrameMark = ":past-withdrawn:"

@@ -164,14 +164,14 @@ Where one still waits when the role's holder is back, the listener hands that on
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
 If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.
 The answer is `maybe_stored` instead where the listener cannot settle within 2 seconds whether a new holder has the message, or where an earlier forward of it may be stored already.
-A listener that dies while it hands kept messages over can delay Dispatch's messages to that role by up to two minutes: its claim stands for 60 seconds, and a listener that meets the claim waits 60 seconds before it looks again.
+A listener that dies while it hands kept messages over can delay Dispatch's messages to that role by up to 90 seconds: its claim stands for 60 seconds, and a listener that meets the claim looks again after pauses that grow from 1 second to 30.
 A kept message that NATS can read and no listener can hand over holds the later ones up until a listener first looks at it after its hour is over.
 That listener ends it, with a notice to its sender.
 A message that Dispatch sends again does not wait for its own kept copy.
 A message also does not wait where NATS lists a kept message of the role, or the record of how far they are handed over, and cannot read it, because the listener could then hand none of them over.
 It is forwarded, or kept and answered `stored` where the role has no live holder.
 A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
-The listener logs `listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it`: check the storage of the stream's leader.
+For a message that it forwards, the listener logs `listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it`: check the storage of the stream's leader.
 
 ## HTTP routes
 
@@ -200,7 +200,7 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 
 | `outcome`, `reason` | Meaning | What an operator does |
 | --- | --- | --- |
-| `unavailable`, `no_listener` | No listener takes hand-overs. | Look for a listener whose `envoy_listener_role_pass_subscribed` is 1. Where it is 0, that listener's log says why (`role pass not subscribed` or `role pass refused`). |
+| `unavailable`, `no_listener` | No listener takes hand-overs. | Look for a listener whose `envoy_listener_role_pass_subscribed` is 1. Where it is 0, that listener's log says why (`role pass not subscribed`, `role pass refused`, or `role pass not confirmed` while NATS has not answered whether the subscription stands). |
 | `unavailable`, `no_answer` | No answer came in `native.RolePassWait`, or the connection was lost meanwhile. | Find the `publication_id` in the listeners' logs. Check the listener that took it, and NATS. |
 | `unavailable`, `no_connection` | This service lost NATS before it handed the send over. | Check the NATS server and this service's log. |
 | `unavailable`, `too_many_sends` | 32 sends ran in this process already. | With `no_answer` beside it, repair the slow listener. Alone, run more processes of this service. |

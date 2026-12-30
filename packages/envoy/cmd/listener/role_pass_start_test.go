@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
@@ -274,6 +275,50 @@ func TestTheAuthServicesGrantDecidesWhichListenerTakesHandOvers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestASubscriptionThatNATSConfirmsLateIsShownOnceItIs(t *testing.T) {
+	t.Parallel()
+	hub := startPassHub(t, passListener, passRoleService)
+	relay := testnats.StartStallRelay(t, hub.URL())
+	environment, logs, met, clk := hub.environment(t, passListener), &logtest.Buffer{}, metrics.New(), clocktest.New(time.Now())
+	client, err := bus.Connect([]string{relay.URL()}, bustest.Answered(t, bus.WithEnvironment(environment))...)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	relay.Freeze()
+	passed, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+	defer cancel()
+	_ = client.Connection().FlushWithContext(passed)
+	relay.AwaitParked(t)
+
+	started := make(chan struct{})
+	go func() {
+		defer close(started)
+		startRolePass(&listenerDeps{client: client, delivery: &listenerDeliveryHandlerConfig{}, clock: clk}, environment,
+			newRolePassGauge(met), newListenerRequests(met), logging.NewWithWriter("test-machine", logs))
+	}()
+	for range 2 {
+		clk.AwaitArmedAt(t, "the listener's question to NATS", clk.Now().Add(bus.RequestTimeout))
+		clk.Advance(bus.RequestTimeout)
+		clk.AwaitArmedAt(t, "the pause before the next question", clk.Now().Add(rolePassConfirmPause))
+		clk.Advance(rolePassConfirmPause)
+	}
+	testwait.Receive(t, "the listener's start, which waits for one question alone", started)
+	lines := logLines(logs.String(), "role pass")
+	if gauge := subscribedGauge(met); gauge != passNotSubscribed || len(lines) != 1 || !strings.Contains(lines[0], `"msg":"role pass not confirmed`) {
+		t.Fatalf("a listener that NATS has not answered shows %q and logged %q, want %q and one line that says so", gauge, lines, passNotSubscribed)
+	}
+
+	relay.Move()
+	testwait.Eventually(t, "the listener to show the subscription that NATS has confirmed", func() bool { return subscribedGauge(met) == passSubscribed })
+	if lines := logLines(logs.String(), "role pass"); len(lines) != 2 || !strings.Contains(lines[1], `"msg":"role pass subscribed"`) {
+		t.Fatalf("the listener logged %q, want one more line, which says that the subscription stands", lines)
+	}
+	if answer, err := hub.roleService(t).ask(testwait.Context(t), []byte(`{}`)); err != nil || answer.status != http.StatusBadRequest {
+		t.Fatalf("a hand-over of nothing was answered %+v (%v), want 400 from the listener", answer, err)
 	}
 }
 

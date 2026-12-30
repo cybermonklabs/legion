@@ -169,9 +169,9 @@ type keptRoleDrainError struct {
 }
 
 type keptLaneFailure struct {
-	failed      string
-	err         error
-	unconfirmed bool
+	failed              string
+	err                 error
+	unconfirmed, unread bool
 }
 
 const keptLaneWalkFailed = "listener kept role drain could not walk the role's kept lane"
@@ -193,6 +193,26 @@ func (e *keptRoleDrainError) Unwrap() []error {
 	return errs
 }
 
+func unreadLanes(err error) (unread []keptLaneFailure, others error) {
+	var failure *keptRoleDrainError
+	if !errors.As(err, &failure) {
+		return nil, err
+	}
+	left := *failure
+	left.lanes = nil
+	for _, lane := range failure.lanes {
+		if lane.unread {
+			unread = append(unread, lane)
+		} else {
+			left.lanes = append(left.lanes, lane)
+		}
+	}
+	if left.discovery == nil && len(left.lanes) == 0 {
+		return unread, nil
+	}
+	return unread, &left
+}
+
 type keptLaneHandover struct {
 	lane           keptLane
 	cfg            *listenerDeliveryHandlerConfig
@@ -201,6 +221,7 @@ type keptLaneHandover struct {
 	err, readErr   error
 	unconfirmed    bool
 	read           string
+	claim          uint64
 	idle           int
 	backoff, pause time.Duration
 	outcome        keptRoleHandover
@@ -209,10 +230,11 @@ type keptLaneHandover struct {
 }
 
 func (s *keptLaneHandover) failure() keptLaneFailure {
+	unread := errors.Is(s.err, bus.ErrUnreadableSubject) || errors.Is(s.readErr, bus.ErrUnreadableSubject)
 	if s.err != nil {
-		return keptLaneFailure{failed: keptLaneWalkFailed, err: s.err, unconfirmed: s.unconfirmed}
+		return keptLaneFailure{failed: keptLaneWalkFailed, err: s.err, unconfirmed: s.unconfirmed, unread: unread}
 	}
-	return keptLaneFailure{failed: s.read, err: s.readErr}
+	return keptLaneFailure{failed: s.read, err: s.readErr, unread: unread}
 }
 
 func (s *keptLaneHandover) waitOut() {
@@ -258,6 +280,9 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 	}
 	if claimErr == nil && claimed != "" {
 		s.readErr, s.read = cause, line
+		if errors.Is(cause, bus.ErrUnreadableSubject) {
+			return false
+		}
 		s.waitOut()
 		return true
 	}
@@ -379,10 +404,20 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	case roleKeepLaneDrained, roleKeepCopyWaits:
 		return true
 	case roleKeepDrainFailed:
+		if errors.Is(failure, bus.ErrUnreadableSubject) {
+			return true
+		}
 		s.waitOut()
 		return false
 	case roleKeepLaneBusy:
-		s.pause = bus.KeptRoleClaimWindow
+		s.waitOut()
+		if s.claim != head.cursorSeq {
+			s.claim, s.idle = head.cursorSeq, 0
+			return false
+		}
+		if s.pause < roleKeepDrainRetryCap {
+			return false
+		}
 	case roleKeepWorkLeft, roleKeepHolderMoved:
 		s.pause = 0
 	}

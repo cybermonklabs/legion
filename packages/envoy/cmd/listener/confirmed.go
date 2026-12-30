@@ -277,7 +277,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		kept, err := s.keepForNextHolder()
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
-			if s.vouched != nil && !s.settleKeptCopy() {
+			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
 				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
 					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
 				return
@@ -644,7 +644,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 
 func (s *roleSend) forwardedTo(holder string) contracts.Envelope {
 	forwarded := s.item
-	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
+	forwarded.DedupeKey = callersForwardKey(s.item)
 	if s.vouched != nil {
 		forwarded.DedupeKey = contracts.RoleForwardDedupeKey(s.item, holder)
 	}
