@@ -165,7 +165,7 @@ func TestARestartsSecondReadOfTheRecordDecidesNothingButTheCount(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
 			proxy := testnats.StartProxy(t, uri)
-			owner, consumers, conn := namedConsumersThrough(t, uri, proxy.URL(), consumernames.ModeFresh)
+			owner, consumers, _ := namedConsumersThrough(t, uri, proxy.URL(), consumernames.ModeFresh)
 			ctx := testwait.Context(t)
 			const session = "ses_second_record_read"
 			filters := []string{contracts.LegacyAgentSubject(session)}
