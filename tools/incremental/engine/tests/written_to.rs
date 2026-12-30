@@ -221,3 +221,84 @@ fn a_file_that_others_read_has_its_digest_and_a_writer_can_come_at_any_moment() 
     assert!(answers.iter().sum::<usize>() > 0, "{answers:?}");
     assert_eq!(World::new(scratch.path("")).answer(&file("in")), want);
 }
+
+/// The unit of the tests below: it reads the first letter of `in` and writes it to `out`.
+fn reads_the_first_letter(scratch: &Scratch) -> Closures<'_> {
+    let (input, out) = (scratch.path("in"), scratch.path("out"));
+    let run = move |_: &str| {
+        fs::write(&out, first(&input)).unwrap();
+        with_path(done("u", vec![Asked::Alone(file("in"))]), "text", "out")
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(_) => value(serde_json::json!({"asks": [file("in")]})),
+        _ => yes(asked),
+    };
+    Closures::new(vec![unit("u")], answer, run)
+}
+
+/// Another program holds the input open for writing and writes nothing: a notebook with an open database, a logger, a viewer.
+/// The unit is kept: the holder may cost a read in a run, never a run. What the holder then writes runs it.
+#[test]
+fn an_input_that_somebody_holds_open_and_does_not_change_keeps_its_unit() {
+    let scratch = Scratch::new();
+    scratch.write("in", "a");
+    let holder = File::options().write(true).open(scratch.path("in")).unwrap();
+    later();
+    let mut plugin = reads_the_first_letter(&scratch);
+    assert!(ran(&scratch.drive(&mut plugin)["u"]));
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "held open for writing, and nothing changed");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    holder.write_all_at(b"b", 0).unwrap();
+    let end = &scratch.drive(&mut plugin)["u"];
+    assert_eq!(scratch.read("out"), "b", "the holder wrote, and the result of the old bytes was kept: {end:?}");
+    drop(holder);
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "nobody holds it now, and nothing changed");
+}
+
+/// The holder writes while the unit runs, after the unit read the file. What the file holds at the unit's end is not what the
+/// unit read, so the record cannot take it for the answer: the next run runs the unit.
+#[test]
+fn a_write_of_the_holder_while_the_unit_runs_makes_the_next_run_run_it() {
+    let scratch = Scratch::new();
+    scratch.write("in", "a");
+    let holder = File::options().write(true).open(scratch.path("in")).unwrap();
+    later();
+    let (input, out) = (scratch.path("in"), scratch.path("out"));
+    let letters = std::cell::Cell::new(b'b');
+    let run = |_: &str| {
+        fs::write(&out, first(&input)).unwrap();
+        holder.write_all_at(&[letters.get()], 0).unwrap();
+        letters.set(letters.get() + 1);
+        with_path(done("u", vec![Asked::Alone(file("in"))]), "text", "out")
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(_) => value(serde_json::json!({"asks": [file("in")]})),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    assert!(ran(&scratch.drive(&mut plugin)["u"]));
+    assert_eq!(scratch.read("out"), "a");
+    let end = &scratch.drive(&mut plugin)["u"];
+    assert_eq!(scratch.read("out"), "b", "the unit read a, the file then held b, and a's result was kept: {end:?}");
+}
+
+/// The holder wrote through its map into a page that was dirty already, so the time of the file stayed, and then let the file
+/// go. The time still says nothing of that write: the next run compares the content.
+#[test]
+fn a_write_through_a_map_before_the_holder_let_go_runs_the_unit() {
+    let scratch = Scratch::new();
+    scratch.write("in", &"a".repeat(PAGE));
+    let map = Map::new(&scratch.path("in"));
+    map.put(b'b');
+    later();
+    let mut plugin = reads_the_first_letter(&scratch);
+    assert!(ran(&scratch.drive(&mut plugin)["u"]));
+    assert_eq!(scratch.read("out"), "b");
+    let before = time(&scratch.path("in"));
+    map.put(b'c');
+    drop(map);
+    assert_eq!(time(&scratch.path("in")), before, "the write moved the time, so this shows nothing");
+    let end = &scratch.drive(&mut plugin)["u"];
+    assert_eq!(scratch.read("out"), "c", "a result of the old bytes was kept: {end:?}");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+}
