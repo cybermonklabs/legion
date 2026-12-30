@@ -39,7 +39,7 @@ const FILTER_WORD = "Filter";
 
 const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3`;
 
-const STACK = `flex flex-col items-start ${CONTROL_GAP}`;
+const STACK = `flex flex-col items-start ${CONTROL_GAP.split(" ")[0]}`;
 
 const SLACK_PX = 0.5;
 
