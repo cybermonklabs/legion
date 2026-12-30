@@ -148,33 +148,61 @@ describe("rule 4: the service has confirmed 7, its records go back to 0, and the
     return rig;
   };
   const shown = () => page([copy(5, { before: 0n }), copy(6), copy(7)]);
+  const forms = [
+    ["", (rig: Rig) => comes(rig, copy(6))],
+    [
+      ", also where only its mailbox and its number can be read",
+      (rig: Rig) => {
+        const mailbox = { id: "m1", seq: 6n };
+        return rig.event({ kind: "live-unreadable", own: true, mailbox }).run();
+      },
+    ],
+  ] as const;
 
-  test("a gap that a heartbeat tells of then confirms no place above 5 before 6 is handled", () => {
-    const rig = comes(confirmed(), copy(6));
-    beat(rig, { ...known(7n), gaps: true });
-    const { request } = rig.last("mail");
-    expect(request.verb === "mail" ? request.request.after : undefined).toEqual(new Map());
-    rig.answer("mail", page([copy(5, { before: 0n }), copy(6), copy(7)], 7n, { gaps: [gap()] }));
-    expect(messages(rig)).toEqual(["m5", "m7", "m5", "m6", "m7"]);
-    expect(giveGap(rig, "handled").calls("receipt").length).toBeGreaterThanOrEqual(2);
-    ack(rig.word("m5", "handled").word("m7", "handled"));
-    rig.advance(rig.now + 60_000);
-    expect(
-      places(rig)
-        .slice(2)
-        .filter((place) => (place ?? 0n) > 5n)
-    ).toEqual([]);
-    ack(rig.word("m6", "handled")).advance(rig.now + 60_000);
-    expect(places(rig).at(-1)).toBe(7n);
-  });
+  test.each(forms)(
+    "a gap that a heartbeat tells of then confirms no place above 5 before 6 is handled%s",
+    (_, hears6) => {
+      const rig = hears6(confirmed());
+      beat(rig, { ...known(7n), gaps: true });
+      const { request } = rig.last("mail");
+      expect(request.verb === "mail" ? request.request.after : undefined).toEqual(new Map());
+      rig.answer("mail", page([copy(5, { before: 0n }), copy(6), copy(7)], 7n, { gaps: [gap()] }));
+      expect(messages(rig)).toEqual(["m5", "m7", "m5", "m6", "m7"]);
+      expect(giveGap(rig, "handled").calls("receipt").length).toBeGreaterThanOrEqual(2);
+      ack(rig.word("m5", "handled").word("m7", "handled"));
+      rig.advance(rig.now + 60_000);
+      expect(
+        places(rig)
+          .slice(2)
+          .filter((place) => (place ?? 0n) > 5n)
+      ).toEqual([]);
+      ack(rig.word("m6", "handled")).advance(rig.now + 60_000);
+      expect(places(rig).at(-1)).toBe(7n);
+    }
+  );
 
-  test("a newer message that is handled first is confirmed only with it", () => {
-    const rig = comes(comes(confirmed(), copy(6)), copy(8)).word("m8", "handled");
+  test.each(forms)(
+    "a newer message that is handled first is confirmed only with it%s",
+    (_, hears6) => {
+      const rig = comes(hears6(confirmed()), copy(8)).word("m8", "handled");
+      expect(places(rig).filter((place) => (place ?? 0n) > 7n)).toEqual([]);
+      rig.answer("mail", page([...shown().copies, copy(8)]));
+      for (const id of ["m5", "m6", "m7"]) rig.word(id, "handled");
+      ack(rig).advance(rig.now + 60_000);
+      expect(messages(rig).filter((id) => id === "m6")).toHaveLength(1);
+      expect(places(rig).at(-1)).toBe(8n);
+    }
+  );
+
+  test("a page that was asked for before such a copy ends no hold of it, and the next one from the start does", () => {
+    const rig = reconnect(confirmed());
+    rig.event({ kind: "live-unreadable", own: true, mailbox: { id: "m1", seq: 6n } }).run();
+    const reads = rig.calls("mail").length;
+    ack(rig.answer("mail", page([], 7n)));
+    comes(rig, copy(8)).word("m8", "handled");
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
     expect(places(rig).filter((place) => (place ?? 0n) > 7n)).toEqual([]);
-    rig.answer("mail", page([...shown().copies, copy(8)]));
-    for (const id of ["m5", "m6", "m7"]) rig.word(id, "handled");
-    ack(rig).advance(rig.now + 60_000);
-    expect(messages(rig).filter((id) => id === "m6")).toHaveLength(1);
+    ack(rig.answer("mail", page([copy(8)]))).advance(rig.now + 60_000);
     expect(places(rig).at(-1)).toBe(8n);
   });
 

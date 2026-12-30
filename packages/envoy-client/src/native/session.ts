@@ -8,7 +8,9 @@ import {
   newFollows,
   reconnect as reconnectFollows,
   type SessionMailOptions,
+  signedInAgain,
   signIn,
+  standUnder,
 } from "./follows";
 import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
@@ -38,7 +40,6 @@ import {
 import { reconnect as reconnectElsewhere } from "./session-elsewhere";
 import { isAnswerBeingSaved } from "./session-news";
 import { paced, reconnect as reconnectRefusals } from "./session-refusals";
-import { type SessionUnder, signedIn } from "./session-rights";
 import {
   type HeartbeatFence,
   later,
@@ -249,17 +250,12 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
   confirm(turn, event.fence, mail);
 }
 
-function standUnder(turn: Turn, own: SessionUnder): void {
-  const { follows } = turn.state;
-  update(turn, { follows: { ...follows, under: { ...follows.under, own } } });
-}
-
 function take(turn: Turn, event: SessionEvent): void {
   switch (event.kind) {
     case "up":
       reset(turn, false);
       update(turn, { up: true, barred: false, offSince: undefined });
-      standUnder(turn, event.under);
+      update(turn, { follows: standUnder(turn.state.follows, event.under) });
       return;
     case "down":
       reset(turn, false);
@@ -273,12 +269,11 @@ function take(turn: Turn, event: SessionEvent): void {
     case "rights":
       reset(turn, true);
       update(turn, { up: false, barred: false, offSince: turn.state.offSince ?? turn.now });
-      if (event.kind === "rights") standUnder(turn, event.under);
+      if (event.kind === "rights")
+        update(turn, { follows: standUnder(turn.state.follows, event.under) });
       return;
     case "signed-in-again":
-      update(turn, {
-        follows: { ...turn.state.follows, under: signedIn(turn.state.follows.under) },
-      });
+      update(turn, { follows: signedInAgain(turn.state.follows) });
       return;
     case "presence-ended":
       if (turn.state.end?.sent) update(turn, { end: { ...turn.state.end, presence: true } });

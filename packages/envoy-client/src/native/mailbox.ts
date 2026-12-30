@@ -15,8 +15,9 @@ export type Spot = SessionPlace;
 /** @internal A number that is gone over: a copy, the end of a page behind its last visible copy, or a settled place. */
 export type Passed = SessionCopyId | (Spot & { readonly message_id?: undefined });
 
+/** @internal A dropped copy, with its message where that could be read. */
 interface Dropped {
-  readonly id: string;
+  readonly id?: string;
   readonly store: string;
   readonly seq: bigint;
   readonly since: number;
@@ -238,7 +239,8 @@ export function isNext(
   readonly kind: "give" | "known" | "read" | "mailbox";
 } {
   const { copy, mailbox_id: store } = live;
-  const observed = "message_id" in copy ? drop(state, store, [copy]) : state;
+  const isGap = "kind" in copy && copy.kind === "gap";
+  const observed = isGap ? state : drop(state, store, [copy]);
   if (state.store === undefined)
     return { state: hearReach(otherMailbox(observed, store), store, copy.seq), kind: "read" };
   if (state.store !== store) {
@@ -288,12 +290,16 @@ function hear(
   return { ...state, identities };
 }
 
-function drop(state: Mailbox, store: string, copies: Parameters<typeof hear>[2]): Mailbox {
+function drop(
+  state: Mailbox,
+  store: string,
+  copies: readonly { readonly message_id?: string; readonly seq: bigint }[]
+): Mailbox {
   const isAway = state.store !== undefined && state.store !== store;
   const words = copies
-    .filter(({ message_id: id }) => !isComplete(state, id))
+    .filter(({ message_id: id }) => id === undefined || !isComplete(state, id))
     .map(({ message_id: id, seq }) => ({
-      id,
+      ...(id === undefined ? {} : { id }),
       store,
       seq,
       since: state.reads,
@@ -302,13 +308,19 @@ function drop(state: Mailbox, store: string, copies: Parameters<typeof hear>[2])
   const isAgain = (one: Dropped): boolean =>
     words.some(({ id, seq }) => one.store === store && one.id === id && one.seq === seq);
   return {
-    ...hear(state, store, copies),
+    ...hear(
+      state,
+      store,
+      copies.flatMap(({ message_id, seq }) =>
+        message_id === undefined ? [] : [{ message_id, seq }]
+      )
+    ),
     dropped: [...state.dropped.filter((one) => !isAgain(one)), ...words],
   };
 }
 
-const isPassed = ({ passed }: Mailbox, id: string): boolean =>
-  passed.some(({ message_id }) => message_id === id);
+const isPassed = ({ passed }: Mailbox, id: string | undefined): boolean =>
+  id !== undefined && passed.some(({ message_id }) => message_id === id);
 
 function goOver(
   state: Mailbox,
@@ -319,7 +331,7 @@ function goOver(
   const through = page.through.get(state.session)?.seq ?? -1n;
   const isOver = ({ id, store, seq, since }: Dropped): boolean =>
     store === page.mailbox_id &&
-    !(open.has(id) && isPassed(state, id)) &&
+    !(id !== undefined && open.has(id) && isPassed(state, id)) &&
     (page.copies.some(({ message_id }) => message_id === id) ||
       (since < read.moment && seq <= through));
   return { ...state, dropped: state.dropped.filter((one) => !isOver(one)) };
