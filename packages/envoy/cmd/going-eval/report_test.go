@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -160,6 +162,45 @@ func TestEachFloorIsMissedOnItsOwn(t *testing.T) {
 				t.Errorf("the run misses %v, want that floor alone", r.Misses)
 			}
 		})
+	}
+}
+
+func TestOnlyEveryTaskOfAFullFileThreeTimesClaimsTheFloors(t *testing.T) {
+	tasks, _, _ := evalFixture(t)
+	if r := buildReport(tasks, tasks, 2, passingRecords(tasks, 2), agreeing, 0); r.Meets || !misses(r, "a subset: 161 of 161 tasks, 2 tries each") {
+		t.Errorf("every task twice misses %v, want a subset", r.Misses)
+	}
+	short := tasks[:eval.LeastTasks-1]
+	want := fmt.Sprintf("a subset: %d of %d tasks", len(short), len(short))
+	if r := buildReport(short, short, eval.Tries, passingRecords(short, eval.Tries), agreeing, 0); r.Meets || !misses(r, want) {
+		t.Errorf("every task of a file of %d misses %v, want a subset", len(short), r.Misses)
+	}
+}
+
+func TestATryWithNoResultCountsAsNoResult(t *testing.T) {
+	tasks, _, _ := evalFixture(t)
+	for name, change := range map[string]func(*tryRecord){
+		"an error":          func(r *tryRecord) { r.Error = "the server did not start" },
+		"not on this build": func(r *tryRecord) { r.NotOnBuild = "this build plans no message" },
+		"could not check":   func(r *tryRecord) { r.CannotCheck = "could not read the events" },
+		"unjudged":          func(r *tryRecord) { r.Unjudged = "the judge answered 429" },
+	} {
+		held := passingRecords(tasks, eval.Tries)
+		r := held["change-01"][2]
+		r.Pass = false
+		change(&r)
+		held["change-01"][2] = r
+		report := buildReport(tasks, tasks, eval.Tries, held, agreeing, 0)
+		changes := report.Kinds[slices.IndexFunc(report.Kinds, func(k kindResult) bool { return k.Kind == eval.KindChange })]
+		if report.Results != report.Expected-1 || report.TasksAllTries != len(tasks)-1 || changes.Tries != 36*eval.Tries-1 {
+			t.Errorf("a try with %s counts as a result: %d of %d results, %d tasks with all tries, %d change tries",
+				name, report.Results, report.Expected, report.TasksAllTries, changes.Tries)
+		}
+	}
+	held := passingRecords(tasks, eval.Tries)
+	delete(held["change-01"], 2)
+	if report := buildReport(tasks, tasks, eval.Tries, held, agreeing, 0); report.TasksAllTries != len(tasks)-1 || report.TasksAllPass != len(tasks)-1 {
+		t.Errorf("a task with a try missing counts among the tasks with all tries: %d, %d of them all passing", report.TasksAllTries, report.TasksAllPass)
 	}
 }
 
