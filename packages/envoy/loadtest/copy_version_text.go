@@ -340,8 +340,34 @@ func (m copyVersionMaps) rewriteDocument(ctx context.Context, pool *store.Pool, 
 	if err := versions.WriteChain(ctx, tx, document, chain, texts, d.insert); err != nil {
 		return false, nil, fmt.Errorf("rewrite the versions of document %s: %w", document, err)
 	}
+	if private {
+		if err := m.writeUnreadSums(ctx, tx, chain); err != nil {
+			return false, nil, fmt.Errorf("replace the digests of the unread texts of document %s: %w", document, err)
+		}
+	}
 	changed, reviews, err := history.rewrite(ctx, tx)
 	return moved || changed, reviews, err
+}
+
+// writeUnreadSums replaces each digest that versions.WriteChain keeps: that of a version no read
+// builds, and that beside a whole version. It is the digest of a private text, so it would confirm a
+// guess of that text.
+func (m copyVersionMaps) writeUnreadSums(ctx context.Context, tx pgx.Tx, chain []versions.ChainVersion) error {
+	var ids []string
+	var sums [][]byte
+	for _, version := range chain {
+		if version.File || version.Err != nil || !version.Delta {
+			ids, sums = append(ids, version.ID), append(sums, m.unreadSum(version.ID))
+		}
+	}
+	_, err := tx.Exec(ctx, `update public.artifact_version_forms f set text_sha256 = written.sum
+		from unnest($1::uuid[], $2::bytea[]) as written(id, sum) where f.version_id = written.id and f.text_sha256 is not null`, ids, sums)
+	return err
+}
+
+func (m copyVersionMaps) unreadSum(version string) []byte {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%d:%s", m.seed, version))
+	return sum[:]
 }
 
 type copyPart struct {
