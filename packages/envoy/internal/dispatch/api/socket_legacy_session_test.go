@@ -130,7 +130,7 @@ func TestSessionTransportPreservesPreexistingSessionProtection(t *testing.T) {
 		before[reader.person] = openView(t, "before the holder's report", reader.person)
 	}
 	answer, err := listenerSessionAccess(t.Context(), database, nil, envoybus.SessionAccessRequest{
-		Session:    protectedSession,
+		Session: protectedSession,
 		Credential: &envoybus.SessionCredential{
 			Person: "alice", Projects: []string{"OPEN"}, Broker: true, HeldTo: "OPEN",
 			SessionUse: edgeFixtureSessionUse(protectedSession, envoybus.SessionCredential{Person: "alice", Projects: []string{"OPEN"}, Broker: true, HeldTo: "OPEN"}),

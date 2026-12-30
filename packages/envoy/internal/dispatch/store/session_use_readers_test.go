@@ -169,28 +169,28 @@ func TestEachUndecidedEntryIsReadByItsWriterAloneUntilItIsDecided(t *testing.T) 
 }
 
 // TestAPersonIsNotShownWhatASharedSessionPostedInTheirName posts as carol through a session that somebody else used in
-// the private project Q: the words can come from what that person let the session read.
+// the private project QA: the words can come from what that person let the session read.
 func TestAPersonIsNotShownWhatASharedSessionPostedInTheirName(t *testing.T) {
 	t.Parallel()
 	const session = "used-by-two-people"
 	database := waitingWorkStore(t)
-	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('Q', 'Q', 'erin', 'private', 'erin')`)
+	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('QA', 'QA', 'erin', 'private', 'erin')`)
 	recordEvidenceOwn(t, database, personalEvidence(session))
-	recordEvidenceOwn(t, database, personalEvidence(session, "Q"))
+	recordEvidenceOwn(t, database, personalEvidence(session, "QA"))
 	post := func(number int) {
 		t.Helper()
 		changeRow(t, database, `insert into messages (id, target, author, body) values ($1, 'person:dave', $2, 'words that the session wrote')`, workMessage(number),
 			`{"kind":"user","id":"carol","proven":true,"act":{"session":"`+session+`","session_proven":true,"scopes":["person"]}}`)
 	}
-	author, authorInQ := waitingOutsider, Viewer{Open: true, Person: "carol", Sees: []string{"Q"}}
-	itself := Viewer{Open: true, Person: "erin", Session: session, SessionProven: true, Sees: []string{"Q"}}
+	author, authorInQA := waitingOutsider, Viewer{Open: true, Person: "carol", Sees: []string{"QA"}}
+	itself := Viewer{Open: true, Person: "erin", Session: session, SessionProven: true, Sees: []string{"QA"}}
 	requireReaders := func(when string, number, byAuthor, byAuthorInQ int) {
 		t.Helper()
 		t.Logf("message %d, %s", number, when)
 		requireWaitingRead(t, database, number, author, byAuthor)
-		requireWaitingRead(t, database, number, authorInQ, byAuthorInQ)
+		requireWaitingRead(t, database, number, authorInQA, byAuthorInQ)
 		requireWaitingRead(t, database, number, itself, 1)
-		requireWaitingRead(t, database, number, Viewer{Open: true, Person: "carol", EveryProject: true, Sees: []string{"P", "Q"}}, 1)
+		requireWaitingRead(t, database, number, Viewer{Open: true, Person: "carol", EveryProject: true, Sees: []string{"PA", "QA"}}, 1)
 	}
 	post(1)
 	requireReaders("before the seal", 1, 0, 0)

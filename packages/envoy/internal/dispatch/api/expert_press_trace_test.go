@@ -344,12 +344,12 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	var served *server
 	rig.handler, _, deps, served = newRegisteredTestServer(t, testServerOptions{
 		privacyAnswer: answer, privacyHubConfigured: true,
-		store:         database,
-		tracer:        tracer,
-		identity:      identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
-		envoyURL:      listener.URL,
-		settle:        xidFixtureSettlesNothing,
-		relay:         true,
+		store:    database,
+		tracer:   tracer,
+		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		envoyURL: listener.URL,
+		settle:   xidFixtureSettlesNothing,
+		relay:    true,
 	})
 	served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) {
 		if write.PostKind != model.IntentPostMessage {

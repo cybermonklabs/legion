@@ -12,8 +12,8 @@ const sessionFileOwner = "conversation"
 
 var (
 	sessionFileOutsider = Viewer{Open: true, Person: "erin", Sees: []string{"SEEDA", "SEEDB"}}
-	sessionFileMember   = Viewer{Open: true, Person: "erin", Sees: []string{"SEEDA", "SEEDB", "P"}}
-	sessionFileEvery    = Viewer{Open: true, Person: "erin", EveryProject: true, Sees: []string{"SEEDA", "SEEDB", "P"}}
+	sessionFileMember   = Viewer{Open: true, Person: "erin", Sees: []string{"SEEDA", "SEEDB", "PA"}}
+	sessionFileEvery    = Viewer{Open: true, Person: "erin", EveryProject: true, Sees: []string{"SEEDA", "SEEDB", "PA"}}
 	sessionFileSession  = Viewer{Open: true, Session: sessionFileOwner, SessionProven: true, Sees: []string{"SEEDA", "SEEDB"}}
 )
 
@@ -180,8 +180,8 @@ func TestEveryRowThatComesFromASessionsFileWaitsForTheSession(t *testing.T) {
 		sealed   bool
 	}{
 		{name: "a session that uses no private project"},
-		{name: "a session that uses a private project", projects: []string{"P"}},
-		{name: "a sealed session that used a private project", projects: []string{"P"}, sealed: true},
+		{name: "a session that uses a private project", projects: []string{"PA"}},
+		{name: "a sealed session that used a private project", projects: []string{"PA"}, sealed: true},
 	} {
 		t.Run(session.name, func(t *testing.T) {
 			t.Parallel()
@@ -190,7 +190,7 @@ func TestEveryRowThatComesFromASessionsFileWaitsForTheSession(t *testing.T) {
 			condition := SessionUseUndecidedSQL("t")
 			if session.sealed {
 				waitingSeal(t, database, sessionFileOwner)
-				condition = "'P' = any(t.target_project_keys)"
+				condition = "'PA' = any(t.target_project_keys)"
 			}
 			seedFileAndDependants(t, database, sessionFileSeedOverrides)
 			held := sessionFileRows(t, database, condition)
@@ -307,13 +307,13 @@ func requireLongFile(t *testing.T, database *Store, viewer Viewer, file string, 
 func TestALongOldFileIsMissedUntilItsLastBlockWaits(t *testing.T) {
 	t.Parallel()
 	const file, blocks = "77000000-0000-4000-8000-000000000001", 2*sessionUsePropagationRows + 50
-	database := openWorkStore(t, "P")
+	database := openWorkStore(t, "PA")
 	recordEvidenceOwn(t, database, personalEvidence("file-owner"))
 	storeLongFile(t, database, file, "long", "file-owner", blocks)
 	activateWaitingRules(t, database)
 	requireLongFile(t, database, waitingOutsider, file, 1, blocks)
 
-	work := openedWork("P")
+	work := openedWork("PA")
 	work.brokerConfigured = true
 	if step := finishWork(t, database, work); step.Missing != SessionUseMissingDeciding {
 		t.Errorf("beside blocks without a mark the finished walk misses %q, want %q", step.Missing, SessionUseMissingDeciding)
@@ -354,7 +354,7 @@ func TestANewVersionAfterAPrivateUseHidesTheWholeFileAtOnce(t *testing.T) {
 	waitingSeal(t, database, "file-owner")
 	storeLongFile(t, database, whole, "whole", "file-owner", blocks)
 	storeLongFile(t, database, left, "left", "file-owner", blocks)
-	recordEvidenceOwn(t, database, personalEvidence("file-owner", "P"))
+	recordEvidenceOwn(t, database, personalEvidence("file-owner", "PA"))
 	requireLongFile(t, database, waitingOutsider, whole, 1, blocks)
 	requireLongFile(t, database, waitingOutsider, left, 1, blocks)
 	queued := func() string {

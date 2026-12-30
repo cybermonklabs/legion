@@ -1,0 +1,12 @@
+drop function public.session_use_judged(text, jsonb, text[], jsonb, boolean, boolean);
+drop function public.session_use_waits(text, text, timestamptz);
+drop function public.session_use_complete();
+drop function public.session_use_judging();
+drop function public.session_use_facts(text);
+drop function public.session_use_own_facts(text);
+drop function public.session_use_account_projects(text);
+drop function public.session_use_writer(jsonb);
+drop function public.dispatch_viewer_marks();
+drop function public.session_use_unmarked(text[]);
+drop function public.session_use_undecided(text);
+insert into public.backlink_pending (kind, key) values ('everything', '');

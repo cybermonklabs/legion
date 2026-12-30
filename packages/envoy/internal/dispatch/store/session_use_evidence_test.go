@@ -334,7 +334,7 @@ func TestOwnUnresolvedAppendDoesNotWaitForSessionRow(t *testing.T) {
 	if _, err := blocker.Exec(t.Context(), `select from agent_sessions where id='locked-personal' for update`); err != nil {
 		t.Fatal(err)
 	}
-	own := personalEvidence("locked-personal", "P")
+	own := personalEvidence("locked-personal", "PA")
 	own.Unresolved, own.Person = true, nil
 	number := recordEvidenceOwn(t, database, own)
 	if got := evidenceSQL(t, database, `select use->'person'::text from session_use_own_records where number=$1`, number); got != "null" {
@@ -435,7 +435,7 @@ func TestRestoreRequiresTheExactOwnRecordNotAHigherNumber(t *testing.T) {
 func TestExactOwnReplayResolvesHoleWithoutClosingSession(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	original := personalEvidence("recovered", "P")
+	original := personalEvidence("recovered", "PA")
 	original.Number = recordEvidenceOwn(t, database, original)
 	changeRow(t, database, `delete from session_use_own_records where number=$1`, original.Number)
 	tx, err := database.Pool.Begin(t.Context())
@@ -521,15 +521,15 @@ func TestSessionUseLinesNeedExactYesAndDatabaseClock(t *testing.T) {
 func TestTokenOnlyConflictingProjectsHaveUnionWithoutGuessedPlacement(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, project := range []string{"P", "Q"} {
+	for _, project := range []string{"PA", "QA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	first, second := evidenceUse(10, "token-only", "P"), evidenceUse(20, "token-only", "Q")
+	first, second := evidenceUse(10, "token-only", "PA"), evidenceUse(20, "token-only", "QA")
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{first, second}, BrokerNewest: 20})
-	if got := evidenceSQL(t, database, `select (project_key is null)::text||':'||array_to_string(target_project_keys,',') from agent_sessions where id='token-only'`); got != "true:P,Q" {
+	if got := evidenceSQL(t, database, `select (project_key is null)::text||':'||array_to_string(target_project_keys,',') from agent_sessions where id='token-only'`); got != "true:PA,QA" {
 		t.Fatal(got)
 	}
-	personScoped := evidenceUse(30, "person-scoped", "P")
+	personScoped := evidenceUse(30, "person-scoped", "PA")
 	personScoped.ProjectScope = new("person")
 	evidenceBatch(t, database, oauthwire.NumberedUses{After: 20, Uses: []oauthwire.NumberedUse{personScoped}, BrokerNewest: 30})
 	if got := evidenceSQL(t, database, `select (project_key is null)::text from agent_sessions where id='person-scoped'`); got != "true" {
@@ -540,7 +540,7 @@ func TestTokenOnlyConflictingProjectsHaveUnionWithoutGuessedPlacement(t *testing
 func TestRestoreClosureKeepsCumulativeProtectionAndNoLine(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, project := range []string{"P", "Q"} {
+	for _, project := range []string{"PA", "QA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
 	recordEvidenceOwn(t, database, personalEvidence("known-before"))
@@ -579,13 +579,13 @@ func TestRestoreClosureKeepsCumulativeProtectionAndNoLine(t *testing.T) {
 			t.Fatalf("closure omitted known names: %v", closed)
 		}
 	}
-	closeRestore("restore-1", []string{"P"}, "absent-backup")
-	closeRestore("restore-2", []string{"Q"}, "absent-backup")
-	if got := evidenceSQL(t, database, `select array_to_string(project_keys,',') from session_use_closures where session_id='absent-backup'`); got != "P,Q" {
+	closeRestore("restore-1", []string{"PA"}, "absent-backup")
+	closeRestore("restore-2", []string{"QA"}, "absent-backup")
+	if got := evidenceSQL(t, database, `select array_to_string(project_keys,',') from session_use_closures where session_id='absent-backup'`); got != "PA,QA" {
 		t.Fatal(got)
 	}
-	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{evidenceUse(10, "absent-backup", "P"), evidenceRow(20, oauthwire.SealedRecord, "absent-backup")}, BrokerNewest: 20})
-	if got := evidenceSQL(t, database, `select restore_closed::text||':'||seen_before::text||':'||(session_use_times->'P'='null'::jsonb)::text from agent_sessions where id='absent-backup'`); got != "true:true:true" {
+	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{evidenceUse(10, "absent-backup", "PA"), evidenceRow(20, oauthwire.SealedRecord, "absent-backup")}, BrokerNewest: 20})
+	if got := evidenceSQL(t, database, `select restore_closed::text||':'||seen_before::text||':'||(session_use_times->'PA'='null'::jsonb)::text from agent_sessions where id='absent-backup'`); got != "true:true:true" {
 		t.Fatal(got)
 	}
 }
@@ -648,14 +648,14 @@ func TestOutstandingCapacityRefusesNewButNotIdenticalOwnUse(t *testing.T) {
 func TestReplayedAlreadyIssuedUseNeverGainsDatabaseLine(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	plant(t, database, "projects", map[string]any{"key": "P"})
+	plant(t, database, "projects", map[string]any{"key": "PA"})
 	changeRow(t, database, `update row_security_switch set turned_on_at='2026-12-29T09:00:00Z',seen_at=null`)
 	activation := "2026-12-29T09:00:00Z"
-	use := evidenceUse(10, "restored-use", "P")
+	use := evidenceUse(10, "restored-use", "PA")
 	yes := evidenceRow(20, oauthwire.IssuedWithYes, use.Session)
 	yes.UseNumber = new(int64(10))
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{use, yes}, BrokerNewest: 20, KnewRowRulesSince: &activation, KnewEffectiveOn: new(true)})
-	if got := evidenceSQL(t, database, `select (session_use_times->'P'='null'::jsonb)::text from agent_sessions where id='restored-use'`); got != "true" {
+	if got := evidenceSQL(t, database, `select (session_use_times->'PA'='null'::jsonb)::text from agent_sessions where id='restored-use'`); got != "true" {
 		t.Fatal(got)
 	}
 }
@@ -718,10 +718,10 @@ func TestOwnReplayRefusesDifferentSessionForMissingHash(t *testing.T) {
 func TestNarrowedCoverageKeepsPriorLineButCannotBroadenAuthority(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	plant(t, database, "projects", map[string]any{"key": "P"})
+	plant(t, database, "projects", map[string]any{"key": "PA"})
 	changeRow(t, database, `update row_security_switch set turned_on_at='2026-12-29T09:00:00Z',seen_at=null`)
 	activation := "2026-12-29T09:00:00Z"
-	use := evidenceUse(10, "covered-use", "P")
+	use := evidenceUse(10, "covered-use", "PA")
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{use}, BrokerNewest: 10, KnewRowRulesSince: &activation, KnewEffectiveOn: new(true)})
 	yes := evidenceRow(20, oauthwire.IssuedWithYes, use.Session)
 	yes.UseNumber = new(int64(10))
@@ -729,16 +729,16 @@ func TestNarrowedCoverageKeepsPriorLineButCannotBroadenAuthority(t *testing.T) {
 	narrow := use
 	narrow.Number, narrow.Principal = 30, new("person:example")
 	evidenceBatch(t, database, oauthwire.NumberedUses{After: 20, Uses: []oauthwire.NumberedUse{narrow}, BrokerNewest: 30})
-	if got := evidenceSQL(t, database, `select (session_use_times->'P'='null'::jsonb)::text from agent_sessions where id='covered-use'`); got != "true" {
+	if got := evidenceSQL(t, database, `select (session_use_times->'PA'='null'::jsonb)::text from agent_sessions where id='covered-use'`); got != "true" {
 		t.Fatal(got)
 	}
 	coverage := evidenceRow(40, oauthwire.IssuedWithCoverage, use.Session)
 	coverage.UseNumber, coverage.CoveredBy = new(int64(30)), []int64{10}
 	evidenceBatch(t, database, oauthwire.NumberedUses{After: 30, Uses: []oauthwire.NumberedUse{coverage}, BrokerNewest: 40})
-	if got := evidenceSQL(t, database, `select ((session_use_times->>'P')::timestamptz=(select ingested_at from session_use_broker_records where number=10))::text from agent_sessions where id='covered-use'`); got != "true" {
+	if got := evidenceSQL(t, database, `select ((session_use_times->>'PA')::timestamptz=(select ingested_at from session_use_broker_records where number=10))::text from agent_sessions where id='covered-use'`); got != "true" {
 		t.Fatal(got)
 	}
-	wider := evidenceUse(50, use.Session, "Q")
+	wider := evidenceUse(50, use.Session, "QA")
 	evidenceBatch(t, database, oauthwire.NumberedUses{After: 40, Uses: []oauthwire.NumberedUse{wider}, BrokerNewest: 50})
 	coverage.Number, coverage.UseNumber = 60, new(int64(50))
 	tx, err := database.Pool.Begin(t.Context())
@@ -747,9 +747,9 @@ func TestNarrowedCoverageKeepsPriorLineButCannotBroadenAuthority(t *testing.T) {
 	}
 	defer tx.Rollback(t.Context())
 	if _, err := IngestBrokerUses(t.Context(), tx, oauthwire.NumberedUses{After: 50, Uses: []oauthwire.NumberedUse{coverage}, BrokerNewest: 60}); err == nil {
-		t.Fatal("coverage broadened P evidence to Q")
+		t.Fatal("coverage broadened PA evidence to QA")
 	}
-	if got := evidenceSQL(t, database, `select (session_use_times->'Q'='null'::jsonb)::text from agent_sessions where id='covered-use'`); got != "true" {
+	if got := evidenceSQL(t, database, `select (session_use_times->'QA'='null'::jsonb)::text from agent_sessions where id='covered-use'`); got != "true" {
 		t.Fatal(got)
 	}
 }
@@ -803,7 +803,7 @@ func TestSealAndOriginDoNotConsumeTheFirstRealUse(t *testing.T) {
 func TestHashClosureMatchesLateRegistrationAndNotAnotherSession(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	plant(t, database, "projects", map[string]any{"key": "P"})
+	plant(t, database, "projects", map[string]any{"key": "PA"})
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -830,7 +830,7 @@ func TestHashClosureMatchesLateRegistrationAndNotAnotherSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	lost, err := ReadSessionUseSession(t.Context(), database.Pool, "lost-unknown", true)
-	if err != nil || !lost.Closed || !slices.Contains(lost.Projects, "P") {
+	if err != nil || !lost.Closed || !slices.Contains(lost.Projects, "PA") {
 		t.Fatalf("matching late origin=%+v (%v)", lost, err)
 	}
 	other, err := ReadSessionUseSession(t.Context(), database.Pool, "new-unrelated", true)
@@ -842,7 +842,7 @@ func TestHashClosureMatchesLateRegistrationAndNotAnotherSession(t *testing.T) {
 func TestReplicatedHashClosureSurvivesAnotherDispatchRestore(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	projects := []string{"P"}
+	projects := []string{"PA"}
 	hash := evidenceSessionSHA256("twice-restored")
 	own := oauthwire.OwnSessionUse{Number: 100, Kind: oauthwire.OwnRestoreClosed, SessionSHA256: &hash, Projects: &projects, TranscriptSources: json.RawMessage("null")}
 	wrapper := evidenceRow(10, oauthwire.DispatchOwnRecord, "")
@@ -851,7 +851,7 @@ func TestReplicatedHashClosureSurvivesAnotherDispatchRestore(t *testing.T) {
 	changeRow(t, database, `delete from session_use_closures; delete from session_use_own_records; delete from session_use_broker_records; update session_use_state set broker=0,own_any=0,own_project=0`)
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{wrapper}, BrokerNewest: 10})
 	got, err := ReadSessionUseSession(t.Context(), database.Pool, "twice-restored", true)
-	if err != nil || !got.Closed || !slices.Equal(got.Projects, []string{"P"}) {
+	if err != nil || !got.Closed || !slices.Equal(got.Projects, []string{"PA"}) {
 		t.Fatalf("second restore=%+v (%v)", got, err)
 	}
 }
@@ -859,7 +859,7 @@ func TestReplicatedHashClosureSurvivesAnotherDispatchRestore(t *testing.T) {
 func TestClosedSourceKeepsForkProtection(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	projects := []string{"P"}
+	projects := []string{"PA"}
 	own := oauthwire.OwnSessionUse{Number: 100, Kind: oauthwire.OwnRestoreClosed, Session: "closed-parent", Projects: &projects, TranscriptSources: json.RawMessage("null")}
 	wrapper := evidenceRow(10, oauthwire.DispatchOwnRecord, own.Session)
 	wrapper.Own = &own
@@ -875,7 +875,7 @@ func TestClosedSourceKeepsForkProtection(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := ReadSessionUseSession(t.Context(), database.Pool, "child", true)
-	if err != nil || !got.Closed || !slices.Contains(got.Projects, "P") || got.ProjectTimes["P"] != nil {
+	if err != nil || !got.Closed || !slices.Contains(got.Projects, "PA") || got.ProjectTimes["PA"] != nil {
 		t.Fatalf("fork closure=%+v (%v)", got, err)
 	}
 }
@@ -900,18 +900,18 @@ func TestStaleActivationLineIsUnknownWithoutAnotherSessionWrite(t *testing.T) {
 	database := openTestStore(t)
 	changeRow(t, database, `update row_security_switch set turned_on_at='2026-12-29T09:00:00Z',seen_at=null`)
 	activation := "2026-12-29T09:00:00Z"
-	use := evidenceUse(10, "activation-line", "P")
+	use := evidenceUse(10, "activation-line", "PA")
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{use}, BrokerNewest: 10, KnewRowRulesSince: &activation, KnewEffectiveOn: new(true)})
 	yes := evidenceRow(20, oauthwire.IssuedWithYes, use.Session)
 	yes.UseNumber = new(int64(10))
 	evidenceBatch(t, database, oauthwire.NumberedUses{After: 10, Uses: []oauthwire.NumberedUse{yes}, BrokerNewest: 20})
 	first, err := ReadSessionUseSession(t.Context(), database.Pool, use.Session, true)
-	if err != nil || first.ProjectTimes["P"] == nil {
+	if err != nil || first.ProjectTimes["PA"] == nil {
 		t.Fatalf("first line=%+v (%v)", first, err)
 	}
 	changeRow(t, database, `update row_security_switch set turned_on_at='2026-12-29T10:00:00Z',seen_at=null`)
 	next, err := ReadSessionUseSession(t.Context(), database.Pool, use.Session, true)
-	if err != nil || next.ProjectTimes["P"] != nil {
+	if err != nil || next.ProjectTimes["PA"] != nil {
 		t.Fatalf("stale line survived activation=%+v (%v)", next, err)
 	}
 }
@@ -981,7 +981,7 @@ func TestOperatorRestoreCommitsBoundedStepsAndWaitsForExactRetention(t *testing.
 	for index := range 251 {
 		recordEvidenceOwn(t, database, personalEvidence(fmt.Sprintf("restore-page-%03d", index)))
 	}
-	restore := oauthwire.SessionUseRestore{ID: "paged-restore", All: true, Projects: []string{"P"}}
+	restore := oauthwire.SessionUseRestore{ID: "paged-restore", All: true, Projects: []string{"PA"}}
 	beginEvidenceRestore(t, database, restore, true)
 	first := stepEvidenceRestore(t, database, restore.ID)
 	if len(first.Sessions) != 250 || first.Done {
@@ -1021,7 +1021,7 @@ func TestOperatorRestoreStopsAtCapacityWithoutEvictingAnEntry(t *testing.T) {
 	number := recordEvidenceOwn(t, database, personalEvidence("capacity-restore"))
 	changeRow(t, database, `insert into session_use_own_records(number,session_id,session_sha256,use,identity_sha256,names_project,broker_required)
 		select $1+n,'held-'||n,$2,jsonb_build_object('number',$1+n),'held-'||n,false,true from generate_series(1,9999) n`, number, evidenceSessionSHA256("held"))
-	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{ID: "full-restore", All: true, Projects: []string{"P"}}, true)
+	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{ID: "full-restore", All: true, Projects: []string{"PA"}}, true)
 	step := stepEvidenceRestore(t, database, "full-restore")
 	if !step.WaitingForBroker || step.Done || len(step.Sessions) != 0 {
 		t.Fatalf("full step=%+v", step)
@@ -1038,7 +1038,7 @@ func TestNoBrokerOperatorRestoreClosesKnownNamesOnly(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	recordEvidenceOwn(t, database, personalEvidence("dispatch-known"))
-	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{ID: "no-broker-restore", Sessions: []string{"envoy-only"}, Projects: []string{"P"}}, false)
+	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{ID: "no-broker-restore", Sessions: []string{"envoy-only"}, Projects: []string{"PA"}}, false)
 	step := stepEvidenceRestore(t, database, "no-broker-restore")
 	if !step.Done || step.WaitingForBroker || !slices.Contains(step.Sessions, "envoy-only") || !slices.Contains(step.Sessions, "dispatch-known") {
 		t.Fatalf("no broker step=%+v", step)
@@ -1052,9 +1052,9 @@ func TestNoBrokerOperatorRestoreClosesKnownNamesOnly(t *testing.T) {
 func TestRestoreIdentityCannotBeReusedForOtherInput(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	restore := oauthwire.SessionUseRestore{ID: "immutable-operator", All: true, Projects: []string{"P"}}
+	restore := oauthwire.SessionUseRestore{ID: "immutable-operator", All: true, Projects: []string{"PA"}}
 	beginEvidenceRestore(t, database, restore, false)
-	restore.Projects = []string{"Q"}
+	restore.Projects = []string{"QA"}
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -1063,7 +1063,7 @@ func TestRestoreIdentityCannotBeReusedForOtherInput(t *testing.T) {
 	if err := BeginSessionUseRestore(t.Context(), tx, restore, false); err == nil {
 		t.Fatal("changed restore identity accepted")
 	}
-	if got := evidenceSQL(t, database, `select array_to_string(project_keys,',') from session_use_restore_jobs where restore_id='immutable-operator'`); got != "P" {
+	if got := evidenceSQL(t, database, `select array_to_string(project_keys,',') from session_use_restore_jobs where restore_id='immutable-operator'`); got != "PA" {
 		t.Fatal(got)
 	}
 }
@@ -1090,10 +1090,10 @@ func TestExactOwnProofRejectsUnrequestedNegativeAndOriginalConflict(t *testing.T
 func TestProvenUseKeepsPlacementAndSkipsOnlyExactAlreadyToldIdentity(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, project := range []string{"P", "Q"} {
+	for _, project := range []string{"PA", "QA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	first := evidenceUse(10, "proven-placement", "P")
+	first := evidenceUse(10, "proven-placement", "PA")
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{first}, BrokerNewest: 10})
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -1105,9 +1105,9 @@ func TestProvenUseKeepsPlacementAndSkipsOnlyExactAlreadyToldIdentity(t *testing.
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	second := evidenceUse(20, first.Session, "Q")
+	second := evidenceUse(20, first.Session, "QA")
 	evidenceBatch(t, database, oauthwire.NumberedUses{After: 10, Uses: []oauthwire.NumberedUse{second}, BrokerNewest: 20})
-	if got := evidenceSQL(t, database, `select project_key||':'||broker_use_placement::text from agent_sessions where id='proven-placement'`); got != "P:false" {
+	if got := evidenceSQL(t, database, `select project_key||':'||broker_use_placement::text from agent_sessions where id='proven-placement'`); got != "PA:false" {
 		t.Fatal(got)
 	}
 	third := first
@@ -1147,7 +1147,7 @@ func TestOriginOnlySourceNamesAreIncludedInSealing(t *testing.T) {
 func TestCoverageKeepsFallbackAndOwnNullEvidence(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	use := evidenceUse(10, "covered-fallback", "P")
+	use := evidenceUse(10, "covered-fallback", "PA")
 	fallback := use
 	fallback.Number, fallback.Kind = 20, oauthwire.IssuedWithoutYes
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{use, fallback}, BrokerNewest: 20})
@@ -1157,10 +1157,10 @@ func TestCoverageKeepsFallbackAndOwnNullEvidence(t *testing.T) {
 	coverage.UseNumber, coverage.CoveredBy = new(int64(30)), []int64{20}
 	evidenceBatch(t, database, oauthwire.NumberedUses{After: 20, Uses: []oauthwire.NumberedUse{narrow, coverage}, BrokerNewest: 40})
 	got, err := ReadSessionUseSession(t.Context(), database.Pool, use.Session, true)
-	if err != nil || got.ProjectTimes["P"] != nil {
+	if err != nil || got.ProjectTimes["PA"] != nil {
 		t.Fatalf("fallback coverage=%+v (%v)", got, err)
 	}
-	own := personalEvidence("covered-own", "P")
+	own := personalEvidence("covered-own", "PA")
 	ownNumber := recordEvidenceOwn(t, database, own)
 	own.Number = ownNumber
 	wrapper := evidenceRow(50, oauthwire.DispatchOwnRecord, own.Session)
@@ -1170,7 +1170,7 @@ func TestCoverageKeepsFallbackAndOwnNullEvidence(t *testing.T) {
 	coverage.UseNumber, coverage.CoveredBy = new(int64(60)), []int64{50}
 	evidenceBatch(t, database, oauthwire.NumberedUses{After: 40, Uses: []oauthwire.NumberedUse{wrapper, narrow, coverage}, BrokerNewest: 70})
 	got, err = ReadSessionUseSession(t.Context(), database.Pool, own.Session, true)
-	if err != nil || got.ProjectTimes["P"] != nil || got.PersonTimes["person@example.com"] != nil {
+	if err != nil || got.ProjectTimes["PA"] != nil || got.PersonTimes["person@example.com"] != nil {
 		t.Fatalf("own coverage=%+v (%v)", got, err)
 	}
 }
@@ -1178,20 +1178,20 @@ func TestCoverageKeepsFallbackAndOwnNullEvidence(t *testing.T) {
 func TestCoverageChecksPersonlessServiceAndIndependentProjectUnion(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	use := evidenceUse(10, "coverage-service", "P")
+	use := evidenceUse(10, "coverage-service", "PA")
 	use.Person, use.Service = new(""), new("")
 	use.Kind = oauthwire.IssuedWithoutYes
-	other := evidenceUse(20, use.Session, "Q")
+	other := evidenceUse(20, use.Session, "QA")
 	other.Kind = oauthwire.IssuedWithoutYes
-	target := evidenceUse(30, use.Session, "P")
+	target := evidenceUse(30, use.Session, "PA")
 	target.Person, target.Service = new(""), new("")
-	projects := []string{"P", "Q"}
+	projects := []string{"PA", "QA"}
 	target.Projects = &projects
 	coverage := evidenceRow(40, oauthwire.IssuedWithCoverage, use.Session)
 	coverage.UseNumber, coverage.CoveredBy = new(int64(30)), []int64{10, 20}
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{use, other, target, coverage}, BrokerNewest: 40})
 	got, err := ReadSessionUseSession(t.Context(), database.Pool, use.Session, true)
-	if err != nil || !slices.Equal(got.Projects, projects) || got.ProjectTimes["Q"] != nil {
+	if err != nil || !slices.Equal(got.Projects, projects) || got.ProjectTimes["QA"] != nil {
 		t.Fatalf("project union=%+v (%v)", got, err)
 	}
 	target.Number, target.Service = 50, new("different-service")
@@ -1213,12 +1213,12 @@ func TestCoverageChecksPersonlessServiceAndIndependentProjectUnion(t *testing.T)
 func TestKnownPersonalTokenDoesNotStandForAPersonlessService(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	own := personalEvidence("coverage-own-service", "P")
+	own := personalEvidence("coverage-own-service", "PA")
 	own.Person = new("")
 	own.Number = recordEvidenceOwn(t, database, own)
 	wrapper := evidenceRow(10, oauthwire.DispatchOwnRecord, own.Session)
 	wrapper.Own = &own
-	target := evidenceUse(20, own.Session, "P")
+	target := evidenceUse(20, own.Session, "PA")
 	target.Person, target.Service = new(""), new("")
 	coverage := evidenceRow(30, oauthwire.IssuedWithCoverage, own.Session)
 	coverage.UseNumber, coverage.CoveredBy = new(int64(20)), []int64{10}
@@ -1301,9 +1301,9 @@ func TestPartialNegativeProofWaitsWithoutRollingBackReplay(t *testing.T) {
 func TestClosureAcknowledgmentCoversEveryAccumulatedProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{ID: "local-closure", Sessions: []string{"closure-union"}, Projects: []string{"P"}, All: true}, true)
+	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{ID: "local-closure", Sessions: []string{"closure-union"}, Projects: []string{"PA"}, All: true}, true)
 	stepEvidenceRestore(t, database, "local-closure")
-	projects := []string{"Q"}
+	projects := []string{"QA"}
 	remote := oauthwire.OwnSessionUse{Number: evidenceState(t, database).OwnAny + 1, Kind: oauthwire.OwnRestoreClosed, Session: "closure-union", Projects: &projects, TranscriptSources: json.RawMessage("null")}
 	wrapper := evidenceRow(10, oauthwire.DispatchOwnRecord, remote.Session)
 	wrapper.Own = &remote
@@ -1414,13 +1414,13 @@ func TestNewUseCannotEraseHistoricalProjectUncertainty(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	plant(t, database, "agent_sessions", map[string]any{"id": "historical-uncertainty", "person": "first@example.com"})
-	use := evidenceUse(10, "historical-uncertainty", "P")
+	use := evidenceUse(10, "historical-uncertainty", "PA")
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{use, evidenceRow(20, oauthwire.SealedRecord, use.Session)}, BrokerNewest: 20})
 	got, err := ReadSessionUseSession(t.Context(), database.Pool, use.Session, true)
 	if err != nil || !got.ProjectsUnknown {
 		t.Fatalf("historical uncertainty=%+v (%v)", got, err)
 	}
-	recordEvidenceOwn(t, database, personalEvidence(use.Session, "Q"))
+	recordEvidenceOwn(t, database, personalEvidence(use.Session, "QA"))
 	got, err = ReadSessionUseSession(t.Context(), database.Pool, use.Session, true)
 	if err != nil || !got.ProjectsUnknown || got.Closed {
 		t.Fatalf("new own use erased history=%+v (%v)", got, err)
@@ -1436,20 +1436,20 @@ func recordHistoricalOperatorFact(t *testing.T, database *Store, enabled bool) {
 func TestHistoricalMappingsUnionAcrossChangesAndAbsentEntries(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, project := range []string{"P", "Q", "R", "S"} {
+	for _, project := range []string{"PA", "QA", "RA", "SA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	plant(t, database, "agent_sessions", map[string]any{"id": "mapped-old", "target_project_keys": []string{"S"}})
+	plant(t, database, "agent_sessions", map[string]any{"id": "mapped-old", "target_project_keys": []string{"SA"}})
 	old := evidenceRow(10, oauthwire.BeforeRecords, "mapped-old")
 	old.Principals = []string{"account:old"}
-	q, r := []string{"Q"}, []string{"R"}
+	q, r := []string{"QA"}, []string{"RA"}
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{old}, BrokerNewest: 10, HistoricalAccounts: []oauthwire.HistoricalAccount{{Principal: "account:old", Projects: &q}}})
 	recordHistoricalOperatorFact(t, database, true)
 	evidenceBatch(t, database, oauthwire.NumberedUses{After: 10, BrokerNewest: 10, HistoricalAccounts: []oauthwire.HistoricalAccount{{Principal: "account:old", Projects: &r}}})
 	evidenceBatch(t, database, oauthwire.NumberedUses{After: 10, BrokerNewest: 10, HistoricalAccounts: []oauthwire.HistoricalAccount{{Principal: "account:old", Projects: nil}}})
-	evidenceBatch(t, database, oauthwire.NumberedUses{After: 10, Uses: []oauthwire.NumberedUse{evidenceUse(20, old.Session, "P")}, BrokerNewest: 20})
+	evidenceBatch(t, database, oauthwire.NumberedUses{After: 10, Uses: []oauthwire.NumberedUse{evidenceUse(20, old.Session, "PA")}, BrokerNewest: 20})
 	got, err := ReadSessionUseSession(t.Context(), database.Pool, old.Session, true)
-	if err != nil || got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"P", "Q", "R", "S"}) {
+	if err != nil || got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"PA", "QA", "RA", "SA"}) {
 		t.Fatalf("historical project union=%+v (%v)", got, err)
 	}
 	if _, unknown := got.PersonTimes["*"]; !unknown {
@@ -1457,7 +1457,7 @@ func TestHistoricalMappingsUnionAcrossChangesAndAbsentEntries(t *testing.T) {
 	}
 	recordHistoricalOperatorFact(t, database, false)
 	got, err = ReadSessionUseSession(t.Context(), database.Pool, old.Session, true)
-	if err != nil || !got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"P", "Q", "R", "S"}) {
+	if err != nil || !got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"PA", "QA", "RA", "SA"}) {
 		t.Fatalf("lost operator fact=%+v (%v)", got, err)
 	}
 }
@@ -1517,10 +1517,10 @@ func TestHistoricalProofNeedsEveryHistoricalPrincipalAndKeepsRawUnknowns(t *test
 func TestFreshKnownUseIsNotHistoricalUncertainty(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	use := evidenceUse(10, "fresh-use", "P")
+	use := evidenceUse(10, "fresh-use", "PA")
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{use}, BrokerNewest: 10})
 	got, err := ReadSessionUseSession(t.Context(), database.Pool, use.Session, true)
-	if err != nil || got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"P"}) {
+	if err != nil || got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"PA"}) {
 		t.Fatalf("fresh known use=%+v (%v)", got, err)
 	}
 }
@@ -1552,7 +1552,7 @@ func TestHistoricalAccountHashMismatchRefusesAtomicBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, ingestErr := IngestBrokerUses(t.Context(), tx, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{evidenceUse(10, "atomic-account", "P")}, BrokerNewest: 10, HistoricalAccounts: []oauthwire.HistoricalAccount{{Principal: principal}}})
+	_, ingestErr := IngestBrokerUses(t.Context(), tx, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{evidenceUse(10, "atomic-account", "PA")}, BrokerNewest: 10, HistoricalAccounts: []oauthwire.HistoricalAccount{{Principal: principal}}})
 	_ = tx.Rollback(t.Context())
 	if ingestErr == nil {
 		t.Fatal("hash identity mismatch accepted")
@@ -1568,7 +1568,7 @@ func TestHistoricalAccountHashMismatchRefusesAtomicBatch(t *testing.T) {
 func TestHistoricalAccountReplayWritesNoRowAndTakesNoRowLock(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	none, projects := []string{}, []string{"P", "Q"}
+	none, projects := []string{}, []string{"PA", "QA"}
 	page := oauthwire.NumberedUses{HistoricalAccounts: []oauthwire.HistoricalAccount{
 		{Principal: "account:absent"},
 		{Principal: "account:none", Projects: &none},
@@ -1634,16 +1634,16 @@ func TestUnnumberedUseAfterSealStaysHistoricallyUncertain(t *testing.T) {
 	if err := originTx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Person: "person@example.com", Projects: []string{"P"}}); err != nil {
+	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Person: "person@example.com", Projects: []string{"PA"}}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ReadSessionUseSession(t.Context(), database.Pool, session, true)
-	if err != nil || !got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"P"}) {
+	if err != nil || !got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"PA"}) {
 		t.Fatalf("unnumbered use=%+v (%v)", got, err)
 	}
-	recordEvidenceOwn(t, database, personalEvidence(session, "Q"))
+	recordEvidenceOwn(t, database, personalEvidence(session, "QA"))
 	got, err = ReadSessionUseSession(t.Context(), database.Pool, session, true)
-	if err != nil || !got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"P", "Q"}) {
+	if err != nil || !got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"PA", "QA"}) {
 		t.Fatalf("numbered use erased the unnumbered one=%+v (%v)", got, err)
 	}
 	if _, unknown := got.PersonTimes["*"]; !unknown {
@@ -1654,10 +1654,10 @@ func TestUnnumberedUseAfterSealStaysHistoricallyUncertain(t *testing.T) {
 func TestSeveralFirstUsesInOneBatchAreNotHistorical(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	first, second := evidenceUse(10, "fresh-batch", "P"), evidenceUse(20, "fresh-batch", "Q")
+	first, second := evidenceUse(10, "fresh-batch", "PA"), evidenceUse(20, "fresh-batch", "QA")
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{first, second}, BrokerNewest: 20})
 	got, err := ReadSessionUseSession(t.Context(), database.Pool, "fresh-batch", true)
-	if err != nil || got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"P", "Q"}) {
+	if err != nil || got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"PA", "QA"}) {
 		t.Fatalf("fresh batch=%+v (%v)", got, err)
 	}
 	if _, unknown := got.PersonTimes["*"]; unknown {
@@ -1670,11 +1670,11 @@ func TestHistoricalSessionsKeepRevokedAndExpiredPersonalTokenProjects(t *testing
 		t.Run(ended, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
-			for _, project := range []string{"P", "R"} {
+			for _, project := range []string{"PA", "RA"} {
 				plant(t, database, "projects", map[string]any{"key": project, "visibility": "private"})
 			}
 			values := map[string]any{"owner": "unrelated@example.com", "name": "old-" + ended, "token_hash": []byte("old-" + ended), "prefix": "old",
-				"projects": []string{"P"}, "created_at": "2025-01-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z"}
+				"projects": []string{"PA"}, "created_at": "2025-01-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z"}
 			if ended == "revoked" {
 				values["revoked_at"] = "2025-01-02T00:00:00Z"
 			} else {
@@ -1682,7 +1682,7 @@ func TestHistoricalSessionsKeepRevokedAndExpiredPersonalTokenProjects(t *testing
 			}
 			plant(t, database, "agent_tokens", values)
 			plant(t, database, "agent_tokens", map[string]any{"owner": "later@example.com", "name": "later", "token_hash": []byte("later"), "prefix": "later",
-				"projects": []string{"R"}, "created_at": "2025-03-01T00:00:00Z"})
+				"projects": []string{"RA"}, "created_at": "2025-03-01T00:00:00Z"})
 			changeRow(t, database, `insert into session_history_complete(complete_from,old_projects_account_only) values('2025-02-01T00:00:00Z',true)
 				on conflict(singleton) do update set complete_from=excluded.complete_from,old_projects_account_only=true`)
 			old := evidenceRow(10, oauthwire.BeforeRecords, "old-personal-"+ended)
@@ -1691,10 +1691,10 @@ func TestHistoricalSessionsKeepRevokedAndExpiredPersonalTokenProjects(t *testing
 			evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{old}, BrokerNewest: 10,
 				HistoricalAccounts: []oauthwire.HistoricalAccount{{Principal: "account:none", Projects: &none}}})
 			got, err := ReadSessionUseSession(t.Context(), database.Pool, old.Session, true)
-			if err != nil || got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"P"}) {
+			if err != nil || got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"PA"}) {
 				t.Fatalf("historical personal projects=%+v (%v)", got, err)
 			}
-			if line, held := got.ProjectTimes["P"]; !held || line != nil {
+			if line, held := got.ProjectTimes["PA"]; !held || line != nil {
 				t.Fatal("historical personal project did not protect the entire session")
 			}
 			if _, unknown := got.PersonTimes["*"]; !unknown {
@@ -1714,7 +1714,7 @@ func TestHistoricalPersonalTokenProjectsDoNotResolveUnknownAccounts(t *testing.T
 	t.Parallel()
 	database := openTestStore(t)
 	plant(t, database, "agent_tokens", map[string]any{"owner": "unrelated@example.com", "name": "historical", "token_hash": []byte("historical"), "prefix": "old",
-		"projects": []string{"P"}, "created_at": "2025-01-01T00:00:00Z"})
+		"projects": []string{"PA"}, "created_at": "2025-01-01T00:00:00Z"})
 	changeRow(t, database, `insert into session_history_complete(complete_from,old_projects_account_only) values('2025-02-01T00:00:00Z',true)
 		on conflict(singleton) do update set complete_from=excluded.complete_from,old_projects_account_only=true`)
 	absent := evidenceRow(10, oauthwire.BeforeRecords, "old-absent-account")
@@ -1724,7 +1724,7 @@ func TestHistoricalPersonalTokenProjectsDoNotResolveUnknownAccounts(t *testing.T
 		HistoricalAccounts: []oauthwire.HistoricalAccount{{Principal: "account:absent"}}})
 	for _, session := range []string{absent.Session, unidentified.Session} {
 		got, err := ReadSessionUseSession(t.Context(), database.Pool, session, true)
-		if err != nil || !got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"P"}) {
+		if err != nil || !got.ProjectsUnknown || !slices.Equal(got.Projects, []string{"PA"}) {
 			t.Fatalf("personal union erased account uncertainty=%+v (%v)", got, err)
 		}
 		if _, unknown := got.PersonTimes["*"]; !unknown {

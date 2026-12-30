@@ -746,9 +746,9 @@ type DepsInput struct {
 	// runs (pglisten.Hub).
 	Notices *pglisten.Hub
 	// PrivacyAnswer is the process's check of whether anything is restricted; see Deps.PrivacyAnswer.
-	PrivacyAnswer *privacyanswer.Guard
+	PrivacyAnswer    *privacyanswer.Guard
 	PrivacyHubAbsent bool
-	SessionUses *SessionUseService
+	SessionUses      *SessionUseService
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
@@ -908,8 +908,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		CIStamps:                     input.CIStamps,
 		Admins:                       input.Admins,
 		AccessAccounts:               input.AccessAccounts,
-		PrivacyHubAbsent:              input.PrivacyHubAbsent,
-		SessionUses:                   input.SessionUses,
+		PrivacyHubAbsent:             input.PrivacyHubAbsent,
+		SessionUses:                  input.SessionUses,
 		PrivacyStores:                input.PrivacyStores,
 		NewIssueLabel:                newIssue.Label,
 		NewIssueSession:              newIssue.Session,

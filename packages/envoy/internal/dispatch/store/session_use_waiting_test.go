@@ -20,15 +20,15 @@ const (
 
 var (
 	waitingOutsider = Viewer{Open: true, Person: "carol"}
-	waitingMember   = Viewer{Open: true, Person: "carol", Sees: []string{"P"}}
-	waitingEvery    = Viewer{Open: true, Person: "carol", EveryProject: true, Sees: []string{"P"}}
+	waitingMember   = Viewer{Open: true, Person: "carol", Sees: []string{"PA"}}
+	waitingEvery    = Viewer{Open: true, Person: "carol", EveryProject: true, Sees: []string{"PA"}}
 )
 
 func provenSession(name string) Viewer { return Viewer{Open: true, Session: name, SessionProven: true} }
 
 func waitingWorkStore(t *testing.T) *Store {
 	t.Helper()
-	database := openWorkStore(t, "P")
+	database := openWorkStore(t, "PA")
 	activateWaitingRules(t, database)
 	return database
 }
@@ -115,9 +115,9 @@ func requireWaitingLines(t *testing.T, database *Store, number int, want string)
 
 func TestAnUnsealedEntryDoesNotStopTheOldEntryWalk(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P")
+	database := openWorkStore(t, "PA")
 	recordEvidenceOwn(t, database, personalEvidence("unsealed"))
-	recordEvidenceOwn(t, database, personalEvidence("sealed-in-p", "P"))
+	recordEvidenceOwn(t, database, personalEvidence("sealed-in-p", "PA"))
 	recordEvidenceOwn(t, database, personalEvidence("sealed"))
 	for index, session := range []string{"unsealed", "sealed-in-p", "sealed", "unheard"} {
 		waitingMessage(t, database, index+1, session)
@@ -133,14 +133,14 @@ func TestAnUnsealedEntryDoesNotStopTheOldEntryWalk(t *testing.T) {
 	}
 	requireOutside("before the walk", 1, 1, 1, 1)
 
-	work := openedWork("P")
+	work := openedWork("PA")
 	work.brokerConfigured = true
 	if step := finishWork(t, database, work); step.Missing != SessionUseNothingMissing {
 		t.Fatalf("the walk stopped at an unsealed entry: %+v", step)
 	}
 	requireEveryTableMarkedDone(t, database)
 	requireOutside("after the walk", 0, 0, 1, 0)
-	requireProtectedMessages(t, database, "P", "02")
+	requireProtectedMessages(t, database, "PA", "02")
 	requireWaitingRead(t, database, 1, provenSession("unsealed"), 1)
 	requireWaitingRead(t, database, 1, waitingEvery, 1)
 	requireWaitingCause(t, database, 1, "old")
@@ -171,7 +171,7 @@ func TestARewriteAndAWaitingPassCannotExposeUnsealedWords(t *testing.T) {
 func TestASealDecidesAWaitingEntryWithoutAnotherUserWrite(t *testing.T) {
 	t.Parallel()
 	database := waitingWorkStore(t)
-	recordEvidenceOwn(t, database, personalEvidence("waiting", "P"))
+	recordEvidenceOwn(t, database, personalEvidence("waiting", "PA"))
 	waitingMessage(t, database, 1, "waiting")
 	if rewritten := waitingStep(t, database); rewritten != 0 {
 		t.Errorf("a pass before the seal wrote %d entries, want 0", rewritten)
@@ -189,7 +189,7 @@ func TestASealDecidesAWaitingEntryWithoutAnotherUserWrite(t *testing.T) {
 func TestAWaitingRowCommittedAfterTheSealIsFoundByPolling(t *testing.T) {
 	t.Parallel()
 	database := waitingWorkStore(t)
-	recordEvidenceOwn(t, database, personalEvidence("late-commit", "P"))
+	recordEvidenceOwn(t, database, personalEvidence("late-commit", "PA"))
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -307,12 +307,12 @@ func TestOnlyReservedUndecidedMarksAreRemoved(t *testing.T) {
 			t.Errorf("%q is not recognised", key)
 		}
 	}
-	for _, key := range []string{"*", "!", "*other", "*session:", "*writer:person:", "*writer:system:x", "P", ""} {
+	for _, key := range []string{"*", "!", "*other", "*session:", "*writer:person:", "*writer:system:x", "PA", ""} {
 		if IsUndecidedMark(key) {
 			t.Errorf("%q was recognised as an undecided mark", key)
 		}
 	}
-	if got := evidenceSQL(t, database, `select array_to_json(public.session_use_unmarked(array['P','*session:x',null,'*','!','','*other','Q','*writer:system']))::text`); got != `["P",null,"*","!","","*other","Q"]` {
+	if got := evidenceSQL(t, database, `select array_to_json(public.session_use_unmarked(array['PA','*session:x',null,'*','!','','*other','QA','*writer:system']))::text`); got != `["PA",null,"*","!","","*other","QA"]` {
 		t.Errorf("unmarked = %s", got)
 	}
 	if got := evidenceSQL(t, database, `select (public.session_use_unmarked(null::text[]) is null)::text`); got != "true" {
@@ -383,7 +383,7 @@ func TestSessionUseFactsAgreeWithTheEvidenceReader(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	for _, session := range []string{"script", "75000000-0000-4000-8000-000000000001"} {
-		recordEvidenceOwn(t, database, personalEvidence(session, "P"))
+		recordEvidenceOwn(t, database, personalEvidence(session, "PA"))
 		waitingSeal(t, database, session)
 		want, err := ReadSessionUseSession(t.Context(), database.Pool, session, true)
 		if err != nil {
@@ -398,7 +398,7 @@ func TestSessionUseFactsAgreeWithTheEvidenceReader(t *testing.T) {
 		if sealed != want.Sealed || known != want.SourcesComplete || closed != want.Closed || unknown != want.ProjectsUnknown {
 			t.Errorf("%s: SQL says sealed=%t known=%t closed=%t unknown=%t, Go says %+v", session, sealed, known, closed, unknown, want)
 		}
-		if string(projects) != `{"P": null}` {
+		if string(projects) != `{"PA": null}` {
 			t.Errorf("%s has the lines %s", session, projects)
 		}
 	}
@@ -432,7 +432,7 @@ func TestAQuoteTakesTheProjectsOfASessionWhoseMessageIsLost(t *testing.T) {
 	t.Parallel()
 	database := waitingWorkStore(t)
 	for _, session := range []string{"first", "second"} {
-		recordEvidenceOwn(t, database, personalEvidence(session, "P"))
+		recordEvidenceOwn(t, database, personalEvidence(session, "PA"))
 	}
 	quoteAndLose := func(source, reply int, session string) {
 		t.Helper()
@@ -506,12 +506,12 @@ func TestAPersonalUseAfterTheWalkHidesWhatIsWrittenLater(t *testing.T) {
 	recordEvidenceOwn(t, database, personalEvidence("script"))
 	waitingSeal(t, database, "script")
 	waitingMessage(t, database, 1, "script")
-	work := openedWork("P")
+	work := openedWork("PA")
 	work.brokerConfigured = true
 	if step := finishWork(t, database, work); step.Missing != SessionUseNothingMissing {
 		t.Fatalf("the finished work misses %q", step.Missing)
 	}
-	recordEvidenceOwn(t, database, personalEvidence("script", "P"))
+	recordEvidenceOwn(t, database, personalEvidence("script", "PA"))
 	waitingMessage(t, database, 2, "script")
 	waitingStep(t, database)
 	requireWaitingRead(t, database, 1, waitingOutsider, 1)

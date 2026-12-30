@@ -133,12 +133,12 @@ func endWorkTakeover(t *testing.T, database *Store, ago string) {
 
 func TestSessionUseWorkResumesAfterItsRecordedEntry(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P")
+	database := openWorkStore(t, "PA")
 	for number := range 5 {
 		storeWorkMessage(t, database, number+1, workLateSession)
 	}
-	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "P"))
-	work := openedWork("P")
+	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "PA"))
+	work := openedWork("PA")
 	work.rows = 2
 	for range workStepsAtMost {
 		if workCursor(t, database) != "" {
@@ -149,42 +149,42 @@ func TestSessionUseWorkResumesAfterItsRecordedEntry(t *testing.T) {
 	if cursor := workCursor(t, database); cursor != workMessage(2) {
 		t.Fatalf("the first page ends at %q, want %q", cursor, workMessage(2))
 	}
-	requireProtectedMessages(t, database, "P", "01,02")
+	requireProtectedMessages(t, database, "PA", "01,02")
 
 	changeRow(t, database, `update messages set copied_project_keys = '{}' where id = $1`, workMessage(1))
 	restarted := openWorkProcess(t, database)
 	stepWork(t, restarted, work)
-	requireProtectedMessages(t, database, "P", "02,03,04")
+	requireProtectedMessages(t, database, "PA", "02,03,04")
 
 	changeRow(t, database, `update session_use_work set after_key = null where source_table = 'messages'`)
 	stepWork(t, restarted, work)
-	requireProtectedMessages(t, database, "P", "01,02,03,04")
+	requireProtectedMessages(t, database, "PA", "01,02,03,04")
 }
 
 func TestSessionUseWorkIsKeptForEachProjectAndRevision(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P", "Q")
-	prepareWork(t, database, "P", 2)
+	database := openWorkStore(t, "PA", "QA")
+	prepareWork(t, database, "PA", 2)
 	storeWorkMessage(t, database, 1, workLateSession)
-	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "P", "Q"))
-	first, second, other := openedWork("P"), openedWork("P"), openedWork("Q")
+	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "PA", "QA"))
+	first, second, other := openedWork("PA"), openedWork("PA"), openedWork("QA")
 	second.revision = 2
 
 	if step := finishWork(t, database, first); step.Missing != SessionUseNothingMissing {
-		t.Fatalf("the finished work on P misses %q", step.Missing)
+		t.Fatalf("the finished work on PA misses %q", step.Missing)
 	}
 	requireWorkMissing(t, database, first, SessionUseNothingMissing)
 	requireWorkMissing(t, database, second, SessionUseMissingDeciding)
 	requireWorkMissing(t, database, other, SessionUseMissingDeciding)
-	requireProtectedMessages(t, database, "P", "01")
-	requireProtectedMessages(t, database, "Q", "")
+	requireProtectedMessages(t, database, "PA", "01")
+	requireProtectedMessages(t, database, "QA", "")
 
 	finishWork(t, database, other)
 	requireWorkMissing(t, database, other, SessionUseNothingMissing)
 	requireWorkMissing(t, database, second, SessionUseMissingDeciding)
-	requireProtectedMessages(t, database, "Q", "01")
+	requireProtectedMessages(t, database, "QA", "01")
 
-	unprepared := openedWork("P")
+	unprepared := openedWork("PA")
 	unprepared.revision = 9
 	requireWorkMissing(t, database, unprepared, SessionUseMissingDeciding)
 	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -198,9 +198,9 @@ func TestSessionUseWorkIsKeptForEachProjectAndRevision(t *testing.T) {
 
 func TestAMovedTakeoverOrALaterSinceReopensTheDeciding(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P")
+	database := openWorkStore(t, "PA")
 	activateWorkRules(t, database)
-	work := openedWork("P")
+	work := openedWork("PA")
 	work.since = work.since.Add(-time.Hour)
 	work.brokerConfigured = true
 	if step := finishWork(t, database, work); step.Missing != SessionUseMissingBroker {
@@ -229,33 +229,33 @@ func TestAMovedTakeoverOrALaterSinceReopensTheDeciding(t *testing.T) {
 
 func TestAPreliminarySweepIsRepeatedAfterTheBound(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P")
+	database := openWorkStore(t, "PA")
 	storeWorkMessage(t, database, 2, workLateSession)
-	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "P"))
-	work := openedWork("P")
+	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "PA"))
+	work := openedWork("PA")
 	work.since = time.Now()
 	if step := finishWork(t, database, work); step.Missing != SessionUseMissingDeciding {
 		t.Fatalf("a sweep before the bound misses %q, want %q", step.Missing, SessionUseMissingDeciding)
 	}
 	requireEveryTableMarkedDone(t, database)
-	requireProtectedMessages(t, database, "P", "02")
+	requireProtectedMessages(t, database, "PA", "02")
 
 	storeWorkMessage(t, database, 1, workLateSession)
 	finishWork(t, database, work)
-	requireProtectedMessages(t, database, "P", "02")
+	requireProtectedMessages(t, database, "PA", "02")
 
 	changeRow(t, database, `update session_use_work set started_at = started_at - interval '1 hour', done_at = done_at - interval '1 hour'`)
 	work.since = work.since.Add(-30 * time.Minute)
 	if step := finishWork(t, database, work); step.Missing != SessionUseNothingMissing {
 		t.Fatalf("a sweep after the bound misses %q", step.Missing)
 	}
-	requireProtectedMessages(t, database, "P", "01,02")
+	requireProtectedMessages(t, database, "PA", "01,02")
 }
 
 func TestAListedTableWithoutWorkIsStillMissing(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P")
-	work := openedWork("P")
+	database := openWorkStore(t, "PA")
+	work := openedWork("PA")
 	finishWork(t, database, work)
 	requireWorkMissing(t, database, work, SessionUseNothingMissing)
 
@@ -269,8 +269,8 @@ func TestAListedTableWithoutWorkIsStillMissing(t *testing.T) {
 
 func TestTwoProcessesWorkDifferentTables(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P")
-	work := openedWork("P")
+	database := openWorkStore(t, "PA")
+	work := openedWork("PA")
 	stepWork(t, database.Pool, work)
 	other := openWorkProcess(t, database)
 	first, err := database.Pool.Begin(t.Context())
@@ -300,10 +300,10 @@ func TestTwoProcessesWorkDifferentTables(t *testing.T) {
 
 func TestACrashedStepLeavesNeitherEntryNorCursor(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P")
+	database := openWorkStore(t, "PA")
 	storeWorkMessage(t, database, 1, workLateSession)
-	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "P"))
-	work := openedWork("P")
+	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "PA"))
+	work := openedWork("PA")
 	work.rows = 1
 	errCrash := errors.New("the process ends before its commit")
 	crashed := false
@@ -312,7 +312,7 @@ func TestACrashedStepLeavesNeitherEntryNorCursor(t *testing.T) {
 			if _, err := work.step(t.Context(), tx); err != nil {
 				return err
 			}
-			if err := tx.QueryRow(t.Context(), `select 'P' = any(target_project_keys) from messages where id = $1`, workMessage(1)).Scan(&crashed); err != nil {
+			if err := tx.QueryRow(t.Context(), `select 'PA' = any(target_project_keys) from messages where id = $1`, workMessage(1)).Scan(&crashed); err != nil {
 				return err
 			}
 			if crashed {
@@ -330,13 +330,13 @@ func TestACrashedStepLeavesNeitherEntryNorCursor(t *testing.T) {
 	if !crashed {
 		t.Fatal("no step reached the message")
 	}
-	requireProtectedMessages(t, database, "P", "")
+	requireProtectedMessages(t, database, "PA", "")
 	if cursor := workCursor(t, database); cursor != "" {
 		t.Errorf("the crashed step left the cursor %q", cursor)
 	}
 
 	stepWork(t, database.Pool, work)
-	requireProtectedMessages(t, database, "P", "01")
+	requireProtectedMessages(t, database, "PA", "01")
 	if cursor := workCursor(t, database); cursor != workMessage(1) {
 		t.Errorf("the repeated step left the cursor %q, want %q", cursor, workMessage(1))
 	}
@@ -345,12 +345,12 @@ func TestACrashedStepLeavesNeitherEntryNorCursor(t *testing.T) {
 func TestOldEntriesAreDecidedByTheTimeTheyWereWritten(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('P', 'work made private later', 'alice'), ('R', 'open work', 'alice')`)
-	plant(t, database, "issues", map[string]any{"key": "R-1", "project_key": "R"})
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('PA', 'work made private later', 'alice'), ('RA', 'open work', 'alice')`)
+	plant(t, database, "issues", map[string]any{"key": "RA-1", "project_key": "RA"})
 	changeRow(t, database, `update row_security_switch set turned_on_at = $1::timestamptz, seen_at = null`, workActivation)
 
 	storeWorkMessage(t, database, 1, "timed")
-	use := evidenceUse(10, "timed", "P")
+	use := evidenceUse(10, "timed", "PA")
 	use.ProjectScope = new("person")
 	evidenceBatch(t, database, oauthwire.NumberedUses{Uses: []oauthwire.NumberedUse{use}, BrokerNewest: 10,
 		KnewRowRulesSince: new(workActivation), KnewEffectiveOn: new(true)})
@@ -361,12 +361,12 @@ func TestOldEntriesAreDecidedByTheTimeTheyWereWritten(t *testing.T) {
 	storeWorkMessage(t, database, 2, "timed")
 	storeWorkMessage(t, database, 3, "never-used")
 	changeRow(t, database, `insert into messages (id, issue_key, author, body)
-		values ($1, 'R-1', '{"kind":"session","id":"timed"}', 'words')`, workMessage(4))
-	changeRow(t, database, `update projects set visibility = 'private', owner = 'alice' where key = 'P'`)
-	prepareWork(t, database, "P", 1)
+		values ($1, 'RA-1', '{"kind":"session","id":"timed"}', 'words')`, workMessage(4))
+	changeRow(t, database, `update projects set visibility = 'private', owner = 'alice' where key = 'PA'`)
+	prepareWork(t, database, "PA", 1)
 
-	outside := Viewer{Person: "dave", Open: true, Sees: []string{"R"}}
-	inside := Viewer{Person: "dave", Open: true, Sees: []string{"P", "R"}}
+	outside := Viewer{Person: "dave", Open: true, Sees: []string{"RA"}}
+	inside := Viewer{Person: "dave", Open: true, Sees: []string{"PA", "RA"}}
 	requireReads := func(when string, viewer Viewer, want ...int) {
 		t.Helper()
 		for place, count := range want {
@@ -376,7 +376,7 @@ func TestOldEntriesAreDecidedByTheTimeTheyWereWritten(t *testing.T) {
 		}
 	}
 	requireReads("before the sweep", outside, 1, 1, 1, 1)
-	if step := finishWork(t, database, openedWork("P")); step.Missing != SessionUseNothingMissing {
+	if step := finishWork(t, database, openedWork("PA")); step.Missing != SessionUseNothingMissing {
 		t.Fatalf("the finished work misses %q", step.Missing)
 	}
 	requireReads("after the sweep", outside, 1, 0, 1, 1)
@@ -385,10 +385,10 @@ func TestOldEntriesAreDecidedByTheTimeTheyWereWritten(t *testing.T) {
 
 func TestAnEntryWithoutStorageIsNeverCountedAsDecided(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P")
+	database := openWorkStore(t, "PA")
 	changeRow(t, database, `insert into artifacts (session_id, slug, name, kind, created_by)
 		values ($1, 'capture', 'capture', 'file', jsonb_build_object('kind', 'session', 'id', $1::text))`, workLateSession)
-	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "P"))
+	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "PA"))
 	tables, err := sessionUseWorkTables()
 	if err != nil {
 		t.Fatal(err)
@@ -403,9 +403,9 @@ func TestAnEntryWithoutStorageIsNeverCountedAsDecided(t *testing.T) {
 		{true, sessionUseSwept{progressed: true}, "true"},
 	} {
 		table.stores = row.stores
-		work := openedWork("P")
+		work := openedWork("PA")
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), `insert into session_use_work (project_key, revision, source_table) values ('P', 1, 'artifacts') on conflict do nothing`); err != nil {
+			if _, err := tx.Exec(t.Context(), `insert into session_use_work (project_key, revision, source_table) values ('PA', 1, 'artifacts') on conflict do nothing`); err != nil {
 				return err
 			}
 			swept, err := work.sweep(t.Context(), tx, table, sessionUseClaim{table: "artifacts", startedAt: time.Now()})
@@ -424,15 +424,15 @@ func TestAnEntryWithoutStorageIsNeverCountedAsDecided(t *testing.T) {
 
 func TestAReplyKeepsTheProtectionOfTheEntryItQuotes(t *testing.T) {
 	t.Parallel()
-	database := openWorkStore(t, "P", "Q")
+	database := openWorkStore(t, "PA", "QA")
 	storeWorkMessage(t, database, 9, workLateSession)
 	changeRow(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote, copied_project_keys) values
-		($1, 'person:dave', '{"kind":"user","id":"carol"}', 'a quoting reply', $3, 'words', '{Q}'),
+		($1, 'person:dave', '{"kind":"user","id":"carol"}', 'a quoting reply', $3, 'words', '{QA}'),
 		($2, 'person:dave', '{"kind":"user","id":"carol"}', 'a plain reply', $3, null, '{}')`, workMessage(1), workMessage(2), workMessage(9))
-	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "P"))
-	if step := finishWork(t, database, openedWork("P")); step.Missing != SessionUseNothingMissing {
+	recordEvidenceOwn(t, database, personalEvidence(workLateSession, "PA"))
+	if step := finishWork(t, database, openedWork("PA")); step.Missing != SessionUseNothingMissing {
 		t.Fatalf("the finished work misses %q", step.Missing)
 	}
-	requireProtectedMessages(t, database, "P", "01,09")
-	requireProtectedMessages(t, database, "Q", "01")
+	requireProtectedMessages(t, database, "PA", "01,09")
+	requireProtectedMessages(t, database, "QA", "01")
 }

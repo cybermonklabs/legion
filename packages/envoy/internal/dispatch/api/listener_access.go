@@ -323,13 +323,17 @@ func listenerSessionAccess(ctx context.Context, system *store.Store, authorize L
 			}
 		} else {
 			projects := slices.Clone(credential.Projects)
-			if projects == nil { projects = []string{} }
+			if projects == nil {
+				projects = []string{}
+			}
 			own, err = store.RecordOwnSessionUse(ctx, tx, oauthwire.OwnSessionUse{
 				Kind: oauthwire.OwnUseRecord, Session: request.Session, Person: new(model.CanonicalLogin(credential.Person)),
 				Projects: &projects, TranscriptSources: json.RawMessage("null"),
 			}, brokerConfigured)
 		}
-		if err != nil { return envoybus.SessionAccessAnswer{}, err }
+		if err != nil {
+			return envoybus.SessionAccessAnswer{}, err
+		}
 	}
 	settled, err := store.RecordSessionUse(ctx, tx, store.SessionUse{
 		Session: request.Session, Person: model.CanonicalLogin(credential.Person),

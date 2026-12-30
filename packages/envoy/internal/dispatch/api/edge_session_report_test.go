@@ -77,7 +77,9 @@ func (rig *edgeReportRig) nameInTuples(t *testing.T, session string, count int) 
 func (rig *edgeReportRig) report(t *testing.T, session string, credential envoybus.SessionCredential, atEdge bool) {
 	t.Helper()
 	proof := credential
-	if credential.Broker { proof.SessionUse = edgeFixtureSessionUse(session, credential) }
+	if credential.Broker {
+		proof.SessionUse = edgeFixtureSessionUse(session, credential)
+	}
 	answer, err := listenerSessionAccess(t.Context(), rig.database, nil,
 		envoybus.SessionAccessRequest{Session: session, Credential: &proof, AtEdge: atEdge}, rig.served.deps.SessionUses)
 	if err != nil || !answer.Allowed || answer.Settled == atEdge {
@@ -105,9 +107,13 @@ func (rig *edgeReportRig) callAs(t *testing.T, session string, credential envoyb
 
 func edgeFixtureSessionUse(session string, credential envoybus.SessionCredential) *oauthwire.NumberedUse {
 	projects := slices.Clone(credential.Projects)
-	if projects == nil { projects = []string{} }
+	if projects == nil {
+		projects = []string{}
+	}
 	scope := ciphertoken.ProjectScopePerson
-	if credential.HeldTo != "" { scope = ciphertoken.ProjectScopeNamed }
+	if credential.HeldTo != "" {
+		scope = ciphertoken.ProjectScopeNamed
+	}
 	return &oauthwire.NumberedUse{
 		Kind: oauthwire.UseRecord, Session: session, Principal: new("edge-fixture-principal"),
 		TokenUse: oauthwire.TokenUse{Person: new(credential.Person), Service: new(""), HeldFor: new(""),
