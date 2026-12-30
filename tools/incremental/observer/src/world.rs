@@ -1519,7 +1519,7 @@ impl World {
         let cwd = AT_FDCWD as u64;
         let tid = call.tid;
         let ends_in_slash = Cell::new(false);
-        let at = |dir: u64, path: u64| match mem::path(tid, dir as i32, path) {
+        let at = |dir: u64, named_at: u64| match mem::path(tid, dir as i32, named_at) {
             Ok((path, ..)) if path.is_empty() => Some(path),
             Ok((path, ends, is_whole)) => {
                 ends_in_slash.set(ends);
@@ -1539,6 +1539,12 @@ impl World {
                 if std::str::from_utf8(&path).is_err() {
                     // A question is a text, so the engine could not ask for this path again.
                     self.gap(tid, "name", format!("{}: a path that is not UTF-8", answer::text(&path)));
+                    return None;
+                }
+                // The C library looks there for the stack of the first thread: for the runtime of Rust as each program starts,
+                // and for whoever else asks for that stack. The paths that it reads on the way reach nobody.
+                let is_outside = |library: Vec<u8>| self.told_by(&library).is_empty();
+                if path == b"/proc/self/maps" && mem::libc_at(tid, named_at).is_some_and(is_outside) {
                     return None;
                 }
                 let path = self.own_view(tid, &path)?;

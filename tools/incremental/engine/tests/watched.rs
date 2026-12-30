@@ -1027,8 +1027,8 @@ fn in_another_checkout(units: &[&str], given: &dyn Fn(&Path) -> Vec<(&str, Strin
         // Both checkouts hold the same bytes: the path of the first, whole, and in a piece without its first slash.
         scratch.write(&format!("{checkout}/data/where.txt"), &format!("{whole}/data/target.txt\n"));
         scratch.write(&format!("{checkout}/data/part.txt"), &format!("{}\n", whole.trim_start_matches('/')));
-        // The program that a unit `startby:` starts. The same bytes in both checkouts.
-        if units.iter().any(|unit| unit.contains("=startby:")) {
+        // The program that a unit `start:` or `startby:` starts. The same bytes in both checkouts.
+        if units.iter().any(|unit| unit.contains("=startby:") || unit.contains("=start:")) {
             let prog = scratch.path(&format!("{checkout}/prog"));
             fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), &prog).unwrap();
         }
@@ -1130,6 +1130,48 @@ fn a_variable_with_another_place_in_it_tells_a_unit_where_that_is() {
     };
     assert_eq!(after_a_move("{lib}/x"), "ran");
     assert_ne!(after_a_move("nowhere"), "ran", "the control: the variable names no place");
+}
+
+/// The program of a unit reads where it is in what the kernel says of it: `/proc/self/maps` names its own file by the whole
+/// path. Its result has that in capitals, so no output holds the path as it stands. It holds in that checkout alone.
+/// The control, a program that says nothing of where it is, is kept there.
+#[test]
+fn a_program_that_reads_its_own_path_in_its_maps_holds_in_that_checkout_alone() {
+    let said = in_another_checkout(&["maps=start:maps", "plain=start:nothing"], &|_| vec![]);
+    assert_eq!(said.get("maps").map(String::as_str), Some("ran"), "{said:?}");
+    assert_ne!(
+        said.get("plain").map(String::as_str),
+        Some("ran"),
+        "the control: it does not know where it is: {said:?}"
+    );
+}
+
+/// A plug-in hands the program of its unit a variable whose value holds the root, and says nothing of it; the program uses it
+/// where nobody hears, in its own memory, and says it in capitals. The variable counts by itself, so the unit runs in another
+/// checkout. The plug-in learns the root from a link in `/proc/self/fd`. With a
+/// value that holds no place the unit is kept there.
+#[test]
+fn a_variable_that_the_plug_in_hands_over_with_the_root_in_it_holds_the_unit_in_its_checkout() {
+    let said = in_another_checkout(&["told=start:variable:WHERE", "hands-where"], &|_| vec![]);
+    assert_eq!(said.get("told").map(String::as_str), Some("ran"), "{said:?}");
+    let other = in_another_checkout(&["told=start:variable:WHERE", "hands-nowhere"], &|_| vec![]);
+    assert_ne!(other.get("told").map(String::as_str), Some("ran"), "the control: it names no place: {other:?}");
+}
+
+/// The same, where the plug-in learns the root by `getcwd`, which the recorder hears.
+#[test]
+fn a_variable_that_the_plug_in_hands_over_with_the_root_from_getcwd_holds_the_unit_in_its_checkout() {
+    let said = in_another_checkout(&["told=start:variable:WHERE", "hands-where-cwd"], &|_| vec![]);
+    assert_eq!(said.get("told").map(String::as_str), Some("ran"), "{said:?}");
+}
+
+/// The same, where the program reads the variable in `/proc/self/environ`.
+#[test]
+fn a_variable_with_the_root_in_it_that_a_program_reads_in_its_environ_holds_the_unit_in_its_checkout() {
+    let said = in_another_checkout(&["env=start:environ:WHERE", "hands-where"], &|_| vec![]);
+    assert_eq!(said.get("env").map(String::as_str), Some("ran"), "{said:?}");
+    let other = in_another_checkout(&["env=start:environ:WHERE", "hands-nowhere"], &|_| vec![]);
+    assert_ne!(other.get("env").map(String::as_str), Some("ran"), "the control: it names no place: {other:?}");
 }
 
 /// A plug-in can say that only these programs used something, and what they used alone stays out of the record. The place
