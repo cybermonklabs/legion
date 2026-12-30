@@ -637,6 +637,10 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
+	if err := learnOwnerRunFunctions(context.Background(), template, database.Pool); err != nil {
+		database.Pool.Close()
+		t.Fatal(err)
+	}
 	if limit := idleLimit(); limit != store.IdleTransactionTimeout {
 		database.Pool.Close()
 		return Reopened(t, database, func(config *pgxpool.Config) {
@@ -644,9 +648,6 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		})
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
-	if err := learnOwnerRunFunctions(context.Background(), template, database.Pool); err != nil {
-		t.Fatal(err)
-	}
 	return withTestDeadline(t, database)
 }
 

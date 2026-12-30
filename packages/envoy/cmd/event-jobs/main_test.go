@@ -27,7 +27,7 @@ func TestCommandProcess(t *testing.T) {
 func testCommand(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestCommandProcess$", "--"}, args...)...)
-	cmd.Env = append(os.Environ(), "EVENT_JOBS_TEST_PROCESS=1")
+	cmd.Env = append(os.Environ(), "EVENT_JOBS_TEST_PROCESS=1", "TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
 	return cmd
 }
 

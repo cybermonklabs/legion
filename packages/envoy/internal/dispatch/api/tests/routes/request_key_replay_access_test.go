@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func keptMember(t *testing.T, body []byte, path ...string) json.RawMessage {
@@ -385,6 +386,7 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 		t.Parallel()
 		hook := &beforeTheKeptNamesRead{}
 		handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: hook})
+		storetest.TurnRowSecurityOn(t, database)
 		testserver.SeedMember(t, database, deps, "bob", "full", "")
 		first := apitest.CreateInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 		goes := apitest.SearchComment(t, handler, first.Key, "alice", "The zymurgy ledger totals drifted.")

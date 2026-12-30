@@ -176,8 +176,6 @@ type KeyedAnswerFieldsForTest struct {
 
 var KeyedAnswerFinalStatusForTest = (*KeyedAnswer).FinalStatus
 
-const KeyedAnswerKeptForTest = keyedAnswerKept
-
 func KeyedAnswerPassedForTest(v *KeyedAnswer) bool { return v.Passed }
 
 func KeyedAnswerRecipientsForTest(v *KeyedAnswer) *model.WriteRecipients { return v.Recipients }
@@ -260,6 +258,10 @@ func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { retu
 
 type RunReportRecoveryForTest = RunReportRecovery
 
+type CommentRecoveryForTest = commentRecovery
+
+type UploadRecoveryForTest = uploadRecovery
+
 type SeenDocumentKeyForTest = seenDocumentKey
 
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
@@ -291,8 +293,6 @@ const VersionCacheControlForTest = VersionCacheControl
 var WholeDurationUnitsForTest = WholeDurationUnits
 
 var WriteErrorAtForTest = writeErrorAt
-
-var WriteErrorForTest = WriteError
 
 var WriteEventCaptureFinishForTest = (*writeEventCapture).finish
 

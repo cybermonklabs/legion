@@ -409,7 +409,7 @@ func TestTheKeysThatAFillPassesOnAreCountedInEveryTable(t *testing.T) {
 			continue
 		}
 		if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
-			return withoutTriggers(t.Context(), tx, catalog.unkey[fill.table], `delete from public.key_fills where table_name = '`+cmp.Or(fill.progress, fill.table)+`'`)
+			return inReplicaRole(t.Context(), tx, catalog.unkey[fill.table], `delete from public.key_fills where table_name = '`+cmp.Or(fill.progress, fill.table)+`'`)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -430,7 +430,7 @@ func TestAFillCountsSeveralRowsBelowSeveralSources(t *testing.T) {
 	contentExec(t, database, `insert into comment_list_marks (artifact_id, comment_id, seq) select id, gen_random_uuid(), n`+below)
 	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) values ('doc_retired_clients', now(), now()), ('comment_list_marks', now(), now())`)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		return withoutTriggers(t.Context(), tx, `update public.artifacts set `+strings.Join(RowSecurityClasses.KeyColumns("artifacts"), " = null, ")+` = null where slug like 'several-%'`)
+		return inReplicaRole(t.Context(), tx, `update public.artifacts set `+strings.Join(RowSecurityClasses.KeyColumns("artifacts"), " = null, ")+` = null where slug like 'several-%'`)
 	}); err != nil {
 		t.Fatal(err)
 	}

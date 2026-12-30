@@ -112,11 +112,14 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"dispatch_agent_standings":                 "it answers what a reader sees and stores nothing",
 	"dispatch_search_items_statement":          "it answers what a reader sees and stores nothing",
 	"dispatch_session_ask_keys":                "it answers what a reader sees and stores nothing",
+	"dispatch_session_last_event_keys":         "it answers what a reader sees and stores nothing",
+	"dispatch_session_write_event_keys":        "it answers what a reader sees and stores nothing",
 	"dispatch_lock_going_inputs":               "it takes a lock",
 	"dispatch_recipient_keys":                  "the entries of messages reach it",
 	"dispatch_title_writer_keys":               "the agent's title reaches it",
 	"dispatch_writer_keys":                     "each entry with a writer reaches it",
 	"dispatch_stamp_search_record":             "TestASearchOfAnAgentWaitsForItsProject holds its own wait",
+	"session_history_complete_check":           "it refuses a boundary that a stored row contradicts",
 }
 
 func (e sessionEntry) id(side, at int) string {
