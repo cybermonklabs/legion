@@ -1326,8 +1326,9 @@ a person's `named` token's for the same project: it writes another project's obj
 that names no project does, and an object of a private project that the entry does not name gets
 the answer of an object that does not exist. A write that belongs to the deployment, such as a
 project create, is refused `403 PROJECT_SCOPE_DEPLOYMENT`. A token whose entry names
-`public` writes wherever a token that names no project may, and its list limits no write at
-this release. A GitHub Actions job trades its run's token with
+`public` writes wherever a token that names no project may, and in the private projects the entry
+lists; an object of a private project that it does not list gets the answer of an object that does
+not exist. A GitHub Actions job trades its run's token with
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` and sends its requests with `dispatch api`
 (`packages/envoy-client/README.md`, "The `dispatch` command"). A machine's token that names a
 service under the project scope `person`, of a machine nobody has signed in on and no job entry

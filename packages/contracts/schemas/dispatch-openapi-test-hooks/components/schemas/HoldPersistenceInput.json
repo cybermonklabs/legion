@@ -3,12 +3,12 @@
     "duration": {
       "type": "string"
     },
+    "release": {
+      "type": "boolean"
+    },
     "until_flush": {
       "type": "boolean"
     }
   },
-  "required": [
-    "duration"
-  ],
   "type": "object"
 }
