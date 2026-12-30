@@ -38,7 +38,8 @@ export function transcriptRow(sessionId: string, uuid: string, text: string): st
     type: "user",
     uuid,
     timestamp: new Date().toISOString(),
-    message: { content: text },
+    origin: { kind: "plugin", name: "claude-envoy" },
+    message: { role: "user", content: text },
     pluginPrompt: { text },
   })
 }
@@ -80,7 +81,9 @@ export async function startSessionMod(
     sessionId,
     exited: run.server.exited,
     wrote: run.stderr,
-    ...(answers === undefined ? {} : { answers }),
+    ...(answers === undefined
+      ? { transcript: await prepareTranscript(run.stateDirectory, sessionId) }
+      : { answers }),
   })
   return {
     mod,
@@ -117,6 +120,7 @@ export function serverExit(
 }
 
 export const CODEX_QUEUED = "queued.log"
+export const CODEX_ROLLOUT = "rollout.jsonl"
 
 export function codexSession(sessionId: string): (stateDirectory: string) => Promise<void> {
   return async (stateDirectory) => {
@@ -128,6 +132,8 @@ export function codexSession(sessionId: string): (stateDirectory: string) => Pro
       `#!/bin/sh\nfor arg in "$@"; do printf '%s\\n' "$arg"; done >> '${join(stateDirectory, CODEX_QUEUED)}'\n`,
     )
     await chmod(codex, 0o755)
+    const rollout = join(stateDirectory, CODEX_ROLLOUT)
+    await writeFile(rollout, "")
     await writeCodexSessionRecord(codexSessionRecordFile(stateDirectory, process.pid), {
       codex_executable: codex,
       codex_home: join(stateDirectory, "codex-home"),
@@ -135,7 +141,7 @@ export function codexSession(sessionId: string): (stateDirectory: string) => Pro
       cwd: stateDirectory,
       session_id: sessionId,
       source: "startup",
-      transcript_path: null,
+      transcript_path: rollout,
     })
   }
 }
@@ -187,11 +193,7 @@ export interface ReopenServerOptions {
   readonly brokerHost?: string
   readonly env: (stateDirectory: string) => Readonly<Record<string, string>>
   readonly prepare?: (stateDirectory: string) => Promise<void>
-  readonly onRequest?: (
-    method: string,
-    path: string,
-    broker: FakeNatsServer,
-  ) => void | Response | Promise<void | Response>
+  readonly onRequest?: (method: string, path: string, broker: FakeNatsServer) => unknown
   readonly awaitRegistration?: boolean
   readonly waitForStart?: (what: string, probe: () => Promise<boolean>) => Promise<unknown>
   readonly gateOpen?: boolean

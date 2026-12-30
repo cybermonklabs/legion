@@ -23,10 +23,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -110,6 +110,8 @@ type runtimeRun struct {
 	SHA, Branch, Event, Title, Status, Conclusion string
 	Attempt                                       int
 	Push                                          int
+	PullNumber                                    int
+	BaseRef, BaseSHA                              string
 	Base                                          string
 }
 type runtimeCheck struct {
@@ -158,7 +160,7 @@ type mergeBotRuntime struct {
 	database                                                         *store.Store
 	process                                                          *dispatchProcess
 	worker                                                           *cmdtest.Process
-	broker                                                           *accountsessiontest.Rig
+	broker                                                           *ciphertest.AccountSessionRig
 	publisher                                                        *envoybustest.Client
 	ci                                                               *cirecordtest.Store
 	processes                                                        []*dispatchProcess
@@ -361,7 +363,8 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			head = h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		}
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
-		run := runtimeRun{ID: int64(100 + i), SHA: head, Branch: h.headRef(i + 1), Event: "pull_request", Title: "pull request CI", Status: "completed", Conclusion: "success", Attempt: 1}
+		run := runtimeRun{ID: int64(100 + i), SHA: head, Branch: h.headRef(i + 1), Event: "pull_request", Title: "pull request CI", Status: "completed", Conclusion: "success", Attempt: 1,
+			PullNumber: i + 1, BaseRef: baseRef, BaseSHA: parent}
 		h.runs[run.ID] = run
 	}
 	h.database = storetest.Open(t)
@@ -407,7 +410,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
-	h.broker = accountsessiontest.NewProcessRig(t, brokertokens.Account)
+	h.broker = ciphertest.NewProcessAccountSessionRig(t, brokertokens.Account)
 	h.broker.Upstream(github.Listener.Addr().String(), github.Config.Handler)
 	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
 	if !declared || *mergeBotRuntimeControl != "" {
@@ -634,9 +637,9 @@ func (h *mergeBotRuntime) headRef(number int) string {
 func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 	h.publish("pull_request_review", map[string]any{
 		"action":       "submitted",
-		"repository":   map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
+		"repository":   map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
 		"review":       map[string]any{"id": 700 + p.Number, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
-		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": "main"}},
+		"pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": "main"}},
 	})
 }
 

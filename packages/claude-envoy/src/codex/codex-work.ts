@@ -54,7 +54,7 @@ function parsed(json: string): unknown {
   }
 }
 
-function planOf(argumentsText: string): AgentStreamPlanEntry[] | undefined {
+export function planOf(argumentsText: string): AgentStreamPlanEntry[] | undefined {
   const plan = fields(parsed(argumentsText))?.["plan"]
   if (!Array.isArray(plan)) return undefined
   const entries: AgentStreamPlanEntry[] = []

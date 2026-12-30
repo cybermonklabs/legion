@@ -568,6 +568,7 @@ change_base(
         "packages/envoy/internal/logtest/",
         "packages/envoy/internal/prtext/",
         "packages/envoy/internal/stacktest/",
+        "packages/envoy/internal/testcleanup/",
         "packages/envoy/internal/testwait/",
         "packages/envoy/internal/weborigin/",
         "packages/envoy/listenerwire/",
@@ -668,17 +669,11 @@ dispatch_release_sources.release(
     name = "dispatch_composed_source",
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
-dispatch_release_sources.release(
-    name = "dispatch_owner_source",
-    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
-    include_pi_shared = True,
-)
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
     "dispatch_composed_source",
     "dispatch_issue_create_source",
-    "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",

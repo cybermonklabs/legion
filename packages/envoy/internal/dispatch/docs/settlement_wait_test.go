@@ -67,8 +67,8 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 		return waiters, waiters == 1
 	})
 	parked := wakes.Load()
-	if extra := armedBeyond(before, serviceClock.Armed()); len(extra) != 1 {
-		t.Errorf("with the drain parked in its wait the service's clock holds %v beyond what it held before Shutdown, want the drain's budget alone: a wait that polls arms a timer for each poll", extra)
+	if extra := armedBeyond(before, serviceClock.Armed()); len(extra) != 2 {
+		t.Errorf("with the drain parked in its wait the service's clock holds %v beyond what it held before Shutdown, want its drain budget and the caller's deadline less the release reserve: a wait that polls arms a timer for each poll", extra)
 	}
 	testwait.Span(t, held, "a poll in the drain's wait would run on a timer of no clock the test hands the service, "+
 		"so the service's fake does not see it, and nothing in the test's state records a wake that a correct wait never makes; "+
