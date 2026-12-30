@@ -163,7 +163,7 @@ fn no_value_that_a_unit_sees_in_part_goes_into_the_store_or_to_a_reader() {
 
 /// With the program, which finds the variables itself or hears of them from the recorder.
 #[test]
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn no_value_that_the_engine_finds_goes_into_the_store_or_to_a_reader() {
     let scratch = Scratch::new();
     let run = |value: &str, units: &[&str]| {
