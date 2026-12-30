@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A degraded search answer names its reason and cause on the request line
+  (`search_degraded=<reason>`, and `search_<reason>=<cause>` for a reason that takes one), in its
+  search record (`degraded` and `degraded_cause`, migration `20261223070200`, read through
+  `GET /api/v1/search-records` and `GET /api/v2/search-records`) and in
+  `envoy_dispatch_search_degraded_total{reason,cause}`, which counts each degraded answer once.
+  `embedder_unavailable` takes `slots_busy`, `no_embedder`,
+  `embed_timeout`, `embed_cancelled` or `embed_failed`. A search abandoned while embedding keeps its
+  cancellation cause on the request line and its fallback reason in the record, but counts no
+  degraded answer.
+time: 2026-12-23T08:00:03Z
+custom:
+  Issue: INFRA-7302
