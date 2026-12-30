@@ -44,7 +44,7 @@ from incremental_watch import _c_code, _explain, _hooks, _library, _places, _sta
 type Finish = Callable[..., watch.Record]
 OF_EACH = {
     *("earlier", "earlier_variables", "earlier_searched", "began", "as_of", "got", "wrote_in"),
-    "found_in",
+    *("found_in", "may", "may_write"),
 }
 
 
@@ -3161,3 +3161,125 @@ def test_a_place_for_modules_that_is_a_link_into_the_project_counts(
     monkeypatch.syspath_prepend(root.parent / "linked")
     record = stage(lambda: (root.parent / "linked/part.txt").read_text())
     assert record["files"] == [str(root.parent / "linked/part.txt")]
+
+
+def _refused(work: Callable[[], object]) -> None:
+    with contextlib.suppress(PermissionError):
+        work()
+
+
+@pytest.mark.parametrize(
+    ("work", "may_write"),
+    [
+        pytest.param(
+            lambda: _refused(lambda: open("closed.txt", "r+")),
+            {"closed.txt": False},
+            id="an open to write that is refused",
+        ),
+        pytest.param(
+            lambda: _refused(lambda: open("closed.txt", "a")),
+            {"closed.txt": False},
+            id="an open to append that is refused",
+        ),
+        pytest.param(
+            lambda: pathlib.Path("open.txt").write_text("new"),
+            {"open.txt": True},
+            id="a file written anew",
+        ),
+        pytest.param(lambda: os.truncate("open.txt", 0), {"open.txt": True}, id="one cut short"),
+        pytest.param(
+            lambda: (open("open.txt", "a").close(), os.remove("open.txt")),
+            {"open.txt": True},
+            id="a file written and then taken away",
+        ),
+        pytest.param(
+            lambda: (os.chmod("closed.txt", 0o644), open("closed.txt", "a").close()),
+            {"closed.txt": True},
+            id="rights that it gave itself",
+        ),
+        pytest.param(
+            lambda: (open("data/new", "w").close(), open("data/new", "a").close()),
+            {},
+            id="a file that it made",
+        ),
+        pytest.param(
+            lambda: pathlib.Path("out/result.txt").write_text("new"), {}, id="a declared output"
+        ),
+        pytest.param(lambda: open("closed.txt").read(), {}, id="a file read"),
+    ],
+)
+def test_whether_a_stage_might_write_a_file_that_was_there_counts(
+    work: Callable[[], object], may_write: dict[str, bool], rights: Finish
+) -> None:
+    assert rights(work, outs=("out/result.txt",))["may_write"] == may_write
+
+
+@pytest.mark.parametrize(
+    ("work", "may"),
+    [
+        pytest.param(
+            lambda: pathlib.Path("data/new.txt").write_text("new"),
+            {"data": {"write": True}},
+            id="a file that was not there",
+        ),
+        pytest.param(
+            lambda: _refused(lambda: open("shut/new.txt", "w")),
+            {"shut": {"write": False}},
+            id="a file in a directory that lets nobody in",
+        ),
+        pytest.param(
+            lambda: (pathlib.Path("data/new").write_text("new"), os.replace("data/new", "data/closed")),
+            {"data": {"write": True}},
+            id="a file replaced by a rename, whatever its own rights",
+        ),
+        pytest.param(
+            lambda: os.remove("data/closed"), {"data": {"write": True}}, id="a file taken away"
+        ),
+        pytest.param(
+            lambda: _refused(lambda: os.remove("shut/there")),
+            {"shut": {"write": False}},
+            id="a file that can not be taken away",
+        ),
+        pytest.param(
+            lambda: (os.mkdir("data/own"), pathlib.Path("data/own/new.txt").write_text("new")),
+            {"data": {"write": True}},
+            id="a file in a directory of its own",
+        ),
+        pytest.param(
+            lambda: (os.access("closed.txt", os.W_OK), os.access("open.txt", os.R_OK | os.X_OK)),
+            {"closed.txt": {"write": False}, "open.txt": {"read": True, "run": False}},
+            id="a look at the rights",
+        ),
+        pytest.param(lambda: os.access("none", os.W_OK), {}, id="a look at nothing"),
+        pytest.param(lambda: pathlib.Path("open.txt").write_text("new"), {}, id="a file written"),
+        pytest.param(lambda: open("closed.txt").read(), {}, id="a file read"),
+        pytest.param(
+            lambda: pathlib.Path("out/result.txt").write_text("new"), {}, id="a declared output"
+        ),
+        pytest.param(
+            lambda: tempfile.NamedTemporaryFile(delete=False).close(), {}, id="a temporary file"
+        ),
+    ],
+)
+def test_what_a_stage_may_do_counts_where_it_finds_that_out(
+    work: Callable[[], object], may: dict[str, dict[str, bool]], rights: Finish
+) -> None:
+    assert rights(work, outs=("out/result.txt",))["may"] == may
+
+
+@pytest.fixture
+def rights(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Finish]:
+    """A stage beside files and a directory that nobody may write."""
+    for path in ("closed.txt", "open.txt", "data/closed", "shut/there"):
+        (root / path).parent.mkdir(exist_ok=True)
+        (root / path).write_text("old")
+    for path in ("closed.txt", "data/closed"):
+        (root / path).chmod(0o444)
+    (root / "out").mkdir()
+    (root.parent / "temporary").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root.parent / "temporary"))
+    (root / "shut").chmod(0o555)
+    yield stage
+    (root / "shut").chmod(0o755)

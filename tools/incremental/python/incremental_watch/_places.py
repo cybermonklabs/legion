@@ -245,6 +245,10 @@ def _names(folder: str) -> frozenset[str]:
         return frozenset()
 
 
+def folder_of(path: str) -> str:
+    return path.rpartition("/")[0] or "/"
+
+
 def there(path: str, *, follow: bool = True) -> os.stat_result | None:
     """What is at the path. Nobody is told of this look."""
     try:
