@@ -160,6 +160,9 @@ func (input PlanRecordInput) HasDisposition() bool {
 	return len(input.Cancellations) != 0 || len(input.Transfers) != 0
 }
 
+// PlanForm classifies a plan write the same way for the route's caller gate and for the handler.
+// A text edit names previous_version. A task plan defines a task with a task-form field, or names
+// only dispositions with an empty task list. Any other write is a positional plan.
 func (input PlanRecordInput) PlanForm(tasks []workflowstore.PlanTask) (textEdit, taskForm bool) {
 	switch {
 	case input.PreviousVersion != nil:

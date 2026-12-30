@@ -461,6 +461,9 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 	core.WriteJSON(w, http.StatusOK, record)
 }
 
+// refuseLegacyPlanWrite runs under the issue owner lock, before a positional plan is written. Once the
+// issue's plan task holds custody or the issue selects a task plan, no positional plan is written,
+// selected or not.
 func (s *server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, project string, actor *model.Actor) error {
 	managed, err := core.RunsTaskWorkflow(r.Context(), tx, issue)
 	if err != nil || !managed {
@@ -469,6 +472,8 @@ func (s *server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, projec
 	return s.refusePositionalPlan(r, issue, project, actor)
 }
 
+// refusePositionalPlan refuses a positional plan for an issue whose task workflow selects its plan.
+// The issue's proven daemon sent plan input that cannot apply; any other writer selects no task plan.
 func (s *server) refusePositionalPlan(r *http.Request, issue, project string, actor *model.Actor) error {
 	writer, err := s.RequestWriter(r, actor)
 	if err != nil || !writer.ProvesProjectDaemon(project) {
