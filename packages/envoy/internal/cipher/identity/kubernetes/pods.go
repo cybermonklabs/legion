@@ -164,6 +164,35 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 		return exchange.Claims{}, err
 	}
 	account, uid := read.Subject, read.PodUID
+	issuer, taken := p.tradeIssuer(token)
+	if verifier, ok := p.config.PersonPods.(interface {
+		ManagedForExchange(context.Context, string, identity.PodClaims, string) (string, identity.SandboxAssignment, error)
+	}); ok && taken {
+		person, assignment, err := verifier.ManagedForExchange(ctx, raw,
+			identity.PodClaims{Issuer: issuer, Subject: account, PodUID: uid}, p.config.ExchangeAudience)
+		if err != nil {
+			return exchange.Claims{}, err
+		}
+		if person != "" {
+			name, err := exchange.ResolveSession("", session, account)
+			if err != nil {
+				return exchange.Claims{}, err
+			}
+			return personPodClaims(name, person, assignment, projects), nil
+		}
+		if recorded := assignment.Recorded(); recorded != "" {
+			if !assignment.Attested(session) {
+				return exchange.Claims{}, fmt.Errorf("%w: the Engineering Pod exchanges only for its recorded session", exchange.ErrSessionRequired)
+			}
+			if len(projects) != 0 {
+				return exchange.Claims{}, fmt.Errorf("%w: the Engineering Pod names no projects", exchange.ErrProjectsNoPerson)
+			}
+			return exchange.Claims{
+				Session: recorded, Service: account, Scope: exchange.ProjectScopeNamed, Principal: Principal(account),
+				SandboxUID: assignment.UID,
+			}, nil
+		}
+	}
 	listing, err := p.podEntry(account, uid)
 	if errors.Is(err, exchange.ErrNoEntry) {
 		return p.personPod(ctx, raw, token, account, uid, session, projects, err)
@@ -171,7 +200,6 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	issuer, taken := p.tradeIssuer(token)
 	if err := listing.namesIssuer(account, issuer, taken); err != nil {
 		return exchange.Claims{}, err
 	}
@@ -241,6 +269,20 @@ func (p *Provider) personPod(ctx context.Context, raw string, token map[string]a
 	if err != nil {
 		return exchange.Claims{}, err
 	}
+	claims := personPodClaims(name, person, sandbox, projects)
+	if verifier, ok := p.config.PersonPods.(interface {
+		LegacyOwnerLabelWindow(issuer, subject string) (time.Time, time.Time, bool)
+	}); ok {
+		_, until, scoped := verifier.LegacyOwnerLabelWindow(issuer, account)
+		if scoped && until.IsZero() {
+			return exchange.Claims{}, unlisted
+		}
+		claims.LegacyOwnerUntil = until
+	}
+	return claims, nil
+}
+
+func personPodClaims(name, person string, sandbox identity.SandboxAssignment, projects []string) exchange.Claims {
 	claims := exchange.Claims{
 		Session: name, Person: person, Scope: exchange.ProjectScopePerson, Projects: slices.Clone(projects),
 		Principal: exchange.PersonPrincipal(person), PersonPod: true,
@@ -251,7 +293,7 @@ func (p *Provider) personPod(ctx context.Context, raw string, token map[string]a
 	if sandbox.Attested(name) {
 		claims.SandboxUID = sandbox.UID
 	}
-	return claims, nil
+	return claims
 }
 
 // tradeIssuer is the name of the exchange's issuer that signed token, a subject token the exchange

@@ -170,8 +170,9 @@ const ReleasedMessage = "broker: released a grant"
 // names it holds a live grant of gets that grant back (reuseLiveGrant) and its new reason goes
 // into no request row. A client from before either field sends neither.
 type ReleaseCall struct {
-	Command []string
-	Reason  string
+	Command  []string
+	Reason   string
+	PodToken string
 }
 
 // grantUse is one release as its grant.used row and its ReleasedMessage line record it, beside
@@ -237,7 +238,43 @@ type releaseRead struct {
 	// handed is the values a session's release minted for its check and handed this pod's proxy,
 	// nil for none: the proxy's read of that generation takes each of them in place of a mint of
 	// its own (HandedValues.take).
-	handed *HandedValues
+	handed      *HandedValues
+	legacyUntil time.Time
+	podToken    string
+}
+
+type releaseMintRecipientKey struct{}
+
+type releaseMintRecipient struct {
+	enrollment enrollmentRow
+	token      string
+}
+
+// recipientMintRefusal belongs to the release that started a mint. A release waiting for the
+// same scope can try under its own recipient's authority.
+type recipientMintRefusal struct{ error }
+
+func (r recipientMintRefusal) Unwrap() error { return r.error }
+
+func recipientMintRefused(err error) bool {
+	var refused recipientMintRefusal
+	return errors.As(err, &refused)
+}
+
+func (m *Machine) withReleaseMintSendCheck(ctx context.Context) context.Context {
+	recipient, check := ctx.Value(releaseMintRecipientKey{}).(releaseMintRecipient)
+	if !check {
+		return m.withLegacyMintSendCheck(ctx)
+	}
+	return secrets.WithMintSendCheck(ctx, func() error {
+		if err := m.checkLegacyOwnerDeadline(ctx); err != nil {
+			return err
+		}
+		if _, _, err := m.verifyReleaseRecipient(ctx, recipient.enrollment, recipient.token); err != nil {
+			return recipientMintRefusal{err}
+		}
+		return m.checkLegacyOwnerDeadline(ctx)
+	})
 }
 
 // releasedName is one granted name as a release read it.
@@ -309,6 +346,10 @@ func (r *releasedName) takeSplit(way string, token secrets.Minted) error {
 // recheckStoredSources), so a retag that lands during the reads never releases what the secret
 // stores once it is a type.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
+	ctx = withLegacyOwnerDeadline(ctx, want.legacyUntil)
+	if want.podToken != "" && (checked.enr.managedRecipient || !want.legacyUntil.IsZero()) {
+		ctx = context.WithValue(ctx, releaseMintRecipientKey{}, releaseMintRecipient{checked.enr, want.podToken})
+	}
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
 		if err != nil {
@@ -362,6 +403,10 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			}
 		}
 		if entry != nil && !want.airlockOnly {
+			if m.legacyOwnerEnded(want.legacyUntil) {
+				m.dropGoogleTokenReservation(ctx, reservation)
+				return nil, ErrGrantNotLive
+			}
 			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, entry.Way, person)
 			if handled {
 				// Held for the give-back first: a check's value whose split failed is answered
@@ -372,6 +417,10 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 				}
 				continue
 			}
+		}
+		if m.legacyOwnerEnded(want.legacyUntil) {
+			m.dropGoogleTokenReservation(ctx, reservation)
+			return nil, ErrGrantNotLive
 		}
 		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil, person)
 		if err != nil {

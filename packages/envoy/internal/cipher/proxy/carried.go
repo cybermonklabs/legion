@@ -10,6 +10,8 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"sync"
 	"time"
@@ -69,7 +71,7 @@ type grantWatch struct {
 	// so the call that made the entry may end while the entry reads on with it. operator is the
 	// person that call was admitted under, whose hold the read asks when the connection read
 	// fails with no answer about the grant.
-	grant, placeholder, operator string
+	key, placeholder, operator string
 
 	// members is every open call that depends on the grant. carrying is how many of them are
 	// handled for this grant, whose names and values they carry: the read reads the grant's
@@ -154,10 +156,14 @@ func (s *Server) watchCarried(presented requests.AirlockConnection, info connInf
 	defer w.mu.Unlock()
 	w.seq++
 	call.joined = w.seq
-	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, call)
+	podToken := ""
+	if presented.RequirePodProof || !presented.LegacyOwnerUntil.IsZero() {
+		podToken = info.podToken
+	}
+	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, podToken, call)
 	call.handled = call.presented
 	if info.handledBy != "" {
-		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
+		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, podToken, call)
 	}
 	call.handled.carrying++
 	w.open++
@@ -188,13 +194,18 @@ func (s *Server) settleCarried(call *carriedCall, route, slot string) *cutCall {
 
 // joinLocked makes call a member of grantID's entry, and makes the entry, its timer and the
 // goroutine of its reads when the grant has none.
-func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string, call *carriedCall) *grantWatch {
+func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator, podToken string, call *carriedCall) *grantWatch {
 	w := s.carried
-	g, ok := w.watches[grantID]
+	key := grantID
+	if podToken != "" {
+		sum := sha256.Sum256([]byte(podToken))
+		key += "/" + hex.EncodeToString(sum[:])
+	}
+	g, ok := w.watches[key]
 	if !ok {
-		ctx, stop := context.WithCancel(context.Background())
+		ctx, stop := context.WithCancel(requests.WithAirlockPodToken(context.Background(), podToken))
 		g = &grantWatch{
-			grant:       grantID,
+			key:         key,
 			placeholder: placeholder,
 			operator:    operator,
 			members:     map[*carriedCall]struct{}{},
@@ -202,7 +213,7 @@ func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string
 			due:         now.Add(s.watch),
 			stop:        stop,
 		}
-		w.watches[grantID] = g
+		w.watches[key] = g
 		go s.watchGrant(ctx, g)
 	}
 	g.members[call] = struct{}{}
@@ -234,7 +245,7 @@ func (w *carriedCalls) leaveLocked(g *grantWatch, call *carriedCall) {
 	g.closed = true
 	g.timer.Stop()
 	g.stop()
-	delete(w.watches, g.grant)
+	delete(w.watches, g.key)
 }
 
 // settleLocked sets both gauges to what the watch holds: the grants first, so a reader that saw
