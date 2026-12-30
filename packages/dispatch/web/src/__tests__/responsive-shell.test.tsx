@@ -12,8 +12,9 @@ import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../comp
 import { childBranchPage } from "./child-branch-fixture";
 import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
-import { jump, onFakeClock } from "./fake-clock";
+import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
+import { tabComesBackTo } from "./held-press";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -26,6 +27,7 @@ import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
+import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -260,14 +262,13 @@ test("compact top bar draws the count read's number", async () => {
   expect(await screen.findByText("Inbox 1")).not.toBeNull();
 });
 
-test("the compact header's one Inbox link counts the unread threads too and opens the Inbox", async () => {
+test("the compact header's one Inbox link counts the unread threads too, opens the Inbox, and stands alone", async () => {
   api.getMyAgentState = async () => ({ planner: { unread_replies: 1 } });
   renderShellAt(800, 0, 2);
 
   const inbox = await screen.findByRole("link", { name: "Inbox 2" });
   expect(inbox).toHaveAttribute("href", "/");
-  const agents = screen.getByRole("link", { name: "New reply 1" });
-  expect(inbox.nextElementSibling).toBe(agents);
+  expect(screen.queryByRole("link", { name: "New reply 1" })).toBeNull();
 });
 
 test("the compact header's Inbox link is plain while nothing waits and nothing is unread", async () => {
@@ -359,7 +360,7 @@ test("a pin write Dispatch refuses leaves the browser's old key as it was", asyn
   }
 });
 
-test("the shell leaves out an old pin of an agent the person cannot see, says nothing of it, and moves the others once", async () => {
+test("the shell leaves out an old pin whose id cannot be marked, says nothing of it, and moves the others once", async () => {
   const user = userEvent.setup();
   const states: UserAgentStates = {};
   const putAgentState = answerAgentStates().mockImplementation(async (session, { pinned }) => {
@@ -394,9 +395,12 @@ test("the shell leaves out an old pin of an agent the person cannot see, says no
   }
 });
 
-test("an old pin that Dispatch cannot judge now stays in the browser's old key with the later ones", async () => {
+test("an old pin that Dispatch cannot judge now holds the later ones back until its retry lands", async () => {
+  const asked: string[] = [];
+  let silent = true;
   const putAgentState = answerAgentStates().mockImplementation(async (session) => {
-    if (session === "waiting-session") {
+    asked.push(session);
+    if (session === "waiting-session" && silent) {
       throw new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "the listener is silent" });
     }
     return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
@@ -408,19 +412,108 @@ test("an old pin that Dispatch cannot judge now stays in the browser's old key w
   api.getMyAgentState = async () => ({});
 
   try {
+    await onFakeClock(async () => {
+      renderShellAt(1280);
+      await onRealTurns(() => asked.includes("waiting-session"), "the second old pin is sent");
+      await jump(FIRST_BACKOFF_MS / 2);
+      expect(asked).toEqual(["planner-session", "waiting-session"]);
+      expect(window.localStorage.getItem(PINS_KEY)).toBe(
+        JSON.stringify(["waiting-session", "reviewer-session"])
+      );
+
+      silent = false;
+      await jump(FIRST_BACKOFF_MS);
+      await onRealTurns(
+        () => window.localStorage.getItem(PINS_KEY) === null,
+        "every old pin lands"
+      );
+      expect(asked).toEqual([
+        "planner-session",
+        "waiting-session",
+        "waiting-session",
+        "reviewer-session",
+      ]);
+    });
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
+test("an old pin refused for good after one landed stays in the browser's old key with the later ones", async () => {
+  const putAgentState = answerAgentStates().mockImplementation(async (session) => {
+    if (session === "refused-session") {
+      throw new ApiError(403, { code: "FORBIDDEN", error: "Dispatch refused it" });
+    }
+    return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+  });
+  window.localStorage.setItem(
+    PINS_KEY,
+    JSON.stringify(["planner-session", "refused-session", "reviewer-session"])
+  );
+  api.getMyAgentState = async () => ({});
+
+  try {
     renderShellAt(1280);
-    const asked = () => [...new Set(putAgentState.mock.calls.map(([session]) => session))];
-    await waitFor(() => expect(asked()).toContain("waiting-session"));
+    expect(await screen.findByText(/^Not saved: Pin .* — Dispatch refused it/)).toBeTruthy();
     await onFakeClock(() => jump(50));
-    expect(asked()).toEqual(["planner-session", "waiting-session"]);
+    expect(putAgentState.mock.calls.map(([session]) => session)).toEqual([
+      "planner-session",
+      "refused-session",
+    ]);
     expect(window.localStorage.getItem(PINS_KEY)).toBe(
-      JSON.stringify(["waiting-session", "reviewer-session"])
+      JSON.stringify(["refused-session", "reviewer-session"])
     );
   } finally {
     window.localStorage.removeItem(PINS_KEY);
     putAgentState.mockRestore();
   }
 });
+
+for (const [name, left, asked] of [
+  [
+    "the shell moves no old pin that another tab moved meanwhile",
+    JSON.stringify(["reviewer-session"]),
+    ["planner-session", "reviewer-session"],
+  ],
+  [
+    "the shell stops moving old pins where another tab removed the browser's old key",
+    null,
+    ["planner-session"],
+  ],
+] as const) {
+  test(name, async () => {
+    const planner = Promise.withResolvers<UserAgentState>();
+    const putAgentState = answerAgentStates().mockImplementation(async (session) =>
+      session === "planner-session"
+        ? planner.promise
+        : { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 }
+    );
+    window.localStorage.setItem(
+      PINS_KEY,
+      JSON.stringify(["planner-session", "tester-session", "reviewer-session"])
+    );
+    api.getMyAgentState = async () => ({});
+
+    try {
+      renderShellAt(1280);
+      await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(1));
+      if (left === null) window.localStorage.removeItem(PINS_KEY);
+      else window.localStorage.setItem(PINS_KEY, left);
+
+      await act(async () => {
+        planner.resolve({ pinned_at: "2026-09-14T12:00:00Z", unread_replies: 0 });
+        await planner.promise;
+      });
+      await onFakeClock(() => jump(50));
+      await waitFor(() => expect(window.localStorage.getItem(PINS_KEY)).toBeNull());
+      expect(putAgentState.mock.calls.map(([session]) => session)).toEqual([...asked]);
+    } finally {
+      window.localStorage.removeItem(PINS_KEY);
+      putAgentState.mockRestore();
+    }
+  });
+}
 
 test("a phone finds the pinned agents in the sidebar sheet", async () => {
   const user = userEvent.setup();
@@ -508,6 +601,7 @@ test.each([
     expect(beside).toHaveAccessibleDescription(reason);
     expect(beside.title).toBe(reason);
     expect(beside.getAttribute("aria-disabled")).toBe(open.length === 1 ? "true" : null);
+    expect(await tabComesBackTo(user, beside)).toBe(open.length === 2);
     act(() => beside.focus());
     expect(beside).toHaveFocus();
     await user.keyboard("{Enter}");

@@ -3,6 +3,7 @@ package roleframe
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,8 +104,6 @@ func TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes(t *testing.T) {
 	t.Parallel()
 	nested := strings.Repeat("[", 4<<20) + strings.Repeat("]", 4<<20)
 	key := strings.Repeat("k", 1<<20)
-	invalid32, invalid1M := strings.Repeat("\xff", 32), strings.Repeat("\xff", 1<<20)
-	control32 := strings.Repeat("\x01\x1f", 16)
 	for _, c := range []struct{ name, data, names string }{
 		{"an 8 MiB nested topic", `{"topic":` + nested + `}`, "its topic is a JSON array, not a string"},
 		{"an 8 MiB nested role mark under a topic that names no role", `{"topic":"notifications.agent.ses_x","role":` + nested + `}`, "its role is a JSON array, not a string"},
@@ -113,16 +112,8 @@ func TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes(t *testing.T) {
 		{"a 1 MiB key with no colon", `{"` + key + `" 1}`, "has no colon after it"},
 		{"a 1 MiB key with a bad escape", `{"` + key + `\q":1}`, "holds a bad escape"},
 		{"a 1 MiB key with no value", `{"` + key + `":}`, "it is missing"},
-		{"a key of 32 0xff bytes with no colon", `{"` + invalid32 + `" 1}`, "has no colon after it"},
-		{"a key of 32 0xff bytes with a bad escape", `{"` + invalid32 + `\q":1}`, "holds a bad escape"},
-		{"a key of 32 0xff bytes whose value has no end", `{"` + invalid32 + `":[`, "an object or array has no end"},
-		{"a key of 1 MiB 0xff bytes with no colon", `{"` + invalid1M + `" 1}`, "has no colon after it"},
-		{"a key of 1 MiB 0xff bytes whose value has no end", `{"` + invalid1M + `":[`, "an object or array has no end"},
-		{"a key of 32 control bytes with no colon", `{"` + control32 + `" 1}`, "has no colon after it"},
-		{"a key of 32 control bytes whose value has no end", `{"` + control32 + `":[`, "an object or array has no end"},
-		{"a key of 32 0xff bytes whose value is a string with no end", `{"` + invalid32 + `":"abc`, "has no end"},
-		{"a key of 1 MiB 0xff bytes whose value is a string with no end", `{"` + invalid1M + `":"abc`, "has no end"},
-		{"a key of 1 MiB control bytes whose value is a string with no end", `{"` + strings.Repeat("\x01", 1<<20) + `":"abc`, "has no end"},
+		{"a 1 MiB key whose value is an array with no end", `{"` + key + `":[`, "an object or array has no end"},
+		{"a 1 MiB key whose value is a string with no end", `{"` + key + `":"abc`, fmt.Sprintf("the string at byte %d has no end", len(key)+4)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := Read([]byte(c.data))

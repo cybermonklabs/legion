@@ -26,7 +26,7 @@ const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
 const CLAIM_FORM = `(?:${escapeRegExp(COMMIT_ID_RULE_WORDS)}|a positive decimal number a signed 64-bit integer holds)`;
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
-const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
+const FIXED_SESSION = "[A-Za-z0-9._:@/+=,-]{1,200}";
 const FIXED_SESSIONS = `${FIXED_SESSION}(?: or ${FIXED_SESSION}){0,31}`;
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;
 const JOB_LIST = `(?:public(?:,${PROJECT_SLOT}){0,16}|${PROJECT_SLOT})`;

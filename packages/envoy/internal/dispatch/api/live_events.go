@@ -13,8 +13,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,16 +28,16 @@ const (
 	liveEventsBuffer   = 64
 )
 
-func (s *server) startEventsView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscription, *core.LiveError) {
+func (s *server) startEventsView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscription, *dispatchwire.LiveError) {
 	if view.Window != nil || view.Query != nil || view.At != nil || view.SessionID != nil {
-		refusal := core.LiveRefusal(sub, "INVALID_FRAME", "an events view names its kind and nothing else")
+		refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "an events view names its kind and nothing else")
 		return nil, &refusal
 	}
 	var since *int64
 	if resume != nil {
 		value, err := strconv.ParseInt(resume.Since, 10, 64)
 		if err != nil || value < 0 {
-			refusal := core.LiveRefusal(sub, "INVALID_FRAME", "resume.since must be a decimal event id")
+			refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "resume.since must be a decimal event id")
 			return nil, &refusal
 		}
 		since = &value

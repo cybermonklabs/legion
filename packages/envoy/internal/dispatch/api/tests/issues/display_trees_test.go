@@ -442,8 +442,8 @@ func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	for _, target := range []string{"/api/v1/issues/" + issue.Key, "/api/v1/issues/" + issue.Key + "/comments", "/api/v1/projects"} {
 		response := apitest.TreesRequest(t, handler, target, false)
 		got := slices.Sorted(slices.Values(response.Header().Values("Vary")))
-		if !slices.Equal(got, []string{"Accept-Encoding", "Dispatch-Trees"}) {
-			t.Errorf("GET %s: Vary = %v, want Dispatch-Trees and Accept-Encoding", target, got)
+		if !slices.Equal(got, []string{"Accept-Encoding", "Authorization", "Cookie", "Dispatch-Trees", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}) {
+			t.Errorf("GET %s: Vary = %v, want Dispatch-Trees, Accept-Encoding and credential headers", target, got)
 		}
 	}
 }
@@ -507,7 +507,7 @@ func builtShapedComments(comments []model.Comment, trees bool) []displaymodel.Sh
 }
 
 // The parallel reading answers exactly what reading each text where it stands answered: the same
-// trees, each against its own row, in the order the rows came in (buildDisplayTrees).
+// trees, each against its own row, in the order the rows came in.
 func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()

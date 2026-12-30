@@ -9,6 +9,27 @@ import type { CommandContext, SessionContext } from "./pi-types";
 
 export type SessionIdentityContext = Pick<SessionContext | CommandContext, "sessionManager">;
 
+export async function confirmSessionSave(
+  manager: Pick<SessionContext["sessionManager"], "ensureOnDisk" | "flushSyncThenConfirm">,
+  save: () => Promise<void> = async () => {
+    await manager.ensureOnDisk();
+    await manager.flushSyncThenConfirm?.();
+  }
+): Promise<void> {
+  if (manager.flushSyncThenConfirm === undefined) return;
+  const limit = Promise.withResolvers<never>();
+  const limitMs = 10_000;
+  const timer = setTimeout(
+    () => limit.reject(new Error(`no save within ${limitMs / 1_000} seconds`)),
+    limitMs
+  );
+  try {
+    await Promise.race([save(), limit.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function recordBootstrappedSession(sessionFile: string): void {
   envoyPluginInterface().bootstrappedSession.file = sessionFile;
 }

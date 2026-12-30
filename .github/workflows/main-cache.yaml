@@ -592,16 +592,26 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
+    permissions:
+      contents: read
+      id-token: write
     env:
       BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
       LEGION_REPORT_SUFFIX: -${{ matrix.part }}
     steps:
       - name: Check package job results
         id: package-check
-        if: always() && github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
+        if: always() && env.LEGION_PACKAGE_TESTS == 'required'
         working-directory: .
         run: |
           set -euo pipefail
+          if [[ $GITHUB_JOB == package-part ]]; then
+            if [[ ${LEGION_PLAN_ATTEMPT:-} != "$GITHUB_RUN_ATTEMPT" ]]; then
+              echo '::error::This attempt has no matching package plan. To retry, re-run all jobs.'
+              exit 1
+            fi
+            exit 0
+          fi
           expected=skipped
           if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
           if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
@@ -730,6 +740,8 @@ jobs:
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
         timeout-minutes: 60
+        env:
+          BUILD_SERVICE: ${{ secrets.BUILD_SERVICE }}
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
@@ -843,7 +855,6 @@ jobs:
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
             else
-              # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
                 --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
@@ -887,11 +898,10 @@ jobs:
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
-          # Bazel can outlive the step above, and the clean-up below can make it report false failures.
-          # So the record of a stopped command counts only the events that are in its file now.
-          for events in test-build bep go-work-sum-bep build; do
-            stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
-          done
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" sizes ||
+            for events in test-build bep go-work-sum-bep build; do # Old helpers lack sizes.
+              stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
+            done
           df -B1 /
           df -i / || true
 
@@ -911,6 +921,7 @@ jobs:
         run: |
           set -euo pipefail
           export BEP_DIR="$RUNNER_TEMP/bazel-bep"
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" publish || :
           # Run after a failure or step timeout as well as after a successful Bazel exit.
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"

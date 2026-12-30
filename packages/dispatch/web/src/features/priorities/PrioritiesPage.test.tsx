@@ -1083,9 +1083,10 @@ test("a blank title keeps the New priority form open and the focus in its title 
   const submits = mock();
   form.addEventListener("submit", submits);
   await user.tab();
+  expect(within(form).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await user.click(add);
   expect(add).toHaveFocus();
   await user.keyboard("{Enter}");
-  await user.click(add);
   expect(submits).not.toHaveBeenCalled();
   expect(screen.getByRole("form", { name: "New priority" })).toBe(form);
   expect(create).not.toHaveBeenCalled();
@@ -1094,6 +1095,8 @@ test("a blank title keeps the New priority form open and the focus in its title 
   expect(add).not.toHaveAttribute("aria-disabled");
   expect(add).toHaveAccessibleDescription("");
   expect(add).not.toHaveAttribute("title");
+  await user.tab();
+  expect(add).toHaveFocus();
   await user.click(add);
   expect(submits).toHaveBeenCalledTimes(1);
 });

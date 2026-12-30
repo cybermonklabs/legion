@@ -166,7 +166,7 @@ func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			BrokerURL:         broker.Server.URL,
 			Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", AccountTokenFile(t, CredentialTestAccountToken)),
 			Origins:           []string{TestServerURL},
-			Replay:            dpopreplay.NewDPoPProofs(database.Pool),
+			Replay:            dpopreplay.NewPatientDPoPProofsForTest(database.Pool),
 			Address:           auth.ForwardedAddress,
 			ServesReadOnly:    true,
 			ServesResults:     true,
