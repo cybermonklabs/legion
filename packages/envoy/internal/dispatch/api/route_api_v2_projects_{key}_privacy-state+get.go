@@ -18,7 +18,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:     core.ReadNoHistory,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectPrivacyState{}, NoETag: "A store needs a current privacy answer, not a cached response."},
 		Resource: "privacy-state", Kind: core.KindSingletonForAPI,
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, privacyStoreRefusal},
-		RefusalForm: core.RefusalProblem,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, privacyStoreRefusal},
 	}
 })

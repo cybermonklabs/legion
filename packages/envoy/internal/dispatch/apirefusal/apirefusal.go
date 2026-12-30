@@ -482,33 +482,9 @@ func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, e
 	}
 }
 
-// Render is the status and the bytes Write would answer in the form V1 or V2, without a response
-// writer, and with no trailing newline: json.Marshal's bytes, for a body that travels inside
-// another message, where no request exists. It records and checks nothing, and notes nothing on
-// an access-log line, since no request carries a route's policy or a line, and a code the form
-// does not answer is rendered as RenderCode renders it.
-func Render(form Form, code apicode.Code, message string) (int, []byte) {
-	name, status, _, _ := RenderCode(form, code, 0)
-	body, _ := json.Marshal(newBody(name, message))
-	return status, body
-}
-
-// Relay answers with a body another process rendered (Render) and the status it rendered it with,
-// as it is: the bytes are written unchanged under a JSON Content-Type. It takes no code, so no
-// declared set can check what it writes. The access-log line of the request w answers names the
-// body's top-level code string, read once and ignored when the body holds none.
-func Relay(w http.ResponseWriter, status int, body []byte) {
-	NoteBodyCode(w, body)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if _, err := w.Write(body); err != nil {
-		slog.Warn("dispatch: write json failed", LogFields(err)...)
-	}
-}
-
 // NoteBodyCode names the code body carries on the access-log line of the request w answers, as a
 // writer of this package notes the code it writes (accesslog.NoteRefusal), for an answer sent to w
-// from bytes another writer made, as Relay sends. The code is body's one top-level member named
+// from bytes another writer made. The code is body's one top-level member named
 // exactly code, read as every reader of this package reads it (refusalMembers), when it is a string
 // that is not empty; a body that is no JSON object or that refusalMembers refuses, or whose code is
 // no string or is empty, is noted as no refusal.

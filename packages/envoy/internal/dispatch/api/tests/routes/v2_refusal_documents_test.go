@@ -35,8 +35,8 @@ func TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument(t *testing.T) {
 		t.Fatal("the /api/v2 table has no bound GET row without a path parameter to copy")
 	}
 	problem, plain := routes[index], routes[index]
-	problem.Pattern, problem.RefusalForm = "/api/v2/refusal-guard-probe", core.RefusalProblem
-	plain.Pattern, plain.RefusalForm = "/api/v2/refusal-guard-probe-plain", core.RefusalPlain
+	problem.Pattern = "/api/v2/refusal-guard-probe"
+	plain.Pattern, plain.OfINFRA979 = "/api/v2/refusal-guard-probe-plain", true
 	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{problem}, false)
 	if err != nil {
 		t.Fatal(err)

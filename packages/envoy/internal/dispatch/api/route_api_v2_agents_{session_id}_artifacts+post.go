@@ -31,6 +31,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Replay: core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
 		Refusals: core.UploadBodyRefusals(sessionIDMalformedRefusal, core.DocumentPreconditionRefusal,
 			apicode.Refusal{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8}),
-		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -26,6 +26,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.ForceWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 		),
-		RefusalForm: core.RefusalProblem,
 	}
 })

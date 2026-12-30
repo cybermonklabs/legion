@@ -37,7 +37,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
 			{Condition: apicode.DeliveryRankOfAnotherProject, Code: apicode.ProjectScope},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })
 

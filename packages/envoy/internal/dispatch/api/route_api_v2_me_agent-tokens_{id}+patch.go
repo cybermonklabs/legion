@@ -35,6 +35,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal,
 			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

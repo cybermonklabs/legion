@@ -26,6 +26,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Replay:        core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
 		Refusals: core.DocumentUploadRefusals(core.ProjectMissingRefusal, core.DocumentPreconditionRefusal,
 			core.DocumentDeletedRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.AnsweredAskKeptRefusal),
-		RefusalForm: core.RefusalProblem,
 	}
 })

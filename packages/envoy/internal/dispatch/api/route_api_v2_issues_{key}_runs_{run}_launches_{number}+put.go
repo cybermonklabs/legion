@@ -24,10 +24,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: runLaunchBindingQuery{},
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.Binding{}}, BodyLimit: taskTextBodyLimit, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Confirmation{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:run-launch",
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
+		Refusals: core.SelectedPlanCitationRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportNoSessionRefusal, runReportMissingRefusal, runReportConflictRefusal,
 			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
-			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable}},
-		RefusalForm: core.RefusalProblem,
+			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
+			core.DocumentNewerContentRefusal}...),
 	}
 })

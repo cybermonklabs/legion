@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 type LayerVerdict struct {
@@ -31,7 +32,7 @@ func GateVerdict(t *testing.T, gate func(http.HandlerFunc) http.HandlerFunc, r *
 	if passed {
 		return LayerVerdict{Passed: true}
 	}
-	var body core.ErrorBodyForTest
+	var body apirefusal.ErrorBody
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("the gate answered %d %s, which is no refusal: %v", response.Code, response.Body.String(), err)
 	}

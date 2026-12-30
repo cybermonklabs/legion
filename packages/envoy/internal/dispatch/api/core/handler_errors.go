@@ -98,7 +98,7 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	pool := s.Deps.Store.Pool
 	project, _, err := graphstore.ScopeOf(ctx, pool, nil, &original.ArtifactID)
 	if err != nil {
-		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
+		slog.Warn("dispatch: read the project of a concurrent edit refusal", apirefusal.LogFields(err)...)
 		return &filtered
 	}
 	if project == "" || !viewer.Reads(project) {
@@ -115,7 +115,7 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	}
 	names, err := ProjectNamedPeople(ctx, pool, viewer, project, candidates)
 	if err != nil {
-		slog.Warn("dispatch: read visible participants of a concurrent edit refusal", "error", err)
+		slog.Warn("dispatch: read visible participants of a concurrent edit refusal", apirefusal.LogFields(err)...)
 		return &filtered
 	}
 	slices.Sort(names)

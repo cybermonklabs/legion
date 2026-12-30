@@ -23,7 +23,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:    projectAccessAnswerQuery{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.AccessAnswer{}},
 		Resource: "membership", Kind: core.KindSingletonForAPI,
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.AccessAccountRefusal},
-		RefusalForm: core.RefusalProblem,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.AccessAccountRefusal},
 	}
 })

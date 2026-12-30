@@ -19,10 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listArtifactCommentsV2,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       artifactCommentsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
-		IDs:         v2DocumentIDs(),
-		Refusals:    core.ListRefusals(projectDocumentRefusals()...),
-		RefusalForm: core.RefusalProblem,
+		Query:    artifactCommentsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
+		IDs:      v2DocumentIDs(),
+		Refusals: core.ListRefusals(projectDocumentRefusals()...),
 	}
 })

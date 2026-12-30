@@ -21,9 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  (&server{Server: s}).listAgentTokensV2,
 		Resource: "agent-tokens", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       agentTokensV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.AgentToken]{}},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: core.RefusalProblem,
+		Query:    agentTokensV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.AgentToken]{}},
+		Refusals: core.ListRefusals(),
 	}
 })

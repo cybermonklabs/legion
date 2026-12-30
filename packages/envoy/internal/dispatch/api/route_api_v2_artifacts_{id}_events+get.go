@@ -18,11 +18,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"an agent's conversation 400 ARTIFACT_AGENT_OWNED." + core.LimitedEventAudience,
 		Handler:  (&server{Server: s}).listArtifactEventsV2,
 		Resource: "events", Kind: core.KindLogForAPI, Position: core.SeqPosition,
-		Query:       core.OwnerEventsV2Query{},
-		List:        core.ListBoundsForAPI{Default: core.MaxEventPage, Max: core.MaxEventPage},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
-		IDs:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-		Refusals:    core.ListRefusals(projectDocumentRefusals(core.PositionRefusal, core.EventIDsPastCapRefusal)...),
-		RefusalForm: core.RefusalProblem,
+		Query:    core.OwnerEventsV2Query{},
+		List:     core.ListBoundsForAPI{Default: core.MaxEventPage, Max: core.MaxEventPage},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
+		IDs:      &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+		Refusals: core.ListRefusals(projectDocumentRefusals(core.PositionRefusal, core.EventIDsPastCapRefusal)...),
 	}
 })

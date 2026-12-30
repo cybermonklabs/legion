@@ -60,6 +60,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AcceptRefused, Code: apicode.InvalidOp},
 			core.RetiredDecisionsWrittenRefusal,
 		)...),
-		RefusalForm: core.RefusalProblem,
 	}
 })

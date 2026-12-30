@@ -20,10 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.BrokerRelayText + ".",
 		Handler:  (&server{Server: s}).revokeSignInV2,
 		Resource: "signins", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: core.BrokerRefusalAnswers(brokerRevokeSignInCall)},
-		Scope:       core.ScopeDeploymentForAPI,
-		IDs:         &core.IdRoute{Reason: "a sign-in id at the secrets broker"},
-		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeSignInCall),
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: core.BrokerRefusalAnswers(brokerRevokeSignInCall)},
+		Scope:    core.ScopeDeploymentForAPI,
+		IDs:      &core.IdRoute{Reason: "a sign-in id at the secrets broker"},
+		Refusals: core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeSignInCall),
 	}
 })

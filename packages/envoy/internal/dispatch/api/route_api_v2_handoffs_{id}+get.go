@@ -22,9 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"handoff has.",
 		Handler:  (&server{Server: s}).getHandoffV2,
 		Resource: "handoffs", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.HandoffRead{}},
-		IDs:         &core.IdRoute{Reason: "a handoff id: one phase's record on an issue"},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, handoffMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.HandoffRead{}},
+		IDs:      &core.IdRoute{Reason: "a handoff id: one phase's record on an issue"},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, handoffMissingRefusal},
 	}
 })

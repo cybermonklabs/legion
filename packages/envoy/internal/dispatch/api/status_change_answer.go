@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -77,7 +78,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	}
 	refused := &core.ErrorAnswer{Outer: w, HeaderForAPI: http.Header{}, Status: http.StatusOK}
 	s.WriteHandlerError(refused, r, err)
-	var body core.ErrorBody
+	var body apirefusal.ErrorBody
 	if decodeErr := json.Unmarshal(refused.Body.Bytes(), &body); decodeErr != nil {
 		s.writeStatusChangeRefusal(w, r, fmt.Errorf("read the refusal of a status change: %w", decodeErr), changed)
 		return

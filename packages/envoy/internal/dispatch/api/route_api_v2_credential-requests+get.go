@@ -32,9 +32,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nothing waiting.",
 		Handler:  (&server{Server: s}).listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       core.BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.PendingEntry]{}, Refusals: core.BrokerRefusalAnswers(brokerPendingCall)},
-		Refusals:    core.ListRefusals(core.BrokerRefusals(nil, brokerPendingCall)...),
-		RefusalForm: core.RefusalProblem,
+		Query:    core.BrokerListV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.PendingEntry]{}, Refusals: core.BrokerRefusalAnswers(brokerPendingCall)},
+		Refusals: core.ListRefusals(core.BrokerRefusals(nil, brokerPendingCall)...),
 	}
 })

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -20,8 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: core.LegionOutageRecord{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
-				{Status: http.StatusConflict, Body: core.ErrorBody{}},
-				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},
+				{Status: http.StatusConflict, Body: apirefusal.ErrorBody{}},
+				{Status: http.StatusServiceUnavailable, Body: apirefusal.ErrorBody{}},
 			},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI, ProjectScopedCallers: true,
@@ -47,6 +48,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
 			{Condition: apicode.IssueCloseBasisMoves, Code: apicode.IssueCloseBasisChanged},
 		}...),
-		RefusalForm: core.RefusalProblem,
 	}
 })

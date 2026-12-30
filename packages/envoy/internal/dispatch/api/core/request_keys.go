@@ -584,7 +584,7 @@ func (a *KeyedAnswer) RefusalCode() string {
 }
 
 func keptRefusalCode(body []byte) string {
-	var refusal ErrorBody
+	var refusal apirefusal.ErrorBody
 	if json.Unmarshal(body, &refusal) != nil {
 		return ""
 	}

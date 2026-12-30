@@ -40,6 +40,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.ReferenceReadsUnnamed, Code: apicode.InvalidQuery},
 			core.ValuePastBoundRefusal,
 		),
-		RefusalForm: core.RefusalProblem,
 	}
 })

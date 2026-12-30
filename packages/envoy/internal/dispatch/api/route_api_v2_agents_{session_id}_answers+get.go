@@ -44,7 +44,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"and its window's from defaults to 72 hours before the clock " +
 				"(sessionAnswersWindow, listSessionAnswersV2).",
 		},
-		Refusals:    core.ListRefusals(sessionIDMalformedRefusal, core.ActingSessionMismatchRefusal, sessionAnswersWindowRefusal),
-		RefusalForm: core.RefusalProblem,
+		Refusals: core.ListRefusals(sessionIDMalformedRefusal, core.ActingSessionMismatchRefusal, sessionAnswersWindowRefusal),
 	}
 })

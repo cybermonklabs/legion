@@ -2,10 +2,16 @@
 title: API errors
 ---
 
+A Dispatch API refusal holds `code`, which identifies it, and `error`, which describes it for a person.
+Under `/api/v2` it is a problem (RFC 9457), served as `application/problem+json`: `type`, `title`, `status` and `detail` come before its `code`, its `error` and its other members.
+Its `detail` equals its `error`, and its `type` names the code's entry in [Problem types](/legion/dispatch/reference/problems/).
+Some refusals keep `{code, error}` under `application/json`: each refusal outside `/api/v2`, each refusal of a test hook under `/api/v2/_test/`, and the refusals of their own that the routes under `/api/v2/projects/{key}/legion/` and the route `/api/v2/settings/delivery` answer.
+
 Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
 A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.
 
 For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
+[Problem types](/legion/dispatch/reference/problems/) lists each code that `/api/v2` answers, with its status, its meaning and the conditions the routes declare for it.
 For a v2 operation's declared refusal codes and statuses, read `x-refusal-codes`, or where it has none its description, in its file under [`dispatch-openapi-v2/paths/`](https://github.com/cybermonklabs/legion/tree/main/packages/contracts/schemas/dispatch-openapi-v2/paths).
 
 Never change the name or the status that a code answers under `/api/v1`, because clients of that version read both.

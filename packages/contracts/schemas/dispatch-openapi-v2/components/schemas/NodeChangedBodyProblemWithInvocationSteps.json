@@ -7,20 +7,36 @@
     "current_revision": {
       "type": "string"
     },
+    "detail": {
+      "type": "string"
+    },
     "error": {
       "type": "string"
     },
-    "node": {
-      "type": "string"
-    },
-    "steps": {
+    "invocation_steps": {
       "items": {
         "$ref": "#/components/schemas/InvocationStep"
       },
       "type": "array"
+    },
+    "node": {
+      "type": "string"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
     }
   },
   "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
     "code",
     "error",
     "node",

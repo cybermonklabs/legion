@@ -22,9 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"order of that project's issue list. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&server{Server: s}).listProjectLabels,
 		Resource: "labels", Kind: core.KindReportForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 	}
 })
 

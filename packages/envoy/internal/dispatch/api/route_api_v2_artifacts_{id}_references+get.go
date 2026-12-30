@@ -20,10 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"GET /api/v2/references reads the edge kinds of one node, a page by position. 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listArtifactReferencesV2,
 		Resource: "references", Kind: core.KindCollectionForAPI,
-		Query:       artifactReferencesV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[artifactReferenceV2]{}},
-		IDs:         v2DocumentIDs(),
-		Refusals:    core.ListRefusals(core.DocumentMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    artifactReferencesV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[artifactReferenceV2]{}},
+		IDs:      v2DocumentIDs(),
+		Refusals: core.ListRefusals(core.DocumentMissingRefusal),
 	}
 })

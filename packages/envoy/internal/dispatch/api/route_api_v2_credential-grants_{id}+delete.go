@@ -38,10 +38,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"approve scopes; a credential scoped to one project is refused. " + core.BrokerRelayText + ".",
 		Handler:  (&server{Server: s}).revokeCredentialGrantV2,
 		Resource: "credential-grants", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeGrantCall)},
-		Scope:       core.ScopeDeploymentForAPI,
-		IDs:         &core.IdRoute{Reason: "a credential grant id"},
-		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeGrantCall)},
+		Scope:    core.ScopeDeploymentForAPI,
+		IDs:      &core.IdRoute{Reason: "a credential grant id"},
+		Refusals: core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
 	}
 })

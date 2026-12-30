@@ -914,19 +914,18 @@ func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 	var launch uint64
 	var submitter, keptDigest, receipt string
 	var originalReply []byte
-	var refusalStatus int
-	var refusalBody core.ErrorBody
+	var refusalBody apirefusal.ErrorBody
 	err = pool.QueryRow(r.Context(), `
-		select issue_key, run_id::text, launch, submitter_session, request_digest, status, code, reason, '', null::bytea
+		select issue_key, run_id::text, launch, submitter_session, request_digest, code, reason, '', null::bytea
 		from workflow_run_report_refusals where key_owner = $1 and request_key = $2
 		union all
 		select receipt.issue_key, receipt.run_id::text, receipt.launch, accepted.submitter_session,
-		       accepted.request_digest, 0, '', '', receipt.id::text, accepted.original_reply
+		       accepted.request_digest, '', '', receipt.id::text, accepted.original_reply
 		from workflow_run_report_acceptances accepted
 		join workflow_run_reports receipt on receipt.id = accepted.receipt_id
 		where accepted.key_owner = $1 and accepted.request_key = $2
 	`, owner, key).Scan(&target.Issue, &target.Run, &launch, &submitter, &keptDigest,
-		&refusalStatus, &refusalBody.Code, &refusalBody.Error, &receipt, &originalReply)
+		&refusalBody.Code, &refusalBody.Error, &receipt, &originalReply)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}

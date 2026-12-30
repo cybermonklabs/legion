@@ -24,6 +24,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Authorities: []core.AuthorityRuleForAPI{core.AskMarkAuthority},
 		IDs:         v2DocumentIDs(),
 		Refusals:    core.ListRefusals(projectDocumentRefusals(core.ActingSessionMismatchRefusal)...),
-		RefusalForm: core.RefusalProblem,
 	}
 })

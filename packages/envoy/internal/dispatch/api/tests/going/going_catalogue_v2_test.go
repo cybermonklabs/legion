@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 type handlerDoer struct {
@@ -78,7 +79,7 @@ func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
 				t.Fatalf("v%d carry naming %s sends %v, want the supplied field, which its route refuses", version, input.name, sent.Body)
 			}
 			response := apitest.DispatchRequest(t, rig.Handler, sent.Route.Method, sent.Path, sent.Body, "alice")
-			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+			refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 			if response.Code != http.StatusBadRequest || refusal.Code != "RESULT_INPUT" ||
 				!strings.Contains(refusal.Error, input.name) {
 				t.Fatalf("v%d carry naming %s=%v answered %d %+v, want 400 RESULT_INPUT naming the field",

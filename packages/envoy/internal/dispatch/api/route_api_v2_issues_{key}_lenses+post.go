@@ -40,6 +40,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.LensVisibilityInvalid, Code: apicode.InvalidAttributeValue},
 			{Condition: apicode.AuthorProvedByNobody, Code: apicode.AuthorNamesNobody},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

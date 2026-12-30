@@ -24,8 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"which name the deployment's place for larger files where it has one.",
 		Handler:  (&server{Server: s}).getLimitSet,
 		Resource: "limit-set", Kind: core.KindSingletonForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.DispatchLimitSet{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.DispatchLimitSet{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

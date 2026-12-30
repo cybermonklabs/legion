@@ -480,8 +480,6 @@ var ErrReportStaleForTest = ErrReportStale
 
 var ErrRequestKeyTakenOverForTest = ErrRequestKeyTakenOver
 
-type ErrorBodyForTest = ErrorBody
-
 var ErrorfForTest = Errorf
 
 var EventDisplayTreesForTest = eventDisplayTrees

@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -16,7 +15,7 @@ func (e *openAPIEmitter) problemSchema(schema, problem map[string]any) (map[stri
 	if !named {
 		return nil, fmt.Errorf("the refusal body %v is no named struct: a problem's body is a schema of its own", schema)
 	}
-	if bodyName == SchemaName(reflect.TypeFor[core.ErrorBody]()) {
+	if bodyName == SchemaName(reflect.TypeFor[apirefusal.ErrorBody]()) {
 		return problem, nil
 	}
 	name := bodyName + "Problem"

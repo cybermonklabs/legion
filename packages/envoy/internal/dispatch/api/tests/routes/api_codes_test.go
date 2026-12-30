@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 var v1CodeExceptions = map[string]string{
@@ -270,7 +271,7 @@ func writeUnder(t *testing.T, version core.ApiVersionForTest, write http.Handler
 	}
 	response := httptest.NewRecorder()
 	handler(response, httptest.NewRequest(http.MethodPost, "/api/scratch", nil))
-	var body core.ErrorBodyForTest
+	var body apirefusal.ErrorBody
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode %s: %v", response.Body.String(), err)
 	}

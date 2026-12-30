@@ -145,6 +145,9 @@ var subcommands = []subcommand{
 	{name: "operating-limits", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOperatingLimits(args, stdout, stderr)
 	}},
+	{name: "problem-types", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeProblemTypes(args, stdout, stderr)
+	}},
 	{name: "openapi", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},

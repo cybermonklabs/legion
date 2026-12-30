@@ -26,6 +26,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		GoingExempt: goingWriteLegionRecord,
 		Refusals:    attestationWriteRefusals(),
-		RefusalForm: core.RefusalProblem,
 	}
 })

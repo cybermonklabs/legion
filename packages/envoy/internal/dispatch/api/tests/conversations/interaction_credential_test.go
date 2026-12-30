@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -287,7 +287,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 				bob.name, refused.Code, refused.Body.String(), stream.Code, stream.Body.String(), name)
 		}
 	}
-	if refused.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.GoingRequestNotFound.V1Name() {
+	if refused.Code != http.StatusNotFound || apitest.DecodeBody[apirefusal.ErrorBody](t, refused).Code != apicode.GoingRequestNotFound.V1Name() {
 		t.Errorf("%s's comment under alice's run answers %d %s, want 404 %s", bob.name, refused.Code, refused.Body.String(), apicode.GoingRequestNotFound.V1Name())
 	}
 	if count := comments(); count != heldComments {
@@ -370,7 +370,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	fresh := alice.Request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "A comment written for the run once it ended.", "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)
-	if fresh.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, fresh).Code != apicode.GoingRequestNotFound.V1Name() {
+	if fresh.Code != http.StatusNotFound || apitest.DecodeBody[apirefusal.ErrorBody](t, fresh).Code != apicode.GoingRequestNotFound.V1Name() {
 		t.Fatalf("a fresh comment under the ended run answers %d %s, want 404 %s: the run check must refuse the run before its replay is read",
 			fresh.Code, fresh.Body.String(), apicode.GoingRequestNotFound.V1Name())
 	}
@@ -392,7 +392,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 
 	unnamed := keyed("")
 	t.Logf("the same keyed comment with no run header: status=%d body=%s", unnamed.Code, unnamed.Body.String())
-	if unnamed.Code != http.StatusUnprocessableEntity || apitest.DecodeBody[core.ErrorBodyForTest](t, unnamed).Code != contracts.IdempotencyKeyReused {
+	if unnamed.Code != http.StatusUnprocessableEntity || apitest.DecodeBody[apirefusal.ErrorBody](t, unnamed).Code != contracts.IdempotencyKeyReused {
 		t.Errorf("the same key sent with no run header answers %d %s, want 422 %s: the key's comparison holds the run header",
 			unnamed.Code, unnamed.Body.String(), contracts.IdempotencyKeyReused)
 	}

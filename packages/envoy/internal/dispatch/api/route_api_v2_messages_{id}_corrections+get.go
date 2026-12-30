@@ -21,11 +21,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"message has.",
 		Handler:  (&server{Server: s}).listMessageCorrectionsV2,
 		Resource: "corrections", Kind: core.KindLogForAPI, Position: correctionPosition,
-		Query:       postCorrectionsV2Query{},
-		List:        core.ListBoundsForAPI{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
-		IDs:         v2MessageIDs(),
-		Refusals:    core.ListRefusals(core.PositionRefusal, core.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    postCorrectionsV2Query{},
+		List:     core.ListBoundsForAPI{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
+		IDs:      v2MessageIDs(),
+		Refusals: core.ListRefusals(core.PositionRefusal, core.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal),
 	}
 })

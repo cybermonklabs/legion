@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -23,7 +23,7 @@ func TestRunReportReplaysFinalProviderRefusalAfterLostReply(t *testing.T) {
 	first := loseReportAnswer(t, f.Handler, f.Request(t, key), func() {})
 	apitest.RequireRefused(t, first, http.StatusConflict, "RUN_REPORT_CONFLICT")
 	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-		!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "GitHub answers that the pull request does not exist") {
+		!strings.Contains(apitest.DecodeBody[apirefusal.ErrorBody](t, first).Error, "GitHub answers that the pull request does not exist") {
 		t.Fatalf("first answer to the missing pull was %d %s with headers %v", first.Code, first.Body, first.Header())
 	}
 	f.CheckProviderReads(t, "first submission", http.StatusNotFound)
@@ -53,7 +53,7 @@ func TestRunReportRetriesProviderOutageUnderSameKey(t *testing.T) {
 	first := f.Serve(f.Request(t, key))
 	apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 	if apitest.Replayed(first) || first.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-		!strings.Contains(apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error, "GitHub did not answer with both IDs") {
+		!strings.Contains(apitest.DecodeBody[apirefusal.ErrorBody](t, first).Error, "GitHub did not answer with both IDs") {
 		t.Fatalf("first answer during the GitHub outage was %d %s with headers %v", first.Code, first.Body, first.Header())
 	}
 	f.CheckProviderReads(t, "submission during outage", http.StatusServiceUnavailable)

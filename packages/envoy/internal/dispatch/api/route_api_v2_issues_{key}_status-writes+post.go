@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,7 +50,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
-				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},
+				{Status: http.StatusServiceUnavailable, Body: apirefusal.ErrorBody{}},
 			},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
@@ -68,7 +69,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			core.DocumentPastSizeBoundRefusal,
 		)...),
-		RefusalForm: core.RefusalProblem,
 	}
 })
 

@@ -22,8 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"spec (spec_artifact_id \"\") or a spec that marks none. Nothing is ever refused for a gap. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).getIssueCoverageV2,
 		Resource: "coverage", Kind: core.KindReportForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},
-		Refusals:    core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},
+		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal),
 	}
 })

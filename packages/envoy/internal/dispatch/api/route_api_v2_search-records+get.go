@@ -96,11 +96,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  (&server{Server: s}).listSearchRecords,
 		Resource: "search-records", Kind: core.KindLogForAPI, Key: "{id}", Position: searchedAtPosition,
-		TimeFields:  []string{"searched_at"},
-		Query:       searchRecordsQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
-		List:        searchRecordsList,
-		Refusals:    core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
-		RefusalForm: core.RefusalProblem,
+		TimeFields: []string{"searched_at"},
+		Query:      searchRecordsQuery{},
+		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
+		List:       searchRecordsList,
+		Refusals:   core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
 	}
 })

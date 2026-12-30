@@ -54,8 +54,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"admin is true only when the caller's own browser sign-in is authorized to manage members.",
 		Handler:  (&server{Server: s}).getMeV2,
 		Resource: "me", Kind: core.KindSingletonForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: meV2{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: meV2{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

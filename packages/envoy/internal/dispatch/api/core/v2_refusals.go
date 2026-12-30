@@ -84,10 +84,16 @@ func DocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 func PlanDocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return PlanDocumentPersonWriteRefusals(append(more,
+		apicode.Refusal{Condition: apicode.PlanHolderIssueLocked, Code: apicode.StateStale})...)
+}
+
+// PlanDocumentPersonWriteRefusals is PlanDocumentWriteRefusals for a route that only a person calls.
+// No person is a plan holder's architect, and the holder's issue is locked for that architect alone.
+func PlanDocumentPersonWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more,
 		apicode.Refusal{Condition: apicode.PlanDocumentWriterNotHolder, Code: apicode.RunReportForbidden},
 		apicode.Refusal{Condition: apicode.PlanDocumentGrantStale, Code: apicode.RunReportConflict},
-		apicode.Refusal{Condition: apicode.PlanHolderIssueLocked, Code: apicode.StateStale},
 		apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 	)
 }

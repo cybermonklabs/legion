@@ -42,6 +42,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.HistoryUnanswered, Code: apicode.AgentHistoryNoAnswer},
 			{Condition: apicode.HistoryUnavailable, Code: apicode.StreamUnavailable},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

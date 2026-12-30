@@ -80,6 +80,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.SpecFormBrokenRefusal,
 			apicode.Refusal{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
 		)...),
-		RefusalForm: core.RefusalProblem,
 	}
 })

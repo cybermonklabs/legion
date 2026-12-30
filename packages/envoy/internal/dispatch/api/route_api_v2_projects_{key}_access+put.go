@@ -26,7 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       core.ScopeProjectForAPI,
 		ProjectOf:   core.ProjectPathProjectForAPI,
 		Resource:    "access", Kind: core.KindSingletonForAPI,
-		Refusals:    projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal),
-		RefusalForm: core.RefusalProblem,
+		Refusals: projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal),
 	}
 })

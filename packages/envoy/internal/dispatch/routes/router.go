@@ -1060,7 +1060,7 @@ func contentType(path string) string {
 func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	form := routeRefusalForm(req)
 	code, hint := apicode.NotFound, "GET /api/v1 lists every route"
-	if form == apirefusal.V2 {
+	if form.Names() == apirefusal.V2 {
 		code, hint = apicode.NoRoute, "GET /api/v2 lists every route"
 	}
 	w.Header().Set("Connection", "close")
@@ -1167,7 +1167,7 @@ var apiV2Roots = []string{"/api/v2"}
 
 func routeRefusalForm(req *http.Request) apirefusal.Form {
 	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
-		return apirefusal.V2
+		return apirefusal.V2Problem
 	}
 	return apirefusal.V1
 }

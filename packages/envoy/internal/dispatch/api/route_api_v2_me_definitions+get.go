@@ -16,9 +16,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no other person's. It needs the person scope.",
 		Handler:  (&server{Server: s}).listMyDefinitions,
 		Resource: "definitions", Kind: core.KindCollectionForAPI,
-		Query:       myDefinitionsQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.DefinitionRead]{}},
-		Refusals:    core.ListRefusals(core.ActingSessionMismatchRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    myDefinitionsQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.DefinitionRead]{}},
+		Refusals: core.ListRefusals(core.ActingSessionMismatchRefusal),
 	}
 })

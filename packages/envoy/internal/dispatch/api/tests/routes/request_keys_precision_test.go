@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -37,7 +38,7 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 			t.Errorf("commit the lock: %v", err)
 		}
 		if run == 1 {
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "AFTER_THE_LOCK", Error: "failed after the lock"})
+			core.WriteJSON(w, http.StatusInternalServerError, apirefusal.ErrorBody{Code: "AFTER_THE_LOCK", Error: "failed after the lock"})
 			return
 		}
 		testserver.AnswerRun(run, w, r)
@@ -75,7 +76,7 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 			}
 		}
 		if err := tx.Commit(r.Context()); err != nil {
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "COMMIT_FAILED", Error: err.Error()})
+			core.WriteJSON(w, http.StatusInternalServerError, apirefusal.ErrorBody{Code: "COMMIT_FAILED", Error: err.Error()})
 			return
 		}
 		testserver.AnswerRun(run, w, r)

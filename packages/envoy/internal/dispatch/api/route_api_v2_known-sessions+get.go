@@ -29,10 +29,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, core.KnownSessionIDMax),
 		Handler:  (&server{Server: s}).listKnownSessionsV2,
 		Resource: "known-sessions", Kind: core.KindCollectionForAPI,
-		Query:       knownSessionsV2Query{},
-		List:        core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.KnownSession]{}},
-		Refusals:    core.ListRefusals(apicode.Refusal{Condition: apicode.KnownSessionIDsInvalid, Code: apicode.InvalidQuery}),
-		RefusalForm: core.RefusalProblem,
+		Query:    knownSessionsV2Query{},
+		List:     core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.KnownSession]{}},
+		Refusals: core.ListRefusals(apicode.Refusal{Condition: apicode.KnownSessionIDsInvalid, Code: apicode.InvalidQuery}),
 	}
 })

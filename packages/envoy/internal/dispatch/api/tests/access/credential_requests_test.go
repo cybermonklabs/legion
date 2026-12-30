@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -91,8 +92,8 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 
 			off := apitest.AgentRequest(t, unconfigured, route.method, target, route.body, unconfiguredToken)
 			if route.withoutBroker == "" {
-				want := core.ErrorBodyForTest{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
-				if off.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, off) != want {
+				want := apirefusal.ErrorBody{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
+				if off.Code != http.StatusNotFound || apitest.DecodeBody[apirefusal.ErrorBody](t, off) != want {
 					t.Fatalf("without broker: status = %d, body = %s, want 404 %+v", off.Code, off.Body.String(), want)
 				}
 			} else if body := strings.TrimSpace(off.Body.String()); off.Code != http.StatusOK || body != route.withoutBroker {

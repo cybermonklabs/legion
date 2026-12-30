@@ -46,6 +46,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.SummaryBlank, Code: apicode.SummaryInput},
 			core.SpecFormBrokenRefusal, core.DocumentNewerContentRefusal,
 		}...),
-		RefusalForm: core.RefusalProblem,
 	}
 })

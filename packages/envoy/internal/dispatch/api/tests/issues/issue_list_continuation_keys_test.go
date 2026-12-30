@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -270,7 +271,7 @@ func TestALaterPageWhoseKeyRowIsGoneAnswersThatItsListExpired(t *testing.T) {
 			label := fmt.Sprintf("the later page once key row %d is gone", row.gone)
 			resp := send(t, later)
 			requireListRefusal(t, label, resp, http.StatusGone, apicode.PageTokenExpired)
-			if message := apitest.DecodeBody[core.ErrorBodyForTest](t, resp).Error; message != core.PageTokenExpiredMessageForTest {
+			if message := apitest.DecodeBody[apirefusal.ErrorBody](t, resp).Error; message != core.PageTokenExpiredMessageForTest {
 				t.Errorf("%s: answers the message %q, want %q", label, message, core.PageTokenExpiredMessageForTest)
 			}
 		})
@@ -330,7 +331,7 @@ func TestALaterPageWhoseKeptIssueIsGoneAnswersThatItsListLostIt(t *testing.T) {
 	label := "the second page once its issue " + gone + " is gone"
 	resp := send(t, second)
 	requireListRefusal(t, label, resp, http.StatusGone, apicode.PageTokenExpired)
-	if message := apitest.DecodeBody[core.ErrorBodyForTest](t, resp).Error; message != core.PageTokenLostMessageForTest {
+	if message := apitest.DecodeBody[apirefusal.ErrorBody](t, resp).Error; message != core.PageTokenLostMessageForTest {
 		t.Errorf("%s: answers the message %q, want %q", label, message, core.PageTokenLostMessageForTest)
 	}
 }

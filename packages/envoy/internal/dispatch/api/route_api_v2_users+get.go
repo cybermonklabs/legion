@@ -15,9 +15,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Every authenticated caller reads it: it belongs to no project. limit 1 to 200 (default 50) and offset.",
 		Handler:  (&server{Server: s}).listUsersV2,
 		Resource: "users", Kind: core.KindCollectionForAPI,
-		Query:       usersV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[dispatchUser]{}},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: core.RefusalProblem,
+		Query:    usersV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[dispatchUser]{}},
+		Refusals: core.ListRefusals(),
 	}
 })

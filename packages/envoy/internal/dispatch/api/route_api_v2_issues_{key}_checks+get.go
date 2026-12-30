@@ -184,9 +184,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listIssueChecksV2,
 		Resource: "checks", Kind: core.KindCollectionForAPI,
-		Query:       issueChecksV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals:    core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(core.IssueMissingRefusal, issueChecksAtRefusal)...)...),
-		RefusalForm: core.RefusalProblem,
+		Query:    issueChecksV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(core.IssueMissingRefusal, issueChecksAtRefusal)...)...),
 	}
 })

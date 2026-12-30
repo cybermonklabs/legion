@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var HeldV2Refusals = struct {
+var heldV2Refusals = struct {
 	sync.Mutex
 	Bodies map[HeldV2Refusal]int
 }{Bodies: map[HeldV2Refusal]int{}}
@@ -46,19 +46,19 @@ func holdV2Answers(w http.ResponseWriter, r *http.Request, route core.ApiRouteFo
 
 func holdV2RefusalBody(method, pattern string, status int, header http.Header, body []byte) {
 	refusal := HeldV2Refusal{method, pattern, status, header.Get("Content-Type"), header.Get("Content-Encoding"), string(body)}
-	HeldV2Refusals.Lock()
-	defer HeldV2Refusals.Unlock()
-	HeldV2Refusals.Bodies[refusal]++
+	heldV2Refusals.Lock()
+	defer heldV2Refusals.Unlock()
+	heldV2Refusals.Bodies[refusal]++
 }
 
 func TakeHeldV2RefusalsOf(method, pattern string) map[HeldV2Refusal]int {
-	HeldV2Refusals.Lock()
-	defer HeldV2Refusals.Unlock()
+	heldV2Refusals.Lock()
+	defer heldV2Refusals.Unlock()
 	taken := map[HeldV2Refusal]int{}
-	for refusal, count := range HeldV2Refusals.Bodies {
+	for refusal, count := range heldV2Refusals.Bodies {
 		if refusal.Method == method && refusal.Pattern == pattern {
 			taken[refusal] = count
-			delete(HeldV2Refusals.Bodies, refusal)
+			delete(heldV2Refusals.Bodies, refusal)
 		}
 	}
 	return taken
@@ -97,9 +97,9 @@ func (refusal HeldV2Refusal) Compare(other HeldV2Refusal) int {
 }
 
 func takeHeldV2Refusals() (report string, failed bool) {
-	HeldV2Refusals.Lock()
-	defer HeldV2Refusals.Unlock()
-	return HeldV2Report(HeldV2Refusals.Bodies, loadTourContract)
+	heldV2Refusals.Lock()
+	defer heldV2Refusals.Unlock()
+	return HeldV2Report(heldV2Refusals.Bodies, loadTourContract)
 }
 
 func HeldV2Report(bodies map[HeldV2Refusal]int, load func() (*TourContract, error)) (report string, failed bool) {

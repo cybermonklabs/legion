@@ -5,6 +5,7 @@ package documents_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,7 +23,7 @@ import (
 type bodyCutMidway struct {
 	start   string
 	started bool
-	cause   string
+	cause   error
 }
 
 func (b *bodyCutMidway) Read(p []byte) (int, error) {
@@ -30,7 +31,7 @@ func (b *bodyCutMidway) Read(p []byte) (int, error) {
 		b.started = true
 		return copy(p, b.start), nil
 	}
-	return 0, errors.New(b.cause)
+	return 0, b.cause
 }
 
 func holdUnreadableBody(t *testing.T, logged *apitest.LogBuffer, handler http.Handler, request *http.Request, canary, operation string) {
@@ -78,15 +79,16 @@ func TestAProblemFormRouteRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 
 	request := httptest.NewRequest(http.MethodPost, "/api/v2/markdown-round-trips", &bodyCutMidway{
-		start: `{"markdown":`, cause: "read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary,
+		start: `{"markdown":`, cause: errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary),
 	})
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	holdUnreadableBody(t, logged, mux, request, canary, "POST /api/v2/markdown-round-trips")
 }
 
-// A multipart upload whose body read fails partway is refused 400 REQUEST_BODY_UNREADABLE on a
-// route in the problem form, in fixed words, as a problem, not as an invalid multipart body.
+// A multipart upload whose body read fails partway, or whose body the client cuts short, is refused
+// 400 REQUEST_BODY_UNREADABLE on a route in the problem form, in fixed words, as a problem, not as
+// an invalid multipart body.
 // Neither the answer nor the API's log names the failed read's words, and the log records the code
 // and the operation.
 //
@@ -106,10 +108,15 @@ func TestAProblemFormUploadRefusesAnInterruptedMultipartBodyInFixedWords(t *test
 		"--" + boundary + "\r\n" +
 		"Content-Disposition: form-data; name=\"file\"; filename=\"notes.md\"\r\n" +
 		"Content-Type: text/markdown\r\n\r\n# Notes\n"
-	request := httptest.NewRequest(http.MethodPost, "/api/v2/projects/UPLD/artifacts", &bodyCutMidway{
-		start: start, cause: "read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary,
-	})
-	request.Header = apitest.AsUser("alice")
-	request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
-	holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/projects/{key}/artifacts")
+	for name, cause := range map[string]error{
+		"the read fails":           errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary),
+		"the client cuts it short": io.ErrUnexpectedEOF,
+	} {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/v2/projects/UPLD/artifacts", &bodyCutMidway{start: start, cause: cause})
+			request.Header = apitest.AsUser("alice")
+			request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+			holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/projects/{key}/artifacts")
+		})
+	}
 }

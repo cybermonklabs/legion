@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -80,12 +81,13 @@ func TestAListenersFailureTextReachesNeitherTheSubscriberListNorTheAPILog(t *tes
 }
 
 type failingUnsubscribeBody struct {
-	canary string
-	next   http.RoundTripper
+	canary     string
+	next       http.RoundTripper
+	everyRoute *atomic.Bool
 }
 
 func (transport failingUnsubscribeBody) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != "/v1/interests/unsubscribe" {
+	if request.URL.Path != "/v1/interests/unsubscribe" && !transport.everyRoute.Load() {
 		return transport.next.RoundTrip(request)
 	}
 	if request.Body != nil {
@@ -102,6 +104,7 @@ func (transport failingUnsubscribeBody) RoundTrip(request *http.Request) (*http.
 // An unreadable unsubscribe answer must not undo a committed removal request or disclose the
 // listener's words. The listener client's decode error carries the canary; both API versions
 // retain the request and answer 202, and the warning records structured error fields without it.
+// Nor may an unreadable record of the session, once a removal request of it is open.
 func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
@@ -109,7 +112,8 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 	key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, ""), "TEST", "A followed issue")
 	topic := "notifications.dispatch.issue." + key + ".>"
 	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{"planner": {topic}, "writer": {topic}}, nil)
-	client := envoy.New(envoyURL, envoy.WithHTTPClient(&http.Client{Transport: failingUnsubscribeBody{canary: canary, next: http.DefaultTransport}}))
+	var everyRoute atomic.Bool
+	client := envoy.New(envoyURL, envoy.WithHTTPClient(&http.Client{Transport: failingUnsubscribeBody{canary: canary, next: http.DefaultTransport, everyRoute: &everyRoute}}))
 	_, err := client.Unsubscribe(t.Context(), "planner", []string{topic}, envoy.Asker{})
 	apitest.RequireCarries(t, "the listener client's unsubscribe", err, canary)
 
@@ -126,7 +130,17 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 	handler := http.NewServeMux()
 	testcleanup.Add(t, api.Register(handler, t.Context(), deps).Wait)
 
-	for _, removal := range []struct{ version, session string }{{"v1", "planner"}, {"v2", "writer"}} {
+	for _, removal := range []struct {
+		version, session string
+		unreadable       bool
+		message          string
+	}{
+		{"v1", "planner", false, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands"},
+		{"v2", "writer", false, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands"},
+		{"v1", "planner", true, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands"},
+		{"v2", "writer", true, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands"},
+	} {
+		everyRoute.Store(removal.unreadable)
 		route := "/api/" + removal.version + "/issues/" + key + "/subscribers/" + removal.session
 		response := apitest.DispatchRequest(t, handler, http.MethodDelete, route, nil, "alice")
 		if strings.Contains(response.Body.String(), canary) {
@@ -153,13 +167,12 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 		if !retained {
 			t.Errorf("DELETE %s answered event %d, which is no retained unsubscribe request", route, requestID)
 		}
-		message := "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands"
 		operation := `operation="DELETE /api/` + removal.version + `/issues/{key}/subscribers/{session_id}"`
 		if !slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
-			return strings.Contains(line, `msg="`+message+`"`) && strings.Contains(line, operation) &&
+			return strings.Contains(line, `msg="`+removal.message+`"`) && strings.Contains(line, operation) &&
 				strings.Contains(line, "session_id="+removal.session) && strings.Contains(line, "error_types=") && strings.Contains(line, "site=")
 		}) {
-			t.Errorf("the API's log holds no structured unsubscribe warning for %s:\n%s", operation, logs.String())
+			t.Errorf("the API's log holds no structured warning %q for %s:\n%s", removal.message, operation, logs.String())
 		}
 	}
 	if strings.Contains(logs.String(), canary) {

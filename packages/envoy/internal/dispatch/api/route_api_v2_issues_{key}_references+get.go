@@ -33,9 +33,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ISSUE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listIssueReferencesV2,
 		Resource: "references", Kind: core.KindCollectionForAPI,
-		Query:       issueReferencesV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[referenceRowV2]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal, apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
-		RefusalForm: core.RefusalProblem,
+		Query:    issueReferencesV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[referenceRowV2]{}},
+		Refusals: core.ListRefusals(core.IssueMissingRefusal, apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
 	}
 })

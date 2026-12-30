@@ -32,6 +32,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON},
 			{Condition: apicode.JSONBodyTooLarge, Code: apicode.RequestTooLarge},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

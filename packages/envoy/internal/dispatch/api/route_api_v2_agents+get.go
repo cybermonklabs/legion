@@ -20,9 +20,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its list, and 503 for as long as the listener has not answered.",
 		Handler:  (&server{Server: s}).listAgentsV2,
 		Resource: "agents", Kind: core.KindCollectionForAPI, Key: "{session_id}",
-		Query:       agentsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.AgentResponse]{}},
-		Refusals:    core.ListRefusals(core.EnvoyListenerRefusals()...),
-		RefusalForm: core.RefusalProblem,
+		Query:    agentsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.AgentResponse]{}},
+		Refusals: core.ListRefusals(core.EnvoyListenerRefusals()...),
 	}
 })

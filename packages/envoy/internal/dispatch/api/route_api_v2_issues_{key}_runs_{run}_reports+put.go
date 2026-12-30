@@ -42,6 +42,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
 			core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal},
-		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -216,7 +216,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 					if err := schema.Validate(body); err == nil {
 						t.Errorf("%s %s %s accepts a non-string refusal message", route.Method, route.Pattern, status)
 					}
-					if _, plainOnly := refusal.Body.(core.ErrorBodyForTest); plainOnly {
+					if _, plainOnly := refusal.Body.(apirefusal.ErrorBody); plainOnly {
 						continue
 					}
 					answered := apitest.OpenAPIAt(document, "paths", route.Pattern, strings.ToLower(route.Method), "responses", status, "content", mediaType, "schema")

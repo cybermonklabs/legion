@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -27,7 +28,7 @@ import (
 type eventPagesTestPage struct {
 	IssueKey string                       `json:"issue_key"`
 	Events   []map[string]json.RawMessage `json:"events"`
-	Error    *core.ErrorBodyForTest       `json:"error"`
+	Error    *apirefusal.ErrorBody        `json:"error"`
 }
 
 type eventPagesTestAnswer struct {
@@ -227,7 +228,7 @@ func TestV2EventPagesRefuseOverTheirCaps(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
 			tour.Handler.ServeHTTP(response, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/events/pages?"+row.query.Encode(), nil, "alice"))
-			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+			refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 			if response.Code != http.StatusBadRequest || refusal.Code != row.code {
 				t.Fatalf("answered %d %s, want 400 %s", response.Code, response.Body.String(), row.code)
 			}
@@ -250,7 +251,7 @@ func TestV2EventPagesReportAMissingIssueAlone(t *testing.T) {
 		t.Fatalf("missing issue has no independent empty error page: %+v", answer)
 	}
 	missing := get("/api/v2/issues/" + keys[1] + "/events?sort=-seq&limit=5")
-	want := apitest.DecodeBody[core.ErrorBodyForTest](t, missing)
+	want := apitest.DecodeBody[apirefusal.ErrorBody](t, missing)
 	if missing.Code != http.StatusNotFound || !reflect.DeepEqual(*answer.Pages[1].Error, want) {
 		t.Fatalf("missing issue error %+v, want the issue route's %d %+v", answer.Pages[1].Error, missing.Code, want)
 	}
@@ -278,7 +279,7 @@ func TestV2EventPagesNeedACredential(t *testing.T) {
 			tour.Handler.ServeHTTP(response, request)
 			answers = append(answers, response)
 		}
-		old, got := apitest.DecodeBody[core.ErrorBodyForTest](t, answers[0]), apitest.DecodeBody[core.ErrorBodyForTest](t, answers[1])
+		old, got := apitest.DecodeBody[apirefusal.ErrorBody](t, answers[0]), apitest.DecodeBody[apirefusal.ErrorBody](t, answers[1])
 		if answers[0].Code != http.StatusUnauthorized || answers[1].Code != http.StatusUnauthorized || old.Code != got.Code {
 			t.Fatalf("credential %q: issue route %d %+v, pages %d %+v; want equal 401 refusals", authorization, answers[0].Code, old, answers[1].Code, got)
 		}

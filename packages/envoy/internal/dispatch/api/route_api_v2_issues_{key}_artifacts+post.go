@@ -33,6 +33,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.DocumentDeletedRefusal, core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.AnsweredAskKeptRefusal,
 			apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes}, core.RetiredDecisionsWrittenRefusal,
 			apicode.Refusal{Condition: apicode.UploadedIssueMissing, Code: apicode.NotFound})...),
-		RefusalForm: core.RefusalProblem,
 	}
 })

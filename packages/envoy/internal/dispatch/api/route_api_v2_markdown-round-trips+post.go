@@ -49,6 +49,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		BodyLimit: core.MarkdownRoundTripBodyLimit,
 		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter}),
-		RefusalForm: core.RefusalProblem,
 	}
 })

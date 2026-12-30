@@ -53,6 +53,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal,
 			{Condition: apicode.GitHubSnippetLinkInvalid, Code: apicode.InvalidQuery},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

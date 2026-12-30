@@ -35,10 +35,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A day with no event returns an empty list. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
 			"This route reads stored events and makes no GitHub request.",
-		Handler:     (&server{Server: s}).getMergeWindowDecisions,
-		Query:       mergeBotDayQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: mergeWindowDecisionsV2{}},
-		Refusals:    mergeWindowDecisionsRefusals,
-		RefusalForm: core.RefusalProblem,
+		Handler:  (&server{Server: s}).getMergeWindowDecisions,
+		Query:    mergeBotDayQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: mergeWindowDecisionsV2{}},
+		Refusals: mergeWindowDecisionsRefusals,
 	}
 })

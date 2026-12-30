@@ -16,10 +16,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.ArtifactRowText + " " + core.ArtifactIncludeText + " 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).getArtifactV2,
 		Resource: "artifacts", Kind: core.KindItemForAPI, Key: "{id}",
-		Query:       artifactReadV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.ArtifactV2{}},
-		IDs:         v2DocumentIDs(),
-		Refusals:    core.DocumentRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    artifactReadV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.ArtifactV2{}},
+		IDs:      v2DocumentIDs(),
+		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal),
 	}
 })

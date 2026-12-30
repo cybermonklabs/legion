@@ -1,36 +1,45 @@
 {
   "additionalProperties": false,
   "properties": {
-    "code": {
-      "type": "string"
-    },
-    "declared": {
+    "checks": {
       "items": {
         "type": "string"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
+    },
+    "code": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
     },
     "error": {
       "type": "string"
     },
-    "key": {
-      "type": "string"
-    },
-    "steps": {
+    "invocation_steps": {
       "items": {
         "$ref": "#/components/schemas/InvocationStep"
       },
       "type": "array"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
     }
   },
   "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
     "code",
     "error",
-    "key",
-    "declared"
+    "checks"
   ],
   "type": "object"
 }

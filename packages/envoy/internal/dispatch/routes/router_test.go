@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -2636,6 +2637,9 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		response, body, _ := send(test.method, test.path)
 		var answer map[string]any
 		want := map[string]any{"code": test.code, "error": "no route for " + test.method + " " + test.path, "hint": test.hint}
+		if test.code == "NO_ROUTE" {
+			want["type"], want["title"], want["status"], want["detail"] = dispatchwire.ProblemType(test.code), "Not Found", float64(http.StatusNotFound), want["error"]
+		}
 		if response.StatusCode != http.StatusNotFound || json.Unmarshal([]byte(body), &answer) != nil || !reflect.DeepEqual(answer, want) {
 			t.Errorf("%s %s: status %d, body %s; want 404 %v", test.method, test.path, response.StatusCode, body, want)
 		}

@@ -50,10 +50,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"edges: GET /api/v2/references reads one node's edges.", core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax),
 		Handler:  (&server{Server: s}).listReferenceTargetsV2,
 		Resource: "reference-targets", Kind: core.KindCollectionForAPI,
-		Query:       referenceTargetsV2Query{},
-		List:        core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ReferenceTarget]{}},
-		Refusals:    core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    referenceTargetsV2Query{},
+		List:     core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ReferenceTarget]{}},
+		Refusals: core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal),
 	}
 })

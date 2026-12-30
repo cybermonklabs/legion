@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -380,7 +380,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 		response := apitest.RequestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": "A comment written for " + refused.name + "."}, "alice", refused.run)
 		t.Logf("a comment written for %s: status=%d body=%s", refused.name, response.Code, response.Body.String())
-		if response.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != apicode.GoingRequestNotFound.V1Name() {
+		if response.Code != http.StatusNotFound || apitest.DecodeBody[apirefusal.ErrorBody](t, response).Code != apicode.GoingRequestNotFound.V1Name() {
 			t.Errorf("a comment written for %s answers %d %s, want 404 %s", refused.name, response.Code, response.Body.String(), apicode.GoingRequestNotFound.V1Name())
 		}
 		if count := comments(); count != held {

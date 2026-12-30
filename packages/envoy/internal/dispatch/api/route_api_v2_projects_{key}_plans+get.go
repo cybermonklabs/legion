@@ -36,9 +36,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&server{Server: s}).listProjectPlansV2,
 		Resource: "plans", Kind: core.KindCollectionForAPI, TimeFields: []string{"closed_at"},
-		Query:       projectPlansV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.FinishedIssue]{}},
-		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, projectPlansWindowRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    projectPlansV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.FinishedIssue]{}},
+		Refusals: core.ListRefusals(core.ProjectMissingRefusal, projectPlansWindowRefusal),
 	}
 })

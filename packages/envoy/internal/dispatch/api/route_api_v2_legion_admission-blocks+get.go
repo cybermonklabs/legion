@@ -24,7 +24,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.AdmissionBlocksScoped, Code: apicode.ProjectScope},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })
 

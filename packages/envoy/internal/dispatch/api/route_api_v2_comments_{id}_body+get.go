@@ -30,9 +30,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answers this method 404 NO_ROUTE.",
 		Handler:  (&server{Server: s}).getCommentBodyV2,
 		Resource: "body", Kind: core.KindSingletonForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: commentBodyV2{}},
-		IDs:         v2CommentIDs(),
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, commentMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: commentBodyV2{}},
+		IDs:      v2CommentIDs(),
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, commentMissingRefusal},
 	}
 })

@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // TestEachDecoderTellsAWrongKindOfValueWithNoGoName sends a value of the wrong kind to a route of each
@@ -90,7 +90,7 @@ func TestEachDecoderTellsAWrongKindOfValueWithNoGoName(t *testing.T) {
 			"ARTIFACT_INPUT", "prevented_by entry 1 is no entry " + premortemEntryWords + ": risk takes a whole number in its range, with no fraction and no exponent"},
 	} {
 		response := row.send(row.method, row.path, row.body)
-		got := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		got := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 		if response.Code != http.StatusBadRequest || got.Code != row.code || got.Error != row.want {
 			t.Errorf("%s, %s %s of %s: answered %d %s %q, want 400 %s %q",
 				row.decoder, row.method, row.path, row.body, response.Code, got.Code, got.Error, row.code, row.want)

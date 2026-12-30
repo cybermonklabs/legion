@@ -7,11 +7,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // refuseEdit sends ops to the document and returns the refusal's body, failing the test when the
-func RefuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) core.ErrorBodyForTest {
+func RefuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) apirefusal.ErrorBody {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": ops,
@@ -19,5 +19,5 @@ func RefuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("edit %v: status=%d body=%s, want 400", ops, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+	return apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 }

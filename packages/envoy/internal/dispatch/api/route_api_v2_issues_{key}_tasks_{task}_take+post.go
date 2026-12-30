@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:         core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.TaskTake{}},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: report.TaskGrant{}},
 		NoRequestKey: true, NoCommand: "program-only:task-workflow",
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
-			runReportMissingRefusal, runReportConflictRefusal, taskNeedsFleetBehindRefusal},
+		Refusals: core.SelectedPlanCitationRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+			runReportMissingRefusal, runReportConflictRefusal, taskNeedsFleetBehindRefusal, core.DocumentNewerContentRefusal}...),
 	}
 })
