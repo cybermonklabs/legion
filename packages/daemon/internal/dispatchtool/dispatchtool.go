@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -19,7 +20,9 @@ type Host struct {
 	Dispatch  string
 	BunDir    string
 	URL       string
+	PublicURL string
 	TokenFile string
+	Transport func(session string) http.RoundTripper
 	StateDir  string
 	Bounds    config.AnswerBounds
 	Calls     ghtool.CallRecorder
@@ -41,7 +44,9 @@ func Open(host Host, session, question string, place Place) (*Answer, error) {
 		return nil, fmt.Errorf("the dispatch tool's dispatch %q is not an absolute path", host.Dispatch)
 	case !filepath.IsAbs(host.BunDir):
 		return nil, fmt.Errorf("the dispatch tool's bun directory %q is not an absolute path", host.BunDir)
-	case !filepath.IsAbs(host.TokenFile):
+	case host.Transport != nil && host.TokenFile != "":
+		return nil, errors.New("the delegated dispatch tool cannot also use a token file")
+	case host.Transport == nil && !filepath.IsAbs(host.TokenFile):
 		return nil, fmt.Errorf("the dispatch tool's token file %q is not an absolute path", host.TokenFile)
 	case host.URL == "" || host.StateDir == "" || host.Calls == nil || host.Log == nil || host.Now == nil:
 		return nil, errors.New("the dispatch tool's host lacks its Dispatch URL, state directory, recorder, log or clock")
@@ -117,25 +122,42 @@ func (a *Answer) Run(ctx context.Context, call Call) Result {
 	return result
 }
 
-func (a *Answer) env() []string {
+func (a *Answer) env(endpoint, credential string) []string {
 	path := a.host.BunDir
 	if path != "/bin" {
 		path += string(filepath.ListSeparator) + "/bin"
 	}
-	return []string{
+	env := []string{
 		"PATH=" + path,
 		"HOME=" + a.home,
 		"DISPATCH_HOST=omp",
 		"DISPATCH_SESSION_ID=" + a.session,
-		"DISPATCH_URL=" + a.host.URL,
-		"DISPATCH_TOKEN_FILE=" + a.host.TokenFile,
+		"DISPATCH_URL=" + endpoint,
+		credential,
 		"DISPATCH_STATE_DIR=" + a.state,
 	}
+	if a.host.Transport != nil {
+		publicURL := strings.TrimSpace(a.host.PublicURL)
+		if publicURL == "" {
+			publicURL = a.host.URL
+		}
+		env = append(env, "DISPATCH_PUBLIC_URL="+publicURL)
+	}
+	return env
 }
 
 func (a *Answer) runDispatch(ctx context.Context, argv []string, stdin string) Result {
+	if a.host.Transport == nil {
+		return a.runCommand(ctx, argv, stdin, a.host.URL, "DISPATCH_TOKEN_FILE="+a.host.TokenFile)
+	}
+	return dispatchBridge(ctx, a.host.URL, a.host.Transport(a.session), func(endpoint, capability string) Result {
+		return a.runCommand(ctx, argv, stdin, endpoint, "DISPATCH_TOKEN="+capability)
+	})
+}
+
+func (a *Answer) runCommand(ctx context.Context, argv []string, stdin, endpoint, credential string) Result {
 	cmd := exec.CommandContext(ctx, a.host.Dispatch, argv...)
-	cmd.Env, cmd.Dir = a.env(), a.home
+	cmd.Env, cmd.Dir = a.env(endpoint, credential), a.home
 	cmd.Stdin = strings.NewReader(stdin)
 	return ghtool.RunCapped(ctx, cmd, "dispatch", a.host.Bounds)
 }

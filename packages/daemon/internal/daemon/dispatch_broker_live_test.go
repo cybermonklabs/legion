@@ -24,6 +24,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -39,6 +40,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
@@ -46,14 +48,26 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/steprecord"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
+	"github.com/sjawhar/legion/daemon/internal/answerloop"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -107,7 +121,7 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	return newDispatchBrokerRigWith(t, lifetime, (*dispatchBrokerRig).setUp)
 }
 
-func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*dispatchBrokerRig)) *dispatchBrokerRig {
+func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*dispatchBrokerRig), options ...ciphertest.Option) *dispatchBrokerRig {
 	t.Helper()
 	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"} {
 		if os.Getenv(name) == "" {
@@ -129,7 +143,9 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 	var dispatchCLI, brokerClients string
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
 		dispatchCLI = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLI")
-		brokerClients = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLIENTS")
+		if os.Getenv("LEGION_E2E_ANSWER_PROOF_BINARY") == "" {
+			brokerClients = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLIENTS")
+		}
 	} else {
 		if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
 			t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(root, "node_modules"))
@@ -142,7 +158,7 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 		direct: &http.Client{Timeout: 30 * time.Second}, bun: bun, dispatchCLI: dispatchCLI, brokerClients: brokerClients,
 		lanes: newProxyLanes(t, rigLanes),
 	}
-	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
+	r.broker = ciphertest.NewRig(t, append(options, ciphertest.WithAccessLifetime(lifetime))...)
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
 		root: root, brokerURL: r.broker.URL,
 		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken), lanes: r.lanes,
@@ -3008,4 +3024,493 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	if len(controlRecords) != 0 {
 		t.Errorf("the recording proxy holds %d requests from the control's mark, want none: %+v", len(controlRecords), controlRecords)
 	}
+}
+
+// TestStoppedArchitectAtTheBroker supplies the real broker and Dispatch to the
+// answerloop test process. Only the fixture can register the native session.
+func TestStoppedArchitectAtTheBroker(t *testing.T) {
+	bin := os.Getenv("LEGION_E2E_ANSWER_PROOF_BINARY")
+	if bin == "" {
+		t.Fatal("LEGION_E2E_ANSWER_PROOF_BINARY must name the answerloop test binary built with the e2e tag")
+	}
+	const project = ciphertest.DelegationProject
+	r := newDispatchBrokerRigWith(t, 15*time.Minute, func(r *dispatchBrokerRig) {
+		r.createProject(project, "Stopped architect proof")
+	}, ciphertest.WithDelegationAccounts())
+	for _, backend := range []string{"files", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			r.t = t
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+			defer cancel()
+			issue := r.createIssue(project, "The stopped architect's decision "+backend, "")
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			defer writer.Close()
+			observer, err := filepath.Abs("testdata/observe_answer_process.py")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(ctx, "python3", observer, issue, bin, "-test.v", "-test.run=^TestRegisteredArchitectProcess$")
+			cmd.Dir = "../answerloop"
+			cmd.Env = append(os.Environ(), "LEGION_E2E_ANSWER_PROOF_CHILD=1")
+			cmd.ExtraFiles = []*os.File{writer}
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				input.Close()
+				if cmd.ProcessState == nil {
+					cancel()
+					_ = cmd.Wait()
+				}
+			}()
+			writer.Close()
+			setup := json.NewEncoder(input)
+			if err := setup.Encode(map[string]string{"Project": project, "Issue": issue, "Store": backend}); err != nil {
+				t.Fatal(err)
+			}
+			receipt := json.NewDecoder(reader)
+			var session string
+			if err := receipt.Decode(&session); err != nil || session == "" {
+				t.Fatalf("the native session did not start: %v", err)
+			}
+			role := r.newRole("architect-"+backend, session, uuid.NewString())
+			registrar := &cipher.Client{URL: r.broker.URL, TokenFile: r.file("registrar-"+backend, r.broker.MintAccountToken(t, ciphertest.DelegationDaemonAccount, time.Hour))}
+			podToken := r.broker.MintAccountPodToken(t, ciphertest.DelegationAccount, role.pod, time.Hour)
+			if _, err := registrar.RegisterPodSession(ctx, role.pod, podToken, session, keyThumbprint(t, role.key), 1); err != nil {
+				t.Fatal(err)
+			}
+			role.writeSubject(t, r.broker.MintSubjectToken(t, ciphertest.DelegationAccount, role.pod))
+			const question = "Should we record the release answer?"
+			if output := r.command(role, r.environment(role, ""), "ask", "--issue", issue, "--question", question, "--option", "Yes", "--option", "No"); output.code != 0 {
+				t.Fatal(output.outcome())
+			}
+			ask := r.askID(issue, question)
+			checkWatches := watchArchitectResources(t, issue)
+			const body = "What was the release answer we discussed?"
+			var comment struct{ ID string }
+			r.call(http.MethodPost, "/api/v1/issues/"+issue+"/comments", true, map[string]any{"ask_id": ask, "body": body}, http.StatusCreated, &comment)
+			if comment.ID == "" {
+				t.Fatal("the person's fixture reply lacks an ID")
+			}
+			credentialsFor := func(account, project string) credentials {
+				file := r.file("actor-"+project+"-"+backend, r.broker.MintSubjectToken(t, account, uuid.NewString()))
+				cfg, getenv := r.daemonBoot(file)
+				cfg.Project, cfg.Answers = project, &config.Answers{}
+				actor, _, err := daemonBrokerClient(cfg, brokerReason(cfg), getenv, quietLogger())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return credentials{dispatch: cipherclient.NewTokenTransport(actor, http.DefaultTransport),
+					answers: newAnswerDelegations(actor, r.broker.URL, r.url, "", quietLogger())}
+			}
+			foreign := credentialsFor(ciphertest.DelegationOtherDaemonAccount, "OTHER")
+			if _, err := foreign.answers.token(ctx, session); !errors.Is(err, answerloop.ErrDelegationRefused) || !strings.Contains(err.Error(), "DELEGATION_SUBJECT_NOT_REGISTERED") {
+				t.Fatalf("another registrar could trade the stopped actor or failed for the wrong reason: %v", err)
+			}
+			checkForeignAskerRedelivery(t, r, foreign, session)
+			creds := credentialsFor(ciphertest.DelegationDaemonAccount, project)
+			base, err := url.Parse(r.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads := httputil.NewSingleHostReverseProxy(base)
+			reads.Transport = creds.dispatch
+			writes := httputil.NewSingleHostReverseProxy(base)
+			writes.Transport = creds.answers.transport(session)
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch {
+				case req.Method == http.MethodGet && req.URL.Path == "/api/v1/asks/"+ask && req.Header.Get("Authorization") == "Bearer fixture-reads":
+					reads.ServeHTTP(w, req)
+				case req.Method == http.MethodPost && req.URL.Path == "/api/v1/issues/"+issue+"/comments" && req.Header.Get("Authorization") == "Bearer fixture-write-"+session:
+					writes.ServeHTTP(w, req)
+				default:
+					t.Errorf("unexpected fixture request: %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusForbidden)
+				}
+			}))
+			defer proxy.Close()
+			records := r.during(func() {
+				if err := setup.Encode(map[string]string{"Address": proxy.URL, "Ask": ask, "Comment": comment.ID, "Person": r.broker.Operator, "Body": body}); err != nil {
+					t.Fatal(err)
+				}
+				if err := cmd.Wait(); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var modelCalls int64
+			if err := receipt.Decode(&modelCalls); err != nil || modelCalls != 1 {
+				t.Fatalf("native answer model calls = %d, want one: %v", modelCalls, err)
+			}
+			delegated := func(got rigToken) bool {
+				return got.Active && got.Session == session && got.Subject == session && got.Act != nil && got.Act.Subject == dispatch.DaemonSession(project)
+			}
+			own, posts := 0, 0
+			for _, record := range records {
+				if record.Method == http.MethodGet && record.Scheme == "DPoP" {
+					actual := r.introspect(record.Token)
+					if !actual.Active || actual.Session != dispatch.DaemonSession(project) || delegated(actual) {
+						t.Fatalf("expected a distinct active read identity, got %s", actual.Session)
+					}
+					own++
+				}
+			}
+			if own == 0 {
+				t.Fatal("no daemon credential read to exercise the delegated-author check")
+			}
+			for _, record := range records {
+				if record.Method == http.MethodPost {
+					posts++
+					got := r.introspect(record.Token)
+					if record.Scheme != "DPoP" || record.Status != http.StatusCreated || !delegated(got) {
+						t.Fatalf("stopped actor not proven: status %d, author %s, delegation %v", record.Status, got.Session, got.Act)
+					}
+				}
+			}
+			var thread struct{ Replies []dispatch.Comment }
+			r.call(http.MethodGet, "/api/v1/asks/"+ask, true, nil, http.StatusOK, &thread)
+			readThread := func(replies []dispatch.Comment) string {
+				if len(replies) != 2 {
+					return "a8-one-answer"
+				}
+				if replies[0].ID != comment.ID || replies[1].Author.ID != session {
+					return "a1-actor"
+				}
+				if !strings.Contains(replies[1].Body, "FACT-architect") {
+					return "a1-holds-fact"
+				}
+				return ""
+			}
+			if len(thread.Replies) < 2 {
+				t.Fatal("the stored reply is missing")
+			}
+			wrong := slices.Clone(thread.Replies)
+			wrong[1].Body = "The fact belongs to a different session."
+			wrongAuthor := slices.Clone(thread.Replies)
+			wrongAuthor[1].Author.ID = dispatch.DaemonSession(project)
+			if readThread(wrong) != "a1-holds-fact" || readThread(wrongAuthor) != "a1-actor" ||
+				readThread(append(slices.Clone(thread.Replies), thread.Replies[1])) != "a8-one-answer" {
+				t.Fatal("a wrong fact, a daemon-authored reply or a duplicated stored reply bypassed the thread reader")
+			}
+			t.Log("negative control: wrong fact, own daemon identity and duplicate answer rejected")
+			if posts != 1 || readThread(thread.Replies) != "" {
+				t.Fatalf("original ask %s got %d writes, %d visible replies", ask, posts, len(thread.Replies))
+			}
+			if noStoppedAnswer(len(thread.Replies)-1, 0) || noStoppedAnswer(0, modelCalls) {
+				t.Fatal("A13's answers-off assertion accepted a stored answer or a model request")
+			}
+			t.Log("A13 answers-off assertion rejected the stored affirmative answer and the native model request independently")
+			elapsed := r.auditArchitectTime(issue, ask, comment.ID, thread.Replies[1].ID, session, body)
+			checkWatches()
+			t.Logf("%s: foreign registrar refused, native session %s, ask %s, reply %s, acting daemon %s, one POST after %v", backend, session, ask, thread.Replies[1].ID, dispatch.DaemonSession(project), elapsed)
+		})
+	}
+}
+
+func checkForeignAskerRedelivery(t *testing.T, r *dispatchBrokerRig, foreign credentials, session string) {
+	t.Helper()
+	const asker = "other-asker"
+	st := testpg.CloneStore(t, "legion_foreign_asker")
+	token, err := claim.NewToken("other", "OTHER-1", claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := st.RegisterConversation(t.Context(), store.AgentConversation{Token: token, Session: asker, Role: claim.RoleTester,
+		Issue: "OTHER-1", Project: "other", Harness: runtime.BackendOmp, StartedAt: now, RecordedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	gate := newAnswerGate(st, func(claim.Token) (supervise.ClaimView, bool) { return supervise.ClaimView{}, false })
+	loop, err := answerloop.New(answerloop.Config{Project: "other", Store: st, Gate: gate,
+		ReplyEnvoy: func(sender string) answerloop.Envoy {
+			if sender != session {
+				t.Fatalf("a denied delivery changed author from %s to %s", session, sender)
+			}
+			return notify.NewWithTransport(r.url, foreign.answers.transport(sender), sender)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := "notifications.agent." + asker
+	h := intake.Handoff{Project: "other", OriginalTopic: topic, TargetSession: asker, RoleToken: string(token),
+		Envelope: intake.HandoffEnvelope{EventID: "answer-pass", Topic: topic, Source: "agent", SourceSession: session,
+			SourceEventID: "source", InReplyTo: "asked", TraceID: "trace", DedupeKey: "agent.other-asker.ordered",
+			PayloadSummary: "The answer.\n\n" + intake.AnswerMarker + "ordered -->"}}
+	mark := r.proxy.count()
+	for attempt := 1; attempt <= 2; attempt++ {
+		dropped, err := loop.Receive(t.Context(), h, nil)
+		if dropped || !errors.Is(err, answerloop.ErrDelegationRefused) {
+			t.Fatalf("foreign registrar delivery %d: dropped=%t, err=%v", attempt, dropped, err)
+		}
+	}
+	if traffic := r.proxy.since(t, mark); len(traffic) != 0 {
+		t.Fatalf("a denied sender made %d upstream requests", len(traffic))
+	}
+	t.Log("foreign registrar denied twice; neither delivery acknowledged or sent upstream")
+}
+
+var errLateArchitect = errors.New("the stored answer exceeded four minutes")
+
+// Read both server timestamps from the scratch Dispatch database, including
+// credential setup, handoff and native startup after the person's submission.
+func (r *dispatchBrokerRig) auditArchitectTime(issue, ask, personID, answerID, session, question string) time.Duration {
+	t := r.t
+	t.Helper()
+	ctx := t.Context()
+	db, err := pgx.Connect(ctx, r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	project, err := claim.ProjectToken(ciphertest.DelegationProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(project, issue, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := "<!-- legion-answer:" + answerloop.QuestionID(project, "dispatch:"+personID, string(token)) + " -->"
+	read := func(label string) (time.Duration, error) {
+		var sent, answered time.Time
+		var person, actor, text, reply string
+		err := tx.QueryRow(ctx, `select p.created_at, a.created_at, p.author->>'id', a.author->>'id', p.body, a.body
+			from comments p join comments a on a.ask_id=p.ask_id and a.issue_key=p.issue_key
+			where p.ask_id=$1 and p.issue_key=$2 and p.id=$3 and a.id=$4 and p.author->>'kind'='user' and a.author->>'kind'='session'`,
+			ask, issue, personID, answerID).Scan(&sent, &answered, &person, &actor, &text, &reply)
+		if err != nil {
+			return 0, err
+		}
+		if sent.IsZero() || answered.IsZero() || person != r.broker.Operator || actor != session || text != question ||
+			!strings.Contains(reply, "FACT-architect") || !strings.Contains(reply, mark) {
+			return 0, fmt.Errorf("unmatched stored delivery %s on %s, actor %s, answer %s", personID, ask, actor, reply)
+		}
+		elapsed := answered.Sub(sent)
+		t.Logf("A03 %s issue=%s ask=%s delivery=%s answer=%s sent=%s answered=%s interval=%v", label, issue, ask, personID, answerID,
+			sent.UTC().Format(time.RFC3339Nano), answered.UTC().Format(time.RFC3339Nano), elapsed)
+		if elapsed < 0 {
+			return elapsed, errors.New("answer predates submission")
+		}
+		if elapsed > 240*time.Second {
+			return elapsed, errLateArchitect
+		}
+		return elapsed, nil
+	}
+	if _, err := tx.Exec(ctx, `savepoint late_answer`); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := tx.Exec(ctx, `update comments a set created_at=p.created_at + interval '241 seconds'
+		from comments p where p.ask_id=$1 and p.issue_key=$2 and p.id=$3 and a.id=$4
+		and a.ask_id=p.ask_id and a.issue_key=p.issue_key`, ask, issue, personID, answerID)
+	if err != nil || updated.RowsAffected() != 1 {
+		t.Fatalf("plant the late stored answer: %d updated, %v", updated.RowsAffected(), err)
+	}
+	if d, err := read("late"); d != 241*time.Second || !errors.Is(err, errLateArchitect) {
+		t.Fatalf("the valid late control failed for the wrong reason or passed: %s %v", d, err)
+	}
+	t.Log("A03 valid 241-second stored control rejected by timestamp, no observer timeout")
+	if _, err := tx.Exec(ctx, `rollback to savepoint late_answer`); err != nil {
+		t.Fatal(err)
+	}
+	d, err := read("comments")
+	if err != nil {
+		t.Fatalf("stored answer time: %v", err)
+	}
+	return d
+}
+
+// The broker fixture cannot launch Kubernetes workers. Exercise both reader
+// paths with the same client-go tracker the Sandbox runtime tests use. A
+// closed stream or an incomplete history never proves an absence of starts.
+func watchArchitectResources(t *testing.T, tree string) func() {
+	t.Helper()
+	pod := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	sandbox := schema.GroupVersionResource{Group: "agents.x-k8s.io", Version: "v1beta1", Resource: "sandboxes"}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(k8sruntime.NewScheme(), map[schema.GroupVersionResource]string{
+		pod: "PodList", sandbox: "SandboxList",
+	})
+	var checks []func()
+	for _, gvr := range []schema.GroupVersionResource{pod, sandbox} {
+		kind := "Pod"
+		if gvr == sandbox {
+			kind = "Sandbox"
+		}
+		res := client.Resource(gvr).Namespace("proof")
+		list := func() *unstructured.UnstructuredList {
+			got, err := res.List(t.Context(), metav1.ListOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		before := list()
+		stream, err := res.Watch(t.Context(), metav1.ListOptions{ResourceVersion: before.GetResourceVersion()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stream.Stop)
+		// The tracker has no concurrent writers. Give each created fixture
+		// object a version, and require its actual watch event in that order.
+		// In this isolated tracker the writer can inventory every mutation.
+		// Kubernetes resource versions are opaque, not consecutive integers.
+		type mutation struct {
+			kind                watch.EventType
+			name, version, tree string
+		}
+		var written []mutation
+		objects := map[string]mutation{}
+		create := func(name, target, version string) string {
+			item := new(unstructured.Unstructured)
+			item.SetAPIVersion(gvr.GroupVersion().String())
+			item.SetKind(kind)
+			item.SetNamespace("proof")
+			item.SetName(name)
+			item.SetLabels(map[string]string{"legion.dev/tree": target})
+			item.SetResourceVersion(version)
+			created, err := res.Create(t.Context(), item, metav1.CreateOptions{})
+			if err != nil || created.GetResourceVersion() == "" {
+				t.Fatalf("UNKNOWN %s create with no resource version: %v", kind, err)
+			}
+			objects[name] = mutation{watch.Added, name, created.GetResourceVersion(), target}
+			written = append(written, objects[name])
+			return created.GetResourceVersion()
+		}
+		remove := func(name string) {
+			if err := res.Delete(t.Context(), name, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			removed := objects[name]
+			removed.kind = watch.Deleted
+			written = append(written, removed)
+			delete(objects, name)
+		}
+		// Drain the actual watch through a closing sentinel. A deletion never
+		// cancels a start. The same reader checks both intervals below.
+		observe := func(events <-chan watch.Event, first, last string) (int, error) {
+			deadline := time.NewTimer(5 * time.Second)
+			defer deadline.Stop()
+			starts, opened, eventsRead := 0, false, 0
+			for {
+				select {
+				case ev, ok := <-events:
+					item, valid := ev.Object.(*unstructured.Unstructured)
+					if !ok || !valid || ev.Type == watch.Error || item.GetKind() != kind || item.GetResourceVersion() == "" {
+						return 0, errors.New("UNKNOWN: resource watch interrupted")
+					}
+					got := mutation{ev.Type, item.GetName(), item.GetResourceVersion(), item.GetLabels()["legion.dev/tree"]}
+					if eventsRead >= len(written) || written[eventsRead] != got {
+						return 0, fmt.Errorf("UNKNOWN: %s mutation %d missing or changed", kind, eventsRead+1)
+					}
+					eventsRead++
+					if !opened {
+						if ev.Type != watch.Added || item.GetName() != "watch-start" || item.GetResourceVersion() != first {
+							return 0, errors.New("UNKNOWN: missing opening resource version")
+						}
+						opened = true
+					}
+					if ev.Type == watch.Added && item.GetLabels()["legion.dev/tree"] == tree {
+						starts++
+					}
+					if ev.Type == watch.Added && item.GetName() == "watch-end" {
+						if first == last || item.GetResourceVersion() != last || eventsRead != len(written) {
+							return 0, errors.New("UNKNOWN: missing closing resource version")
+						}
+						return starts, nil
+					}
+				case <-deadline.C:
+					return 0, errors.New("UNKNOWN: watch stalled")
+				}
+			}
+		}
+		first := create("watch-start", "OTHER-1", "1")
+		anchor := list().Items
+		create("short-worker", tree, "2")
+		remove("short-worker")
+		if len(anchor) != 1 || !reflect.DeepEqual(anchor, list().Items) {
+			t.Fatal("the short worker changed the final anchor snapshot")
+		}
+		last := create("watch-end", "OTHER-1", "4")
+		var observed []watch.Event
+		for range 4 {
+			select {
+			case ev, ok := <-stream.ResultChan():
+				if !ok {
+					t.Fatal("UNKNOWN: control watch ended early")
+				}
+				observed = append(observed, ev)
+			case <-time.After(5 * time.Second):
+				t.Fatal("UNKNOWN: control watch stalled")
+			}
+		}
+		replay := func(events []watch.Event) (int, error) {
+			ch := make(chan watch.Event, len(events))
+			for _, event := range events {
+				ch <- event
+			}
+			close(ch)
+			return observe(ch, first, last)
+		}
+		for _, omitted := range []int{1, 2} {
+			short := append(slices.Clone(observed[:1]), observed[1+omitted:]...)
+			if n, err := replay(short); err == nil || !strings.Contains(err.Error(), "UNKNOWN") {
+				t.Errorf("%s watch lost %d interior events with both endpoints intact: starts=%d err=%v", kind, omitted, n, err)
+			} else {
+				t.Logf("%s watch rejected silent loss of %d interior events despite intact endpoints", kind, omitted)
+			}
+		}
+		if n, err := replay(observed); n != 1 || err != nil {
+			t.Fatalf("short-lived %s escaped the reader: %d %v", kind, n, err)
+		}
+		gap := make(chan watch.Event, 2)
+		gap <- watch.Event{Type: watch.Added, Object: &anchor[0]}
+		gap <- watch.Event{Type: watch.Error}
+		close(gap)
+		if _, err := observe(gap, first, last); err == nil || !strings.Contains(err.Error(), "interrupted") {
+			t.Fatalf("a broken %s stream returned %v", kind, err)
+		}
+		remove("watch-start")
+		remove("watch-end")
+		for range 2 {
+			select {
+			case event := <-stream.ResultChan():
+				if event.Type != watch.Deleted {
+					t.Fatalf("unexpected %s watch event between intervals: %v", kind, event.Type)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("UNKNOWN: missing %s control cleanup", kind)
+			}
+		}
+		written = nil
+		start := create("watch-start", "OTHER-1", "7")
+		checks = append(checks, func() {
+			end := create("watch-end", "OTHER-1", "8")
+			if n, err := observe(stream.ResultChan(), start, end); n != 0 || err != nil {
+				t.Fatalf("unexpected %s start for %s: %d %v", kind, tree, n, err)
+			}
+			t.Logf("A04 %s client-go fake %s: short-lived start caught between identical snapshots, gap unknown, clean watch %s to %s", tree, kind, start, end)
+		})
+	}
+	return func() {
+		for _, check := range checks {
+			check()
+		}
+	}
+}
+
+func TestArchitectResourceWatchContinuity(t *testing.T) {
+	watchArchitectResources(t, "ACME-1")()
 }

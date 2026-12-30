@@ -155,6 +155,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	plan.listener = settled.listener
+	plan.answerDelegations = settled.answers
 
 	if plan.clusterCheck != nil {
 		check, cancelCheck := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), cmp.Or(o.clusterCheckBound, programbound.Of(&bootTimeout)))
@@ -482,6 +483,51 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterModelFallback = bootBudget(ctx)
 		defer cancelAfterModelFallback()
 	}
+	stopProxy := func() {}
+	if workflow != nil {
+		lookup := environLookup(environ)
+		getenv := o.getenv
+		if getenv == nil {
+			getenv = func(key string) string {
+				value, _ := lookup(key)
+				return value
+			}
+		}
+		workflow.roleApps = claimApps
+		workflow.checkAnswersHost(ctx, cfg, getenv, lookup, s.imageReport, o.answerLaunch)
+		if workflow.answers != nil {
+			var err error
+			cfg, plan.answers.backfillDSN, plan.answers.sessionTableURL, stopProxy, err = answerConversationStore(ctx, cfg, plan.answers.backfillDSN, o.startConversationProxy)
+			if err != nil {
+				s.stop()
+				listener.Close()
+				workflow.stop()
+				st.Close()
+				return err
+			}
+		}
+	} else if cfg.Answers != nil {
+		// A standalone daemon cannot offer the loop, but its log still reports what config
+		// check can learn about the configured answers.
+		status := CheckAnswerStatus(ctx, cfg, environLookup(environ))
+		status.logMemory(log)
+		status.logTools(log)
+		why := status.releaseErr
+		if why == nil {
+			why = errors.New("the daemon has no configured workflow for the answer loop")
+		}
+		status.logOff(log, why)
+		// The probe has its own bounds. Do not spend the remaining boot-record budget on it.
+		var cancelAfterAnswerProbe context.CancelFunc
+		boot, cancelAfterAnswerProbe = bootBudget(ctx)
+		defer cancelAfterAnswerProbe()
+	}
+	defer stopProxy()
+	conversing, stopConversations := context.WithCancel(ctx)
+	defer stopConversations()
+	defer context.AfterFunc(s.stopping, stopConversations)()
+	stopAnswers := func() {}
+
 	s.reportCapabilities()
 	if workflow != nil {
 		workflow.logCapabilities = func() { s.reportCapabilities() }
@@ -540,6 +586,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if o.bootAgentRuns != nil {
 			o.bootAgentRuns(plan.agentRuns)
 		}
+		stopAnswers, err = workflow.attachAnswers(conversing, cfg, plan, s, st, environ)
+		if err != nil {
+			abandonStart()
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
@@ -564,6 +618,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if wakePacer != nil {
 		wakePacer.SetBoot(bootID)
+	}
+	if workflow != nil && workflow.answers != nil {
+		s.enableAnswers(cfg, plan, st, environ, workflow.answers.incoming.Restored)
 	}
 	starting, endStarting := context.WithCancel(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot))
 	defer endStarting()
@@ -630,6 +687,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			listener.Close()
 		}
 		workflow.stopGatewayClassMarks()
+		stopConversations()
+		stopAnswers()
 		s.stop()
 		workflow.stop()
 		lived <- err

@@ -46,7 +46,11 @@ type gateRig struct {
 
 func newGateRig(t *testing.T) *gateRig {
 	t.Helper()
-	rig := newCopiesRig(t)
+	return newGateRigOn(t, newCopiesRig(t))
+}
+
+func newGateRigOn(t *testing.T, rig *copiesRig) *gateRig {
+	t.Helper()
 	rig.deps.dispatchPrincipal = testDispatchPrincipal
 	tokens, broker := stubBrokerTokens(t, rig.harness.client)
 	gate := &gateRig{copiesRig: rig, tokens: tokens, broker: broker, caller: ciphertokentest.NewCaller(t)}
@@ -1451,4 +1455,176 @@ func TestAHandoverWhoseFloorIsUnknownStartsAtTheFirstMessageTheStreamHolds(t *te
 			copiesRequireEach(t, received, gateClaimant, unread)
 		})
 	}
+}
+
+func registerWakeSession(t *testing.T, rig *gateRig) *sessionStandIn {
+	t.Helper()
+	standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
+	registration, err := json.Marshal(map[string]any{
+		"session_id": gateReplaced, "self_subscribed": true, "client_instance_id": replacedProcess,
+		"topics": []string{}, "capabilities": []string{"aside", "btw", "steer"},
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-" + gateReplaced},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := rig.postOn(t, rig.personToken(gateReplaced, gatePerson), "/v1/interests/subscribe", string(registration))
+	if res.Code != http.StatusOK {
+		t.Fatalf("register wake recipient: %d %s", res.Code, res.Body.String())
+	}
+	return standIn
+}
+
+func daemonWakeRequest(t *testing.T, rig *gateRig, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	const token = "the-daemons-own-token"
+	rig.broker.Says(token, daemonAnswer("INFRA", gatePerson, rig.caller.JKT()))
+	body, err := json.Marshal(map[string]any{
+		"target_session": gateReplaced, "source": "agent", "source_session": "legion-daemon:INFRA",
+		"message": "A decision for the original session.", "idempotency_key": key,
+		"handoff": false, "connected_only": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rig.postOn(t, token, "/v1/messages/send", string(body))
+}
+
+func TestUnreadDaemonWakeStaysWithItsOriginalSession(t *testing.T) {
+	rig := newGateRig(t)
+	entry := legionAgentEntry(gateReplaced, "INFRA-204", "architect")
+	withLegionAgent(t, rig.deps, entry)
+	standIn := registerWakeSession(t, rig)
+	grantRoleClaim(t, rig.mux, gateReplaced, entry.RoleToken, replacedProcess, false)
+	read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"read before the interruption")
+	send := func(key string) string {
+		response := daemonWakeRequest(t, rig, key)
+		var result listenerwire.SendResponse
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Recipient != gateReplaced || result.EventID == "" || result.State != "connected" || result.RecipientState != session.Live {
+			t.Fatalf("send to original live session: %d %s", response.Code, response.Body.String())
+		}
+		return result.EventID
+	}
+	const wakeKey = "legion-outbox:71:1731000000000000"
+	wake := send(wakeKey)
+	retry := daemonWakeRequest(t, rig, wakeKey)
+	var duplicate listenerwire.SendResponse
+	if retry.Code != http.StatusOK || json.Unmarshal(retry.Body.Bytes(), &duplicate) != nil || !duplicate.Duplicate || duplicate.Recipient != gateReplaced {
+		t.Fatalf("same recipient and outbox key stored twice: %d %s", retry.Code, retry.Body.String())
+	}
+	t.Logf("listener suppressed a duplicate direct send to %s with key %s", duplicate.Recipient, wakeKey)
+	forward := send("legion-answer:7f0ee140fc179ae65769f6a82c284209")
+	ordinary := send("ordinary-correspondence")
+	seqs := copiesSeqs(t, receiveFrames(t, standIn, 4), read, wake, forward, ordinary)
+	awaitAckState(t, rig.consumers, gateReplaced, 3, seqs[read])
+	rig.crash(t, gateReplaced, standIn)
+	rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
+	taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
+	token := rig.personToken(gateClaimant, gatePerson)
+	rig.registerOn(t, token, gateClaimant)
+	warnings := rig.claimNaming(t, token, gateClaimant, entry.RoleToken, gateReplaced)
+	received := rig.watch(t, taker, gateClaimant, entry.RoleToken, ordinary)
+	rig.sweepPass()
+	for event, n := range rig.watch(t, taker, gateClaimant, entry.RoleToken) {
+		received[event] += n
+	}
+	if warning, denied := gateWarning(warnings); denied {
+		t.Fatal(warning)
+	}
+	copiesRequireEach(t, received, gateClaimant, ordinary)
+	copiesRequireNone(t, received, gateClaimant, read)
+	if n := rig.handedOverCopies(t, gateClaimant, forward); n != 0 || received[forward] != 0 {
+		t.Fatalf("interrupted question copied to successor: stored=%d received=%d", n, received[forward])
+	}
+	if n := rig.handedOverCopies(t, gateClaimant, wake); n != 0 || received[wake] != 0 {
+		t.Fatalf("unread session wake followed ordinary mail to the successor: stored=%d received=%d ordinary=%d", n, received[wake], received[ordinary])
+	}
+	t.Logf("explicit predecessor %s: successor %s received ordinary=%d wake=%d forward=%d", gateReplaced, gateClaimant, received[ordinary], received[wake], received[forward])
+}
+
+func TestDaemonWakeRequiresTheCurrentHolder(t *testing.T) {
+	rig := newGateRig(t)
+	entry := legionAgentEntry(gateReplaced, "INFRA-204", "architect")
+	withLegionAgent(t, rig.deps, entry)
+	standIn := registerWakeSession(t, rig)
+	grantRoleClaim(t, rig.mux, gateReplaced, entry.RoleToken, replacedProcess, false)
+	releaseRoleThrough(t, rig.mux, rig.harness.registry, gateReplaced, entry.RoleToken, replacedProcess)
+	if res := daemonWakeRequest(t, rig, "legion-answer:7f0ee140fc179ae65769f6a82c284209"); res.Code != http.StatusConflict {
+		t.Errorf("the former holder accepted an interrupted question: %d %s", res.Code, res.Body.String())
+	}
+	const key = "legion-outbox:72:1731000000000000"
+	if res := daemonWakeRequest(t, rig, key); res.Code != http.StatusConflict {
+		t.Errorf("a connected session that lost its role accepted a wake: %d %s", res.Code, res.Body.String())
+	}
+	for _, tc := range []struct{ name, fence, key string }{
+		{"ordinary task wait with the fence off", "", "legion-outbox:75:1731000000000000"},
+		{"ordinary task wait with the fence on", "configured", "legion-outbox:76:1731000000000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig.deps.sessionWakeFencedStream = tc.fence
+			t.Cleanup(func() { rig.deps.sessionWakeFencedStream = "" })
+			const daemon = "task-wait-daemon"
+			rig.broker.Says(daemon, daemonAnswer("INFRA", gatePerson, rig.caller.JKT()))
+			body, err := json.Marshal(map[string]any{
+				"target_session": gateReplaced, "source": "agent", "source_session": "legion-daemon:INFRA",
+				"message": "The time of your wait came.", "idempotency_key": tc.key, "handoff": false,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := rig.postOn(t, daemon, "/v1/messages/send", string(body))
+			var sent listenerwire.SendResponse
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &sent) != nil ||
+				sent.Recipient != gateReplaced || sent.EventID == "" || sent.State != "connected" {
+				t.Fatalf("send task wait to a connected session without a role: %d %s", response.Code, response.Body.String())
+			}
+			copiesSeqs(t, receiveFrames(t, standIn, 1), sent.EventID)
+		})
+	}
+	grantRoleClaim(t, rig.mux, gateReplaced, entry.RoleToken, replacedProcess, false)
+	if res := daemonWakeRequest(t, rig, key); res.Code != http.StatusOK {
+		t.Fatalf("the original holder could not take the retry: %d %s", res.Code, res.Body.String())
+	}
+	rig.crash(t, gateReplaced, standIn)
+	rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
+	if res := daemonWakeRequest(t, rig, "legion-outbox:73:1731000000000000"); res.Code != http.StatusConflict {
+		t.Fatalf("a stopped original session accepted a wake: %d %s", res.Code, res.Body.String())
+	}
+}
+
+func TestOnlyTheIssuingProjectsDaemonCanSendItsWakeAsItself(t *testing.T) {
+	fixture := issuedListenerDelegation(t)
+	rig, _ := delegationListener(t, fixture.Broker, fixture.Daemon.Key)
+	target := fixture.Subject.Session
+	const source = "legion-daemon:ACME"
+	entry := legionAgentEntry(target, "ACME-204", "architect")
+	entry.LegionProject, entry.RoleToken = "acme", "legion-acme-acme-204-architect"
+	putLegionAgent(t, rig.deps.legionAgents.store(), entry)
+	receiver := delegationListenerReceiver(t, rig, target)
+	grantRoleClaim(t, rig.routes, target, entry.RoleToken, "", false)
+	request := map[string]any{
+		"target_session": target, "source_session": source, "source": "agent",
+		"message": "Resume the saved decision.", "idempotency_key": "legion-outbox:74:1731000000000000",
+		"handoff": false, "connected_only": true,
+	}
+	const send = "/v1/messages/send"
+	if res := rig.send(t, fixture.Response.AccessToken, send, marshalled(t, request)); res.Code != http.StatusForbidden {
+		t.Fatalf("delegated session sent as the daemon: %d %s", res.Code, res.Body.String())
+	}
+	request["role"] = entry.RoleToken
+	if res := rig.send(t, fixture.Daemon.AccessToken, send, marshalled(t, request)); res.Code != http.StatusForbidden {
+		t.Fatalf("daemon marked its direct send with a role: %d %s", res.Code, res.Body.String())
+	}
+	delete(request, "role")
+	if res := rig.send(t, fixture.Daemon.AccessToken, send, marshalled(t, request)); res.Code != http.StatusConflict {
+		t.Fatalf("the listener accepted a wake without a receiver: %d %s", res.Code, res.Body.String())
+	}
+	registration := marshalled(t, map[string]any{
+		"session_id": target, "self_subscribed": true, "topics": []string{}, "capabilities": []string{"aside"},
+		"delivery": map[string]any{"consumer": true, "epoch": "delegation-receiver"},
+	})
+	if res := rig.call(t, rig.open, http.MethodPost, "", "/v1/interests/subscribe", registration); res.Code != http.StatusOK {
+		t.Fatalf("enable the original receiver: %d %s", res.Code, res.Body.String())
+	}
+	delegationListenerSentOnce(t, rig, receiver, fixture.Daemon.AccessToken, target, source, marshalled(t, request))
 }

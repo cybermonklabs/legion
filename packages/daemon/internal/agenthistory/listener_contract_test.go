@@ -75,7 +75,7 @@ func TestTheMirrorsWritesAreTheOnesTheFixtureHolds(t *testing.T) {
 	})
 
 	registeredAt := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-	mirror.beat(ctx, registeredAt)
+	mirror.beat(ctx, registeredAt, true)
 	if result := mirror.writeAll(ctx); result != registrywrite.Sent {
 		t.Fatalf("the mirror's writes came to %v, want every one sent", result)
 	}

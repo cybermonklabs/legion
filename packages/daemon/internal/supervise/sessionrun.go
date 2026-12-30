@@ -26,7 +26,17 @@ const (
 	freshSessionReadyLine  = "supervise: the controller's fresh session is ready in place of the session it replaced"
 )
 
+// PauseEnd is written with the transition to queued. A stop request can
+// outlive the agent's own exit, and its acknowledgement is a later write.
+// ID zero records an independent end. Older supervisors wrote neither cause.
+type PauseEnd struct {
+	ID         int64  `json:"id"`
+	Session    string `json:"session"`
+	Generation uint64 `json:"generation"`
+}
+
 type SessionRun struct {
+	PauseEnd      *PauseEnd       `json:"pauseEnd,omitempty"`
 	Profile       string          `json:"profile,omitempty"`
 	WorkerModel   string          `json:"workerModel,omitempty"`
 	WorkerRelease string          `json:"workerRelease,omitempty"`

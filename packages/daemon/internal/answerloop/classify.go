@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -51,6 +52,7 @@ type Origin struct {
 	Thread        string
 	Sender        string
 	EventID       string
+	AnswerOrigin  *listenerwire.AnswerOrigin
 }
 
 type Verdict struct {
@@ -366,6 +368,7 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 		o.Kind, o.CommentID, o.Target, o.Attempt = KindMention, p.ID, event.Delivery.Target, event.Delivery.Attempt
 		if p.ReplyTo != nil {
 			o.Thread = *p.ReplyTo
+			o.MayAskNothing = true
 		}
 		if p.AskID != nil {
 			o.AskID = *p.AskID
@@ -403,6 +406,15 @@ func readOrigin(h intake.Handoff, followed bool) (Origin, error) {
 	}
 	if event.Delivery != nil && o.Attempt < 1 {
 		return Origin{}, fmt.Errorf("the Dispatch delivery of %s names no attempt", p.ID)
+	}
+	if grant := event.AnswerOrigin; grant != nil {
+		switch {
+		case o.Kind == KindMessage && grant.Route == listenerwire.AnswerMessageReply && grant.Origin == o.MessageID,
+			o.Kind == KindMention && grant.Route == listenerwire.AnswerCommentReply && grant.Origin == o.CommentID && grant.Recipient == o.Target:
+			o.AnswerOrigin = grant
+		default:
+			return Origin{}, fmt.Errorf("the Dispatch answer grant of %s names a different reply destination", env.EventID)
+		}
 	}
 	return o, nil
 }

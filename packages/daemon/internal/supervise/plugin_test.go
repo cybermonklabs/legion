@@ -100,6 +100,31 @@ func (s *refusableCheckLaunchStore) CheckLaunch(ctx context.Context, c Claim) er
 	return s.memStore.CheckLaunch(ctx, c)
 }
 
+func TestATaskProcessResumesItsSessionOnlyAfterTheLaunchGateClears(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	before := h.claim()
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
+	guard := &refusableCheckLaunchStore{memStore: h.store, refuse: true}
+	h.m.deps.Store = guard
+	const binding = "stopped-answer-task-binding"
+	if err := h.m.StartTaskProcess(h.ctx, binding, nil); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
+		t.Fatalf("task resume while the launch gate refused = %v, want the launch gate's refusal", err)
+	}
+	h.wantCalls("Resume", 0)
+	h.wantState(StateQueued)
+	guard.refuse = false
+	if err := h.m.StartTaskProcess(h.ctx, binding, nil); err != nil {
+		t.Fatal(err)
+	}
+	resume := h.wantCalls("Resume", 1)[0]
+	if resume.Spec.ResumeSessionFile != before.SessionFile || h.claim().Generation <= before.Generation {
+		t.Fatalf("task resume = %+v, want the saved session file %q after generation %d", resume.Spec, before.SessionFile, before.Generation)
+	}
+}
+
 func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)

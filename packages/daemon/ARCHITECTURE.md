@@ -82,6 +82,27 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 
+- A stopped Oh My Pi worker can answer from its own conversation without starting a tree worker.
+  The broker-backed daemon uses PostgreSQL and a verified pod registration. It leaves answers off under tmux; the file exercise uses fixture registrations.
+  Controller sessions are ineligible, including direct and previously queued messages. A role handoff keeps the session selected by the listener.
+  Both the subscription and operator replay wait for conversation restoration and backfill. A failed restore leaves the delivery retryable rather than treating it as an unknown session.
+  Each end records its session and generation with the queued claim. A positive pause ID identifies the pause that ended it. Zero identifies an independent end, even if a stop was pending.
+  Older supervisors could acknowledge both causes as stopped. The stop cause stays unknown for a selected legacy session without an end witness. Intake records questions immediately and holds any work for that exact session in the paused outbox through resume. Database errors still block acknowledgment. A session already queued before the pause has no stop request and keeps its ordinary route.
+  For a session stopped by the pause, the outbox holds decisions and unanswered work until resume.
+  A posted answer leaves only the decision selection and a reference to the saved exchange for the worker. The daemon sends the wake notice to the recorded session after it holds the role again.
+  A temporary loss of the holder keeps the row pending.
+  The claim transaction records each explicit abandonment by claim, issue, role and session.
+  A decision queued after another replacement can still find its original session.
+  With fenced wake delivery enabled, the daemon saves Envoy's open record before it requests the original delivery or a decision relay, and settles only from the durable outcome for that record.
+  A fallback outcome queues the existing decision route in the transaction that removes the wake row.
+  During cutover, a previously attempted legacy wake needs positive evidence for its original sender, recipient, key and text before it can settle.
+  An interrupted answer and its completed calls go directly to the live original session.
+  Every question blocked by a missing runner exit stays visible in state. The reservation records the first notice in its enqueue transaction, so later questions share that notice until explicit controller clearance.
+  An unexpected active tool sends the fault to the controller without waking the worker.
+  A pod needs the answer runner socket and a matching Oh My Pi release.
+  The daemon records a runner write before it starts and will not launch a worker on that claim without evidence of exit or explicit controller clearance.
+  A delegated reply uses the stopped session's identity; a refusal never falls back to the daemon's credentials.
+
 ## Invariants
 
 - Different issues can reconcile at the same time, with work for one issue ordered by that issue's revision and key.

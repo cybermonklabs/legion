@@ -1,11 +1,14 @@
 package intake
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
@@ -16,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -78,13 +82,14 @@ type DispatchPayload struct {
 }
 
 type DispatchEvent struct {
-	ID       int64           `json:"id"`
-	Type     string          `json:"type"`
-	Actor    DispatchActor   `json:"actor"`
-	IssueKey *string         `json:"issue_key"`
-	Project  string          `json:"project"`
-	Payload  DispatchPayload `json:"payload"`
-	Delivery *DispatchDelivery
+	ID           int64           `json:"id"`
+	Type         string          `json:"type"`
+	Actor        DispatchActor   `json:"actor"`
+	IssueKey     *string         `json:"issue_key"`
+	Project      string          `json:"project"`
+	Payload      DispatchPayload `json:"payload"`
+	Delivery     *DispatchDelivery
+	AnswerOrigin *listenerwire.AnswerOrigin `json:"-"`
 }
 
 func (e DispatchEvent) HandsTurnBack() bool {
@@ -98,11 +103,22 @@ func DispatchOf(e HandoffEnvelope) (DispatchEvent, error) {
 		return DispatchEvent{}, fmt.Errorf("an envelope from %q is not Dispatch's", e.Source)
 	}
 	var frame struct {
-		Event    *DispatchEvent    `json:"event"`
-		Delivery *DispatchDelivery `json:"delivery"`
+		Event        *DispatchEvent    `json:"event"`
+		Delivery     *DispatchDelivery `json:"delivery"`
+		AnswerOrigin json.RawMessage   `json:"answer_origin"`
 	}
 	if err := json.Unmarshal([]byte(e.Payload), &frame); err != nil {
 		return DispatchEvent{}, fmt.Errorf("decode the Dispatch payload of %s: %w", e.EventID, err)
+	}
+	if frame.AnswerOrigin != nil {
+		if frame.Event == nil || frame.Delivery == nil {
+			return DispatchEvent{}, fmt.Errorf("the Dispatch answer grant of %s has no delivery frame", e.EventID)
+		}
+		var origin listenerwire.AnswerOrigin
+		if err := json.Unmarshal(frame.AnswerOrigin, &origin); err != nil || !origin.Valid() {
+			return DispatchEvent{}, fmt.Errorf("the Dispatch answer grant of %s is invalid", e.EventID)
+		}
+		frame.Event.AnswerOrigin = &origin
 	}
 	var event DispatchEvent
 	if frame.Event != nil && frame.Delivery != nil {
@@ -118,6 +134,52 @@ func DispatchOf(e HandoffEnvelope) (DispatchEvent, error) {
 }
 
 type HandoffHandler func(ctx context.Context, handoff Handoff, raw []byte) (dropped bool, err error)
+
+// HandoffGate gives the subscription and operator replay the same view of
+// restored history. Only a completed, successful restore makes a miss final.
+type HandoffGate struct {
+	ready   chan struct{}
+	mu      sync.Mutex
+	err     error
+	receive HandoffHandler
+}
+
+func NewHandoffGate(receive HandoffHandler) *HandoffGate {
+	return &HandoffGate{ready: make(chan struct{}), receive: receive}
+}
+
+// Restored publishes each restore attempt until the first success.
+func (g *HandoffGate) Restored(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case <-g.ready:
+		if g.err == nil {
+			return
+		}
+	default:
+		close(g.ready)
+	}
+	g.err = err
+}
+
+func (g *HandoffGate) Receive(ctx context.Context, h Handoff, raw []byte) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-g.ready:
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	g.mu.Lock()
+	err := g.err
+	g.mu.Unlock()
+	if err != nil {
+		return false, fmt.Errorf("conversation history unavailable: %w", err)
+	}
+	return g.receive(ctx, h, raw)
+}
 
 type Handoffs struct {
 	token    string
@@ -233,4 +295,75 @@ func handoffOn(subject, token string, data []byte) (Handoff, error) {
 
 func handoffConsumerName(token string) string {
 	return consumernames.DaemonHandoffName(token)
+}
+
+// WakePosition reads the notification history boundary before an exact-session send.
+func (c *Consumers) WakePosition(ctx context.Context) (time.Time, uint64, error) {
+	if c == nil {
+		return time.Time{}, 0, errors.New("wake receipt: no notification reader")
+	}
+	stream, err := c.js.Stream(ctx, notificationStream)
+	if err != nil {
+		return time.Time{}, 0, err
+	}
+	info := stream.CachedInfo()
+	return info.Created, info.State.LastSeq, nil
+}
+
+// StoredWake searches for positive evidence of an earlier direct send. A miss, even over a
+// retained interval, cannot exclude a publisher that has not yet committed.
+func (c *Consumers) StoredWake(ctx context.Context, first record.FirstPublish, project, session, sender string) (bool, error) {
+	if c == nil {
+		return false, errors.New("wake receipt: no notification reader")
+	}
+	stream, err := c.js.Stream(ctx, notificationStream)
+	if err != nil {
+		return false, fmt.Errorf("open wake receipt stream: %w", err)
+	}
+	info := stream.CachedInfo()
+	legacy := "notifications.agent." + session
+	key := "agent." + session + "." + first.DedupeKey
+	start := first.StreamSeq + 1
+	if first.StreamCreated != "" && info.Created.UTC().Format(time.RFC3339Nano) != first.StreamCreated {
+		return false, errors.New("wake receipt: notification stream was replaced")
+	}
+	for _, topic := range []string{legacy, "notifications.agent." + project + "." + session} {
+		for seq := start; seq <= info.State.LastSeq; {
+			msg, err := stream.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(topic))
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				break
+			}
+			if err != nil {
+				return false, fmt.Errorf("read stored wake: %w", err)
+			}
+			if msg.Subject != topic || msg.Sequence < seq {
+				return false, errors.New("wake receipt: wrong subject or sequence")
+			}
+			var got HandoffEnvelope
+			if err := json.Unmarshal(msg.Data, &got); err != nil {
+				return false, fmt.Errorf("decode stored wake: %w", err)
+			}
+			if got.DedupeKey == key && got.SourceSession == sender && got.Source == "agent" && got.Role == "" &&
+				cmp.Or(got.Payload, got.PayloadSummary) == first.Message &&
+				(got.Topic == legacy || got.Topic == topic) && got.EventID != "" {
+				return true, nil
+			}
+			seq = msg.Sequence + 1
+		}
+	}
+	// Retention can remove messages and an earlier listener request can
+	// commit while these subject reads are in flight. Neither interval
+	// proves absence. Retry from the saved cursor on the next lease.
+	end, err := stream.Info(ctx)
+	if err != nil {
+		return false, fmt.Errorf("verify wake receipt interval: %w", err)
+	}
+	if first.StreamCreated == "" || !end.Created.Equal(info.Created) || end.State.FirstSeq > start ||
+		end.State.LastSeq < first.StreamSeq || end.State.NumDeleted != 0 {
+		return false, errors.New("wake receipt: incomplete notification history")
+	}
+	if end.State.LastSeq != info.State.LastSeq {
+		return false, fmt.Errorf("wake receipt: stream changed during lookup from %d to %d", info.State.LastSeq, end.State.LastSeq)
+	}
+	return false, nil
 }

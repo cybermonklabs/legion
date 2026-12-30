@@ -344,17 +344,47 @@ func (r *pauseRuntime) suspendedOf(token claim.Token) int {
 }
 
 type pauseEnvoy struct {
-	clock      *waveClock
-	url        string
-	mu         sync.Mutex
-	held       map[string]bool
-	goneTopics map[string]bool
-	sent       []pauseEnvoyPublish
+	clock       *waveClock
+	url         string
+	mu          sync.Mutex
+	held        map[string]bool
+	goneTopics  map[string]bool
+	sent        []pauseEnvoyPublish
+	direct      []pauseDirectSend
+	storeDirect func(pauseDirectSend) error
+	sendStatus  int
+	sendReply   string
+	holder      map[string]string
+}
+
+type pauseDirectSend struct {
+	Target  string `json:"target_session"`
+	Source  string `json:"source_session"`
+	Text    string `json:"message"`
+	Key     string `json:"idempotency_key"`
+	Handoff *bool  `json:"handoff"`
+	Live    bool   `json:"connected_only"`
+}
+
+func (e *pauseEnvoy) sentDirect() []pauseDirectSend {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.direct)
+}
+
+func (e *pauseEnvoy) registered(token claim.Token, session string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.holder == nil {
+		e.holder = make(map[string]string)
+	}
+	e.holder[string(token)] = session
+	e.held[notify.RoleTopicPrefix+string(token)] = true
 }
 
 type pauseEnvoyPublish struct {
-	topic, message, payload string
-	at                      time.Time
+	topic, message, key, payload string
+	at                           time.Time
 }
 
 func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
@@ -369,10 +399,45 @@ func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
 func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if holder := e.holder[strings.TrimPrefix(r.URL.Path, "/v1/roles/")]; holder != "" {
+			_, _ = fmt.Fprintf(w, `{"holder":%q,"holder_state":"live"}`, holder)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"no holder","reason":"unclaimed"}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		var body pauseDirectSend
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.direct = append(e.direct, body)
+		if e.storeDirect != nil {
+			if err := e.storeDirect(body); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		if e.sendStatus != 0 {
+			w.WriteHeader(e.sendStatus)
+			_, _ = io.WriteString(w, `{"error":"send refused"}`)
+			return
+		}
+		if e.sendReply != "" {
+			_, _ = io.WriteString(w, e.sendReply)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"recipient":%q,"state":"connected","recipient_state":"live"}`, body.Target)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
 		var body struct {
 			Topic   string `json:"topic"`
 			Message string `json:"message"`
+			Key     string `json:"dedupe_key"`
 			Payload string `json:"payload"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -391,7 +456,11 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, `{"error":"the role's holder is not live","reason":"holder_lapsed","holder":"a-stopped-session","holder_state":%q}`, state)
 			return
 		}
-		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, payload: body.Payload, at: e.clock.Now()})
+		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, key: body.Key, payload: body.Payload, at: e.clock.Now()})
+		if holder := e.holder[strings.TrimPrefix(body.Topic, notify.RoleTopicPrefix)]; holder != "" {
+			_, _ = fmt.Fprintf(w, `{"holder":%q}`, holder)
+			return
+		}
 		_, _ = io.WriteString(w, `{}`)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 		_, _ = io.WriteString(w, `{"deleted":true}`)
@@ -462,10 +531,21 @@ type pauseDaemonRig struct {
 
 func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig {
 	t.Helper()
+	return pauseRigOn(t, tune, "", "")
+}
+
+func pauseRigOn(t *testing.T, tune func(*config.Config), name, database string) *pauseDaemonRig {
+	t.Helper()
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
 	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.PostgresDSN = pool.Config().ConnString()
+	var pool *store.Pool
+	if database == "" {
+		pool = isolatedOutboxPool(t)
+		cfg.PostgresDSN = pool.Config().ConnString()
+	} else {
+		cfg.Project, cfg.PostgresDSN = name, database
+		cfg.Projects = map[string]config.Project{name: {}}
+	}
 	board := newLiveDispatch(t, cfg.Project)
 	board.lists = true
 	cfg.DispatchURL = board.url
@@ -495,6 +575,9 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 		t.Fatalf("open the rig's store: %v", err)
 	}
 	t.Cleanup(st.Close)
+	if pool == nil {
+		pool = st.Pool()
+	}
 	r := &pauseDaemonRig{t: t, ctx: ctx, cfg: cfg, pool: pool, st: st, records: record.NewStore(), clock: clock,
 		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &syncBuffer{}, project: project, built: &built{}}
 	r.o = fakeRuntime(r.rt, r.built)

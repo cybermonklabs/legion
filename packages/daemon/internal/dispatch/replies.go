@@ -2,8 +2,11 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type Comment struct {
@@ -24,6 +27,33 @@ type Thread struct {
 	Replies []Comment
 }
 
+func (c *HTTPClient) ReplyWithGrant(ctx context.Context, origin listenerwire.AnswerOrigin, attempt int, session, body string) error {
+	if !origin.Valid() {
+		return errors.New("invalid Dispatch answer grant")
+	}
+	var collection, target string
+	switch origin.Route {
+	case listenerwire.AnswerMessageReply:
+		collection = "messages"
+	case listenerwire.AnswerCommentReply:
+		collection, target = "comments", origin.Recipient
+	default:
+		return errors.New("the answer grant names no Dispatch reply route")
+	}
+	return c.request(ctx, http.MethodPost, "/api/v1/"+collection+"/"+url.PathEscape(origin.Origin)+"/reply", struct {
+		Actor           actor  `json:"actor"`
+		Attempt         int    `json:"attempt"`
+		Body            string `json:"body"`
+		Target          string `json:"target,omitempty"`
+		AnswerRecipient string `json:"answer_recipient"`
+		AnswerDelivery  string `json:"answer_delivery"`
+		AnswerKey       string `json:"answer_key"`
+	}{
+		Actor: sessionActor(session), Attempt: attempt, Body: body, Target: target,
+		AnswerRecipient: origin.Recipient, AnswerDelivery: origin.Delivery, AnswerKey: origin.Key(),
+	}, nil)
+}
+
 func (c *HTTPClient) ReplyToMessage(ctx context.Context, messageID string, attempt int, session, body string) error {
 	return c.request(ctx, http.MethodPost, "/api/v1/messages/"+url.PathEscape(messageID)+"/reply", struct {
 		Actor   actor  `json:"actor"`
@@ -42,7 +72,7 @@ func (c *HTTPClient) ReplyToComment(ctx context.Context, commentID, target strin
 }
 
 func (c *HTTPClient) ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error {
-	return c.request(ctx, http.MethodPost, "/api/v2/comments/"+url.PathEscape(commentID)+"/direct-replies", struct {
+	return c.request(ctx, http.MethodPost, "/api/v2/comments/"+url.PathEscape(commentID)+"/replies", struct {
 		Actor   actor  `json:"actor"`
 		Attempt int    `json:"attempt"`
 		Target  string `json:"target"`

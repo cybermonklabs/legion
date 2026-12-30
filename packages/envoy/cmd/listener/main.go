@@ -55,6 +55,7 @@ type listenerDeps struct {
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
 	legionKeyPolicy              legionKeyPolicy
+	sessionWakeFencedStream      string
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
@@ -1454,6 +1455,7 @@ func main() {
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		legionKeyPolicy:              legionKeys,
+		sessionWakeFencedStream:      os.Getenv("ENVOY_SESSION_WAKE_FENCED_STREAM"),
 	}
 	loops := &holderLoops{
 		deps:                         ready,

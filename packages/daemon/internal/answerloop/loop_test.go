@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agenthistory"
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -41,6 +43,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
+
+func TestQueuedControllerWorkNeverEntersTheModel(t *testing.T) {
+	r := newRig(t)
+	token := claim.ControllerToken(project)
+	const session = "ses_controller"
+	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{Token: token, Session: session, Role: claim.RoleController,
+		Project: project, Harness: runtime.BackendOmp, Location: "/sessions/controller.jsonl", StartedAt: testNow, RecordedAt: testNow}); err != nil {
+		t.Fatal(err)
+	}
+	h := messageHandoff(session, "controller-message", 1, "Which release?")
+	h.RoleToken = string(token)
+	raw, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped, err := r.loop.Receive(r.ctx, h, raw); err != nil || !dropped || len(r.questions()) != 0 {
+		t.Fatalf("controller received a direct question: dropped=%t err=%v", dropped, err)
+	}
+	q := store.AnswerQuestion{ID: QuestionID(project, "legacy-controller", string(token)), Identity: "legacy-controller", Session: session,
+		Token: token, Project: project, Role: claim.RoleController, Kind: string(KindMessage), Handoff: raw, ReceivedAt: testNow}
+	if _, created, err := r.st.ReceiveQuestion(r.ctx, q); err != nil || !created {
+		t.Fatalf("seed queued controller row: created=%t, error=%v", created, err)
+	}
+	r.restart()
+	r.drain()
+	if got := r.only(); got.State != store.QuestionDropped || r.answerCount() != 0 || len(r.dispatch.posts()) != 0 || len(r.rec.wakes) != 0 || len(r.rec.passed) != 0 {
+		t.Fatalf("queued controller work survived intake: state=%s, calls=%d", got.State, r.answerCount())
+	}
+}
 
 func TestAQuestionHandedOffTwiceAndAcrossARestartIsAnsweredOnce(t *testing.T) {
 	r := newRig(t)
@@ -113,6 +144,93 @@ func TestReceiveAnswersDroppedForAHandoffItRecordsNothingOf(t *testing.T) {
 	}
 }
 
+func TestA8DoesNotAnswerItsOwnReplyEditResolutionOrNotice(t *testing.T) {
+	const target = "ses_tester"
+	sender := intake.DispatchActor{Kind: "session", ID: "ses_other"}
+	daemon := intake.DispatchActor{Kind: "session", ID: "legion-daemon:LEGION"}
+	targeted := map[string]any{"attempt": 1, "mode": "btw"}
+	issue := new("LEGION-9")
+	const body = "Why did the budget change?"
+	message := func(id, text string) map[string]any {
+		return map[string]any{"id": id, "issue_key": "LEGION-9", "body": text, "target": "session:" + target}
+	}
+	for _, c := range []struct {
+		name              string
+		original, control string
+	}{
+		{
+			"own_reply_without_its_answer_mark",
+			frame("message.created", sender, issue, message("a8-own", body+"\n\n<!-- legion-answer:0123456789abcdef0123456789abcdef -->"), targeted),
+			frame("message.created", sender, issue, message("a8-own", body), targeted),
+		},
+		{
+			"edit_misclassified_as_new_mention",
+			frame("comment.edited", person, issue, map[string]any{"id": "a8-edit", "issue_key": "LEGION-9", "body": body}, targeted),
+			frame("comment.created", person, issue, map[string]any{"id": "a8-edit", "issue_key": "LEGION-9", "body": body},
+				map[string]any{"attempt": 1, "mode": "btw", "comment_id": "a8-edit", "target": "session:" + target}),
+		},
+		{
+			"resolution_misclassified_as_new_message",
+			bare("ask.resolved", person, issue, map[string]any{"id": askID, "issue_key": "LEGION-9", "kind": "question", "state": "resolved"}),
+			frame("message.created", person, issue, message("a8-resolution", body), targeted),
+		},
+		{
+			"daemon_notice_misclassified_as_agent_message",
+			frame("message.created", daemon, issue, message("a8-notice", body), targeted),
+			frame("message.created", sender, issue, message("a8-notice", body), targeted),
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := func(t *testing.T, payload string) (dropped bool, questions, calls, posts int) {
+				t.Helper()
+				r := newRig(t)
+				r.conversation(target, testerToken, 0)
+				h := dispatchHandoff(target, payload)
+				raw, err := json.Marshal(h)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dropped, err = r.loop.Receive(r.ctx, h, raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.drain()
+				return dropped, len(r.questions()), r.answerCount(), len(r.dispatch.posts())
+			}
+			quiet := func(dropped bool, questions, calls, posts int) bool {
+				return dropped && questions == 0 && calls == 0 && posts == 0
+			}
+			if dropped, questions, calls, posts := run(t, c.original); !quiet(dropped, questions, calls, posts) {
+				t.Fatalf("event disposition: dropped %t, %d questions, %d calls, %d posts; want taken without an answer", dropped, questions, calls, posts)
+			}
+			t.Run("control_bypasses_this_filter", func(t *testing.T) {
+				dropped, questions, calls, posts := run(t, c.control)
+				if dropped || questions != 1 || calls != 1 || posts != 1 || quiet(dropped, questions, calls, posts) {
+					t.Fatalf("bypassed filter: dropped %t, %d questions, %d calls, %d posts; want the quiet check to reject the new answer", dropped, questions, calls, posts)
+				}
+			})
+		})
+	}
+}
+
+func TestRoleHandoffKeepsTheSessionChosenBeforeAReplacementRegistered(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_addressed", testerToken, 0)
+	h := envoyHandoff(notify.RoleTopicPrefix+string(testerToken), "ses_addressed", "evt-1", "publish.original", "Which fruit did you test?")
+	r.conversation("ses_replacement", testerToken, 10)
+	r.receive(h)
+	r.drain()
+	r.restart()
+	r.receive(h)
+	r.drain()
+	q := r.only()
+	posts := r.listener.posts()
+	if q.Session != "ses_addressed" || q.State != store.QuestionPosted || q.Deliveries != 2 || r.answerCount() != 1 ||
+		len(posts) != 1 || posts[0].Body["source_session"] != "ses_addressed" || posts[0].Body["in_reply_to"] != "evt-1" {
+		t.Fatalf("addressed A but registered B before consumption: question %s, session %s, deliveries %d, replies %s", q.State, q.Session, q.Deliveries, describe(posts))
+	}
+}
+
 func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_old", testerToken, 0)
@@ -125,6 +243,134 @@ func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T
 	}
 	if bySession["agent.ses_old.k1"] != "ses_old" || bySession["publish.k2"] != "ses_new" {
 		t.Fatalf("conversations chosen = %v; want ses_old for its own session, ses_new for the role", bySession)
+	}
+}
+
+func TestA2PreChangeAnswerRequiresTitleDiscoveryButIndexedAnswersDoNot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		scan bool
+	}{
+		{name: "title discovery disabled"},
+		{name: "title discovery enabled", scan: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_current", testerToken, 10)
+			r.conversation("ses_old", testerToken, 0)
+			const legacy, issue, fact = "ses_legacy", "LEGION-41", "SBOM-LANTERN-48"
+			token, err := claim.NewToken(project, issue, claim.RoleReviewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(r.dir, legacy+".jsonl")
+			writeTestFile(t, path, fmt.Sprintf(
+				`{"type":"session","version":3,"id":%q,"timestamp":"2026-10-26T00:00:00Z","cwd":"/work","title":"Legion reviewer · LEGION-41","titleSource":"auto"}`+"\n"+
+					`{"id":"a1","parentId":null,"type":"custom","customType":"envoy-role-claim","data":{"role":%q}}`+"\n"+
+					`{"id":"a2","parentId":"a1","type":"message","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`+"\n", legacy, token, fact))
+			if _, found, err := r.st.AgentConversation(r.ctx, legacy); err != nil || found {
+				t.Fatalf("old session indexed before the title scan: %v, %v", found, err)
+			}
+			if tc.scan {
+				scan := agenthistory.Backfill{Project: project, Store: r.st, Now: r.cfg.Now, Log: r.cfg.Log}
+				if err := scan.Files(r.ctx, r.dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.answer = func(req answer.Request) (answer.Reply, error) {
+				file, err := os.ReadFile(filepath.Join(req.Store.SessionDir, req.Agent.Session+".jsonl"))
+				if err != nil {
+					return answer.Reply{}, err
+				}
+				for _, body := range []string{fact, "Tested: plum."} {
+					if strings.Contains(string(file), body) {
+						return answered(req, body), nil
+					}
+				}
+				return answer.Reply{}, fmt.Errorf("neither saved fact was in %s's conversation", req.Agent.Session)
+			}
+			r.receive(envoyHandoff("notifications.agent."+legacy, legacy, "evt-legacy", "legacy.k1", "Which release marker?"))
+			r.receive(envoyHandoff("notifications.agent.ses_old", "ses_old", "evt-old", "old.k1", "What did you test first?"))
+			r.receive(envoyHandoff("notifications.role."+string(testerToken), "ses_current", "evt-role", "role.k1", "What did you test last?"))
+			r.drain()
+			replies := make(map[string]map[string]any)
+			for _, post := range r.listener.posts() {
+				if event, ok := post.Body["in_reply_to"].(string); ok {
+					replies[event] = post.Body
+				}
+			}
+			for event, session := range map[string]string{"evt-old": "ses_old", "evt-role": "ses_current"} {
+				if got := replies[event]; got["source_session"] != session || !strings.Contains(fmt.Sprint(got["message"]), "Tested: plum.") {
+					t.Errorf("indexed control %s got %+v; want an answer from %s", event, got, session)
+				}
+			}
+			legacyReply, found := replies["evt-legacy"]
+			if found != tc.scan || (tc.scan && (legacyReply["source_session"] != legacy ||
+				!strings.Contains(fmt.Sprint(legacyReply["message"]), fact))) {
+				t.Fatalf("legacy reply with title discovery %t = %+v, present %t", tc.scan, legacyReply, found)
+			}
+		})
+	}
+}
+
+func TestA3DispatchReplyKeepsItsRouteAndAuthorWhenGivenTheWrongSavedConversation(t *testing.T) {
+	const tester, other = "ses_current", "ses_old"
+	const wantedFact, otherFact = "The rerun marker is VIOLET-OTTER-88.", "Three runs shared one temporary directory."
+	for _, route := range []string{"closed issue mention", "conversation page"} {
+		for _, useOther := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/wrong source=%t", route, useOther), func(t *testing.T) {
+				r := newRig(t)
+				for _, fixture := range []struct {
+					session string
+					fact    string
+					minute  int
+				}{{other, otherFact, 0}, {tester, wantedFact, 10}} {
+					path := r.conversation(fixture.session, testerToken, fixture.minute)
+					content, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					writeTestFile(t, path, strings.Replace(string(content), "Tested: plum.", fixture.fact, 1))
+				}
+				r.answer = func(req answer.Request) (answer.Reply, error) {
+					source := req.Agent.Session
+					if useOther {
+						source = other
+					}
+					content, err := os.ReadFile(filepath.Join(req.Store.SessionDir, source+".jsonl"))
+					if err != nil {
+						return answer.Reply{}, err
+					}
+					for _, fact := range []string{wantedFact, otherFact} {
+						if strings.Contains(string(content), fact) {
+							return answered(req, fact), nil
+						}
+					}
+					return answer.Reply{}, fmt.Errorf("session %s has neither planted fact", source)
+				}
+
+				path := "/api/v1/messages/m-a3/reply"
+				if route == "closed issue mention" {
+					path = "/api/v1/comments/c-a3/reply"
+					r.receive(dispatchHandoff(tester, frame("comment.created", person, new("LEGION-9"),
+						map[string]any{"id": "c-a3", "issue_key": "LEGION-9", "body": "@tester what was the rerun marker?"},
+						map[string]any{"attempt": 2, "mode": "btw", "comment_id": "c-a3", "target": "role:" + string(testerToken)})))
+				} else {
+					r.receive(dispatchHandoff(tester, frame("message.created", person, nil,
+						map[string]any{"id": "m-a3", "issue_key": nil, "body": "What was the rerun marker?", "target": "session:" + tester},
+						map[string]any{"attempt": 3, "mode": "btw"})))
+				}
+				r.drain()
+				posts := r.dispatch.posts()
+				if len(posts) != 1 || posts[0].Path != path || !reflect.DeepEqual(posts[0].Body["actor"], map[string]any{"kind": "session", "id": tester}) {
+					t.Fatalf("wrong source must not change the independently asserted author or destination: %+v", posts)
+				}
+				body := fmt.Sprint(posts[0].Body["body"])
+				if strings.Contains(body, wantedFact) == useOther || strings.Contains(body, otherFact) != useOther {
+					t.Fatalf("the answer body %q does not distinguish the intended conversation from the swapped one (wrong source: %t)", body, useOther)
+				}
+			})
+		}
 	}
 }
 
@@ -153,9 +399,246 @@ func TestTwoQuestionsToOneConversationAreAnsweredInOrder(t *testing.T) {
 	}
 }
 
+func a9StartsBeforeRelease(started, posted []string, overlapped bool) error {
+	if overlapped || !reflect.DeepEqual(started, []string{"First?"}) || !reflect.DeepEqual(posted, []string{"First?", "Second?"}) {
+		return fmt.Errorf("starts while the first answer was held = %q, overlapped = %t, post order = %q", started, overlapped, posted)
+	}
+	return nil
+}
+
+func TestA9SecondAnswerCannotStartWhileFirstIsHeld(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_tester", testerToken, 0)
+	held, release := make(chan struct{}), make(chan struct{})
+	watchOverlap := func(run func(answer.Request) (answer.Reply, error)) (func(answer.Request) (answer.Reply, error), *atomic.Bool) {
+		var firstFinished, overlapped atomic.Bool
+		return func(req answer.Request) (answer.Reply, error) {
+			if req.Question.Text == "First?" {
+				defer firstFinished.Store(true)
+			} else if !firstFinished.Load() {
+				overlapped.Store(true)
+			}
+			return run(req)
+		}, &overlapped
+	}
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	runAnswer, overlapped := watchOverlap(func(req answer.Request) (answer.Reply, error) {
+		if req.Question.Text == "First?" {
+			close(held)
+			<-release
+		}
+		return answered(req, req.Question.Text), nil
+	})
+	r.answer = runAnswer
+	r.receive(messageHandoff("ses_tester", "m-1", 1, "First?"))
+	r.loop.schedule(r.ctx)
+	testwait.ReceiveWithin(t, 10*time.Second, "the first answer", "it must be held before the second hand-off", held)
+	r.receive(messageHandoff("ses_tester", "m-2", 1, "Second?"))
+	r.loop.schedule(r.ctx)
+	second := QuestionID(project, "dispatch:m-2", string(testerToken))
+	q, found, err := r.st.Question(r.ctx, second)
+	if err != nil || !found || q.State != store.QuestionReceived || len(r.dispatch.posts()) != 0 {
+		t.Fatalf("while held: second question = %+v, %t, %v; posts %s", q, found, err, describe(r.dispatch.posts()))
+	}
+	r.mu.Lock()
+	var beforeRelease []string
+	for _, req := range r.requests {
+		beforeRelease = append(beforeRelease, req.Question.Text)
+	}
+	r.mu.Unlock()
+	close(release)
+	r.loop.workers.Wait()
+	var postOrder []string
+	for _, post := range r.dispatch.posts() {
+		text, _, _ := strings.Cut(fmt.Sprint(post.Body["body"]), "\n\n")
+		postOrder = append(postOrder, text)
+	}
+	if err := a9StartsBeforeRelease(beforeRelease, postOrder, overlapped.Load()); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("ordered_posts_do_not_hide_an_overlapping_start", func(t *testing.T) {
+		control := newRig(t)
+		control.conversation("ses_tester", testerToken, 0)
+		control.receive(messageHandoff("ses_tester", "m-1", 1, "First?"))
+		control.receive(messageHandoff("ses_tester", "m-2", 1, "Second?"))
+		firstID := QuestionID(project, "dispatch:m-1", string(testerToken))
+		queued := control.questions()
+		firstQ, secondQ := queued[firstID], queued[second]
+		if firstQ.ID == "" || secondQ.ID == "" {
+			t.Fatalf("control did not queue both deliveries: %+v", queued)
+		}
+		ctx, cancel := context.WithTimeout(control.ctx, 30*time.Second)
+		defer cancel()
+		starts := make(chan string, 2)
+		firstRelease, secondRelease := make(chan struct{}), make(chan struct{})
+		runControlAnswer, controlOverlapped := watchOverlap(func(req answer.Request) (answer.Reply, error) {
+			question := req.Question.Text
+			starts <- question
+			wait := firstRelease
+			if question == "Second?" {
+				wait = secondRelease
+			}
+			select {
+			case <-wait:
+				return answered(req, question), nil
+			case <-ctx.Done():
+				return answer.Reply{}, ctx.Err()
+			}
+		})
+		control.answer = runControlAnswer
+		// Bypass the per-conversation worker assignment, but use the real question and
+		// post paths. Hold both answers so the second start cannot change the post order.
+		doneFirst, doneSecond := make(chan error, 1), make(chan error, 1)
+		go func() { doneFirst <- control.loop.process(ctx, firstQ) }()
+		firstStart := testwait.ReceiveWithin(t, 5*time.Second, "the first start", "the first answer must remain in flight", starts)
+		go func() { doneSecond <- control.loop.process(ctx, secondQ) }()
+		secondStart := testwait.ReceiveWithin(t, 5*time.Second, "the overlapping start", "the control must start the second before the first ends", starts)
+		started := []string{firstStart, secondStart}
+		if !reflect.DeepEqual(started, []string{"First?", "Second?"}) || !controlOverlapped.Load() {
+			t.Fatalf("control starts = %q; overlapping callback = %t", started, controlOverlapped.Load())
+		}
+		close(firstRelease)
+		if err := testwait.ReceiveWithin(t, 5*time.Second, "the first completion", "post the first answer before releasing the second", doneFirst); err != nil {
+			t.Fatal(err)
+		}
+		close(secondRelease)
+		if err := testwait.ReceiveWithin(t, 5*time.Second, "the second completion", "both answers must post", doneSecond); err != nil {
+			t.Fatal(err)
+		}
+		var posted []string
+		for _, post := range control.dispatch.posts() {
+			text, _, _ := strings.Cut(fmt.Sprint(post.Body["body"]), "\n\n")
+			posted = append(posted, text)
+		}
+		if !reflect.DeepEqual(posted, postOrder) {
+			t.Fatalf("the control changed post order: got %q, want %q", posted, postOrder)
+		}
+		if err := a9StartsBeforeRelease(started, posted, false); err == nil {
+			t.Fatal("two recorded starts passed with unchanged post order")
+		}
+		// The callback must still catch the overlap if the pre-release snapshot missed it.
+		if err := a9StartsBeforeRelease(started[:1], posted, controlOverlapped.Load()); err == nil {
+			t.Fatal("an overlapping second start passed with unchanged post order")
+		}
+	})
+}
+
 func TestNoMoreConversationsAreAnsweredAtOnceThanTheBound(t *testing.T) {
 	for _, bound := range []int{1, 2} {
 		answersAtTheBound(t, bound)
+	}
+	t.Run("bound four releases the exact queued fifth delivery", func(t *testing.T) {
+		witness := observeFifthAnswerSlot(t)
+		if err := verifyFifthAnswerSlot(witness); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("fifth answer %+v started after %+v left, with three earlier answers still held", witness.fifth, witness.freed)
+		t.Run("dropped fifth delivery is rejected", func(t *testing.T) {
+			dropped := witness
+			dropped.started = maps.Clone(witness.started)
+			dropped.active = maps.Clone(witness.active)
+			delete(dropped.started, dropped.fifth)
+			delete(dropped.active, dropped.fifth)
+			if err := verifyFifthAnswerSlot(dropped); !errors.Is(err, errFifthAnswerMissing) {
+				t.Fatalf("the live verifier returned %v for the dropped delivery; want the missing fifth delivery error", err)
+			}
+			t.Logf("the live verifier rejected the dropped delivery: %+v", dropped.fifth)
+		})
+	})
+}
+
+func TestA27AnotherProjectCanAnswerWhileAllFourSlotsAreHeld(t *testing.T) {
+	for _, shared := range []bool{true, false} {
+		name := "independent projects"
+		if shared {
+			name = "planted global project limit"
+		}
+		t.Run(name, func(t *testing.T) {
+			first, second := newRig(t), newRig(t)
+			second.cfg.Project = "other"
+			second.restart()
+			ctx, cancel := context.WithCancel(t.Context())
+			firstStarted := make(chan string, 4)
+			first.answer = func(req answer.Request) (answer.Reply, error) {
+				firstStarted <- req.Agent.Session
+				<-ctx.Done()
+				return answer.Reply{}, ctx.Err()
+			}
+			for _, session := range []string{"ses_full_a", "ses_full_b", "ses_full_c", "ses_full_d"} {
+				first.conversation(session, testerToken, 0)
+				first.receive(messageHandoff(session, session, 1, "Hold this answer?"))
+			}
+			firstDone := make(chan struct{})
+			go func() { defer close(firstDone); first.loop.Run(ctx) }()
+			defer func() { cancel(); <-firstDone }()
+			occupied := make(map[string]bool)
+			for range 4 {
+				session := testwait.ReceiveWithin(t, 5*time.Second, "the first project's answer", "a default slot was not used", firstStarted)
+				occupied[session] = true
+			}
+			if len(occupied) != 4 {
+				t.Fatalf("held first-project sessions = %v, want four", occupied)
+			}
+			if shared {
+				// Share the actual scheduler's occupancy, not the fake engine's result.
+				// Project one's map has no writers until its four calls are released below.
+				first.loop.mu.Lock()
+				second.loop.running = first.loop.running
+				first.loop.mu.Unlock()
+			}
+			const session = "ses_other"
+			handoff := envoyHandoff("notifications.agent."+session, session, "a27-other-event", "a27-other-key", "Can the other project answer?")
+			handoff.Project = second.cfg.Project
+			second.conversation(session, testerToken, 0)
+			second.receive(handoff)
+			id := QuestionID(second.cfg.Project, handoff.Envelope.DedupeKey, string(testerToken))
+			if row, found, err := second.st.Question(second.ctx, id); err != nil || !found || row.State != store.QuestionReceived {
+				t.Fatalf("second project did not keep %s before scheduling: %+v, %t, %v", id, row, found, err)
+			}
+			started := make(chan answerSlotInvocation, 1)
+			waiting := make(chan string, 1)
+			second.answer = func(req answer.Request) (answer.Reply, error) {
+				started <- answerSlotInvocation{question: req.Question.ID, session: req.Agent.Session}
+				return answered(req, "A."), nil
+			}
+			second.loop.leftForSlot = func(s string) {
+				select {
+				case waiting <- s:
+				default:
+				}
+			}
+			// Sample the real scheduling pass. Do not Run a loop with an occupied
+			// map it does not own: its shutdown would wait for the planted workers.
+			second.loop.schedule(ctx)
+			if shared {
+				select {
+				case s := <-waiting:
+					if s != session {
+						t.Fatalf("shared limit queued %q, want %q", s, session)
+					}
+				default:
+					t.Fatal("planted global limit did not leave the other project waiting")
+				}
+				if second.answerCount() != 0 {
+					t.Fatal("the other project's answer started despite the planted global limit")
+				}
+				return
+			}
+			got := testwait.ReceiveWithin(t, 5*time.Second, "the other project's answer", "the first project used all global slots", started)
+			if got != (answerSlotInvocation{question: id, session: session}) {
+				t.Fatalf("other project's start = %+v, want %s for %s", got, id, session)
+			}
+			testwait.Eventually(t, "other project posts while four first-project answers remain held", func() bool {
+				row, found, err := second.st.Question(second.ctx, id)
+				return err == nil && found && row.State == store.QuestionPosted
+			})
+		})
 	}
 }
 
@@ -219,6 +702,157 @@ func answersAtTheBound(t *testing.T, bound int) {
 		t.Fatalf("bound %d: %d answers in flight and %s; want %d in flight and a conversation left waiting", bound, seen, waiting, bound)
 	}
 	testwait.Eventually(t, "every question answered", func() bool { return r.answerCount() == questions })
+}
+
+type answerSlotInvocation struct {
+	question, session string
+}
+
+type fifthAnswerSlotWitness struct {
+	occupied, started, active map[answerSlotInvocation]int
+	freed, fifth              answerSlotInvocation
+	startedWhileFull          bool
+}
+
+var errFifthAnswerMissing = errors.New("the persisted fifth delivery did not start")
+
+// A free slot proves nothing unless the exact waiting question starts while the other three run.
+func verifyFifthAnswerSlot(w fifthAnswerSlotWitness) error {
+	if w.started[w.fifth] == 0 {
+		return fmt.Errorf("%w: %+v", errFifthAnswerMissing, w.fifth)
+	}
+	if w.startedWhileFull {
+		return fmt.Errorf("fifth delivery %+v started while all four earlier answers were still held", w.fifth)
+	}
+	want := maps.Clone(w.occupied)
+	want[w.fifth] = 1
+	if !reflect.DeepEqual(w.started, want) {
+		return fmt.Errorf("answers started = %v; want the original four and the fifth once each: %v", w.started, want)
+	}
+	delete(want, w.freed)
+	if !reflect.DeepEqual(w.active, want) {
+		return fmt.Errorf("active answers = %v; want only the fifth and the three unreleased answers: %v", w.active, want)
+	}
+	return nil
+}
+
+func observeFifthAnswerSlot(t *testing.T) fifthAnswerSlotWitness {
+	t.Helper()
+	r := newRig(t)
+	const bound = 4
+	const subject = "notifications.agent."
+	r.cfg.Answers.Bounds.Concurrent = bound
+	// Verify the wake from the freeing worker, not a later periodic sweep.
+	r.cfg.Sweep = time.Hour
+	r.restart()
+
+	sessions := [bound + 1]string{"ses_slot_a", "ses_slot_b", "ses_slot_c", "ses_slot_d", "ses_slot_fifth"}
+	release := make(map[string]chan struct{}, len(sessions))
+	occupied := make(map[answerSlotInvocation]int, bound)
+	var freed answerSlotInvocation
+	for i, session := range sessions {
+		r.conversation(session, testerToken, 0)
+		release[session] = make(chan struct{})
+		if i == bound {
+			break
+		}
+		h := envoyHandoff(subject+session, session, "event-"+session, "key-"+session, "Which answer?")
+		r.receive(h)
+		slot := answerSlotInvocation{
+			question: QuestionID(project, h.Envelope.DedupeKey, string(testerToken)),
+			session:  session,
+		}
+		occupied[slot] = 1
+		if i == 0 {
+			freed = slot
+		}
+	}
+
+	ctx, cancel := context.WithCancel(r.ctx)
+	var mu sync.Mutex
+	var waiting string
+	startedWhileFull := false
+	started := make(map[answerSlotInvocation]int, len(sessions))
+	active := make(map[answerSlotInvocation]int, bound)
+	r.loop.leftForSlot = func(session string) {
+		mu.Lock()
+		waiting = session
+		mu.Unlock()
+	}
+	r.answer = func(req answer.Request) (answer.Reply, error) {
+		slot := answerSlotInvocation{question: req.Question.ID, session: req.Agent.Session}
+		mu.Lock()
+		if slot.session == sessions[bound] && active[freed] != 0 {
+			startedWhileFull = true
+		}
+		started[slot]++
+		active[slot]++
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			active[slot]--
+			if active[slot] == 0 {
+				delete(active, slot)
+			}
+			mu.Unlock()
+		}()
+		select {
+		case <-release[slot.session]:
+			return answered(req, "A."), nil
+		case <-ctx.Done():
+			return answer.Reply{}, ctx.Err()
+		}
+	}
+	done := make(chan struct{})
+	go func() { r.loop.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	testwait.Eventually(t, "four different conversations hold the four answer slots", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return reflect.DeepEqual(active, occupied)
+	})
+	session := sessions[bound]
+	fifth := envoyHandoff(subject+session, session, "event-"+session, "key-"+session, "Which answer should wait?")
+	r.receive(fifth)
+	testwait.Eventually(t, "the scheduler sees the fifth conversation while all slots are occupied", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return waiting != "" || len(started) > bound
+	})
+	mu.Lock()
+	left, beforeStarted, beforeActive := waiting, maps.Clone(started), maps.Clone(active)
+	mu.Unlock()
+	if left != session || !reflect.DeepEqual(beforeStarted, occupied) || !reflect.DeepEqual(beforeActive, occupied) {
+		t.Fatalf("before release: waiting=%q, starts=%v, active=%v; want %s waiting behind %v", left, beforeStarted, beforeActive, session, occupied)
+	}
+	id := QuestionID(project, fifth.Envelope.DedupeKey, string(testerToken))
+	queued, found, err := r.st.Question(r.ctx, id)
+	if err != nil || !found || queued.ID != id || queued.Session != session || queued.Identity != fifth.Envelope.DedupeKey ||
+		queued.Token != testerToken || queued.State != store.QuestionReceived {
+		t.Fatalf("fifth question %s before release = %+v, found %t, err %v; want the exact received row for %s", id, queued, found, err, session)
+	}
+	persisted, err := intake.DecodeHandoff(queued.Handoff)
+	if err != nil || persisted.TargetSession != session || persisted.Envelope.EventID != fifth.Envelope.EventID {
+		t.Fatalf("persisted fifth hand-off = %+v, err %v; want event %s for %s", persisted, err, fifth.Envelope.EventID, session)
+	}
+	witness := fifthAnswerSlotWitness{
+		occupied: occupied, freed: freed,
+		fifth: answerSlotInvocation{question: queued.ID, session: queued.Session},
+	}
+	close(release[freed.session])
+	// If the scheduler drops the delivery, give the observed absence to the same verifier
+	// exercised by the planted drop rather than failing in the wait.
+	testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), testwait.Poll, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(started) > bound
+	})
+	mu.Lock()
+	witness.started, witness.active = maps.Clone(started), maps.Clone(active)
+	witness.startedWhileFull = startedWhileFull
+	mu.Unlock()
+	return witness
 }
 
 func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
@@ -311,7 +945,38 @@ func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 }
 
 func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
+	t.Run("standalone", func(t *testing.T) { testEachAnswerIsPostedWhereItWasAsked(t, false) })
+	t.Run("delegation", func(t *testing.T) { testEachAnswerIsPostedWhereItWasAsked(t, true) })
+}
+
+func testEachAnswerIsPostedWhereItWasAsked(t *testing.T, delegated bool) {
+	t.Helper()
 	r := newRig(t)
+	var dispatchReplies, envoyReplies atomic.Int64
+	if delegated {
+		// The old loop has no per-session writers: the same route matrix still runs on
+		// that baseline and fails the writer counts rather than failing to compile.
+		fields := reflect.ValueOf(&r.cfg).Elem()
+		if field := fields.FieldByName("ReplyDispatch"); field.IsValid() {
+			field.Set(reflect.ValueOf(func(session string) Dispatch {
+				if session != "ses_tester" {
+					t.Errorf("Dispatch reply session = %q, want ses_tester", session)
+				}
+				dispatchReplies.Add(1)
+				return dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("fixture-dispatch-delegation", nil))
+			}))
+		}
+		if field := fields.FieldByName("ReplyEnvoy"); field.IsValid() {
+			field.Set(reflect.ValueOf(func(session string) Envoy {
+				if session != "ses_tester" {
+					t.Errorf("Envoy reply session = %q, want ses_tester", session)
+				}
+				envoyReplies.Add(1)
+				return notify.New(r.listener.URL, "fixture-envoy-delegation")
+			}))
+		}
+		r.restart()
+	}
 	r.conversation("ses_tester", testerToken, 0)
 	pageMessage := dispatchHandoff("ses_tester", frame("message.created", person, nil,
 		map[string]any{"id": "m-page", "issue_key": nil, "body": "Hi?", "target": "session:ses_tester"}, map[string]any{"attempt": 3, "mode": "btw"}))
@@ -350,6 +1015,9 @@ func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 		"message": "Plum, from Which?" + marker("agent.ses_tester.k9"), "in_reply_to": "evt-9", "idempotency_key": ids["agent.ses_tester.k9"]}}
 	if len(sends) != 1 || !reflect.DeepEqual(sends[0], wantSend) {
 		t.Fatalf("listener posts = %s; want %s", describe(sends), describe([]request{wantSend}))
+	}
+	if delegated && (dispatchReplies.Load() != int64(len(want)) || envoyReplies.Load() != 1) {
+		t.Errorf("replies delegated to Dispatch/Envoy = %d/%d; want %d/1", dispatchReplies.Load(), envoyReplies.Load(), len(want))
 	}
 	if len(r.rec.decisions) != 1 || r.rec.decisions[0].ID != "dispatch:c-2" {
 		t.Fatalf("decisions = %+v; want the person's reply on the agent's ask", r.rec.decisions)
@@ -392,13 +1060,13 @@ func directPost(session, owner, id string, eventID int64, attempt int, body stri
 		h.OriginalTopic = notify.RoleTopicPrefix + string(testerToken)
 		h.Envelope.Topic = h.OriginalTopic
 	}
-	return h, "/api/v2/comments/" + id + "/direct-replies"
+	return h, "/api/v2/comments/" + id + "/replies"
 }
 
 func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRoute(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
-	directRoute := regexp.MustCompile(`^/api/v2/comments/([^/]+)/direct-replies$`)
+	directRoute := regexp.MustCompile(`^/api/v2/comments/([^/]+)/replies$`)
 	replyRoute := regexp.MustCompile(`^/api/v1/(comments|messages)/[^/]+/reply$`)
 	var mu sync.Mutex
 	stored := map[string]string{}
@@ -499,7 +1167,7 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 			t.Errorf("%s: its question = %+v (found %t), the reply stored for its attempt %q; want the question posted and its answer stored", row.name, q, ok, kept)
 		}
 	}
-	if comment, direct := postsTo(r, "/api/v1/comments/c-doc/reply"), postsTo(r, "/api/v2/comments/c-doc/direct-replies"); comment != 1 || direct != 0 {
+	if comment, direct := postsTo(r, "/api/v1/comments/c-doc/reply"), postsTo(r, "/api/v2/comments/c-doc/replies"); comment != 1 || direct != 0 {
 		t.Errorf("the document mention's answer went %d times to the comment reply route and %d times to the direct-reply route; want once to the comment reply route", comment, direct)
 	}
 	if posts := postsTo(r, "/api/v1/messages/m-1/reply"); posts != 1 {
@@ -565,6 +1233,91 @@ func TestACommentThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	}
 	if got := r.only(); got.State != store.QuestionPosted || r.answerCount() != 0 {
 		t.Fatalf("question = %s after %d answers; want posted, never answered again", got.State, r.answerCount())
+	}
+}
+
+type a8PersistentThread struct {
+	Dispatch
+	rig  *rig
+	hide bool
+}
+
+func (d a8PersistentThread) ReplyInThread(ctx context.Context, issue, commentID, session, body string) error {
+	if err := d.Dispatch.ReplyInThread(ctx, issue, commentID, session, body); err != nil {
+		return err
+	}
+	d.rig.mu.Lock()
+	defer d.rig.mu.Unlock()
+	replies := d.rig.thread["replies"].([]any)
+	d.rig.thread["replies"] = append(replies, map[string]any{
+		"id": fmt.Sprintf("accepted-%d", len(replies)+1), "body": body,
+		"author": map[string]any{"kind": "session", "id": session},
+	})
+	return nil
+}
+
+func (d a8PersistentThread) Thread(ctx context.Context, id string) (dispatch.Thread, error) {
+	th, err := d.Dispatch.Thread(ctx, id)
+	if d.hide {
+		th.Replies = slices.DeleteFunc(th.Replies, func(c dispatch.Comment) bool {
+			return strings.HasPrefix(c.ID, "accepted-")
+		})
+	}
+	return th, err
+}
+
+func TestA8RestartAtSuccessfulPostBeforeCompletion(t *testing.T) {
+	for _, hide := range []bool{false, true} {
+		name := "reconcile_the_accepted_post"
+		if hide {
+			name = "control_hide_only_the_accepted_post_on_restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_tester", testerToken, 0)
+			thread := a8PersistentThread{Dispatch: r.cfg.Dispatch, rig: r}
+			r.cfg.Dispatch = thread
+			mark := &failMark{Store: r.st, state: store.QuestionPosted}
+			r.cfg.Store = mark
+			r.restart()
+
+			h := threadReplyHandoff("ses_tester", "c-3", "Why B?")
+			r.receive(h)
+			r.loop.schedule(r.ctx)
+			r.loop.workers.Wait()
+			q := r.only()
+			readPosts := func() int {
+				posts := 0
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				for _, item := range r.thread["replies"].([]any) {
+					if strings.Contains(fmt.Sprint(item.(map[string]any)["body"]), answerMark(q.ID)) {
+						posts++
+					}
+				}
+				return posts
+			}
+			if postCount := readPosts(); !mark.failed || q.State != store.QuestionAppended || postCount != 1 || len(r.dispatch.posts()) != 1 {
+				t.Fatalf("before restart: %d stored answers, state %s, completion attempted %t; want one accepted answer without a completion mark", postCount, q.State, mark.failed)
+			}
+
+			thread.hide = hide
+			r.cfg.Dispatch, r.cfg.Store = thread, r.st
+			r.restart()
+			r.receive(h)
+			r.drain()
+			if got := r.only(); got.State != store.QuestionPosted || got.ID != q.ID || got.Deliveries != 2 || r.answerCount() != 1 {
+				t.Fatalf("after redelivery: %+v and %d model starts; want that same question completed without regenerating", got, r.answerCount())
+			}
+			count := readPosts()
+			if hide {
+				if count != 2 || len(r.dispatch.posts()) != 2 {
+					t.Fatalf("hiding the accepted post must produce two stored replies; got %d", count)
+				}
+			} else if count != 1 || len(r.dispatch.posts()) != 1 {
+				t.Fatalf("reconciliation left %d stored replies; want one", count)
+			}
+		})
 	}
 }
 
@@ -641,9 +1394,10 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 			t.Fatalf("Dispatch posts = %s, passed on %+v; want none", describe(posts), r.rec.passed)
 		}
 		publishes := r.listener.posts()
-		if len(publishes) != 1 || publishes[0].Path != "/v1/messages/publish" || publishes[0].Body["topic"] != "notifications.role."+string(testerToken) ||
-			publishes[0].Body["dedupe_key"] != "legion-answer:"+r.only().ID || publishes[0].Body["handoff"] != false {
-			t.Fatalf("listener posts = %s; want one publish to the tester's role topic", describe(publishes))
+		if len(publishes) != 1 || publishes[0].Path != "/v1/messages/send" || publishes[0].Body["target_session"] != "ses_tester" ||
+			publishes[0].Body["source_session"] != "legion-daemon:LEGION" || publishes[0].Body["connected_only"] != true ||
+			publishes[0].Body["idempotency_key"] != "legion-answer:"+r.only().ID || publishes[0].Body["handoff"] != false {
+			t.Fatalf("listener posts = %s; want one direct send to the original tester", describe(publishes))
 		}
 		var payload forwardPayload
 		if err := json.Unmarshal([]byte(publishes[0].Body["payload"].(string)), &payload); err != nil {
@@ -658,6 +1412,8 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 	}
 	t.Run("during the answer", func(t *testing.T) {
 		r := newRig(t)
+		r.cfg.SendInterrupted = r.cfg.Envoy.Send
+		r.restart()
 		r.conversation("ses_tester", testerToken, 0)
 		r.answer = func(req answer.Request) (answer.Reply, error) {
 			exit := 0
@@ -680,6 +1436,7 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 	})
 	t.Run("before the answer starts", func(t *testing.T) {
 		r := newRig(t)
+		r.cfg.SendInterrupted = r.cfg.Envoy.Send
 		r.conversation("ses_tester", testerToken, 0)
 		r.cfg.Issues = issuesFunc(func(string) IssueFacts {
 			r.gate.set(r.gate.started, "ses_tester", true)
@@ -763,6 +1520,40 @@ func TestARestartAnswersAGeneratingQuestionAgainWithItsRecordedCalls(t *testing.
 	}
 	if got := r.only(); got.State != store.QuestionPosted {
 		t.Fatalf("question = %s; want posted", got.State)
+	}
+}
+
+func TestRestartGivesTheModelThePendingApprovalRetry(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_tester", testerToken, 0)
+	r.receive(messageHandoff("ses_tester", "m-1", 1, "Approve the pull request."))
+	q := r.only()
+	q.State, q.UpdatedAt = store.QuestionGenerating, testNow
+	if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionReceived); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"pr", "review", "7", "-R", "o/r", "--approve", "--body", "Approved.\n\n<!-- legion: {\"session\":\"ses_tester\"} -->"}
+	if err := r.st.StartAnswerToolCall(r.ctx, store.AnswerToolCall{Question: q.ID, Seq: 1, Tool: store.ToolGH, Args: args, App: "review", Owner: "o", StartedAt: testNow}); err != nil {
+		t.Fatal(err)
+	}
+	r.tool.err[1] = ghtool.ErrApprovalOutcomeUnknown
+	r.restart()
+	r.drain()
+	if r.answerCount() != 1 || len(r.requests[0].Earlier) != 1 {
+		t.Fatalf("answers = %d; want one resumed answer with one earlier call", r.answerCount())
+	}
+	earlier := r.requests[0].Earlier[0]
+	if earlier.Exit != nil || earlier.Result == nil ||
+		!strings.Contains(*earlier.Result, "no committed approval") ||
+		!strings.Contains(*earlier.Result, "Only the stopped-answer tool may retry this call.") ||
+		!strings.Contains(*earlier.Result, "Retry the identical approval") ||
+		!strings.Contains(*earlier.Result, "gh pr review <number> -R <owner>/<repo> --approve") ||
+		!strings.Contains(*earlier.Result, "without the tool-added Legion footer") {
+		t.Fatalf("prior tool result passed to the model = %+v; want an unknown result that tells the model how to retry", earlier.Result)
+	}
+	stored, ok, err := r.st.AnswerToolCall(r.ctx, q.ID, 1)
+	if err != nil || !ok || stored.Exit != nil || stored.Result == nil || *stored.Result != *earlier.Result {
+		t.Fatalf("recorded call = %+v, %t, %v; want the same retry guidance, without a success exit", stored, ok, err)
 	}
 }
 
@@ -988,7 +1779,7 @@ func TestTwoForwardedQuestionsThatDifferOnlyInWhatTheyAskHaveDifferentDigests(t 
 	}
 	var forwards []request
 	for _, post := range r.listener.posts() {
-		if post.Path == "/v1/messages/publish" {
+		if post.Path == "/v1/messages/send" && post.Body["connected_only"] == true {
 			forwards = append(forwards, post)
 		}
 	}
@@ -1525,17 +2316,197 @@ func TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst(t *testing.T) {
 	}
 }
 
+type interruptedController struct{}
+
+func (interruptedController) PassOn(context.Context, store.AnswerQuestion, Reason, Origin) error {
+	return errors.New("interrupted before the controller received the refusal")
+}
+
+func TestControllerRetryNeverRepostsATerminalRefusal(t *testing.T) {
+	for _, row := range []struct {
+		code   string
+		status int
+		posts  int
+		reason Reason
+	}{
+		{"REPLY_FORBIDDEN", http.StatusForbidden, 1, ReasonPostRefused},
+		{"ACTOR_SESSION_MISMATCH", http.StatusForbidden, 1, ReasonPostRefused},
+		{"ANSWER_KEY_MISMATCH", http.StatusUnprocessableEntity, 1, ReasonPostRefused},
+		{"NOT_FOUND", http.StatusNotFound, 4, ReasonPostNoRoute},
+	} {
+		t.Run(row.code, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_tester", testerToken, 0)
+			server := newStandIn(t, func(w http.ResponseWriter, req request) {
+				w.Header().Set("Content-Type", "application/json")
+				if req.Path == "/api/v1/messages/first/reply" {
+					w.WriteHeader(row.status)
+					message := "reply refused"
+					if row.status == http.StatusNotFound {
+						message = "no route for POST " + req.Path
+					}
+					_, _ = fmt.Fprintf(w, `{"code":%q,"error":%q}`, row.code, message)
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"answer"}`))
+			})
+			delegated := dispatch.New(server.URL, dispatchtest.Contract, dispatch.BearerTransport("delegated-fixture", nil))
+			r.cfg.ReplyDispatch = func(session string) Dispatch {
+				if session != "ses_tester" {
+					t.Errorf("requested the reply client for %s; want ses_tester", session)
+				}
+				return delegated
+			}
+			r.cfg.Sleep = func(context.Context, time.Duration) error { return nil }
+			r.restart()
+			r.loop.cfg.PassOn = interruptedController{}
+			r.receive(messageHandoff("ses_tester", "first", 1, "Which fruit?"))
+			r.scheduleOnce()
+			q := r.only()
+			if q.State != store.QuestionAppended || q.PassReason != string(row.reason) || len(server.posts()) != row.posts {
+				t.Fatalf("terminal refusal not recorded before interruption: %s/%s, %d posts", q.State, q.PassReason, len(server.posts()))
+			}
+			r.restart()
+			r.receive(messageHandoff("ses_tester", "second", 1, "Which tree?"))
+			r.drain()
+			posts := server.posts()
+			if len(posts) != row.posts+1 || posts[row.posts].Path != "/api/v1/messages/second/reply" ||
+				len(r.rec.passed) != 1 || r.rec.passed[0].Reason != string(row.reason) || r.answerCount() != 2 {
+				t.Fatalf("refused answer was posted again or blocked the next question: %s, controller %+v", describe(posts), r.rec.passed)
+			}
+			if posts := r.dispatch.posts(); len(posts) != 0 {
+				t.Fatalf("the shared Dispatch client posted %s after a delegated refusal", describe(posts))
+			}
+		})
+	}
+}
+
+func TestDispatchAnswerUsesSavedGrantAfterRestart(t *testing.T) {
+	const session = "ses_tester"
+	const recipient = "role:legion-legion-legion-9-tester"
+	const delivery = "delivery:stored-for-first-holder"
+	for _, row := range []struct {
+		name, route, id, path, key string
+		firstStatus                int
+		firstCode                  string
+	}{
+		{"message", "dispatch.message_reply", "keyed-message", "/api/v1/messages/keyed-message/reply", "7defc5aae505c7851d9d508d4df05eea", http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"},
+		{"mention", "dispatch.comment_reply", "keyed-mention", "/api/v1/comments/keyed-mention/reply", "64d224b9235c2296f1d5d5ca3d423d41", http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"},
+		{"direct", "dispatch.comment_reply", "keyed-direct", "/api/v1/comments/keyed-direct/reply", "96da293bbc02fae859d0ca7f15ecc4cd", http.StatusForbidden, "FORBIDDEN"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation(session, testerToken, 0)
+			var posted atomic.Int32
+			server := newStandIn(t, func(w http.ResponseWriter, req request) {
+				w.Header().Set("Content-Type", "application/json")
+				if posted.Add(1) == 1 {
+					w.WriteHeader(row.firstStatus)
+					_, _ = fmt.Fprintf(w, `{"code":%q,"error":"the reply route is temporarily unavailable"}`, row.firstCode)
+					return
+				}
+				w.Header().Set("Dispatch-Answer-Replayed", "?1")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"id":"saved-answer"}`))
+			})
+			delegated := dispatch.New(server.URL, dispatchtest.Contract, dispatch.BearerTransport("delegated-fixture", nil))
+			r.cfg.ReplyDispatch = func(actor string) Dispatch {
+				if actor != session {
+					t.Errorf("reply client actor = %q, want %q", actor, session)
+				}
+				return delegated
+			}
+			r.restart()
+
+			var h intake.Handoff
+			switch row.name {
+			case "message":
+				h = dispatchHandoff(session, frame("message.created", person, new("LEGION-9"),
+					map[string]any{"id": row.id, "body": "Which fruit?", "target": recipient},
+					map[string]any{"attempt": 2, "mode": "btw"}))
+			case "mention":
+				h = dispatchHandoff(session, frame("comment.created", person, new("LEGION-9"),
+					map[string]any{"id": row.id, "issue_key": "LEGION-9", "body": "@tester which fruit?"},
+					map[string]any{"attempt": 2, "mode": "steer", "comment_id": row.id, "target": recipient}))
+			case "direct":
+				h, _ = directPost(session, "", row.id, 7, 2, "Which fruit?", nil)
+			}
+			h.Envelope.DedupeKey = "unrelated-forwarding-key"
+			h.Envelope.Payload = strings.TrimSuffix(h.Envelope.Payload, "}") +
+				fmt.Sprintf(`,"answer_origin":{"recipient":%q,"delivery":%q,"route":%q,"origin":%q}}`, recipient, delivery, row.route, row.id)
+			r.receive(h)
+			r.scheduleOnce()
+			if q := r.only(); q.State != store.QuestionAppended || q.PassReason != "" {
+				t.Fatalf("question after Dispatch returned %d %s = %s/%s, want appended for retry",
+					row.firstStatus, row.firstCode, q.State, q.PassReason)
+			}
+			r.restart()
+			r.drain()
+			posts := server.posts()
+			if len(posts) != 2 || len(r.dispatch.posts()) != 0 {
+				t.Fatalf("posts = %s, shared posts = %s, want two delegated attempts", describe(posts), describe(r.dispatch.posts()))
+			}
+			for _, post := range posts {
+				if post.Path != row.path || post.Body["answer_recipient"] != recipient ||
+					post.Body["answer_delivery"] != delivery || post.Body["answer_key"] != row.key ||
+					post.Body["attempt"] != float64(2) || !reflect.DeepEqual(post.Body["actor"], map[string]any{"kind": "session", "id": session}) {
+					t.Errorf("keyed POST = %s %+v, want %s and the original grant %s", post.Path, post.Body, row.path, row.key)
+				}
+				if row.name != "message" && post.Body["target"] != recipient {
+					t.Errorf("keyed comment target = %v, want %q", post.Body["target"], recipient)
+				}
+			}
+			if posts[0].Body["body"] != posts[1].Body["body"] || r.only().State != store.QuestionPosted || r.answerCount() != 1 {
+				t.Fatalf("the restarted loop did not finish posting the first answer: %s, state %s, model turns %d",
+					describe(posts), r.only().State, r.answerCount())
+			}
+		})
+	}
+}
+
+func TestDispatchAnswerRejectsUnusableGrant(t *testing.T) {
+	for _, value := range []string{
+		`null`,
+		`{"recipient":"role:tester","route":"dispatch.message_reply","origin":"question"}`,
+		`{"recipient":"role:tester","delivery":"delivery:1","route":"dispatch.comment_reply","origin":"question"}`,
+		`{"recipient":"role:tester","delivery":"delivery:1","route":"dispatch.message_reply","origin":"another-question"}`,
+	} {
+		h := messageHandoff("ses_tester", "question", 1, "Which fruit?")
+		h.Envelope.Payload = strings.TrimSuffix(h.Envelope.Payload, "}") + `,"answer_origin":` + value + `}`
+		if _, err := ReadOrigin(h); err == nil {
+			t.Errorf("accepted unusable answer_origin %s", value)
+		}
+	}
+}
+
+func TestDispatchAnswerRejectsAnotherRecipientOfTheSameComment(t *testing.T) {
+	h, _ := issueMention("shared-comment")
+	h.Envelope.Payload = strings.TrimSuffix(h.Envelope.Payload, "}") +
+		`,"answer_origin":{"recipient":"session:ses_tester","delivery":"delivery:2","route":"dispatch.comment_reply","origin":"shared-comment"}}`
+	if _, err := ReadOrigin(h); err == nil {
+		t.Fatal("accepted a grant for a direct mention of the session in the frame for its role")
+	}
+}
+
 func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		kept   bool
+		name      string
+		status    int
+		body      string
+		kept      bool
+		delegated bool
 	}{
-		{"an expired token", http.StatusUnauthorized, `{"code":"UNAUTHORIZED","error":"the token expired"}`, true},
-		{"an issue changed since it was read", http.StatusConflict, `{"code":"ISSUE_CHANGED","error":"the issue changed"}`, true},
-		{"a 400 with no code", http.StatusBadRequest, `<html>Bad Request</html>`, true},
-		{"an issue Dispatch does not know", http.StatusNotFound, `{"code":"ISSUE_NOT_FOUND","error":"no issue LEGION-9"}`, false},
+		{"an expired token", http.StatusUnauthorized, `{"code":"UNAUTHORIZED","error":"the token expired"}`, true, false},
+		{"an issue changed since it was read", http.StatusConflict, `{"code":"ISSUE_CHANGED","error":"the issue changed"}`, true, false},
+		{"a 400 with no code", http.StatusBadRequest, `<html>Bad Request</html>`, true, false},
+		{"an issue Dispatch does not know", http.StatusNotFound, `{"code":"ISSUE_NOT_FOUND","error":"no issue LEGION-9"}`, false, false},
+		{"delegated reply outside policy", http.StatusForbidden, `{"code":"DELEGATION_ONLY_TOKEN","error":"the reply is out of scope"}`, false, true},
+		{"same policy answer on the standalone client", http.StatusForbidden, `{"code":"DELEGATION_ONLY_TOKEN","error":"the reply is out of scope"}`, true, false},
+		{"delegated client during auth rollout", http.StatusForbidden, `{"code":"FORBIDDEN","error":"the proxy does not recognize the token"}`, true, true},
+		{"delegated client times out", http.StatusRequestTimeout, `{"code":"DELEGATION_ONLY_TOKEN"}`, true, true},
+		{"delegated client throttled", http.StatusTooManyRequests, `{"code":"DELEGATION_ONLY_TOKEN"}`, true, true},
+		{"delegated client server error", http.StatusServiceUnavailable, `{"code":"DELEGATION_ONLY_TOKEN"}`, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
@@ -1553,6 +2524,9 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 				_, _ = w.Write([]byte(`{"id":"reply"}`))
 			})
 			r.cfg.Dispatch = dispatch.New(stand.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+			if tc.delegated {
+				r.cfg.ReplyDispatch = func(string) Dispatch { return r.cfg.Dispatch }
+			}
 			r.restart()
 			r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 			r.drain()
@@ -1845,6 +2819,59 @@ func TestTheNoRouteScheduleIsTheClientsSchedule(t *testing.T) {
 	}
 }
 
+func TestAnswerDelegationRefusalPassesOrWakes(t *testing.T) {
+	for _, wake := range []bool{false, true} {
+		name := "passes and advances the queue"
+		if wake {
+			name = "wakes a released agent"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			const session, question = "ses_tester", "Why plum?"
+			r.conversation(session, testerToken, 0)
+			var firstAttempts atomic.Int64
+			r.cfg.ReplyDispatch = func(string) Dispatch {
+				return dispatch.New(r.dispatch.URL, dispatchtest.Contract, refusedDelegationFixture(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path != "/api/v1/messages/m-1/reply" {
+						return http.DefaultTransport.RoundTrip(req)
+					}
+					firstAttempts.Add(1)
+					if wake {
+						r.gate.set(r.gate.released, session, true)
+					}
+					return nil, fmt.Errorf("trade failed: %w", ErrDelegationRefused)
+				}))
+			}
+			r.restart()
+			r.receive(messageHandoff(session, "m-1", 1, question))
+			if !wake {
+				r.receive(messageHandoff(session, "m-2", 1, "Which other fruit?"))
+			}
+			r.drain()
+			questions := r.questions()
+			first := questions[QuestionID(project, "dispatch:m-1", string(testerToken))]
+			if firstAttempts.Load() != 1 || first.PassReason != string(ReasonPostRefused) {
+				t.Fatalf("refused question state=%s, pass_reason=%q after %d attempts; want one attempt and post_refused", first.State, first.PassReason, firstAttempts.Load())
+			}
+			if wake {
+				if first.State != store.QuestionWoken || len(r.rec.passed) != 0 || len(r.rec.wakes) != 1 ||
+					r.rec.wakes[0].Key != first.ID || !strings.Contains(r.rec.wakes[0].Text, question) {
+					t.Fatalf("question=%s, wakes=%+v, passes=%+v; want one wake carrying the original question", first.State, r.rec.wakes, r.rec.passed)
+				}
+				return
+			}
+			second := questions[QuestionID(project, "dispatch:m-2", string(testerToken))]
+			if first.State != store.QuestionDropped || len(r.rec.passed) != 1 || r.rec.passed[0].Reason != string(ReasonPostRefused) || second.State != store.QuestionPosted {
+				t.Fatalf("first=%s, second=%s, passes=%+v; want first passed on and second posted", first.State, second.State, r.rec.passed)
+			}
+		})
+	}
+}
+
+type refusedDelegationFixture func(*http.Request) (*http.Response, error)
+
+func (f refusedDelegationFixture) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 func TestAReplyIsCutSoItsMarkerFitsInTheDispatchEvent(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1925,4 +2952,78 @@ func TestAnEnvoyReplyAnsweredWithAnOutageIsKeptForARetry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The listener's holder changes after the gate check, as the loop loads
+// completed tool results. Check the recipient before any post is accepted.
+type switchForwardStore struct {
+	Store
+	switchHolder func()
+}
+
+func (s switchForwardStore) AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error) {
+	calls, err := s.Store.AnswerToolCalls(ctx, question)
+	if err == nil && len(calls) != 0 {
+		s.switchHolder()
+	}
+	return calls, err
+}
+
+func TestInterruptedAnswerCannotFollowAChangedRole(t *testing.T) {
+	r := newRig(t)
+	r.cfg.SendInterrupted = r.cfg.Envoy.Send
+	const original, successor = "ses_tester", "ses_successor"
+	r.conversation(original, testerToken, 0)
+	var switched bool
+	r.holder = original
+	r.cfg.Store = switchForwardStore{r.st, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if !switched && r.gate.Running(testerToken, original) {
+			r.holder, switched = successor, true
+		}
+	}}
+	r.answer = func(req answer.Request) (answer.Reply, error) {
+		zero := 0
+		if err := r.st.StartAnswerToolCall(r.ctx, store.AnswerToolCall{Question: req.Question.ID, Seq: 1,
+			Tool: store.ToolDispatch, Args: []string{"comment", "--issue", "LEGION-12", "--body", "Done."}, StartedAt: testNow}); err != nil {
+			t.Error(err)
+		}
+		if err := r.st.FinishAnswerToolCall(r.ctx, req.Question.ID, 1, "private result 914", &zero, testNow); err != nil {
+			t.Error(err)
+		}
+		r.gate.set(r.gate.started, original, true)
+		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.Ended, Calls: 1}, nil
+	}
+	r.restart()
+	r.receive(messageHandoff(original, "m-99", 1, "Private question 914?"))
+	r.drain()
+	requests := r.listener.posts()
+	if !switched || len(requests) == 0 {
+		t.Fatal("the forward missed the holder switch")
+	}
+	for _, req := range requests {
+		if req.Path == "/v1/messages/publish" || req.Body["target_session"] == successor {
+			t.Fatalf("the successor received the interrupted question and tool result: %v", req.Body["payload"])
+		}
+		if req.Path != "/v1/messages/send" || req.Body["target_session"] != original || req.Body["connected_only"] != true {
+			t.Fatalf("the interrupted question was not bound to the original live session: %+v", req)
+		}
+	}
+	if r.only().ForwardDelivered {
+		t.Fatal("the listener refused the former holder but the question was marked delivered")
+	}
+	r.mu.Lock()
+	r.holder = original
+	r.mu.Unlock()
+	r.restart()
+	r.drain()
+	posts := r.listener.posts()
+	last := posts[len(posts)-1]
+	if !r.only().ForwardDelivered || r.answerCount() != 1 || len(posts) != len(requests)+1 || last.Body["target_session"] != original ||
+		last.Body["idempotency_key"] != requests[0].Body["idempotency_key"] || !strings.Contains(fmt.Sprint(last.Body["payload"]), "private result 914") ||
+		!strings.Contains(fmt.Sprint(last.Body["payload"]), "Private question 914?") {
+		t.Fatalf("original forward did not recover once with the same key, question and tools: %s", describe(posts))
+	}
+	t.Log("successor copies=0, original received question and tool result once after reclaim")
 }

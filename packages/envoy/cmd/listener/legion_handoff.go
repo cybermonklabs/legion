@@ -40,6 +40,7 @@ type legionHandoffTarget struct {
 	roleToken    string
 	stampSender  bool
 	reduceSender func(*contracts.EnvelopeSender, string) *contracts.EnvelopeSender
+	keyedSend    bool
 	optedOut     bool
 	confirmMiss  func() bool
 	read         *legionEntryRead
@@ -131,6 +132,9 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
 	msgID := "legion.handoff." + bus.MsgIDKey(handoff.Envelope).String() + ":" + subject
+	if target.keyedSend {
+		msgID = bus.KeyedMsgID(handoff.Envelope, contracts.LegacyAgentSubject(handoff.TargetSession))
+	}
 	retain := h.retain
 	if retain == nil {
 		retain = h.client.PublishRetained
@@ -157,8 +161,50 @@ func (e *handoffFailed) Error() string { return e.err.Error() }
 
 func (e *handoffFailed) Unwrap() error { return e.err }
 
+const sessionWakeHandoffScope = "session"
+
+func legionSessionWake(item contracts.Envelope, sessionID string) bool {
+	return item.HandoffScope == sessionWakeHandoffScope && sessionWakeAddress(item, sessionID)
+}
+
+func sessionWakeAddress(item contracts.Envelope, sessionID string) bool {
+	if sessionID == "" || item.Role != "" || item.Source != "agent" || !contracts.IsLegionDaemonSession(item.SourceSession) {
+		return false
+	}
+	key, direct := strings.CutPrefix(item.DedupeKey, contracts.AgentSendDedupeKey(sessionID, ""))
+	return direct && (contracts.IsLegionOutboxKey(key) || strings.HasPrefix(key, "legion-answer:"))
+}
+
+// The role may have changed since the daemon looked it up. Resolve the
+// registered session's own role without marking the mail as transferable.
+func (d *listenerDeps) holdsWakeRole(ctx context.Context, sessionID, sender string) (bool, error) {
+	if d.legionAgents == nil {
+		return false, errLegionRegistryNotOpen
+	}
+	agents := d.legionAgents.store()
+	if agents == nil {
+		return false, errLegionRegistryNotOpen
+	}
+	read, cancel := clock.WithShownTimeout(d.clk(), ctx, legionRegistryReadBound())
+	defer cancel()
+	agent, err := agents.Entry(read, sessionID)
+	if errors.Is(err, legionagents.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	project := strings.TrimPrefix(sender, contracts.LegionDaemonSessionPrefix)
+	if agent.LegionProject != legionclaim.ProjectToken(project) || !workflowRoleToken(agent.RoleToken) {
+		return false, nil
+	}
+	holder, _, err := readRoleClaimHolder(ctx, *d.delivery, agent.RoleToken)
+	return holder == sessionID, err
+}
+
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
+		!legionSessionWake(target.envelope, target.session) &&
 		(target.roleToken == "" || workflowRoleToken(target.roleToken))
 }
 
@@ -181,7 +227,7 @@ func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHand
 		return nil, false, nil
 	}
 	record.charge.published(handed.ack, nil)
-	if duplicate, err = answerHandedOff(ctx, h.client, record, sender, handed, item); err != nil {
+	if duplicate, err = answerHandedOff(ctx, h.client, record, sender, handed, item, target.keyedSend); err != nil {
 		return nil, false, &handoffFailed{session: handed.TargetSession, err: err}
 	}
 	return handed, duplicate, nil
@@ -197,13 +243,19 @@ func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage
 	}
 }
 
-func answerHandedOff(ctx context.Context, reader copyReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope) (duplicate bool, err error) {
+func answerHandedOff(ctx context.Context, reader copyReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope, keyedSend bool) (duplicate bool, err error) {
 	answered := sender.authorization.envelope(handed.Envelope)
 	if !handed.ack.Duplicate {
 		*item = answered
 		return false, nil
 	}
-	held, _, err := storedCopy(ctx, handoffCopies{reader}, handed.subject, handed.Envelope, handed.ack.Sequence)
+	subject := handed.subject
+	var copies copyReader = handoffCopies{reader}
+	if keyedSend {
+		subject = contracts.LegacyAgentSubject(handed.TargetSession)
+		copies = &keyedSessionSendCopies{copyReader: reader, item: handed.Envelope, session: handed.TargetSession}
+	}
+	held, _, err := storedCopy(ctx, copies, subject, handed.Envelope, handed.ack.Sequence)
 	if err != nil {
 		if handed.ack.Resent {
 			return false, mayBeOwnUnread{err}
@@ -212,6 +264,41 @@ func answerHandedOff(ctx context.Context, reader copyReader, record *requestReco
 	}
 	*item = answered
 	return record.answerStored(item, held, sender), nil
+}
+
+// A keyed Send and its hand-off compete for one JetStream acknowledgement.
+// Only the exact retained hand-off can answer as the session's original copy.
+type keyedSessionSendCopies struct {
+	copyReader
+	item    contracts.Envelope
+	session string
+	handoff *legionHandedOff
+}
+
+func (r *keyedSessionSendCopies) StoredCopyAt(ctx context.Context, seq uint64, subjects ...string) (bus.StoredMessage, error) {
+	agent := contracts.LegacyAgentSubject(r.session)
+	handoffSubject := listenerwire.LegionHandoffSubject("*", r.session)
+	stored, err := r.copyReader.StoredCopyAt(ctx, seq, append(subjects, handoffSubject)...)
+	if err != nil || !isLegionHandoffSubject(stored.Subject) || stored.MsgID != bus.KeyedMsgID(r.item, agent) {
+		return stored, err
+	}
+	var handoff listenerwire.LegionHandoff
+	if err := json.Unmarshal(stored.Data, &handoff); err != nil {
+		return stored, fmt.Errorf("decode the stored Legion hand-off: %w", err)
+	}
+	if handoff.TargetSession != r.session ||
+		sessionNamedBy(handoff.OriginalTopic) != r.session || handoff.Envelope.Topic != handoff.OriginalTopic ||
+		handoff.Envelope.Role != "" || handoff.Envelope.DedupeKey != r.item.DedupeKey ||
+		stored.Subject != listenerwire.LegionHandoffSubject(handoff.Project, handoff.TargetSession) {
+		return stored, errors.New("the retained Legion hand-off does not match the session Send")
+	}
+	data, err := json.Marshal(handoff.Envelope)
+	if err != nil {
+		return stored, fmt.Errorf("read the retained Legion hand-off envelope: %w", err)
+	}
+	r.handoff = &legionHandedOff{LegionHandoff: handoff, subject: stored.Subject}
+	stored.Subject, stored.Data = agent, data
+	return stored, nil
 }
 
 type handoffCopies struct{ copyReader }
@@ -282,6 +369,9 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if !workflowRoleToken(agent.RoleToken) {
+		return &agent, false, nil
 	}
 	answers, err = legionProjectAnswers(ctx, agents, agent.LegionProject)
 	return &agent, answers, err

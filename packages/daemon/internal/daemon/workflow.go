@@ -86,6 +86,8 @@ type workflowRuntime struct {
 	custodyRefusals                                         taskCustodyRefusals
 	stateDir                                                string
 	log                                                     *slog.Logger
+	answers                                                 *answering
+	roleApps                                                appauth.RoleApps
 	acts                                                    paneActs
 	conn                                                    atomic.Pointer[nats.Conn]
 	dialed                                                  func(name string)

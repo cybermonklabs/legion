@@ -94,6 +94,18 @@ func (s *Postgres) StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitte
 	return stored, nil
 }
 
+// SubmittedReviewsByRequest reads pending and committed submissions by their exact request keys.
+func (s *Postgres) SubmittedReviewsByRequest(ctx context.Context, tx pgx.Tx, issue string, requests []string) ([]SubmittedReview, error) {
+	rows, err := tx.Query(ctx, `select `+submittedReviewColumns+` from submitted_reviews
+		where issue = $1 and request = any($2::text[])`, issue, requests)
+	if err != nil {
+		return nil, fmt.Errorf("read review submissions of %s: %w", issue, err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SubmittedReview, error) {
+		return scanSubmittedReview(row)
+	})
+}
+
 func (s *Postgres) SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error {
 	if err := submitted.check(); err != nil {
 		return err

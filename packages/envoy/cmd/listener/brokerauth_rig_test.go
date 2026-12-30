@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type brokerRig struct {
@@ -512,6 +513,7 @@ var v1Walk = []struct {
 	{http.MethodPut, "/v1/legion/agents/sessions/<session>", "/v1/legion/agents/sessions/", `{"session_id":"<session>"}`},
 	{http.MethodGet, "/v1/legion/agents/roles/legion-infra-infra-3825-tester", "/v1/legion/agents/roles/", ""},
 	{http.MethodPut, "/v1/legion/projects/infra", "/v1/legion/projects/", `{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`},
+	{http.MethodPost, listenerwire.SessionWakeRoute, listenerwire.SessionWakeRoute, `{"action":"prepare","delivery":{"source_session":"<session>","target_session":"ses_wake_walk","key":"legion-outbox:1:1798471208157347","message":"a wake of the walk"}}`},
 	{http.MethodGet, "/v1/interests/<session>", "/v1/interests/", ""},
 	{http.MethodDelete, "/v1/interests/<session>", "/v1/interests/", ""},
 	{http.MethodGet, "/v1/sessions", "/v1/sessions", ""},

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -71,6 +72,15 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 	if target.machine.View().State == supervise.StateWorking {
 		s.refuseClaimInATurn(w, r, target.token, retryOp)
 		return
+	}
+	if target.by == supervise.AskedByController && target.machine.View().RunsNothing() {
+		ctx, decided := s.decision(r, target.token)
+		err := target.machine.ClearRunnerExitForControllerRetry(pg.Worker(ctx, pg.ClassAPI))
+		decided()
+		if err != nil {
+			s.operationFailure(w, r, target.by, "retry", target.token, err)
+			return
+		}
 	}
 	status, notRestarted, _, ok := s.retryStart(w, r, target.machine, target.token, false, target.by)
 	if !ok {

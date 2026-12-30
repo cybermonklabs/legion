@@ -373,3 +373,41 @@ func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *test
 		t.Fatalf("the registered conversation = %+v; want it as its registration wrote it, %+v", got, registered)
 	}
 }
+
+type brokenHistory struct {
+	stage string
+	cause error
+}
+
+func (s brokenHistory) RegisterConversation(context.Context, store.AgentConversation) (store.AgentConversation, error) {
+	panic("unexpected registration")
+}
+
+func (s brokenHistory) AgentConversations(context.Context, string) ([]store.AgentConversation, error) {
+	if s.stage == "read" {
+		return nil, s.cause
+	}
+	return nil, nil
+}
+
+func (s brokenHistory) HeldSessions(context.Context, string) ([]store.HeldSession, error) {
+	if s.stage == "held" {
+		return nil, s.cause
+	}
+	return nil, nil
+}
+
+func (s brokenHistory) ScanConversations(context.Context, []store.AgentConversation) (int, error) {
+	return 0, s.cause
+}
+
+func TestRestorationReturnsEveryIncompleteHistory(t *testing.T) {
+	for _, stage := range []string{"read", "held", "scan"} {
+		cause := errors.New(stage + " unavailable")
+		r := Recorder{Store: brokenHistory{stage, cause}, Harness: ompHarness, Now: time.Now, Log: (&logs{}).logger()}
+		claims := []supervise.Claim{{Role: claim.RoleTester, Session: "stopped", Project: legionProject}}
+		if err := r.Restore(t.Context(), legionProject, claims); !errors.Is(err, cause) {
+			t.Fatalf("history appeared ready despite %s failure: %v", stage, err)
+		}
+	}
+}

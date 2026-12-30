@@ -29,7 +29,8 @@ type mintedToken struct {
 	Permissions         map[string]string `json:"permissions"`
 	RepositorySelection string            `json:"repository_selection"`
 	Repositories        []struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		FullName string `json:"full_name"`
 	} `json:"repositories"`
 }
 
@@ -113,7 +114,8 @@ func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string,
 		return Lease{}, err
 	}
 	if !repo.IsZero() && (payload.RepositorySelection != "selected" || len(payload.Repositories) != 1 ||
-		!strings.EqualFold(payload.Repositories[0].Name, repo.Name())) {
+		!strings.EqualFold(payload.Repositories[0].Name, repo.Name()) ||
+		(payload.Repositories[0].FullName != "" && !strings.EqualFold(payload.Repositories[0].FullName, repo.String()))) {
 		return Lease{}, fmt.Errorf("%w: the GitHub App exchange did not restrict the token to %s", ErrNarrowingRefused, repo)
 	}
 	m.register(payload.Token, installation)

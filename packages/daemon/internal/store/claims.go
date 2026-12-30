@@ -629,6 +629,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
 	}
+	// The decision may still be waiting for its answer when the claim
+	// changes again. The new claim remembers only its latest predecessor.
+	if session := c.Abandoned.Session; session != "" && c.Issue != "" && !c.HoldsSession(session) {
+		if _, err := tx.Exec(ctx, `insert into abandoned_answer_sessions (claim, issue, role, session)
+			values ($1, $2, $3, $4) on conflict do nothing`, string(c.Token), c.Issue, string(c.Role), session); err != nil {
+			return false, fmt.Errorf("record abandoned session %s: %w", session, err)
+		}
+	}
 	return over, nil
 }
 

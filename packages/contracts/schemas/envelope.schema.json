@@ -80,6 +80,11 @@
       "$ref": "#/$defs/text",
       "description": "The role addressed by Dispatch, retained so the listener can find the message when the holder changes."
     },
+    "handoff_scope": {
+      "type": "string",
+      "enum": ["session"],
+      "description": "The listener sets this on a daemon wake that belongs to the original session. The wake cannot follow the role to another session."
+    },
     "payload_summary": { "$ref": "#/$defs/text" },
     "payload_ref": { "type": "string" },
     "payload": { "type": "string" },

@@ -359,8 +359,11 @@ func (b *liveDispatch) retainIssueUpdate(key string, seq int64, status, parent s
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
 	}
 	payload := map[string]any{
-		"key": key, "status": status, "title": key, "parent": parent, "rank": "U", "labels": liveDispatchLabels(issue.handed),
+		"key": key, "status": status, "title": key, "parent": nil, "rank": "U", "labels": liveDispatchLabels(issue.handed),
 		"last_seq": seq, "project": b.project, "resolved_repo": liveRepo, "external_links": []any{},
+	}
+	if parent != "" {
+		payload["parent"] = parent
 	}
 	if len(changed) > 0 {
 		payload["changed"] = changed

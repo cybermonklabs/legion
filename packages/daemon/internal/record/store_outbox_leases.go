@@ -179,10 +179,26 @@ func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding W
 	return s.ForgetProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
 }
 
-func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
-	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || '{"notice_recorded":true}'::jsonb
+// BindSessionWake keeps the open record's coordinates before a request may select a destination.
+func BindSessionWake(ctx context.Context, tx pgx.Tx, row OutboxRow, stream string, sequence uint64) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish ||
+		jsonb_build_object('stream_created', $3::text, 'stream_seq', $4::bigint)
+		where id = $1 and `+heldUnder("$2")+` and first_publish @> '{"wake_protocol":true}'::jsonb
+		and not first_publish ? 'stream_created'`, row.ID, row.LeaseToken, stream, sequence)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("bind the session wake of outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow, recipient string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish ||
+		jsonb_build_object('notice_recorded', true, 'notice_recipient', $3::text)
 		where id = $1 and `+heldUnder("$2")+` and first_publish is not null
-		and not first_publish ? 'notice_recorded'`, row.ID, row.LeaseToken)
+		and not first_publish ? 'notice_recorded'`, row.ID, row.LeaseToken, recipient)
 	return tag.RowsAffected() != 0, err
 }
 

@@ -47,10 +47,58 @@ _STATE_EVENT_WIRE = [
     "TestAnAdmissionStateEventNamesNoIssue",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE
+ANSWER_PROOF = {
+    "daemon_answer_proof_files_test": "TestAnswerProofFiles",
+    "daemon_answer_proof_postgres_test": "TestAnswerProofPostgres",
+    "daemon_answer_proof_broker_test": "TestAnswerProofBroker",
+}
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE + ANSWER_PROOF.values()
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    for name, test in ANSWER_PROOF.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = ["-test.run", anchored([test]), "-test.v"],
+            data = [
+                ":rig_executable",
+                "//packages/daemon/cmd/legion",
+                "//packages/daemon/internal/answer:answer_proof_engine_binary",
+                "//packages/daemon/internal/answerloop:answer_proof_binary",
+                "//packages/daemon/internal/githubtest/cmd/ghshim",
+                "//packages/dispatch-client:dispatch_js",
+            ] + ([
+                "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+                "//packages/envoy/cmd/listener:listener_test_plain",
+                "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+                "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
+            ] if test != "TestAnswerProofBroker" else []),
+            deadline = 60,
+            env = daemon_test_env | {
+                "LEGION_E2E_ANSWER_PROOF_BINARY": "$(rlocationpath //packages/daemon/internal/answerloop:answer_proof_binary)",
+                "LEGION_E2E_BROKER_CLI": "$(rlocationpath //packages/dispatch-client:dispatch_js)/dispatch.js",
+                "LEGION_TEST_ANSWER_CLI": "$(rlocationpath //packages/daemon/cmd/legion)",
+                "LEGION_TEST_ANSWER_DAEMON": "$(rlocationpath :rig_executable)",
+                "LEGION_TEST_ANSWER_ENGINE": "$(rlocationpath //packages/daemon/internal/answer:answer_proof_engine_binary)",
+                "LEGION_TEST_DISPATCH_JS": "$(rlocationpath //packages/dispatch-client:dispatch_js)/dispatch.js",
+                "LEGION_TEST_GHSHIM": "$(rlocationpath //packages/daemon/internal/githubtest/cmd/ghshim)",
+            },
+            services = ["nats_jetstream", "postgres_bun"],
+            shared = True,
+            # These targets run the native answer engine. Use answer_test's
+            # scheduling costs when they share a worker with other proofs.
+            tags = [
+                "cpu:4",
+                "resources:memory:2100",
+                "x86_64",
+            ],
+            tools = ["bun", "gh", "jj", "omp", "tmux"],
+        )
+
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",

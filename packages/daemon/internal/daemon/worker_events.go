@@ -60,7 +60,7 @@ func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, top
 	if r.queueWorkerEvent != nil && claim.IsIssueKey(row.Issue) {
 		r.describeRoleNotice(row, topic, payload, roles, &notice)
 	}
-	if notice.event.Kind == "" && published.Epoch == 0 {
+	if notice.event.Kind == "" && published.Epoch == 0 && (row.Kind != record.OutboxKindAgentMessage || published.Holder == "") {
 		return
 	}
 	if err := r.writeRoleNoticeAlone(ctx, row, notice); err != nil {
@@ -110,7 +110,7 @@ func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.Outb
 		r.logSuperseded(ctx, row, supersededRecordLine, superseded)
 		return nil
 	}
-	fresh, err := record.AcceptRoleNotice(ctx, tx, row)
+	fresh, err := record.AcceptRoleNotice(ctx, tx, row, notice.published.Holder)
 	if err != nil || !fresh || notice.event.Kind == "" {
 		return err
 	}
@@ -153,8 +153,15 @@ func (r *outbox) owedNotice(row record.OutboxRow) (roleNotice, bool) {
 	r.owedMu.Lock()
 	defer r.owedMu.Unlock()
 	notice, ok := r.owed[row.ID]
-	if !ok || (notice.lease != row.LeaseToken && (row.FirstPublish == nil || *row.FirstPublish != notice.sent)) {
+	if !ok {
 		return roleNotice{}, false
+	}
+	if notice.lease != row.LeaseToken {
+		first := row.FirstPublish
+		if first == nil || first.NoticeRecorded || first.DedupeKey != notice.sent.DedupeKey ||
+			first.Message != notice.sent.Message || first.Payload != notice.sent.Payload {
+			return roleNotice{}, false
+		}
 	}
 	return notice, true
 }

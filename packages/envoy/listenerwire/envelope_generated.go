@@ -30,6 +30,7 @@ type Envelope struct {
 	HolderEpoch       *int64                     `json:"holder_epoch,omitempty"`
 	MentionDedupeKeys map[string]string          `json:"mention_dedupe_keys,omitempty"`
 	Role              string                     `json:"role,omitempty"`
+	HandoffScope      string                     `json:"handoff_scope,omitempty"`
 	PayloadSummary    string                     `json:"payload_summary"`
 	PayloadRef        string                     `json:"payload_ref,omitempty"`
 	Payload           string                     `json:"payload,omitempty"`
@@ -97,6 +98,8 @@ func (e *Envelope) field(key string) any {
 		return &e.MentionDedupeKeys
 	case "role":
 		return &e.Role
+	case "handoff_scope":
+		return &e.HandoffScope
 	case "payload_summary":
 		return &e.PayloadSummary
 	case "payload_ref":
@@ -175,6 +178,13 @@ func (e Envelope) Validate() error {
 	case "agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon":
 	default:
 		return fmt.Errorf("source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon")
+	}
+	if e.HandoffScope != "" {
+		switch e.HandoffScope {
+		case "session":
+		default:
+			return fmt.Errorf("handoff_scope must be one of: session")
+		}
 	}
 	if e.Urgency != "" {
 		switch e.Urgency {

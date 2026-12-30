@@ -276,11 +276,16 @@ type OutboxRow struct {
 // FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role
 // that it is meant for, or 0 where any holder may take it.
 type FirstPublish struct {
-	Message   string `json:"message"`
-	Payload   string `json:"payload"`
-	DedupeKey string `json:"dedupe_key"`
-	Launch    uint64 `json:"launch,omitempty"`
-	Topic     string `json:"topic,omitempty"`
+	Message         string `json:"message"`
+	Payload         string `json:"payload"`
+	DedupeKey       string `json:"dedupe_key"`
+	Launch          uint64 `json:"launch,omitempty"`
+	Topic           string `json:"topic,omitempty"`
+	StreamCreated   string `json:"stream_created,omitempty"`
+	StreamSeq       uint64 `json:"stream_seq,omitempty"`
+	NoticeRecorded  bool   `json:"notice_recorded,omitempty"`
+	NoticeRecipient string `json:"notice_recipient,omitempty"`
+	WakeProtocol    bool   `json:"wake_protocol,omitempty"`
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {

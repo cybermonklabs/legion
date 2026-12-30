@@ -221,6 +221,37 @@ func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop,
 	return stops, nil
 }
 
+var ErrPauseCauseUnknown = errors.New("unknown pause cause")
+
+// PauseStoppedSession uses the end the supervisor committed with this
+// generation. An outstanding stop can also settle after an independent exit.
+func (s *Store) PauseStoppedSession(ctx context.Context, token claim.Token, session string) (bool, error) {
+	return ReadOnly(ctx, s.pool, "identify a pause-stopped conversation", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var held *bool
+		err := tx.QueryRow(ctx, `select case
+			when c.session_run->'pauseEnd'->>'session' = c.session
+				and c.session_run->'pauseEnd'->>'generation' = c.generation::text
+			then c.session_run->'pauseEnd'->>'id' = p.id::text
+			when exists (select from project_pause_stops s where s.pause_id = p.id and s.claim = c.token
+				and (s.ended_at is null or s.ended_as = 'stopped')) then null
+			else false end
+			from claims c join project_pauses p on p.project = split_part(c.issue, '-', 1) and p.ended_at is null
+			where c.token = $1 and c.session = $2 and c.state = 'queued' and c.locator is null`, string(token), session).Scan(&held)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if held == nil {
+			// A pre-upgrade stop can also have acknowledged an independent
+			// exit. Distinguish that ambiguity from a failed database read.
+			return false, fmt.Errorf("%w for %s: the active pause has no recorded end for session %s", ErrPauseCauseUnknown, token, session)
+		}
+		return *held, nil
+	})
+}
+
 func (s *Store) StoppedByAPause(ctx context.Context, token claim.Token) (int64, error) {
 	var pause int64
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

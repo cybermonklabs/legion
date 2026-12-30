@@ -23,6 +23,7 @@ go_library(
         "install.go",
         "issue_suspend.go",
         "issueworkdisk.go",
+        "launch_overlays.go",
         "launcher.go",
         "launcher_agent.go",
         "launcher_agent_login.go",

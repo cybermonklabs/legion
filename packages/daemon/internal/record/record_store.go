@@ -308,6 +308,7 @@ type Store interface {
 	ClaimGeneration(ctx context.Context, tx pgx.Tx, token claim.Token) (uint64, error)
 
 	StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) (SubmittedReview, error)
+	SubmittedReviewsByRequest(ctx context.Context, tx pgx.Tx, issue string, requests []string) ([]SubmittedReview, error)
 	SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	CompletedSubmittedReviewID(ctx context.Context, tx pgx.Tx, issue, request string) (int64, error)

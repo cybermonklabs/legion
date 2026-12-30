@@ -58,7 +58,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
 				}
 			}
-			return m.endNow(ctx, kind, release)
+			return m.endNow(ctx, kind, release, request.Pause)
 		}
 		if !m.deadTurn() {
 			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
@@ -82,7 +82,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.oweLaunchOfPauseEnd(ctx, request, cutShort); err != nil {
 		return m.cutShortEndFailed(request, cutShort, err)
 	}
-	if err := m.endNow(ctx, kind, release); err != nil {
+	if err := m.endNow(ctx, kind, release, request.Pause); err != nil {
 		return m.cutShortEndFailed(request, cutShort, err)
 	}
 	return nil
@@ -157,17 +157,21 @@ func (m *Machine) startCutShort() bool {
 	return m.startStopped && m.launchRecordsNoProcess()
 }
 
-func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error {
+func (m *Machine) endNow(ctx context.Context, kind endKind, release bool, pause int64) error {
 	if m.claim.Locator == nil {
-		return m.ended(ctx, kind, stopOwed)
+		return m.endedFor(ctx, kind, stopOwed, pause)
 	}
 	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), release: release}); err != nil {
 		return fmt.Errorf("end %s: %w", m.claim.Token, err)
 	}
-	return m.ended(ctx, kind, stopMade)
+	return m.endedFor(ctx, kind, stopMade, pause)
 }
 
 func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error {
+	return m.endedFor(ctx, kind, stops, 0)
+}
+
+func (m *Machine) endedFor(ctx context.Context, kind endKind, stops endStops, pause int64) error {
 	cause := kind.cause()
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
 	after := m.letGo(ctx, cause)
@@ -191,6 +195,13 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	if kind == askedStopEnd {
 		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
 		m.stopRow = 0
+	}
+	m.claim.SessionRun.PauseEnd = nil
+	if session != "" {
+		if kind != daemonEnd {
+			pause = 0
+		}
+		m.claim.SessionRun.PauseEnd = &PauseEnd{ID: pause, Session: session, Generation: m.claim.Generation}
 	}
 	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
 		m.endRetires = p.ID
@@ -402,7 +413,7 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 		}
 	case m.claim.State != StateQueued:
 		m.keepWakePlace()
-		if err := m.endNow(ctx, daemonEnd, false); err != nil {
+		if err := m.endNow(ctx, daemonEnd, false, 0); err != nil {
 			return err
 		}
 	}

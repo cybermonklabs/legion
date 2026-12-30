@@ -23,6 +23,7 @@ const (
 )
 
 type idleRigRoleAnswer struct {
+	EventID     string `json:"event_id"`
 	Kept        bool   `json:"kept"`
 	KeptReason  string `json:"kept_reason"`
 	KeptUntil   int64  `json:"kept_until"`
@@ -124,7 +125,13 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 
 func TestAMessageToARootArchitectWhoseOwnExitEndedItsSessionWakesItAndReachesIt(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}}, nil, idleRigExitedArchitect)
+	rig := newIdleRigWith(t, idleRigOptions{
+		Clock: supervise.RealClock{},
+		BeforeBoot: func(r *idleWakeRig) {
+			issue := r.issue(idleRigExitedArchitect)
+			r.board.retainStatusChange(issue.key, 1, "in_progress", "", true)
+		},
+	}, idleRigSeed{name: idleRigExitedArchitect, roles: []claim.Role{claim.RoleArchitect}})
 	issue := rig.issue(idleRigExitedArchitect)
 	architect := rig.startArchitect(issue)
 	token := rig.token(architect)
@@ -140,14 +147,29 @@ func TestAMessageToARootArchitectWhoseOwnExitEndedItsSessionWakesItAndReachesIt(
 		return claimHeldIn(c, supervise.StateQueued, nil) && c.Session == held.Session && c.Locator == nil
 	})
 	rig.awaitNoLiveRoleHolder(string(token))
+	if _, err := rig.pool.Exec(t.Context(), `
+		create table observed_wake_starts (id bigint not null, issue text not null, payload jsonb not null);
+		create function observe_wake_start() returns trigger language plpgsql as $$
+		begin
+			if new.kind = 'supervise' and new.payload->>'op' = 'start' and new.payload->>'wakeKind' <> '' then
+				insert into observed_wake_starts values (new.id, new.issue, new.payload);
+			end if;
+			return new;
+		end
+		$$;
+		create trigger observe_wake_start after insert on outbox
+		for each row execute function observe_wake_start()`); err != nil {
+		t.Fatalf("observe starts as their outbox rows are written: %v", err)
+	}
 
 	message := "a decision for the root architect whose own exit ended its session"
 	status, published := rig.listener.publish(map[string]any{
 		"topic": notify.RoleTopicPrefix + string(token), "message": message,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": "exited-architect-1",
 	})
-	if answer := idleRigRoleAnswerOf(t, published); status != http.StatusAccepted || !answer.Kept ||
-		(answer.KeptReason != idleRigRoleLapsed && answer.KeptReason != idleRigRoleUnclaimed) {
+	accepted := idleRigRoleAnswerOf(t, published)
+	if status != http.StatusAccepted || !accepted.Kept || accepted.EventID == "" ||
+		(accepted.KeptReason != idleRigRoleLapsed && accepted.KeptReason != idleRigRoleUnclaimed) {
 		t.Fatalf("the message's publish answered %d %s, want 202 kept for %q or %q: no live session holds the role",
 			status, published, idleRigRoleLapsed, idleRigRoleUnclaimed)
 	}
@@ -156,4 +178,36 @@ func TestAMessageToARootArchitectWhoseOwnExitEndedItsSessionWakesItAndReachesIt(
 		t.Errorf("the woken root architect of %s runs session %q, want the session it kept, %q", issue.key, got, held.Session)
 	}
 	idleRigDeliveredOnce(t, rig, architect, message)
+	var executed int64
+	if err := rig.pool.QueryRow(t.Context(), `select last_start_row from claims where token = $1`, token).Scan(&executed); err != nil {
+		t.Fatalf("read the start row recorded by the woken architect: %v", err)
+	}
+	var count int
+	var startID int64
+	var payload json.RawMessage
+	if err := rig.pool.QueryRow(t.Context(), `select count(*), coalesce(max(id), 0)
+		from observed_wake_starts where issue = $1 and payload->>'role' = 'architect'`, issue.key).Scan(&count, &startID); err != nil {
+		t.Fatalf("read starts of the woken architect: %v", err)
+	}
+	if count != 1 || startID != executed {
+		t.Fatalf("observed %d start rows ending at %d for %s; the woken architect records %d",
+			count, startID, token, executed)
+	}
+	if err := rig.pool.QueryRow(t.Context(), `select payload from observed_wake_starts where id = $1`, startID).Scan(&payload); err != nil {
+		t.Fatalf("read the executed start that woke the architect: %v", err)
+	}
+	requireWakeDeliveryID(t, payload, accepted.EventID)
+}
+
+func requireWakeDeliveryID(t *testing.T, payload json.RawMessage, want string) {
+	t.Helper()
+	var start struct {
+		WakeDeliveryID string `json:"wakeDeliveryId"`
+	}
+	if err := json.Unmarshal(payload, &start); err != nil {
+		t.Fatalf("read the start's delivery identity: %v", err)
+	}
+	if start.WakeDeliveryID != want {
+		t.Fatalf("the retained delivery %q and the architect start both exist, but the start carries %q", want, start.WakeDeliveryID)
+	}
 }

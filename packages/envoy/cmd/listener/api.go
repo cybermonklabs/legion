@@ -604,8 +604,15 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
 		item.Role = request.Role
+		if request.ConnectedOnly && sessionWakeAddress(item, targetSession) {
+			item.HandoffScope = sessionWakeHandoffScope
+		}
 		placed := placeSessionCopy(logger, &item, targetSession, request.Project, body.IdempotencyKey != "")
 		record.item = &item
+		if d.sessionWakeFencedStream != "" && legionSessionWake(item, targetSession) && wakeDeliveryKey(body.IdempotencyKey) {
+			record.refuse(w, http.StatusServiceUnavailable, outcomeBusUnavailable, "this session wake requires the fenced delivery route")
+			return
+		}
 		if err := item.ValidateSend(); err != nil {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
@@ -722,6 +729,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 		}
 		hasEntry := err == nil
+		keyedSessionSend := item.Role == "" && body.IdempotencyKey != ""
 		wakeOwed := false
 		var entryRead legionEntryRead
 		wake := func() {
@@ -735,7 +743,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if !hasEntry {
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
+				keyedSend: keyedSessionSend,
+				optedOut:  optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
 				hold: hold, unseen: sought.unseen,
 			}, record, sender, &item)
 			if errors.Is(handoffErr, errLegionEntryUnread) {
@@ -814,6 +823,21 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
+		if legionSessionWake(item, targetSession) {
+			if !daemonSendsAsItself(r, item) {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a session wake requires its project's daemon")
+				return
+			}
+			held, err := d.holdsWakeRole(ctx, targetSession, item.SourceSession)
+			if err != nil {
+				record.refuseBusUnavailable(w, err)
+				return
+			}
+			if !held || state != sessionStateConnected || recipientState != session.Live {
+				record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the original session is not connected and holding its role")
+				return
+			}
+		}
 		var original bus.StoredAck
 		var epoch, streamID string
 		send := request.DirectSend
@@ -839,7 +863,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
 		}
-		duplicate, err := publishHeld(ctx, d.client, placed.subject, publish, record, sender, &item)
+		var copies copyReader = d.client
+		var keyedCopies keyedSessionSendCopies
+		if keyedSessionSend {
+			keyedCopies = keyedSessionSendCopies{copyReader: d.client, item: item, session: targetSession}
+			copies = &keyedCopies
+		}
+		duplicate, err := publishHeld(ctx, copies, placed.subject, publish, record, sender, &item)
 		if err == nil && !original.Duplicate && original.Sequence != 0 {
 			originCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)
 			err := d.client.RecordDirectSendOrigin(originCtx,
@@ -853,6 +883,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if err != nil {
 			wake()
 			record.refuseBusUnavailable(w, err)
+			return
+		}
+		if keyedCopies.handoff != nil {
+			record.accept(w, handedOffSendResponse(item, body.ExpectsReply, keyedCopies.handoff, duplicate))
 			return
 		}
 		wake()
@@ -4042,6 +4076,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.HandleFunc("/v1/legion/agents/sessions/", legionAgentSessionHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents/roles/", legionAgentRoleHandler(d))
 	v1.HandleFunc("/v1/legion/projects/", legionProjectHandler(d, logger))
+	v1.HandleFunc(listenerwire.SessionWakeRoute, sessionWakeHandler(d, logger))
 
 	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), logger)

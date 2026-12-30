@@ -2,6 +2,7 @@ package agenthistory
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -67,17 +68,14 @@ func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
 	}
 }
 
-func (r Recorder) Restore(ctx context.Context, project string, claims []supervise.Claim) {
+func (r Recorder) Restore(ctx context.Context, project string, claims []supervise.Claim) error {
 	rows, err := r.Store.AgentConversations(ctx, project)
 	if err != nil {
-		if ctx.Err() == nil {
-			r.Log.Error("legion daemon could not read its conversation history to restore its claims' sessions", "error", err)
-		}
-		return
+		return fmt.Errorf("read conversation history for %s: %w", project, err)
 	}
 	held, err := r.Store.HeldSessions(ctx, project)
-	if err != nil && ctx.Err() == nil {
-		r.Log.Error("legion daemon could not read the sessions its claims recorded to restore them", "error", err)
+	if err != nil {
+		return fmt.Errorf("read held sessions for %s: %w", project, err)
 	}
 	started := make(map[string]time.Time, len(rows))
 	registeredToken := map[claim.Token]bool{}
@@ -163,12 +161,12 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 			restore(c, h.Session, "", earliest(before(c), h.RecordedAt).UTC())
 		}
 	}
-	if len(restored) == 0 {
-		return
+	if len(restored) > 0 {
+		if _, err := r.Store.ScanConversations(ctx, restored); err != nil {
+			return fmt.Errorf("restore %d recorded conversations for %s: %w", len(restored), project, err)
+		}
 	}
-	if _, err := r.Store.ScanConversations(ctx, restored); err != nil && ctx.Err() == nil {
-		r.Log.Error("legion daemon could not record the sessions of the claims it loaded", "sessions", len(restored), "error", err)
-	}
+	return nil
 }
 
 func claimOfToken(project string, token claim.Token) (supervise.Claim, bool) {

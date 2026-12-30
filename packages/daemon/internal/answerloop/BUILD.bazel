@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test")
 
 go_library(
     name = "answerloop",
@@ -27,6 +27,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/websearch",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/listenerwire",
     ],
 )
 
@@ -34,12 +35,14 @@ go_test(
     name = "answerloop_test",
     srcs = [
         "classify_test.go",
+        "compacted_models_test.go",
         "delivery_test.go",
         "dispatch_test.go",
         "engine_test.go",
         "forward_answer_test.go",
         "loop_test.go",
         "pause_test.go",
+        "registered_architect_live_test.go",  # keep
         "released_test.go",
         "rig_test.go",
         "websearch_test.go",
@@ -50,11 +53,13 @@ go_test(
     ],
     embed = [":answerloop"],
     race = "on",  # keep
-    services = ["postgres"],
+    services = ["postgres_bun"],
     tags = ["x86_64"],  # keep
     tools = ["omp"],  # keep
     deps = [
+        "//packages/daemon/internal/agenthistory",
         "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/answerrunner",  # keep
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
@@ -75,9 +80,19 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testtmp",  # keep
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/websearch",
         "//packages/daemon/internal/workerevent",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# keep
+go_tagged_inner(
+    name = "answer_proof_binary",
+    of = "answerloop_test",
+    standalone = True,
+    tag = "e2e",
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )

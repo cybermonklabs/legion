@@ -46,6 +46,10 @@ type overrides struct {
 	wakePaceClock           supervise.Clock
 	getenv                  func(string) string
 	environ                 []string
+	startConversationProxy startConversationProxy // nil starts a real Cloud SQL proxy
+	// answerLaunch supplies the boot wait and relay executable. A zero value uses both defaults.
+	answerLaunch answerLaunchOptions
+
 	orphanSweep             time.Duration
 	outboxSweep             time.Duration
 	podLoadSettle           time.Duration
@@ -176,6 +180,8 @@ type plan struct {
 	sessionLost             func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault       func(c supervise.Claim, detail string)
 	providerErrorRunReached func(c supervise.Claim, reason string)
+	answers                 answersReads
+
 	claimWriteRefused       func(supervise.WriteRefusal)
 	tools                   map[string]string
 	project                 string
@@ -184,6 +190,7 @@ type plan struct {
 	secrets                 map[string]string
 	listener                listenerCredential
 	roleSide                notify.Roles
+	answerDelegations       *answerDelegations
 	nats                    natsConnection
 	instructions            string
 	instructionsCopies      *instructionsCopies
@@ -325,6 +332,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		commandPrompts: commandComposer,
+		answers:        reads.answers,
 		tools:          reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:   o.releaseTiming,

@@ -191,6 +191,46 @@ func TestLegionProjectRouteStoresTheAnsweringRecord(t *testing.T) {
 	}
 }
 
+func TestControllerIsExcludedBySessionAndRoleBeforeTheHandoff(t *testing.T) {
+	rig := newHandoffRig(t, 0)
+	const controller = "ses-controller"
+	const controllerToken = "legion-infra-controller"
+	entry := strings.Replace(legionEntry(controller, "", "controller", "2026-10-26T03:00:00Z"), "legion-infra--controller", controllerToken, 1)
+	rig.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/"+controller, entry)
+	rig.register(t, handoffArchitect, "INFRA-204", "architect", "2026-10-26T03:00:00Z")
+	rig.beat(t, true, time.Now())
+	for _, row := range []struct {
+		session, role string
+		eligible      bool
+	}{{controller, controllerToken, false}, {handoffArchitect, handoffRoleToken, true}} {
+		if _, got := rig.handoff.handsOffSession(t.Context(), row.session, soughtSession{state: session.Gone}, nil); got != row.eligible {
+			t.Errorf("direct handoff lookup of %s = %t, want %t", row.session, got, row.eligible)
+		}
+		for _, byRole := range []bool{false, true} {
+			target := legionHandoffTarget{session: row.session}
+			topic := contracts.LegacyAgentSubject(row.session)
+			if byRole {
+				target.session, target.roleToken = "", row.role
+				topic = contracts.RoleTopicPrefix + row.role
+			}
+			target.envelope = envelopeFor(topic, "handoff."+row.session+fmt.Sprint(byRole), "agent")
+			h, err := rig.handoff.handOffToLegion(t.Context(), target)
+			if err != nil || (h != nil) != row.eligible {
+				t.Errorf("session %s by role=%t: handed off=%t, err=%v", row.session, byRole, h != nil, err)
+			}
+			if h != nil && (h.TargetSession != row.session || h.RoleToken != row.role) {
+				t.Errorf("listener changed recipient: session=%s, role=%s", h.TargetSession, h.RoleToken)
+			}
+		}
+	}
+	if n, _ := handoffs(t, rig.client, controller); n != 0 {
+		t.Errorf("controller entered the real handoff stream %d times", n)
+	}
+	if n, _ := handoffs(t, rig.client, handoffArchitect); n != 2 {
+		t.Errorf("original architect got %d handoffs, want both direct and role", n)
+	}
+}
+
 func TestHandOffToLegionHandsAStoppedAgentToItsDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, 0)

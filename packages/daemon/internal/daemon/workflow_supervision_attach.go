@@ -3,12 +3,14 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -105,6 +107,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
 	w.releaseStopped = supervision.releaseStopped
 	w.outbox.releaseStopped = w.releaseStopped
+	w.outbox.sessionWakeSender = publisher
+	w.outbox.wakeHistory = func() *intake.Consumers { return w.consumers }
+	w.outbox.sessionWakeOutcomes = os.Getenv("LEGION_SESSION_WAKE_OUTCOMES") == "1"
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts, w.outbox.sendAlerts = w.alerts, supervision.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)

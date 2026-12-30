@@ -255,15 +255,22 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 		t.Fatalf("a replay with the loop off = %+v, %v; want it failed, the record left open", answer, err)
 	}
 	var replayed Handoff
-	records.Handoff = func(_ context.Context, h Handoff, _ []byte) (bool, error) {
+	blocked := NewHandoffGate(func(_ context.Context, h Handoff, _ []byte) (bool, error) {
 		replayed = h
 		return false, nil
-	}
-	on, err := NewGiveUps(records)
+	})
+	blocked.Restored(errors.New("history scan failed"))
+	records.Handoff = blocked.Receive
+	notReady, err := NewGiveUps(records)
 	if err != nil {
-		t.Fatalf("NewGiveUps: %v", err)
+		t.Fatal(err)
 	}
-	answer, err = on.Replay(ctx, record.IntakeSelector{Consumer: consumer, ThroughSeq: seq}, "operator")
+	answer, err = notReady.Replay(ctx, record.IntakeSelector{ID: given.ID}, "operator")
+	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayFailed || answer.Remaining != 1 || !strings.Contains(answer.Replayed[0].Error, "history scan failed") || replayed.TargetSession != "" {
+		t.Fatalf("operator replay closed a handoff before history was available: %+v, %v", answer, err)
+	}
+	blocked.Restored(nil)
+	answer, err = notReady.Replay(ctx, record.IntakeSelector{Consumer: consumer, ThroughSeq: seq}, "operator")
 	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayApplied || answer.Remaining != 0 {
 		t.Fatalf("a replay through the loop = %+v, %v; want the hand-off applied", answer, err)
 	}
@@ -405,5 +412,44 @@ func TestADispatchAskAnswerAndReplyReadAsTheirHandOffCarriesThem(t *testing.T) {
 	closed.Payload.AskWaitingOn = ""
 	if !closed.HandsTurnBack() {
 		t.Fatal("a person's reply under a closed ask does not hand it back; want it to")
+	}
+}
+
+func TestBothHandoffPathsWaitForSuccessfulRestoration(t *testing.T) {
+	ctx := t.Context()
+	pool := migratedPool(t)
+	now := time.Now().UTC()
+	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
+	consumer := handoffConsumerName(captureToken)
+	data := handoffJSON(t, captureToken, "ses_tester")
+	message := newDelivery(t, consumer, listenerwire.LegionHandoffSubject(captureToken, "ses_tester"), data, 49, now)
+	calls := 0
+	handle := func(_ context.Context, h Handoff, payload []byte) (bool, error) {
+		calls++
+		if h.TargetSession != "ses_tester" || !bytes.Equal(payload, data) {
+			t.Error("handoff changed during recovery")
+		}
+		return false, nil
+	}
+	failed := NewHandoffGate(handle)
+	pending, cancel := context.WithCancel(ctx)
+	cancel()
+	if dropped, err := failed.Receive(pending, Handoff{}, nil); err == nil || dropped || calls != 0 {
+		t.Fatalf("intake consulted history before restoration: calls=%d, dropped=%t, err=%v", calls, dropped, err)
+	}
+	failed.Restored(errors.New("failed to scan the stored sessions"))
+	if deliverHandoff(ctx, message, run, failed.Receive) || calls != 0 {
+		t.Fatal("intake acknowledged a failed restoration")
+	}
+	if acks, terms, naks := message.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
+		t.Fatalf("while history was unavailable: ack=%d term=%d nak=%v", acks, terms, naks)
+	}
+	failed.Restored(nil)
+	redelivery := message.deliveredAgain(2)
+	if !deliverHandoff(ctx, redelivery, run, failed.Receive) || calls != 1 {
+		t.Fatalf("the restored intake did not receive the original payload once: %d", calls)
+	}
+	if acks, terms, naks := redelivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
+		t.Fatalf("after restoration: ack=%d term=%d nak=%v", acks, terms, naks)
 	}
 }

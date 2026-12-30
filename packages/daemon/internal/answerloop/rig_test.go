@@ -374,10 +374,19 @@ func newRig(t *testing.T) *rig {
 			r.refused[key] = true
 		}
 		down := req.Path == "/v1/messages/publish" && r.busDown
+		held := r.held
 		holder := r.holder
 		unknown := req.Path == "/v1/messages/send" && r.unknown[fmt.Sprint(req.Body["target_session"])]
 		r.mu.Unlock()
 		switch {
+		case req.Path == "/v1/messages/send" && req.Body["connected_only"] == true:
+			target := fmt.Sprint(req.Body["target_session"])
+			if held || (holder != "" && holder != target) {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"recipient":%q,"state":"connected","recipient_state":"live"}`, target)
+			return
 		case refused:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no holder","reason":"unclaimed"}`))
@@ -472,7 +481,7 @@ func (r *rig) conversation(session string, token claim.Token, minute int) string
 	}
 	started := testNow.Add(time.Duration(minute) * time.Minute)
 	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
-		Session: session, Project: project, Issue: "LEGION-9", Role: claim.RoleTester, Token: token,
+		Session: session, Project: r.cfg.Project, Issue: "LEGION-9", Role: claim.RoleTester, Token: token,
 		Harness: runtime.BackendOmp, Location: path, StartedAt: started, RecordedAt: started,
 	}); err != nil {
 		r.t.Fatal(err)

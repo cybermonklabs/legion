@@ -98,6 +98,7 @@ type GateRequest struct {
 	Attempts       int               `json:"attempts,omitempty"`
 	Contract       int               `json:"contract"`
 	RoleReferences string            `json:"role_references,omitempty"`
+	SessionStorage bool              `json:"session_storage,omitempty"`
 }
 
 type WarmCodegraphRequest struct {

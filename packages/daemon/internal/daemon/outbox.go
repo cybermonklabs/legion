@@ -80,6 +80,9 @@ type outbox struct {
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
 	reportSender          func(context.Context, notify.Message) error
+	sessionWakeSender     sessionWakePublisher
+	wakeHistory           func() *intake.Consumers
+	sessionWakeOutcomes   bool
 	queueWorkerEvent      workerEventQueue
 	owedMu                sync.Mutex
 	owed                  map[int64]roleNotice
@@ -290,6 +293,14 @@ func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, com
 		return record.FirstPublish{}, false, fmt.Errorf("encode the payload of outbox row %d: %w", row.ID, err)
 	}
 	composed.Payload = string(encoded)
+	if row.Kind == record.OutboxKindAgentMessage && r.wakeHistory != nil {
+		created, sequence, err := r.wakeHistory().WakePosition(ctx)
+		if err != nil {
+			return record.FirstPublish{}, false, fmt.Errorf("record stream position before wake %d: %w", row.ID, err)
+		}
+		composed.StreamCreated = created.UTC().Format(time.RFC3339Nano)
+		composed.StreamSeq = sequence
+	}
 	var kept record.FirstPublish
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
@@ -548,6 +559,16 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		var follow func(context.Context, pgx.Tx) error
 		if row.Kind == record.OutboxKindRoleMessage {
 			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
+		}
+		if row.Kind == record.OutboxKindAgentMessage {
+			// The one follow-up of a refused message for a released agent is the person's decision
+			// it carries, which would otherwise reach nobody (passRefusedDecision). It is passed in
+			// a transaction of its own before the finish, as at the row's other undelivered ends,
+			// and marked by the decision's id, so a run whose finish does not commit passes nothing
+			// again.
+			if err := r.passRefusedDecision(ctx, row); err != nil {
+				return err
+			}
 		}
 		return r.endRefused(ctx, row, follow, told, false)
 	}
@@ -877,6 +898,9 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
 			return err
 		}
+		if errors.Is(cause, errSessionWakeReservation) {
+			return r.records.HoldOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, storetext.FarSideError(cause.Error()))
+		}
 		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
@@ -923,7 +947,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 }
 
 func messageRefused(kind record.OutboxKind, err error) bool {
-	if kind == record.OutboxKindReportReturn {
+	if kind == record.OutboxKindReportReturn || kind == record.OutboxKindAgentMessage {
 		return errors.Is(err, notify.ErrRefused)
 	}
 	var refused notify.ErrMessageRefused
@@ -1094,6 +1118,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.capPrompt(ctx, row, value)
 	case record.UpdateAsk:
 		return r.updateAsk(ctx, row, value)
+	case record.AgentMessage:
+		return r.agentMessage(ctx, row, value)
 	case record.DesignNewsReconcile:
 		return r.designChanges(ctx, row)
 	case record.StateChange, record.StateAdmission, record.StateBoot:

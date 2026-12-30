@@ -1,0 +1,22 @@
+[
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"dispatch.comment_reply","origin":"origin\n1","key":"819a01976baa909d237fba5a186072fb"},
+  {"recipient":"role:réview<&>2","delivery":"delivery\"one","route":"dispatch.comment_reply","origin":"origin\n1","key":"252bc09395b99bafc2d9701a026a3c35"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one2","route":"dispatch.comment_reply","origin":"origin\n1","key":"61e871669ad1519521d2332811815556"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"dispatch.comment_reply-variant","origin":"origin\n1","key":"c0dee88d53ee8158fd90dcdec5efdddc"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"dispatch.comment_reply","origin":"origin\n12","key":"93e5c26b8904f878eb381902bf08d4c2"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"dispatch.message_reply","origin":"origin\n1","key":"a62f5a5d804e368cb062a55ac43180cd"},
+  {"recipient":"role:réview<&>2","delivery":"delivery\"one","route":"dispatch.message_reply","origin":"origin\n1","key":"8cf8c837cd98040fa0794533c75348b7"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one2","route":"dispatch.message_reply","origin":"origin\n1","key":"e7413da52bfe867f1fb4e7766b168ca0"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"dispatch.message_reply-variant","origin":"origin\n1","key":"81b6e8d65476ddac920ce7718dcae5c8"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"dispatch.message_reply","origin":"origin\n12","key":"e0e289db65a666dc43e2c235be02a2db"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"envoy.send","origin":"origin\n1","key":"b15d02cdb468262f3621e658ecc3e475"},
+  {"recipient":"role:réview<&>2","delivery":"delivery\"one","route":"envoy.send","origin":"origin\n1","key":"a024602ffb4b8bfbe4e6971411765865"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one2","route":"envoy.send","origin":"origin\n1","key":"d2dcbcf5b440c943a547c5af4d57b6c8"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"envoy.send-variant","origin":"origin\n1","key":"52bea0acd32e8932cb396969e8bf69ec"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"envoy.send","origin":"origin\n12","key":"8bcca71a335a4cb4df365f531c1299ea"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"envoy.publish","origin":"origin\n1","key":"c933634f37ce700caeb3efad38b4665b"},
+  {"recipient":"role:réview<&>2","delivery":"delivery\"one","route":"envoy.publish","origin":"origin\n1","key":"7c70485962d4b170a8c40579160a0ff9"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one2","route":"envoy.publish","origin":"origin\n1","key":"4b8812ad555bcf074e763ca631ff4500"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"envoy.publish-variant","origin":"origin\n1","key":"e02301f239975964fbfb98d0239d79e9"},
+  {"recipient":"role:réview<&>","delivery":"delivery\"one","route":"envoy.publish","origin":"origin\n12","key":"a8c3935a7e158c252dcf5733c68c340b"}
+]

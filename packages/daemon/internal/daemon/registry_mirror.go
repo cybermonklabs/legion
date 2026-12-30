@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agenthistory"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -39,28 +41,47 @@ func registryRecorder(cfg config.Config, p plan, st *store.Store, log *slog.Logg
 	return recorder
 }
 
-func everyClaimOf(ctx context.Context, st *store.Store, project string, log *slog.Logger) []supervise.Claim {
-	claims, err := st.EveryClaimOfProject(ctx, project)
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Error("legion daemon could not read its claims to restore their sessions", "error", err)
-		}
-		return nil
+func (s *supervision) startRegistry() {
+	ctx := s.supervisor.ctx
+	var ready <-chan struct{}
+	if restore := s.restoreRegistry; restore != nil {
+		restored := make(chan struct{})
+		ready = restored
+		s.wg.Go(func() {
+			for attempt := 1; ctx.Err() == nil; attempt++ {
+				err := restore(ctx)
+				if err == nil {
+					close(restored)
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				delay := min(backoff.Wait(2*time.Second, attempt), time.Minute)
+				s.log.Warn("conversation history could not be restored; trying again", "error", err, "retryIn", delay)
+				if backoff.Sleep(ctx, delay) != nil {
+					return
+				}
+			}
+		})
 	}
-	return claims
+	if mirror := s.recorder.Mirror; mirror != nil {
+		s.wg.Go(func() { mirror.Run(ctx, ready) })
+	}
 }
 
-func controllerOfRecord(ctx context.Context, st *store.Store, project string, log *slog.Logger) []supervise.Claim {
-	record, found, err := st.Controller(ctx, project)
+func recordedClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
+	claims, err := st.EveryClaimOfProject(ctx, project)
 	if err != nil {
-		if ctx.Err() == nil {
-			log.Error("legion daemon could not read its controller record to restore its controller's session", "error", err)
-		}
-		return nil
+		return nil, fmt.Errorf("read the project's claims for conversation restore: %w", err)
 	}
-	if !found || record.Session == "" {
-		return nil
+	controller, found, err := st.Controller(ctx, project)
+	if err != nil {
+		return nil, fmt.Errorf("read the controller for conversation restore: %w", err)
 	}
-	return []supervise.Claim{{Token: claim.ControllerToken(project), Project: project, Role: claim.RoleController,
-		Session: record.Session, LastReady: record.RegisteredAt}}
+	if found && controller.Session != "" {
+		claims = append(claims, supervise.Claim{Token: claim.ControllerToken(project), Project: project,
+			Role: claim.RoleController, Session: controller.Session, LastReady: controller.RegisteredAt})
+	}
+	return claims, nil
 }

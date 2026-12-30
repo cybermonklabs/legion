@@ -467,10 +467,10 @@ func TestTheRecorderRecordsTheControllersRegistrationAndTheMirrorPutsIt(t *testi
 
 func runMirror(t *testing.T, server *httptest.Server, st Store, log *logs) (*Mirror, *fakeClock) {
 	t.Helper()
-	return runMirrorOf(t, server, MirrorConfig{Answering: true, Store: st, Log: log.logger()})
+	return runMirrorOf(t, server, MirrorConfig{Answering: true, Store: st, Log: log.logger()}, nil)
 }
 
-func runMirrorOf(t *testing.T, server *httptest.Server, cfg MirrorConfig) (*Mirror, *fakeClock) {
+func runMirrorOf(t *testing.T, server *httptest.Server, cfg MirrorConfig, restored <-chan struct{}) (*Mirror, *fakeClock) {
 	t.Helper()
 	clock := newFakeClock()
 	cfg.BaseURL, cfg.Token, cfg.Project, cfg.Clock = server.URL+"/", listenerToken, legionProject, clock
@@ -479,7 +479,7 @@ func runMirrorOf(t *testing.T, server *httptest.Server, cfg MirrorConfig) (*Mirr
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		m.Run(ctx)
+		m.Run(ctx, restored)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -726,6 +726,41 @@ func TestTheHeartbeatIsWrittenEveryMinute(t *testing.T) {
 	}
 }
 
+func TestTheMirrorAdvertisesAnsweringAfterItsHistoryIsRestored(t *testing.T) {
+	t.Parallel()
+	listener, server := newStandIn(t)
+	st := &fakeStore{rows: []store.AgentConversation{testerRow(t, "ses-indexed", 0)}}
+	restored := make(chan struct{})
+	_, clock := runMirrorOf(t, server, MirrorConfig{Answering: true, Store: st, Log: (&logs{}).logger()}, restored)
+	clock.wait(t)
+	batches, _, beats := listener.snapshot()
+	if len(beats) != 1 || beats[0].Answering || len(batches) != 1 || len(batches[0]) != 1 || batches[0][0].SessionID != "ses-indexed" {
+		t.Fatalf("while restoring: heartbeats %+v and batches %+v, want a false heartbeat and the previously indexed session", beats, batches)
+	}
+	recovered := testerRow(t, "ses-recovered", -1)
+	recovered.Source = store.ConversationScanned
+	st.mu.Lock()
+	st.rows = append(st.rows, recovered)
+	st.mu.Unlock()
+	listener.setStatus("batch", http.StatusServiceUnavailable)
+	close(restored)
+	retry := clock.wait(t)
+	batches, _, beats = listener.snapshot()
+	if retry.d < time.Second || retry.d > 2*time.Second || len(batches) != 1 || len(beats) != 1 || beats[0].Answering {
+		t.Fatalf("while the restored batch is unavailable: retry %s, batches %+v and heartbeats %+v", retry.d, batches, beats)
+	}
+	listener.setStatus("batch", 0)
+	clock.fire(retry)
+	clock.wait(t)
+	batches, _, beats = listener.snapshot()
+	if len(beats) != 2 || !beats[1].Answering {
+		t.Fatalf("after restoration: heartbeats %+v, want a second heartbeat advertising answering", beats)
+	}
+	if len(batches) != 2 || !slices.ContainsFunc(batches[1], func(entry Entry) bool { return entry.SessionID == "ses-recovered" }) {
+		t.Fatalf("after restoration: batches %+v, want the recovered session mirrored without a Put", batches)
+	}
+}
+
 func TestTheHeartbeatSaysNotAnsweringWhileTheLoopDoesNotRun(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -737,7 +772,7 @@ func TestTheHeartbeatSaysNotAnsweringWhileTheLoopDoesNotRun(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener, server := newStandIn(t)
-			_, clock := runMirrorOf(t, server, MirrorConfig{Store: tc.store, Log: (&logs{}).logger()})
+			_, clock := runMirrorOf(t, server, MirrorConfig{Store: tc.store, Log: (&logs{}).logger()}, nil)
 			var times []string
 			for range 2 {
 				times = append(times, clock.Now().UTC().Format("2006-01-02T15:04:05.000Z"))
@@ -849,10 +884,10 @@ func TestAnyOtherFailureIsRetriedOnABackoff(t *testing.T) {
 	clock.fire(w)
 	w = clock.wait(t)
 	batches, _, beats := listener.snapshot()
-	if len(batches) != 1 || len(beats) != 1 {
-		t.Errorf("batches %+v and heartbeats %+v, want the history written once the listener recovered, and one heartbeat within the minute", batches, beats)
+	if len(batches) != 1 || len(beats) != 2 || beats[0].Answering || !beats[1].Answering {
+		t.Errorf("batches %+v and heartbeats %+v, want answering off while the batch fails and on once it recovers", batches, beats)
 	}
-	if w.d <= 50*time.Second {
-		t.Errorf("the mirror waits %s with everything written, want the rest of the heartbeat's minute", w.d)
+	if w.d != time.Minute {
+		t.Errorf("the mirror waits %s after advertising recovery, want one heartbeat period", w.d)
 	}
 }

@@ -102,6 +102,9 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause, owed []st
 	}
 	p.launchOwedWithNoStartRow(ended, owed)
 	p.applyResumePass(ctx, ended, fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID))
+	if a := p.workflow.answers; a != nil && a.loop != nil {
+		a.loop.Poke()
+	}
 	if r := p.workflow.outboxWake.Load(); r != nil {
 		r.wakeUnfinished(ctx)
 	}
@@ -207,7 +210,10 @@ func (p *projectPause) askBootStops(ctx context.Context, open store.Pause, claim
 }
 
 func pausable(c supervise.Claim, held store.Pause) bool {
-	return !c.Gone() && !c.ProjectReleased() && (held.HoldsController() || !claim.IsController(c.Role, c.Issue, c.Tree))
+	// Match liveClaimsOf. A session already queued without a process was
+	// not stopped by this pause, even when supervision still knows it.
+	return (!c.RunsNothing() || c.Locator != nil) && !c.Gone() && !c.ProjectReleased() &&
+		(held.HoldsController() || !claim.IsController(c.Role, c.Issue, c.Tree))
 }
 
 func stopTokens(stops []store.PauseStopClaim) []string {

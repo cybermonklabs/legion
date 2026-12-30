@@ -46,6 +46,7 @@ var envelopeWireShape = envelopeShape{kind: "object", fields: []envelopeShape{
 	{key: "holder_epoch", kind: "integer", minimum: 1, maximum: 9007199254740991, rule: "must be a whole number from 1 to 9007199254740991"},
 	{key: "mention_dedupe_keys", kind: "object", items: &envelopeShape{kind: "string"}},
 	{key: "role", kind: "string", text: true},
+	{key: "handoff_scope", kind: "string", values: []string{"\"session\""}},
 	{key: "payload_summary", required: true, kind: "string", text: true},
 	{key: "payload_ref", kind: "string"},
 	{key: "payload", kind: "string"},

@@ -345,3 +345,30 @@ func scanQuestions(rows pgx.Rows, inserted *bool) ([]AnswerQuestion, error) {
 	}
 	return found, nil
 }
+
+// BeginRunnerWrite records that the sidecar may write a claim's session. It must commit before
+// the relay starts. A previous invocation with no exit evidence keeps its reservation.
+func (s *Store) BeginRunnerWrite(ctx context.Context, token claim.Token) (bool, error) {
+	var inserted bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `INSERT INTO answer_runner_writes (claim_token) VALUES ($1) ON CONFLICT DO NOTHING`, token)
+		inserted = tag.RowsAffected() == 1
+		return err
+	})
+	return inserted && err == nil, err
+}
+
+func (s *Store) RunnerWritePending(ctx context.Context, token claim.Token) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read the answer runner's claim", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var pending bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM answer_runner_writes WHERE claim_token = $1)`, token).Scan(&pending)
+		return pending, err
+	})
+}
+
+func (s *Store) FinishRunnerWrite(ctx context.Context, token claim.Token) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM answer_runner_writes WHERE claim_token = $1`, token)
+		return err
+	})
+}
