@@ -22,7 +22,7 @@ import {
   updateClocks,
 } from "./document-frames";
 import { untilRoutesSeeRequests } from "./held-press";
-import { clickWithRendererDiagnosis, settledState } from "./settled";
+import { clickWithRendererDiagnosis, setExpanded, settledState } from "./settled";
 import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
@@ -298,6 +298,17 @@ export async function typeAtEnd(page: Page, text: string): Promise<void> {
 
 export function marginCard(page: Page, id: string): Locator {
   return page.locator(`[data-margin-item="${id}"]`);
+}
+
+export async function openMarginCard(page: Page, id: string): Promise<Locator> {
+  await expect(page.getByRole("article", { exact: true, name: "Document" })).toHaveAttribute(
+    "data-document-drawn",
+    "true"
+  );
+  const card = marginCard(page, id);
+  const toggle = card.getByRole("button", { expanded: false }).first();
+  await setExpanded("the margin thread", toggle, "open", card);
+  return card;
 }
 
 export function openedThreadCard(page: Page, project: string, rootId: string): Locator {
