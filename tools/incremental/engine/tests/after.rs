@@ -221,3 +221,34 @@ fn a_record_serves_whether_the_unit_comes_after_another_or_not() {
         assert!(ends.len() == 3 && ends.values().all(|end| *end == KEPT), "{ends:?}");
     }
 }
+
+/// `first` needs `reader`, and writes its output `seen/first` from `in/first`; `reader` reads `seen/first`. An order of
+/// `reader` after `first` closes a circle and is dropped, but `reader` still reads from `first`: where `first` writes another
+/// `seen/first` after `reader` was decided, `reader` is decided again in that run, as it is without the order.
+#[test]
+fn a_unit_whose_order_is_dropped_is_decided_again_where_the_other_wrote_what_it_reads() {
+    for reader in [unit("reader"), after("reader", &["first"])] {
+        let scratch = Scratch::new();
+        scratch.write("in/first", "1");
+        let units = vec![needs("first", &["reader"]), reader.clone()];
+        let run = |name: &str| match name {
+            "first" => {
+                scratch.write("seen/first", &scratch.read("in/first"));
+                with_path(done(name, vec![Asked::Alone(file("in/first"))]), "text", "seen/first")
+            }
+            _ => {
+                let seen = fs::read_to_string(scratch.path("seen/first")).unwrap_or_default();
+                scratch.write("out/reader", &seen);
+                with_path(done(name, vec![Asked::Alone(file("seen/first"))]), "text", "out/reader")
+            }
+        };
+        let mut plugin = Closures::new(units, |_: Option<&str>, asked: &Question| yes(asked), run);
+        let settled = (0..4).map(|_| scratch.drive(&mut plugin)).last().unwrap();
+        assert!(settled.values().all(|end| *end == KEPT), "{:?}: {settled:?}", reader.after);
+        assert_eq!(scratch.read("out/reader"), "1", "{:?}", reader.after);
+        scratch.write("in/first", "2");
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("seen/first"), "2", "{:?}: {ends:?}", reader.after);
+        assert_eq!(scratch.read("out/reader"), "2", "{:?}: reader kept what it read before: {ends:?}", reader.after);
+    }
+}
