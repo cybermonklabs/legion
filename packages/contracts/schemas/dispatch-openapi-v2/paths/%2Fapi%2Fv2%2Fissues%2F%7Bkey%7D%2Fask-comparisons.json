@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Start the comparison of a question that a session is about to ask on an issue with those that a person already answered. The body is the create's (POST /api/v2/issues/{key}/asks) with id, a UUID that the caller makes, and without comparison, force and unread. It refuses what the create refuses, with the create's code (404 ISSUE_NOT_FOUND, 409 ISSUE_CLOSED), opens no ask and appends no event. Answers 201 {id, state} without waiting for the comparison: running, or not_made with the reason private for a project that is private or off for a server that sets no model group for it (DISPATCH_ASK_COMPARE_MODEL_*). GET /api/v2/ask-comparisons/{id} reads its result, which comes within 15 seconds. A start repeated with the same id starts nothing again; the id of another session's comparison is 404 ASK_COMPARISON_NOT_FOUND. A caller who is no session is 400 SESSION_REQUIRED.",
+    "description": "Start the comparison of a question that a session is about to ask on an issue with those that a person already answered. The body is the create's (POST /api/v2/issues/{key}/asks) with id, a UUID that the caller makes, and without comparison, force and unread. It refuses what the create refuses, with the create's code (404 ISSUE_NOT_FOUND, 409 ISSUE_CLOSED), except an under, after or responds_to that names no such node, which the create alone finds. It opens no ask and appends no event. Answers 201 {id, state} without waiting for the comparison: running, or not_made with the reason private for a project that is private or off for a server that sets no model group for it (DISPATCH_ASK_COMPARE_MODEL_*). GET /api/v2/ask-comparisons/{id} reads its result, which comes within 15 seconds. A start repeated with the same id starts nothing again; the id of another session's comparison is 404 ASK_COMPARISON_NOT_FOUND. A caller who is no session is 400 SESSION_REQUIRED.",
     "operationId": "postApiV2IssuesByKeyAskComparisons",
     "parameters": [
       {
@@ -176,6 +176,7 @@
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
+      "EDIT_QUEUE_FULL": 429,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,

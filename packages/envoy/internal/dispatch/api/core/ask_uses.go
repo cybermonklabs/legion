@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -57,6 +59,32 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 }
 
 func (s askServer) Comparisons(id string) *compare.Comparisons { return s.askComparisons(id) }
+
+func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
+	responds, err := readRespondsTo(ctx, tx, under.Reader, issue, under.RespondsTo, "the ask")
+	if err != nil {
+		return nil, err
+	}
+	address := under.Address
+	if responds != nil && under.Address == "" {
+		address = responds.parentAddress
+	} else if err := responds.refuseUnder(address); err != nil {
+		return nil, err
+	}
+	place, err := askUnderPlace(ctx, tx, under.Reader, issue, &address)
+	if err != nil || place == nil {
+		return nil, err
+	}
+	rank, err := treePlaceKey(ctx, tx, issue, address, under.After, responds, graphstore.KindAsk, askID, at)
+	if err != nil {
+		return nil, err
+	}
+	placed := &asks.Under{Kind: place.kind, ID: place.id, Address: place.ref, Rank: rank}
+	if responds != nil {
+		placed.RespondsKind, placed.RespondsID = responds.kind, responds.id
+	}
+	return placed, nil
+}
 
 func (s askServer) RefuseDeleted(document *asks.Document) error {
 	switch {

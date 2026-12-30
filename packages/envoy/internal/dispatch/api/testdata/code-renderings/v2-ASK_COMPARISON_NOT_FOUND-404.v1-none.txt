@@ -1,0 +1,2 @@
+v2 problem v2 ASK_COMPARISON_NOT_FOUND 404, v1 none	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#ask_comparison_not_found","title":"Not Found","status":404,"detail":"m","code":"ASK_COMPARISON_NOT_FOUND","error":"m"}
+v2 v2 ASK_COMPARISON_NOT_FOUND 404, v1 none	404	application/json	{}	{"code":"ASK_COMPARISON_NOT_FOUND","error":"m"}

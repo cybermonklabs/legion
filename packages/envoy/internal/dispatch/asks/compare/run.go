@@ -29,8 +29,8 @@ type New struct {
 // Started is the answer to a start. Reason stands only with the state not_made.
 type Started struct {
 	ID     string `json:"id"`
-	State  string `json:"state"`
-	Reason string `json:"reason,omitempty"`
+	State  string `json:"state" enum:"running,not_made"`
+	Reason string `json:"reason,omitempty" closedset:"ask_comparison_reason"`
 }
 
 // Start keeps the comparison and gives its run to background, which runs it on the server's own

@@ -24,8 +24,8 @@ import (
 // Reason stands only with not_made, and WouldGoTo and Matches only with repeat.
 type Reading struct {
 	ID        string  `json:"id"`
-	State     string  `json:"state"`
-	Reason    string  `json:"reason,omitempty"`
+	State     string  `json:"state" enum:"running,clear,not_made,repeat"`
+	Reason    string  `json:"reason,omitempty" closedset:"ask_comparison_reason"`
 	WouldGoTo string  `json:"would_go_to,omitempty"`
 	Matches   []Match `json:"matches,omitempty"`
 }

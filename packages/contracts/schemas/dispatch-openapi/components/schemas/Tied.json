@@ -4,6 +4,12 @@
       "type": "string"
     },
     "outcome": {
+      "enum": [
+        "no_match",
+        "agent_only",
+        "not_made",
+        "forced"
+      ],
       "type": "string"
     },
     "reason": {

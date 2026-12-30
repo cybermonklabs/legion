@@ -408,7 +408,7 @@ type Server struct {
 	ServerSessionsState       `dispatch:"private"`
 }
 
-// queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
+// Queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
 // several statements at once queues them in one batch on it (LoadArtifactDetails)
 // rather than spending a round trip on each.
@@ -1013,6 +1013,15 @@ func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.WriteHandlerError(w, r, err)
+}
+
+func writeSignInUnavailable(w http.ResponseWriter, r *http.Request, err error) bool {
+	if !errors.Is(err, identity.ErrSignInUnavailable) {
+		return false
+	}
+	code, message := identity.Refusal(err)
+	WriteError(w, r, code, message)
+	return true
 }
 
 func (s *Server) RequireActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {

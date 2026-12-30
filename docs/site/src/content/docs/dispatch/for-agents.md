@@ -428,6 +428,11 @@ Every open ask is waiting on a person or on an agent, and a person can group the
   `dispatch edit-ask`. Either puts the ask back in front of them. Do not open a second ask.
 - A progress note on an ask, such as "checking the release branch, back shortly", goes with
   `--turn agent`. The ask then waits on you, and the person is not asked to act.
+- A question a person writes in the issue's conversation tree and asks of nobody waits on agents:
+  its `waiting_on` is `agent`, no person's Inbox counts it, and its `ask.opened` reaches the
+  session that holds the issue's claim, or the sessions the issue's spec credits where no session
+  claims it. Answer it in its thread with `dispatch comment --reply-to-ask`, which puts it in front
+  of the person it waits on, and close it with `dispatch resolve-ask` once your answer settles it.
 
 Close what you opened. When an ask's answer arrives some other way, or the question no longer
 matters, resolve it with `dispatch resolve-ask`, giving the reason.

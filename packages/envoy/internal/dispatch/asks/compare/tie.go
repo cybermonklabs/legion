@@ -31,8 +31,8 @@ type Tie struct {
 // Tied is how the create left the row of a comparison.
 type Tied struct {
 	ID             string `json:"id"`
-	Outcome        string `json:"outcome"`
-	Reason         string `json:"reason,omitempty"`
+	Outcome        string `json:"outcome" enum:"no_match,agent_only,not_made,forced"`
+	Reason         string `json:"reason,omitempty" closedset:"ask_comparison_reason"`
 	RefusalUnknown bool   `json:"refusal_unknown,omitempty"`
 
 	logged *line

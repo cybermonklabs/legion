@@ -210,9 +210,24 @@
       "type": "string"
     },
     "state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
+      "type": "string"
+    },
+    "under": {
+      "description": "The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under.",
       "type": "string"
     },
     "urgency": {
+      "enum": [
+        "low",
+        "med",
+        "high",
+        "blocking"
+      ],
       "type": "string"
     },
     "waiting_on": {

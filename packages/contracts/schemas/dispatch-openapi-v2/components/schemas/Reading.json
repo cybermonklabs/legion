@@ -11,9 +11,24 @@
       "type": "array"
     },
     "reason": {
+      "enum": [
+        "time",
+        "unread",
+        "search",
+        "model",
+        "start",
+        "private",
+        "off"
+      ],
       "type": "string"
     },
     "state": {
+      "enum": [
+        "running",
+        "clear",
+        "not_made",
+        "repeat"
+      ],
       "type": "string"
     },
     "would_go_to": {

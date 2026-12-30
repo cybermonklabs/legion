@@ -5,9 +5,22 @@
       "type": "string"
     },
     "reason": {
+      "enum": [
+        "time",
+        "unread",
+        "search",
+        "model",
+        "start",
+        "private",
+        "off"
+      ],
       "type": "string"
     },
     "state": {
+      "enum": [
+        "running",
+        "not_made"
+      ],
       "type": "string"
     },
     "write_recipients": {

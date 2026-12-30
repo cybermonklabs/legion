@@ -34,6 +34,9 @@ const (
 	reasonOff     = "off"
 )
 
+// Reasons are the reasons why a comparison is not made.
+var Reasons = []string{reasonTime, reasonUnread, reasonSearch, reasonModel, reasonStart, reasonPrivate, reasonOff}
+
 type ending struct {
 	outcome, reason   string
 	question, refusal *string

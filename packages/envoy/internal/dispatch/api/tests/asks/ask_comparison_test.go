@@ -425,6 +425,8 @@ func TestAskComparisonStartRefusesWhatTheCreateRefuses(t *testing.T) {
 		{"a person who never signed in", issue, map[string]any{"asked_of": "nobody@example.com"}},
 		{"an anchor in no document", issue, map[string]any{"anchor": map[string]any{"artifact": uuid.NewString(), "quote": "the tools"}}},
 		{"no writer", issue, map[string]any{"actor": nil}},
+		{"a place after a node and under none", issue, map[string]any{"after": "dispatch://" + w.next}},
+		{"a place under a node on a document", "artifacts/" + document.ID, map[string]any{"under": "dispatch://" + w.next}},
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			created := w.send(http.MethodPost, "/api/v2/"+c.owner+"/asks", w.body(c.more))
@@ -447,6 +449,7 @@ func TestAskComparisonStartRefusesWhatTheCreateRefuses(t *testing.T) {
 	if rows := w.count("ask_comparisons"); rows != 0 {
 		t.Errorf("the refused starts left %d rows, want none", rows)
 	}
+	w.begin(map[string]any{"under": "dispatch://" + w.next})
 	id := uuid.NewString()
 	w.wantBody(w.startOn("artifacts/"+document.ID, id, nil), http.StatusCreated, fmt.Sprintf(`{"id":%q,"state":"running"}`, id))
 }
