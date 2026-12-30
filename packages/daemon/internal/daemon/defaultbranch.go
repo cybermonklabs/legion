@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,10 +27,12 @@ type defaultBranches struct {
 	now       func() time.Time
 	onHold    func(read limitedRead, held ghbranch.Repository)
 
-	mu      sync.Mutex
-	read    map[string]defaultBranchRead
-	pending map[string]*pendingDefaultBranch
-	events  map[defaultBranchEventKey]repositoryCacheEvent
+	mu       sync.Mutex
+	read     map[string]defaultBranchRead
+	pending  map[string]*pendingDefaultBranch
+	inFlight map[*pendingDefaultBranch]bool
+	begun    uint64
+	events   map[defaultBranchEventKey]repositoryCacheEvent
 }
 
 type defaultBranchRead struct {
@@ -37,6 +40,7 @@ type defaultBranchRead struct {
 	at         time.Time
 	recheckAt  time.Time
 	holdUntil  time.Time
+	order      uint64
 }
 
 type defaultBranchEventKey struct {
@@ -45,17 +49,20 @@ type defaultBranchEventKey struct {
 }
 
 type pendingDefaultBranch struct {
+	key            string
+	order          uint64
 	done           chan struct{}
 	started        time.Time
 	repository     ghbranch.Repository
 	err            error
+	invalidated    bool
 	invalidatedIDs map[uint64]bool
 }
 
 func newDefaultBranches(tokens appauth.Tokens, repos *repositories, githubAPI string, ttl time.Duration, now func() time.Time) *defaultBranches {
 	return &defaultBranches{
 		tokens: tokens, repos: repos, githubAPI: githubAPI, ttl: ttl, now: now,
-		read: map[string]defaultBranchRead{}, pending: map[string]*pendingDefaultBranch{},
+		read: map[string]defaultBranchRead{}, pending: map[string]*pendingDefaultBranch{}, inFlight: map[*pendingDefaultBranch]bool{},
 		events: map[defaultBranchEventKey]repositoryCacheEvent{},
 	}
 }
@@ -68,7 +75,7 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 		d.mu.Unlock()
 		return kept.repository, nil
 	}
-	if waiting := d.pending[key]; waiting != nil && waiting.done != nil {
+	if waiting := d.pending[key]; waiting != nil {
 		d.mu.Unlock()
 		select {
 		case <-waiting.done:
@@ -77,7 +84,8 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 			return ghbranch.Repository{}, ctx.Err()
 		}
 	}
-	waiting := &pendingDefaultBranch{done: make(chan struct{}), started: now}
+	waiting := d.begin(key, now)
+	waiting.done = make(chan struct{})
 	d.pending[key] = waiting
 	d.mu.Unlock()
 
@@ -87,10 +95,8 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 	kept, hasKept := d.read[key]
 	if d.pending[key] == waiting {
 		delete(d.pending, key)
-		if err == nil && !waiting.invalidatedIDs[repository.ID] {
-			d.remember(key, repository, waiting.started, kept.holdUntil)
-		}
 	}
+	d.end(waiting, repository, err)
 	var held *limitedRead
 	if answer, wait, limited := defaultBranchLimit(err); limited && hasKept {
 		until := d.now().Add(wait)
@@ -118,27 +124,35 @@ func (d *defaultBranches) Kept(repo string) (ghbranch.Repository, bool) {
 }
 
 func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
-	key := strings.ToLower(repo.String())
 	d.mu.Lock()
-	waiting := &pendingDefaultBranch{started: d.now()}
-	d.pending[key] = waiting
+	waiting := d.begin(strings.ToLower(repo.String()), d.now())
 	d.mu.Unlock()
 
 	repository, err := d.fetch(ctx, repo)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.pending[key] == waiting {
-		delete(d.pending, key)
-		if err == nil && !waiting.invalidatedIDs[repository.ID] {
-			d.remember(key, repository, waiting.started, d.read[key].holdUntil)
-		}
-	}
+	d.end(waiting, repository, err)
 	return repository, err
 }
 
+func (d *defaultBranches) begin(key string, started time.Time) *pendingDefaultBranch {
+	d.begun++
+	waiting := &pendingDefaultBranch{key: key, order: d.begun, started: started}
+	d.inFlight[waiting] = true
+	return waiting
+}
+
+func (d *defaultBranches) end(waiting *pendingDefaultBranch, repository ghbranch.Repository, err error) {
+	delete(d.inFlight, waiting)
+	kept := d.read[waiting.key]
+	if err == nil && !waiting.invalidated && !waiting.invalidatedIDs[repository.ID] && kept.order < waiting.order {
+		d.remember(waiting.key, repository, waiting.started, kept.holdUntil, waiting.order)
+	}
+}
+
 // remember runs with d.mu held.
-func (d *defaultBranches) remember(key string, repository ghbranch.Repository, started, holdUntil time.Time) {
+func (d *defaultBranches) remember(key string, repository ghbranch.Repository, started, holdUntil time.Time, order uint64) {
 	now := d.now()
 	event := d.events[defaultBranchEventKey{name: key}]
 	for _, alias := range []defaultBranchEventKey{{name: strings.ToLower(repository.Name.String())}, {id: repository.ID}} {
@@ -146,7 +160,7 @@ func (d *defaultBranches) remember(key string, repository ghbranch.Repository, s
 			event = candidate
 		}
 	}
-	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil}
+	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil, order: order}
 	if event.needsRecheck(started, repository.DefaultBranch) {
 		kept.recheckAt = now.Add(min(d.ttl, repositoryCacheRecheckWait))
 	}
@@ -196,7 +210,11 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64) {
 	}
 	// An in-flight read can still need an event that expired after it started.
 	cutoff := now
-	for _, waiting := range d.pending {
+	for waiting := range d.inFlight {
+		if waiting.invalidated || slices.Contains(names, waiting.key) {
+			waiting.invalidated = true
+			continue
+		}
 		if waiting.started.Before(cutoff) {
 			cutoff = waiting.started
 		}
