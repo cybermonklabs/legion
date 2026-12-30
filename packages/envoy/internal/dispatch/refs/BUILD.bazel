@@ -1,5 +1,5 @@
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
@@ -7,6 +7,19 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 MEASUREMENTS = [
     "TestExcerptStatementPlans",
     "TestStatementTimings",
+]
+
+# The references page's and count's access guards, in parts of size small, since CI runs only
+# small tests before a merge; refs_test skips them.
+# keep
+COUNT_DOCUMENT_PROJECT = [
+    "TestEverySourceKindOfTheListAnswersTheAccessRule",
+    "TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead",
+]
+
+# keep
+COUNT_DELETED_DOCUMENT = [
+    "TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold",
 ]
 
 go_library(
@@ -45,13 +58,13 @@ go_library(
         "pending.go",
         "prefix.go",
         "project_repositories.go",
-        "pull_request_lock.go",
         "question_blocks_cache.go",
         "question_map.go",
         "question_source.go",
         "reader_access.go",
         "reasoning_nodes.go",
         "rebuild.go",
+        "referenced_by.go",
         "refs.go",
         "reply_blocks.go",
         "reply_blocks_of.go",
@@ -80,6 +93,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/itemblocks",
@@ -134,6 +148,9 @@ go_test(
         "closure_in_targets_test.go",
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
+        "closure_oracle_test.go",
+        "closure_planted_test.go",
+        "closure_shape_fixture_test.go",
         "closure_test.go",
         "decision_nodes_test.go",
         "decisions_document_test.go",
@@ -176,11 +193,22 @@ go_test(
         "outgoing_rows_test.go",
         "owner_lock_test.go",
         "prefix_test.go",
+        "preview_tuple_count_test.go",
         "project_repositories_test.go",
         "question_blocks_cache_test.go",
         "question_blocks_schema_install_test.go",
         "reader_access_test.go",
         "rebuild_race_test.go",
+        "referenced_by_access_test.go",
+        "referenced_by_builders_test.go",
+        "referenced_by_check_test.go",
+        "referenced_by_count_probe_test.go",
+        "referenced_by_count_test.go",
+        "referenced_by_fixture_test.go",
+        "referenced_by_kinds_test.go",
+        "referenced_by_oracle_test.go",
+        "referenced_by_schema_kinds_test.go",
+        "referenced_by_test.go",
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
         "refs_grammar_owed_test.go",
@@ -198,6 +226,7 @@ go_test(
         "scope_sources_seed_test.go",
         "scope_test.go",
         "short_card_sources_test.go",
+        "source_access_test.go",
         "statement_access_test.go",
         "statement_bounds_test.go",
         "statement_reads_test.go",
@@ -215,7 +244,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(MEASUREMENTS),
+        anchored(MEASUREMENTS + COUNT_DOCUMENT_PROJECT + COUNT_DELETED_DOCUMENT),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -243,6 +272,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -285,6 +315,34 @@ go_test_by_hand(
     tests = MEASUREMENTS,
 )
 
+# keep
+go_test_part(
+    name = "refs_count_document_project_test",
+    size = "small",
+    timeout = "short",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(COUNT_DOCUMENT_PROJECT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "refs_count_deleted_document_test",
+    size = "small",
+    timeout = "short",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(COUNT_DELETED_DOCUMENT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+)
+
 # The file the Bun tests of //packages/contracts read by relative path
 # (src/github-repository-names.test.ts holds the TypeScript table to it), named in their data.
 # keep
@@ -292,6 +350,16 @@ filegroup(
     name = "reads_contracts",
     srcs = ["testdata/github-repository-names.json"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The shapes of production's links that web/src/features/refs/referenced-by-source-keys.test.ts and
+# the e2e tests of //packages/dispatch read, through e2e/referenced-by-source-shapes.ts and
+# e2e/preview-links-seed/production-shapes.ts.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["testdata/referenced-by-source-shapes.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

@@ -455,7 +455,7 @@ func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, r
 		if !found || node.Excerpt == nil || !strings.Contains(node.Excerpt.Text, "[^") {
 			continue
 		}
-		cutFrom, ofDocument := core.GraphDocumentBlock(node.Node, node.Excerpt.BlockID)
+		cutFrom, ofDocument := refs.GraphDocumentBlock(node.Node, node.Excerpt.BlockID)
 		if !ofDocument {
 			continue
 		}

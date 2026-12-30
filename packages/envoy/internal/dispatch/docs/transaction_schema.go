@@ -21,7 +21,8 @@ type transactionSchema struct {
 // fences its transaction with FenceTransactionSchema, and publishes only after Commit succeeds.
 // Each unsuccessful attempt must roll back and release its resources before returning. An install
 // that overtakes an uncommitted attempt repeats the whole callback once, including its refusals.
-// An attempt whose COMMIT was sent to the database is final, including an ambiguous commit error.
+// An attempt whose COMMIT was sent to the database is final, including an ambiguous commit error,
+// except where the error proves that nothing is stored (store.CommitStoredNothing).
 func UnderTransactionSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
 	return underTransactionSchema(ctx, 2, step)
 }
@@ -100,7 +101,7 @@ func (tx *schemaTransaction) Commit(ctx context.Context) error {
 		return tx.Tx.Commit(ctx)
 	}
 	err := tx.Tx.Commit(store.WithCommitCheck(ctx, tx.state.check))
-	if !store.CommitWasNotSent(err) {
+	if !store.CommitStoredNothing(err) {
 		tx.state.final = true
 	}
 	return err
