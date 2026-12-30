@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"slices"
+	"sync"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -386,6 +387,81 @@ func TestEachListedAppsVerificationRunIsPublishedByApp(t *testing.T) {
 			}
 			if sum.Failed.Count != 0 || len(sum.FailingChecks) != 0 {
 				t.Errorf("failed = %+v, failing = %+v; want none", sum.Failed, sum.FailingChecks)
+			}
+		})
+	}
+}
+
+// A marked Dispatch verification run still in progress holds no settlement: Dispatch's answer to
+// the claim's request publishes the head, and nothing fails for the run (spec R25b).
+func TestAPendingMarkedVerificationRunHoldsNoSettlement(t *testing.T) {
+	t.Parallel()
+	h := claimWindowHead(t, windowApp, WithVerificationApps([]string{botApp}))
+	pending := verificationObservation(4, "in_progress", "", "2026-11-22T00:07:00Z", botApp)
+	h.observe(t, pending)
+	h.answer(t, h.request, h.ciOK, h.window, pending)
+	h.pass()
+	if h.pub.count() != 1 {
+		t.Fatalf("Dispatch's answer to the claim's request %d, with the Dispatch verification run in progress, published %d settlements, want 1", h.request, h.pub.count())
+	}
+	if sum := h.settlement(t); !slices.Equal(sum.Failed.Checks, []string{"merge-window"}) || len(sum.FailingChecks) != 1 {
+		t.Fatalf("the settlement fails %+v with failing checks %v; want only the window's failed run", sum.Failed, sum.FailingChecks)
+	}
+}
+
+// During a cutover each listed App's newest Dispatch verification run is published by App. A new
+// conclusion of the older App's run, the same run id patched, re-arms the settled head, whether it
+// arrives after the settlement or while the settlement is published, so the next settlement names
+// the new conclusion with no new verify request (spec R25b, R27).
+func TestANewConclusionOfAnAppsVerificationRunSettlesAgain(t *testing.T) {
+	t.Parallel()
+	for _, during := range []bool{false, true} {
+		name := "after the settlement"
+		if during {
+			name = "while the settlement is published"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := claimWindowHead(t, windowApp, WithVerificationApps([]string{windowApp, botApp}))
+			pinned := verificationObservation(3, "completed", "success", "2026-11-22T00:06:30Z", windowApp)
+			newer := verificationObservation(4, "completed", "failure", "2026-11-22T00:07:00Z", botApp)
+			patched := verificationObservation(3, "completed", "failure", "2026-11-22T00:09:00Z", windowApp)
+			h.observe(t, pinned)
+			h.observe(t, newer)
+			record := func() {
+				if _, err := h.s.Record(t.Context(), patched); err != nil {
+					t.Errorf("record the patched run: %v", err)
+				}
+			}
+			if during {
+				var once sync.Once
+				h.pub.onPublish = func(contracts.Envelope) { once.Do(record) }
+			}
+			h.answer(t, h.request, h.ciOK, h.window, pinned, newer)
+			h.pass()
+			if h.pub.count() != 1 {
+				t.Fatalf("the answer to the claim's request %d published %d settlements, want 1", h.request, h.pub.count())
+			}
+			pinnedRun := CheckRunRef{Name: verificationName, ID: 3, Conclusion: "success", AppID: 5341305}
+			if first := h.settlement(t); !slices.Contains(first.CheckRunsByApp, pinnedRun) {
+				t.Fatalf("the first settlement names the check runs by App %+v, want %+v among them", first.CheckRunsByApp, pinnedRun)
+			}
+			if !during {
+				record()
+			}
+			waitHeadCached(t, func(st State) bool {
+				return st.ChecksByApp[verificationName][windowApp].Conclusion == "failure" && !st.SettledEmitted
+			}, h.s)
+			h.pass()
+			if h.pub.count() != 2 {
+				t.Fatalf("the patched run published %d settlements in all, want 2", h.pub.count())
+			}
+			patchedRun := CheckRunRef{Name: verificationName, ID: 3, Conclusion: "failure", AppID: 5341305}
+			if again := h.settlement(t); !slices.Contains(again.CheckRunsByApp, patchedRun) {
+				t.Fatalf("the second settlement names the check runs by App %+v, want %+v among them", again.CheckRunsByApp, patchedRun)
+			}
+			if revision, held := heldRequest(t, h.s); held {
+				t.Fatalf("the second settlement wrote a verify request at %d, want none", revision)
 			}
 		})
 	}
