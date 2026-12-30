@@ -2980,15 +2980,13 @@ func writeKeywordFillComments(t *testing.T, database *store.Store, count int) []
 	t.Helper()
 	broker := events.NewBroker()
 	issue := textversionstest.Issue
-	actor := model.Actor{Kind: "user", ID: "alice"}
 	ids := make([]int64, 0, count)
 	for written := 0; written < count; {
 		inThisOne := min(count-written, 500)
 		comments := make([]model.Event, 0, inThisOne)
 		for n := range inThisOne {
 			body := fmt.Sprintf("The signing keys of region %d rotate on Monday.", written+n)
-			comments = append(comments, model.Event{IssueKey: &issue, Type: "comment.created", Actor: actor,
-				Payload: map[string]any{"id": uuid.NewString(), "issue_key": issue, "body": body}})
+			comments = append(comments, textversionstest.PostEvent(issue, "comment.created", uuid.NewString(), body, false))
 		}
 		ids = append(ids, textversionstest.CommitEvents(t, database, broker, comments...)...)
 		written += inThisOne

@@ -33,6 +33,7 @@ var ownerRunFunctions = []string{
 	"delivery_rank_visibility_revision",
 	"embedding_windows_dequeue",
 	"embedding_windows_enqueue",
+	"file_text_search_items_queue",
 	"priority_members_recompute",
 	"search_upkeep_artifact_versions_mark",
 	"search_upkeep_artifacts_mark",
