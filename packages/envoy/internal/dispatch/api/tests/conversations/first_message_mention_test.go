@@ -14,8 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -25,20 +24,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type keepingListener struct {
 	*httptest.Server
 	mu   sync.Mutex
-	kept []bus.StoredMessage
+	kept []envoybustest.StoredMessage
 }
 
-func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
+func newKeepingListener(t *testing.T, client *envoybustest.Client) *keepingListener {
 	t.Helper()
 	listener := &keepingListener{}
 	listener.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,21 +61,21 @@ func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
 			}
 			role := claim.Key
 			item := contracts.MessageEnvelope(contracts.Message{Source: input.Source, Text: input.Message},
-				input.Topic, bus.PublishDedupePrefix+input.IdempotencyKey)
-			item.SourceEventID = bus.DispatchPostEventID(*input.DispatchPost)
+				input.Topic, envoybustest.PublishDedupePrefix+input.IdempotencyKey)
+			item.SourceEventID = envoybustest.DispatchPostEventID(*input.DispatchPost)
 			data, err := json.Marshal(item)
 			if err != nil {
 				t.Errorf("encode the kept copy: %v", err)
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
-			ack, err := client.JS().Publish(bus.KeptRoleSubject(role), data, natsgo.MsgId(bus.KeptMsgID(item.DedupeKey, role)))
+			ack, err := client.JS().Publish(envoybustest.KeptRoleSubject(role), data, natsgo.MsgId(envoybustest.KeptMsgID(item.DedupeKey, role)))
 			if err != nil {
 				t.Errorf("keep the copy on role %s's kept lane: %v", role, err)
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			stored, err := client.NextStoredMessage(r.Context(), bus.KeptRoleSubject(role), ack.Sequence)
+			stored, err := client.NextStoredMessage(r.Context(), envoybustest.KeptRoleSubject(role), ack.Sequence)
 			if err != nil {
 				t.Errorf("read the kept copy at %d back: %v", ack.Sequence, err)
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -98,10 +97,10 @@ func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
 	return listener
 }
 
-func (l *keepingListener) copies() []bus.StoredMessage {
+func (l *keepingListener) copies() []envoybustest.StoredMessage {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return append([]bus.StoredMessage{}, l.kept...)
+	return append([]envoybustest.StoredMessage{}, l.kept...)
 }
 
 // TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed holds the architect's conditions 1
@@ -120,16 +119,16 @@ func (l *keepingListener) copies() []bus.StoredMessage {
 func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := envoybustest.ConnectOwningStream([]string{url})
 	if err != nil {
 		t.Fatalf("connect the bus client: %v", err)
 	}
-	testcleanup.Add(t, func() { bustest.Close(t, client) })
+	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 	listener := newKeepingListener(t, client)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	holders := roles.NewBuckets(client, roles.Windows{})
+	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
@@ -158,7 +157,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		t.Fatalf("decode the kept copy: %v", err)
 	}
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
-	if item.Topic != subjectnamestest.RoleTopic(role) || item.Source != "dispatch" || item.SourceEventID != bus.DispatchPostEventID(post) {
+	if item.Topic != subjectnamestest.RoleTopic(role) || item.Source != "dispatch" || item.SourceEventID != envoybustest.DispatchPostEventID(post) {
 		t.Fatalf("the kept copy = topic %q, source %q, source event %q; want Dispatch's delivery of comment %s on %s's topic",
 			item.Topic, item.Source, item.SourceEventID, comment.ID, role)
 	}
@@ -169,9 +168,9 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}
 
 	stored := copies[0]
-	if err := client.PublishKeptCopyExpiry(testwait.Context(t), bus.KeptCopyExpiry{
+	if err := client.PublishKeptCopyExpiry(testwait.Context(t), envoybustest.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-		Attempt:   bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
+		Attempt:   envoybustest.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
 		DedupeKey: item.DedupeKey, Sequence: stored.Sequence,
 		KeptAt: stored.Time.UnixMilli(), DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
 	}); err != nil {

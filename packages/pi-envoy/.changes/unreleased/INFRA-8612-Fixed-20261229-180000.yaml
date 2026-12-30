@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A message to a `task` subagent's own address counts as handled only once the subagent's model has
+  answered after it. If the subagent stops before that, also where its model only failed, the message
+  comes to it once more, wakes it, and says that it may be a repeat. After a second stop without an
+  answer, the main agent gets the message, and the subagent does not get it again. Before, such a
+  message counted as handled once it was saved, so it could stay unread with nobody told.
+time: 2026-12-29T18:00:00Z
+custom:
+  Issue: INFRA-8612
