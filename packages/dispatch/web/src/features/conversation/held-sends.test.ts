@@ -1767,3 +1767,65 @@ test("a moved send keeps one refusal across renders of a new address and keeps o
     }
   });
 });
+
+for (const how of ["Retry", "Discard"] as const) {
+  test(`a composer whose key holds refused messages at two addresses acts on the one it shows: ${how}`, async () => {
+    const client = signedIn();
+    const writes = writesOf(client);
+    const name = composeSendKey("draft", "planner-session");
+    const bodies: string[] = [];
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      (_session, input) => {
+        bodies.push(input.body);
+        return Promise.reject(verdict);
+      }
+    );
+    const atB = replyElsewhere();
+    let address: Address = atB;
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    const composer = renderHook(
+      () => useComposerSend(name, { composeAddress: address, landed: () => {}, refused: () => {} }),
+      { wrapper }
+    );
+    const sendAt = async (body: string, replyTo: SentRequest["replyTo"], later: number) => {
+      act(() =>
+        composer.result.current.send(() => ({
+          ...agentSend,
+          draft: { body, replacement: "" },
+          replyTo,
+          sendKey: keyMinted(Date.now() + later),
+        }))
+      );
+      await waitFor(() => expect(bodies.at(-1)).toBe(body));
+      await waitFor(() => expect(composer.result.current.held?.status).toBe("refused"));
+      return composer.result.current.held?.id;
+    };
+    try {
+      const rowB = await sendAt("B text", atB.replyTo, 0);
+      address = { ...atB, replyTo: null };
+      composer.rerender();
+      const rowA = await sendAt("A text", null, 1);
+      address = atB;
+      composer.rerender();
+      expect({ rowA: rowA === rowB, shown: composer.result.current.held?.id }).toEqual({
+        rowA: false,
+        shown: rowB,
+      });
+      if (how === "Retry") {
+        act(() => composer.result.current.retry());
+        await waitFor(() => expect(bodies).toHaveLength(3));
+        expect(bodies).toEqual(["B text", "A text", "B text"]);
+      } else {
+        act(() => composer.result.current.discard());
+        await act(settle);
+        expect(writes.rows()).toHaveLength(1);
+        expect(heldSends(client).get(name, { ...atB, replyTo: null })?.id).toBe(rowA);
+      }
+    } finally {
+      composer.unmount();
+      createAgentMessage.mockRestore();
+      writes.clear();
+    }
+  });
+}

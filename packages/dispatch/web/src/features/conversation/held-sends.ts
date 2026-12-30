@@ -823,8 +823,8 @@ export class HeldSends {
     return held !== undefined && this.#writes.stop(held.id);
   }
 
-  discard(mutationKey: MutationKey): boolean {
-    const held = this.get(mutationKey);
+  discard(mutationKey: MutationKey, address?: Address): boolean {
+    const held = this.get(mutationKey, address);
     return held !== undefined && this.#writes.discard(held.id);
   }
 
@@ -877,8 +877,8 @@ export class HeldSends {
     }));
   }
 
-  retry(mutationKey: MutationKey): boolean {
-    const held = this.get(mutationKey);
+  retry(mutationKey: MutationKey, address?: Address): boolean {
+    const held = this.get(mutationKey, address);
     if (held?.status !== "refused") return true;
     if (held.request.edit?.olderBuild === true) return this.#writes.retry(held.id);
     const { sendKey: _refused, ...addressed } = held.request;

@@ -129,7 +129,7 @@ export function useComposerSend(
     discard: () => {
       if (preparation.error !== null) preparation.reset();
       setKept(undefined);
-      store.discard(key);
+      store.discard(key, composeAddress);
     },
     held,
     inboxThreadId,
@@ -140,7 +140,7 @@ export function useComposerSend(
     retry: () => {
       const now = refusedNow();
       setKept(
-        store.retry(key)
+        store.retry(key, composeAddress)
           ? undefined
           : { error: new EarlierTryKeptError(), id: now?.id, over: now?.refusal }
       );
