@@ -117,7 +117,7 @@ shape_long_kept() {
   jq -n '{monthly_usd: {zonal: {total: 500}, regional: {total: 1000}}}' >"$report/run/price.json"
   jq -n --slurpfile m "$got/meta.json" '{schema: 1, run: {window: {from: $m[0].window_start, to: $m[0].window_end}}, measures: [
     {id: "db.cpu.p95_1m", gated: true, value: 0.5, limit: 1, state: "pass"}, {id: "family.search.read.p95", gated: true, value: 0.5, limit: 1, state: "pass"}]}' >"$report/run/report.json"
-  "$long_loadgen" shapes-report -recall-not-gating -run "long:alone:$report/run" -alone-extra "$report/run/price.json" -out "$report/out" >"$report/said" 2>&1 || true
+  "$long_loadgen" shapes-report -recall-not-gating -rehearsal "a trial that replays no hour" -run "long:alone:$report/run" -alone-extra "$report/run/price.json" -out "$report/out" >"$report/said" 2>&1 || true
   jq -e --argjson n "$rebuilds" --arg ids "${long_steps[*]}" '.shapes[0].runs[0] | ([.prewarm[].step] | sort) == ($ids | split(" ") | sort) and all(.prewarm[]; .restart_to_ready_s >= 0)
     and (.index_upkeep.rebuilds | length) == $n and all(.index_upkeep.rebuilds[]; .ended.outcome == "completed")' "$report/out/shapes.json" >/dev/null ||
     fail "shapes-report does not read the restart steps ${long_steps[*]} and the $rebuilds rebuilds of the run: $(cat "$report/said"); $(jq -c '.shapes[0].runs[0] | {prewarm, upkeep: (.index_upkeep.rebuilds | length)}' "$report/out/shapes.json" 2>/dev/null)"

@@ -57,9 +57,9 @@ type copySearchFillRecord struct {
 func runCopyFills(args []string) error {
 	var cfg copyCLIConfig
 	var copyID, out, plan string
-	var imageMigrated, markServing bool
-	fs := newCommandFlagSet("copy-fills", "-dsn-file FILE -target cloudsql|incluster -image-migrated -after-copy-fill search_items {-copy-id ID -out DIR | -mark-serving} [target flags]",
-		"Rebuild search_items with the harness's compiled fill after the copy completes. Keep the target server stopped until the fill succeeds, then use -mark-serving before any server starts. A count mismatch requires a fresh copy; repeat calls return the same refusal. After serving starts, a recorded success is accepted without recounting. This command runs no migrations and changes no server-owned progress row.")
+	var imageMigrated, markServing, beforeMultiply bool
+	fs := newCommandFlagSet("copy-fills", "-dsn-file FILE -target cloudsql|incluster -image-migrated -after-copy-fill search_items {-copy-id ID -out DIR | -mark-serving} [target flags], or -dsn-file FILE -target cloudsql|incluster -before-multiply [target flags]",
+		"Rebuild search_items with the harness's compiled fill after the copy completes. Keep the target server stopped until the fill succeeds, then use -mark-serving before any server starts. A count mismatch requires a fresh copy; repeat calls return the same refusal. After serving starts, a recorded success is accepted without recounting. This command runs no migrations and changes no server-owned progress row. Before the multiply, -before-multiply writes nothing: it prints the rows of search_items by kind, the live items that ought to have one and those still queued, and refuses a database where a kind's rows and items differ by more than its queue.")
 	copyTargetFlags(fs, &cfg, "cloudsql")
 	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the target Postgres DSN (required)")
 	fs.StringVar(&copyID, "copy-id", "", "completed copy's identity (required)")
@@ -67,16 +67,20 @@ func runCopyFills(args []string) error {
 	fs.BoolVar(&imageMigrated, "image-migrated", false, "require the target image's completed migrations (required)")
 	fs.StringVar(&plan, "after-copy-fill", "", "planned fill: search_items (required)")
 	fs.BoolVar(&markServing, "mark-serving", false, "record the database's completed image copy before its first server starts")
+	fs.BoolVar(&beforeMultiply, "before-multiply", false, "count search_items against the database's live items by kind, before the multiply")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("copy-fills takes no positional arguments")
 	}
-	if !imageMigrated || plan != "search_items" {
+	if beforeMultiply && (markServing || copyID != "" || out != "") {
+		return errors.New("-before-multiply reads the database alone: it takes no -mark-serving, -copy-id or -out")
+	}
+	if !beforeMultiply && (!imageMigrated || plan != "search_items") {
 		return errors.New("copy-fills requires -image-migrated -after-copy-fill search_items")
 	}
-	if cfg.dsnFile == "" || (!markServing && (strings.TrimSpace(copyID) == "" || strings.TrimSpace(out) == "")) {
+	if cfg.dsnFile == "" || (!markServing && !beforeMultiply && (strings.TrimSpace(copyID) == "" || strings.TrimSpace(out) == "")) {
 		return errors.New("-dsn-file is required; a fill also requires -copy-id and -out")
 	}
 	raw, err := os.ReadFile(cfg.dsnFile)
@@ -100,6 +104,9 @@ func runCopyFills(args []string) error {
 	defer db.Pool.Close()
 	if _, err := target.guard(ctx, pgCopyProbe{pool: db.Pool}); err != nil {
 		return err
+	}
+	if beforeMultiply {
+		return checkCopySearchBefore(ctx, db.Pool, os.Stdout)
 	}
 	if markServing {
 		return markCopySearchServing(ctx, db.Pool)

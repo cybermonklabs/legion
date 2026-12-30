@@ -337,6 +337,10 @@ A resumed multiply must keep the same choice; completion requires the load gener
 Ordinary copies keep their existing display-tree build.
 Before the multiply, after migrations and the scrub, this mode saves `search_sources`: eligible issue, document, comment, ask and message counts in the census progress record and *copy.json*.
 A resumed copy keeps that baseline instead of counting already-multiplied rows.
+Before the multiply, `cluster.sh prepare` runs `loadgen copy-fills -before-multiply`, which compares the rows of the dump's own `search_items` with those eligible counts by kind and writes both into *prepare.json* as `search_items_before_multiply`.
+It compares counts, because every kind can lose the same share of its rows and keep its share.
+A kind may differ by as many items as `search_items_queue` still holds of it, each of which can add or take one row, and by no more: the fill of older items is done by then.
+A larger difference stops `prepare` before the multiply; a database with no `search_items`, or whose fill is not done, is not judged, and the field says why.
 A stopped multiply accepts disabled triggers only from its own unfinished pause record, with the same copy ID and multiple.
 The multiply restores them before it ends; completion, copy ranking, `copy-fills` and `-mark-ready` still require every required trigger enabled.
 With an image-migrated copy, `seed-finish` first waits for the last-started server's display-tree fill cursor to finish.

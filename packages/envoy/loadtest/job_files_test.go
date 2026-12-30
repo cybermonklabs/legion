@@ -135,6 +135,7 @@ case $3 in
     SCRATCH_SETTINGS='{}' SCRATCH_TRACK_IO='{}'
     PREPARE_LARGEST_GRAPH=null PREPARE_LARGEST_GRAPH_NOTE=""
     PREPARE_DATABASES='["dispatch"]' SCRATCH_FROZEN_AT=2026-11-30T12:00:00Z
+    PREPARE_SEARCH_ITEMS='{"rows":{},"eligible":{},"queued":{}}'
     PREPARE_SEARCH_INDEX='CREATE INDEX search_items_search ON public.search_items USING gin (project_key, kind, search) WITH (fastupdate=off)'
     PREPARE_SEARCH_NEXT=f PREPARE_SEARCH_OLD=f PREPARE_SEARCH_BUILD='{"outcome":"none","line":null,"failures":[]}'
     PREPARE_MARK='{}' PREPARE_GUARD_BEFORE=passed PREPARE_GUARD_AFTER=passed
