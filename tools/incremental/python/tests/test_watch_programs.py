@@ -9,6 +9,7 @@ import os
 import pathlib
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import textwrap
@@ -1547,3 +1548,76 @@ def test_a_program_that_did_not_start_and_nobody_knows_why(way: str, root: pathl
         [_library.UNWATCHED.format(f"{root}/./tool", watch.NOT_STARTED)],
         [],
     ]
+
+
+NETWORK = "it used the network; what came back is not compared"
+CONNECTS = """
+import contextlib, os, socket
+def work():
+    with socket.socket(socket.AF_UNIX) as one:
+        one.connect({address!r})
+        one.recv(3)
+{how}
+"""
+
+
+@pytest.mark.parametrize("how", ["work()", "if not os.fork():\n    work()\n    os._exit(0)\nos.wait()"])
+@pytest.mark.parametrize("address", ["service.sock", "\0of-this-test-{}"])
+def test_a_unix_socket_of_another_program_is_said(
+    address: str, how: str, root: pathlib.Path, stages: Stages, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(root)  # a whole path can be too long for a socket
+    address = address.format(os.getpid())
+    with socket.socket(socket.AF_UNIX) as service:
+        service.bind(address)
+        service.listen()
+
+        def answers() -> None:
+            with service.accept()[0] as one:
+                one.sendall(b"new")
+
+        other = threading.Thread(target=answers, daemon=True)
+        other.start()
+        time.sleep(0.05)
+        (one,) = stages(CONNECTS.format(address=address, how=how))
+        other.join()
+    assert (one["missed"], one["unheard"]) == ([NETWORK], [])
+
+
+OF_ITS_OWN = {
+    "its own service": """
+        import socket
+        with socket.socket(socket.AF_UNIX) as service:
+            service.bind("own.sock")
+            service.listen()
+            with socket.socket(socket.AF_UNIX) as one:
+                one.connect("own.sock")
+        os.remove("own.sock")
+    """,
+    "a service that it starts": """
+        import socket, subprocess
+        serve = "import socket; s = socket.socket(socket.AF_UNIX); s.bind('own.sock'); s.listen(); print(flush=True); s.accept()"
+        with subprocess.Popen([sys.executable, "-c", serve], stdout=subprocess.PIPE) as service:
+            service.stdout.readline()
+            with socket.socket(socket.AF_UNIX) as one:
+                one.connect("own.sock")
+        os.remove("own.sock")
+    """,
+} | {
+    f"multiprocessing by {way}": f"""
+        import multiprocessing
+        way = multiprocessing.get_context("{way}")
+        with way.Manager() as manager:
+            manager.dict(a=1).copy()
+        with way.Pool(1) as pool:
+            pool.apply(abs, (-1,))
+    """
+    for way in ("fork", "forkserver", "spawn")
+}
+
+
+@pytest.mark.parametrize("used", OF_ITS_OWN)
+def test_a_unix_socket_of_its_own_is_not_said(used: str, stages: Stages) -> None:
+    """Of two stages of one process: what `multiprocessing` started for the first serves the second."""
+    text = "import os, sys\n" + textwrap.dedent(OF_ITS_OWN[used])
+    assert [NETWORK in one["missed"] for one in stages(text, text)] == [False, False]

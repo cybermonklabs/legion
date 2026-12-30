@@ -516,7 +516,9 @@ class Seen:
             self.unwatched(program, _why_deaf)
 
     def network(self, address: object) -> None:
-        if isinstance(address, tuple):
+        """A Unix socket that was not there before the stage is taken for its own. A forked process
+        hands on the address of one."""
+        if isinstance(address, tuple) or _is_of_others(address, self.began):
             self.missed["it used the network; what came back is not compared"] = None
 
     def line_number(self) -> None:
@@ -631,7 +633,10 @@ class _Forked:
     def start(self, program: str) -> None: ...
 
     def network(self, address: object) -> None:
-        if isinstance(address, tuple):
+        if isinstance(address, str | bytes):
+            name = os.fsdecode(address)
+            self._tell(b"N", "@" if name.startswith("\0") else whole(name))
+        elif isinstance(address, tuple):
             self._tell(b"N", "")
 
     def line_number(self) -> None: ...
@@ -968,7 +973,7 @@ def _merge(seen: Seen, notes: _library.Notes) -> None:
         elif kind == "E":
             seen.all_variables()
         elif kind == "N":
-            seen.network(())
+            seen.network(text or ())
         elif kind == "F":
             seen.failed(text)
         elif kind == "k":
@@ -1532,6 +1537,20 @@ class _Counts:
                 return True
             path = path.rpartition("/")[0]
         return False
+
+
+def _is_of_others(address: object, began: int) -> bool:
+    """Whether another program made this Unix socket. One without a file, whose name begins with
+    an empty byte (from a forked process an `@`), says nothing about that, as a port does not."""
+    if not isinstance(address, str | bytes):
+        return False
+    if (name := os.fsdecode(address))[:1] in ("\0", "@"):
+        return True
+    path = whole(name)
+    process = sys.modules.get("multiprocessing.process")
+    of_python = process.current_process()._config.get("tempdir") if process else None
+    is_own = of_python is not None and path.startswith(os.path.join(of_python, ""))
+    return not is_own and there(path) is not None and not _is_newer(path, began)
 
 
 def _is_newer(path: str, moment: int) -> bool:

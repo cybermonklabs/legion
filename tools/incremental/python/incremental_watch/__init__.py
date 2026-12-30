@@ -28,7 +28,8 @@ the stage is kept. `missed` or `unheard` in its record, or `explain`, names each
 - the names in a directory above the project, where a program lists them, but for the four that bun
   looks for there: `subprocess.run(["ls", ".."])`;
 - a variable that is another one in each session: `os.environ["PWD"]`;
-- what came over the network, and what a container read: `docker run image`;
+- what came over the network, or by a Unix socket that was there before the stage, and what a
+  container read: `docker run image`;
 - what a program read that cannot have the library, such as one of Go, one that was linked without
   the C library, or one that calls the kernel by itself; what a library of C code read that calls
   the kernel by itself; and what a process did that C code forked, once Python runs in it:
@@ -44,6 +45,8 @@ Nothing names these:
 - a file of the system or of what is installed: `open("/etc/hosts")`. What a link in there leads to
   is that too, also where it lies in the project;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
+- a Unix socket that is not there, or that another program makes while the stage runs:
+  `connection.connect("service.sock")`;
 - what only one of its own changes needs, without which the stage would fail: the directory of what
   it makes or removes, `os.remove("logs/old.txt")`, and that no other thing is in the same place;
 - that two names are one file, where they were before the stage: it writes `one` and reads that
