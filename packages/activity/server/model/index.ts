@@ -561,22 +561,47 @@ export function readSessionCutCoverage(
   host: string,
   sessionId: string
 ) {
-  if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'session_cut_notes'").get())
-    return undefined;
-  const row = db
-    .query<
-      | { state: "held"; reason: HeldReason; dataAt: number }
-      | { state: "approximate" | "unknown"; reason: Parameters<typeof sessionRowsDetail>[0] },
-      [string, string, string]
-    >(`SELECT state, reason, data_at AS dataAt FROM session_cut_notes
-    WHERE host = ? AND session_id = ? AND generation_id = ?`)
-    .get(host, sessionId, generation);
-  if (row === null) return undefined;
-  const detail =
-    row.state === "held"
-      ? heldSessionsDetail(host, 1, row.dataAt, row.reason)
-      : sessionRowsDetail(row.reason, host, [sessionId]);
-  return { state: row.state, detail };
+  return readSessionCutCoverages(db, generation, [{ host, sessionId }]).get(
+    `${host}\u0000${sessionId}`
+  );
+}
+
+/**
+ * `readSessionCutCoverage` of each of `sessions` that has a note, keyed by
+ * `${host}\u0000${sessionId}`. A read lists every session it shows, so the lookup takes them all in
+ * one statement: a statement per session would make the read's cost grow with its sessions.
+ */
+export function readSessionCutCoverages(
+  db: Database,
+  generation: string,
+  sessions: readonly SessionKey[]
+) {
+  type Note =
+    | { state: "held"; reason: HeldReason; dataAt: number }
+    | { state: "approximate" | "unknown"; reason: Parameters<typeof sessionRowsDetail>[0] };
+  const coverage = new Map<string, { state: Note["state"]; detail: string }>();
+  if (
+    sessions.length === 0 ||
+    !db.query("SELECT 1 FROM sqlite_schema WHERE name = 'session_cut_notes'").get()
+  )
+    return coverage;
+  const rows = db
+    .query<Note & { host: string; sessionId: string }, [string, string]>(
+      `SELECT n.host, n.session_id AS sessionId, n.state, n.reason, n.data_at AS dataAt
+       FROM json_each(?1) k JOIN session_cut_notes n
+         ON n.host = json_extract(k.value, '$[0]') AND n.session_id = json_extract(k.value, '$[1]')
+       WHERE n.generation_id = ?2`
+    )
+    .all(JSON.stringify(sessions.map(({ host, sessionId }) => [host, sessionId])), generation);
+  for (const row of rows)
+    coverage.set(`${row.host}\u0000${row.sessionId}`, {
+      state: row.state,
+      detail:
+        row.state === "held"
+          ? heldSessionsDetail(row.host, 1, row.dataAt, row.reason)
+          : sessionRowsDetail(row.reason, row.host, [row.sessionId]),
+    });
+  return coverage;
 }
 
 /** The coverage source of the sessions shown with approximate values (`sessionRowsDetail`). */

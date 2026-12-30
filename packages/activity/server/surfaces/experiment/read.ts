@@ -9,7 +9,7 @@ import {
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import {
-  readSessionCutCoverage,
+  readSessionCutCoverages,
   type SurfacePreparation,
   sessionRowsDetail,
   surfacePreparation,
@@ -934,16 +934,16 @@ export function readExperimentWithCost(
 
   type Listed = { measured: number; session: Experiment["roles"][number]["top"][number] };
   const roles = new Map<string, { rows: typeof work; top: Listed[] }>();
+  const cutCoverages = readSessionCutCoverages(
+    db,
+    read.receipt.generation,
+    [...bySession.values()].map(({ row }) => row)
+  );
   for (const { row, rows } of bySession.values()) {
     const role = roles.get(row.role) ?? { rows: [], top: [] };
     role.rows.push(...rows);
     const parts = workTimeParts(rows);
-    const cutCoverage = readSessionCutCoverage(
-      db,
-      read.receipt.generation,
-      row.host,
-      row.sessionId
-    );
+    const cutCoverage = cutCoverages.get(`${row.host}\u0000${row.sessionId}`);
     const cost = sessionCost(row.host, row.sessionId);
     const sessionGaps = workGapsBySession.get(`${row.host}\u0000${row.sessionId}`);
     const workReason =
