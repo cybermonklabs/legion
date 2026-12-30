@@ -995,6 +995,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
+        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/testlimits",
@@ -1426,6 +1427,25 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     ],
     gotags = _BASEBUILD_GOTAGS,
+)
+
+# keep
+go_test_part(
+    name = "history_reader_qualification_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheHistoryReaderRunQualifiesOnlyWithAPassingHeadAndAFailingBase"]),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    env_inherit = [],
+    gotags = ["basebuild"],
+    services = [],
+    tags = ["no-test-services"],
 )
 
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
