@@ -146,10 +146,10 @@ class Reach:
             self._codes.clear()
         self._find_modules(is_sure=True)
         self._at_begin, self._came = self._found, {*self._known}
-        self._is_known = is_between
         if not heard.begin(self):
-            self._is_known = False
             return
+        if is_between:
+            self._is_known = True
         for thread, frame in sys._current_frames().items():
             while thread != threading.get_ident() and frame is not None:
                 self._runs(frame.f_code, frame)

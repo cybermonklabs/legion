@@ -7,6 +7,7 @@ process, what it looked at counts for the later ones there too.
 
 from __future__ import annotations
 
+import atexit
 import collections
 import contextlib
 import functools
@@ -24,6 +25,7 @@ from typing import NamedTuple, TypedDict
 import incremental_watch._c_code as _c_code
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
+from incremental_watch._heard import heard
 from incremental_watch._kept import Kept
 from incremental_watch._places import (
     PACKAGES,
@@ -758,7 +760,17 @@ def install(own: Iterable[str], keep: str | None = None, library: str | None = N
     _hooks.install(tuple(os.path.join(path, "") for path in own))
     if not _knows_forks:
         os.register_at_fork(before=_before_a_fork, after_in_child=_in_a_fork)
+        atexit.register(_ends)
         _knows_forks = True
+
+
+def _ends() -> None:
+    """The process ends. Python then takes the modules apart, and what somebody still holds goes when
+    nothing works any more: so no thing of the project is held here, and nobody is told."""
+    global _kept
+    _hooks.listener = None
+    heard.stops()
+    _kept = Kept(_hooks.is_of_project)
 
 
 def _hear_c_code() -> None:

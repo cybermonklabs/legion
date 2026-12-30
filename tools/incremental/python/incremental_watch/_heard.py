@@ -65,6 +65,10 @@ class Heard:
     def end(self) -> None:
         self._is_on = False
 
+    def stops(self) -> None:
+        """For good: nobody is told any more, and nothing is held."""
+        self._is_on, self._told, self._again = False, None, {}
+
     def hears_lines(self, code: types.CodeType) -> None:
         self._hears(code, _STARTS | _EVENTS.LINE)
 

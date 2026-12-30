@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gc
+import os
+import pathlib
 import subprocess
 import sys
 import textwrap
@@ -266,3 +268,41 @@ def test_what_runs_most_often_is_not_heard_most_often(heard: _heard.Heard) -> No
             own["one"]()
         heard.end()
         assert told.started == ["one"] * most
+
+
+def test_the_things_of_the_project_go_as_without_the_watch(tmp_path: pathlib.Path) -> None:
+    """At the end of the process Python takes the modules apart. What is held until after that can
+    use nothing of its module any more."""
+    (tmp_path / "tables.py").write_text("""
+import os
+
+class Last:
+    def __del__(self): print("gone", os.getpid() > 0)
+
+last, kept = Last(), {}
+
+def use():
+    kept["it"] = last
+    return Last
+""")
+    (tmp_path / "runs.py").write_text("""
+import os
+import sys
+
+import incremental_watch as watch
+
+sys.path.insert(0, os.getcwd())
+watch.install(own=[])
+watch.before_stages(os.getcwd(), os.getcwd() + "/scratch")
+import tables
+
+for _ in range(2):
+    watch.begin(os.getcwd(), os.getcwd() + "/scratch")
+    tables.use()
+    watch.finish_stage()
+""")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    done = subprocess.run(
+        [sys.executable, "runs.py"], capture_output=True, text=True, cwd=tmp_path, env=env
+    )
+    assert (done.returncode, done.stdout, done.stderr) == (0, "gone True\n", "")
