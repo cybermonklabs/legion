@@ -487,6 +487,7 @@ type hiddenTwinAnswer struct {
 type hiddenRowsRead struct {
 	name, reader string
 	route        string
+	twoProjects  bool
 	family       hiddenRowsReaderFamily
 	read         func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer
 	beforeSteps  func(t *testing.T, w *hiddenTwinWorld, answer hiddenTwinAnswer)
@@ -529,12 +530,14 @@ const (
 	hiddenRowsOtherRoutes
 )
 
+// of keeps the reads of two projects, which only /api/v2/search-results takes, in the walk of the
+// results route.
 func (routes hiddenRowsRoutes) of(reads []hiddenRowsRead) []hiddenRowsRead {
 	if routes == hiddenRowsEveryRoute {
 		return reads
 	}
 	return slices.DeleteFunc(reads, func(read hiddenRowsRead) bool {
-		return (read.route == "/api/v1/search/results") != (routes == hiddenRowsResultsRoute)
+		return (read.twoProjects || read.route == "/api/v1/search/results") != (routes == hiddenRowsResultsRoute)
 	})
 }
 
@@ -744,17 +747,20 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 		)
 	}
 	results := "/api/v1/search/results?q="
+	ofTwoProjects := func(name, more, text string, shape hiddenRowsSearchShape) hiddenRowsRead {
+		read := search(name+", two projects", "/api/v2/search-results?q="+text+"&project=HOME&project=SIDE"+more+limit, shape, hiddenRowsReader, hiddenRowsNarrow)
+		read.twoProjects = true
+		return read
+	}
 	reads = append(reads,
 		search("the meaning list of one project", results+meaning+"&project=HOME"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list with status set", results+meaning+"&status=triage"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list with author set", results+meaning+"&author=alice"+limit, hiddenRowsMeaningList, hiddenRowsReader, hiddenRowsNarrow),
 		search("the meaning list with updated_since set", results+meaning+"&updated_since=2000-01-01T00:00:00Z"+limit, hiddenRowsMeaningList,
 			hiddenRowsReader, hiddenRowsNarrow),
-		search("the meaning list of two projects", "/api/v2/search-results?q="+meaning+"&project=HOME&project=SIDE"+limit, hiddenRowsMeaningList,
-			hiddenRowsReader, hiddenRowsNarrow),
+		ofTwoProjects("the meaning list", "", meaning, hiddenRowsMeaningList),
 		search("keywords_only, one project", results+query+"&project=HOME&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsReader, hiddenRowsNarrow),
-		search("keywords_only, two projects", "/api/v2/search-results?q="+query+"&project=HOME&project=SIDE&keywords_only=true"+limit, hiddenRowsKeywords,
-			hiddenRowsReader, hiddenRowsNarrow),
+		ofTwoProjects("keywords_only", "&keywords_only=true", query, hiddenRowsKeywords),
 	)
 	check := map[string]any{"title": hiddenRowsCheckTitle, "text": hiddenRowsCheckText}
 	checkQuery := url.Values{"title": {hiddenRowsCheckTitle}, "text": {hiddenRowsCheckText}}.Encode()

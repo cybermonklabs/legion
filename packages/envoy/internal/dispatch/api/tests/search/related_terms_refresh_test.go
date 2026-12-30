@@ -697,19 +697,10 @@ func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	if queued != 0 {
 		t.Fatalf("%d changes are still queued after the pass", queued)
 	}
-	const text = "gnomon azimuth sighting astrolabe"
-	stepped := relatedTermDF(t, fixture.database, fixture.project, text, "")
-	if stepped["gnomon"] != 2000 {
-		t.Fatalf("df of 'gnomon' after the pass = %d, want the 2000 comments", stepped["gnomon"])
+	if gnomon := readStoredTermCounts(t, fixture.database, fixture.project).ndoc["gnomon"]; gnomon != 2000 {
+		t.Fatalf("df of 'gnomon' after the pass = %d, want the 2000 comments", gnomon)
 	}
-	if _, err := fixture.database.Pool.Exec(ctx,
-		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
-		t.Fatalf("clear the snapshot: %v", err)
-	}
-	testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	if rebuilt := relatedTermDF(t, fixture.database, fixture.project, text, ""); !maps.Equal(stepped, rebuilt) {
-		t.Fatalf("df after the one pass = %v, want a full rebuild's %v", stepped, rebuilt)
-	}
+	assertCountsEqualAFullRebuild(t, fixture.database, fixture.project)
 }
 
 func TestARefreshWithNoChangeLeavesTheRowAsItWas(t *testing.T) {

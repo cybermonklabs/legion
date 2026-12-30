@@ -175,6 +175,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Which sextant do we keep?", "Brass", "Steel")
 	notes := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n")
 	tugboat := w.Comment(t, "The tugboat idles.")
+	windlass := w.Message(t, "The windlass turns.")
 	var tugboatWritten time.Time
 	if err := w.database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, tugboat).
 		Scan(&tugboatWritten); err != nil {
@@ -219,12 +220,13 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		return query
 	}
 	betweenEdits := tugboatWritten.Add(tugboatEdited.Sub(tugboatWritten) / 2).Format(time.RFC3339Nano)
-	wholeReads := []struct {
+	type wholeRead struct {
 		name       string
 		query      url.Values
 		kind, id   string
 		atCut, now bool
-	}{
+	}
+	wholeReads := []wholeRead{
 		{"status: the issue's status at the cut", filtered("beacon", "status", "triage"), "comment", kept, true, false},
 		{"status: the issue's status after the cut", filtered("beacon", "status", "backlog"), "comment", kept, false, true},
 		{"updated_since between the comment's writing and its edit before the cut", filtered("tugboat", "updated_since", betweenEdits), "comment", tugboat, true, true},
@@ -233,6 +235,24 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		{"author: another author", filtered("beacon", "author", "bob"), "comment", kept, false, false},
 		{"stop words and an excluded word that the post's text at the cut does not hold", apitest.Keywords("the -ferry"), "comment", kept, true, true},
 		{"stop words and an excluded word that the post's text at the cut holds", apitest.Keywords("the -ferry"), "comment", changed, false, true},
+	}
+	for _, item := range []struct {
+		word, kind, id string
+		holdsItNow     bool
+	}{
+		{"lagoon", "issue", w.issue, false}, {"sextant", "ask", ask, true}, {"windlass", "message", windlass, true},
+	} {
+		for _, filter := range []struct {
+			name, value string
+			atCut, now  bool
+		}{
+			{"status", "triage", true, false}, {"status", "backlog", false, true},
+			{"author", "alice", true, true}, {"author", "bob", false, false},
+			{"updated_since", cut.Time().Format(time.RFC3339Nano), false, false},
+		} {
+			wholeReads = append(wholeReads, wholeRead{"the " + item.kind + " by its " + filter.name, filtered(item.word, filter.name, filter.value),
+				item.kind, item.id, filter.atCut, filter.now && item.holdsItNow})
+		}
 	}
 	for _, row := range wholeReads {
 		now := searchAnswer{SearchResponse: w.searchNow(t, row.query)}

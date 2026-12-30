@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -778,15 +779,27 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filter string) {
 // case either. The control is the same search with no filter, unscoped and scoped: there the crowd
 // is the arm's whole candidate set, so the message under test is not found, and what finds it in
 // each case is the filter.
+//
+// The issue and the ask arms read the same filters from columns of their own, so an issue and an
+// ask stand on each side of every filter too. Those arms hold no crowd: the unfiltered search finds
+// both sides, and each filter leaves its own.
 func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	t.Parallel()
-	const project = "FLTR"
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
+	const project, cutTitle, keptTitle, spec = "FLTR", "The issue every filter cuts", "The issue every filter keeps", "Body text."
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
+		"wibbleflorp": apitest.QueryVector(),
+		apitest.IssueEmbeddingText(cutTitle, spec):  apitest.AngledVector(0.6, 3),
+		apitest.IssueEmbeddingText(keptTitle, spec): apitest.AngledVector(0.5, 4),
+	}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
-	loud := apitest.CreateInteractionIssue(t, handler, project, "The issue every filter cuts", "Body text.")
-	crowd := apitest.CreateIssueMessage(t, handler, loud.Key,
+	apitest.CreateSuggestionProject(t, handler, project)
+	loud := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create bob's issue", apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/issues", map[string]any{"project": project, "title": cutTitle, "spec": spec}, "bob"), http.StatusCreated)).Key
+	crowd := apitest.CreateIssueMessage(t, handler, loud,
 		map[string]any{"body": "A message every filter cuts."}, "bob")
-	if patch := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+loud.Key,
+	cutAsk := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "create bob's ask", apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/issues/"+loud+"/asks", map[string]any{"question": "Does every filter cut this ask?"}, "bob"), http.StatusCreated)).ID
+	if patch := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+loud,
 		map[string]any{"status": "todo"}, "alice"); patch.Code != http.StatusOK {
 		t.Fatalf("move the crowd's issue to todo: status=%d body=%s", patch.Code, patch.Body.String())
 	}
@@ -796,10 +809,13 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 
-	mine := apitest.CreateSearchIssue(t, handler, project, "The issue every filter keeps", "Body text.")
+	mine := apitest.CreateSearchIssue(t, handler, project, keptTitle, spec)
 	kept := apitest.CreateIssueMessage(t, handler, mine,
 		map[string]any{"body": "A message this search wants back."}, "alice")
+	keptAsk := apitest.CreateSearchAsk(t, handler, mine, "Does every filter keep this ask?")
 	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+kept.ID, apitest.AngledVector(0.5, 2))
+	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+cutAsk, apitest.AngledVector(0.6, 5))
+	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+keptAsk, apitest.AngledVector(0.5, 6))
 	crowdOneItemsWindows(t, database, embedder, "message", refs.ItemMessage.WindowOwnerKey(crowd.ID), project,
 		core.SearchWindowCandidatesForTest+1, apitest.AngledVector(0.9, 1))
 	apitest.ProcessAllPending(t, database, embedder)
@@ -817,6 +833,10 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 			t.Fatalf("the unfiltered %s search found the message %s, so the crowd of %d windows does not fill the arm's %d candidates and the filters' cases prove nothing",
 				scope.name, kept.ID, core.SearchWindowCandidatesForTest+1, core.SearchWindowCandidatesForTest)
 		}
+		searchHit(t, unfiltered, "issue", loud)
+		searchHit(t, unfiltered, "issue", mine)
+		searchHit(t, unfiltered, "ask", cutAsk)
+		searchHit(t, unfiltered, "ask", keptAsk)
 	}
 	for _, filter := range []struct{ name, value string }{
 		{"author", "alice"},
@@ -834,6 +854,99 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 					t.Fatalf("Degraded = %q, want empty", response.Degraded)
 				}
 				searchHit(t, response, "message", kept.ID)
+				searchHit(t, response, "issue", mine)
+				searchHit(t, response, "ask", keptAsk)
+				for kind, id := range map[string]string{"message": crowd.ID, "issue": loud, "ask": cutAsk} {
+					if apitest.SearchResultOf(response, kind, id) != nil {
+						t.Errorf("the search found the %s %s, which the filter cuts", kind, id)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestAnEndDateLeavesOutWhatWasWrittenFromItOn reads /api/v2/search-results, the one search route
+// that takes an end date, by keywords and by meaning, of one project and of two: each reads and
+// counts through a statement of its own (searchStatements).
+func TestAnEndDateLeavesOutWhatWasWrittenFromItOn(t *testing.T) {
+	t.Parallel()
+	const near, far, spec = "ENDA", "ENDB", ""
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	write := func(project, when string) map[string]string {
+		t.Helper()
+		title := "Astrolabe " + when + " of " + project
+		embedder.Vectors[apitest.IssueEmbeddingText(title, spec)] = apitest.AngledVector(0.9, 2)
+		issue := apitest.CreateSearchIssue(t, handler, project, title, spec)
+		items := map[string]string{
+			"issue":    issue,
+			"document": testserver.CreateProjectDocument(t, handler, project, "Chart "+when, "# Chart\n\nThe astrolabe "+when+" the date.\n").ID,
+			"comment":  apitest.SearchComment(t, handler, issue, "alice", "The astrolabe comment "+when+" the date."),
+			"ask":      apitest.CreateSearchAsk(t, handler, issue, "Which astrolabe "+when+" the date?"),
+			"message":  searchIssueMessage(t, handler, issue, "alice", "The astrolabe message "+when+" the date."),
+		}
+		apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+items["ask"], apitest.AngledVector(0.8, 3))
+		apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+items["message"], apitest.AngledVector(0.7, 4))
+		return items
+	}
+	before, after := map[string]map[string]string{}, map[string]map[string]string{}
+	for _, project := range []string{near, far} {
+		apitest.CreateSuggestionProject(t, handler, project)
+		before[project] = write(project, "before")
+	}
+	var end time.Time
+	if err := database.Pool.QueryRow(t.Context(), "select now()").Scan(&end); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	for _, project := range []string{near, far} {
+		after[project] = write(project, "after")
+	}
+	apitest.ProcessAllPending(t, database, embedder)
+
+	items := func(written map[string]map[string]string, projects, kinds []string) []string {
+		var items []string
+		for _, project := range projects {
+			for _, kind := range kinds {
+				items = append(items, kind+" "+written[project][kind])
+			}
+		}
+		return items
+	}
+	for _, search := range []struct {
+		name  string
+		query url.Values
+		kinds []string
+	}{
+		{"keywords", url.Values{"q": {"astrolabe"}, "keywords_only": {"true"}}, []string{"issue", "document", "comment", "ask", "message"}},
+		{"meaning", url.Values{"q": {"wibbleflorp"}}, []string{"issue", "ask", "message"}},
+	} {
+		for _, projects := range [][]string{{near}, {near, far}} {
+			t.Run(search.name+" of "+strings.Join(projects, " and "), func(t *testing.T) {
+				answer := func(more url.Values) api.SearchResultsV2ForTest {
+					t.Helper()
+					query := url.Values{"project": projects, "limit": {"50"}}
+					maps.Copy(query, search.query)
+					maps.Copy(query, more)
+					target := "/api/v2/search-results?" + query.Encode()
+					return apitest.DecodeBody[api.SearchResultsV2ForTest](t, apitest.WantStatus(t, "GET "+target,
+						apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK))
+				}
+				require := func(what string, got api.SearchResultsV2ForTest, want []string) {
+					t.Helper()
+					found := make([]string, len(got.Items))
+					for index, item := range got.Items {
+						found[index] = item.Kind + " " + item.ID
+					}
+					slices.Sort(found)
+					slices.Sort(want)
+					if !slices.Equal(found, want) || got.Total != len(want) {
+						t.Errorf("%s: found %v and counted %d, want %v", what, found, got.Total, want)
+					}
+				}
+				ended := items(before, projects, search.kinds)
+				require("with no end date", answer(nil), append(items(after, projects, search.kinds), ended...))
+				require("up to the date", answer(url.Values{"to": {end.Format(time.RFC3339Nano)}}), ended)
 			})
 		}
 	}

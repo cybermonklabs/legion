@@ -145,18 +145,22 @@ func TestRelatedCheckListsTheRareWordMatchNotTheCommonWordMatches(t *testing.T) 
 // An item holding three of the text's rare words once each is listed above one repeating a
 // fourth, as rare, eight times, by both of the check's queries: an item ranks by the summed idf
 // of the chosen words it holds, where ts_rank_cd's cover density counted every repetition and
-// listed the repeater first. The meaning stage answers here with no item near the text's
-// meaning, so its order is its keyword arms'.
+// listed the repeater first. An older item that holds a word one item holds is listed above newer
+// ones that hold a word two items hold, so each word has its own weight: with one weight for every
+// word, or with another word's, a newer one is third. The meaning stage answers here with no item
+// near the text's meaning, so its order is its keyword arms'.
 func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
 	apitest.CreateSuggestionProject(t, handler, "COORD")
-	titles := []string{strings.Repeat("Marmot ", 8), "Zymurgy ledger quokka"}
+	titles := []string{strings.Repeat("Marmot ", 8), "Zymurgy ledger quokka", "Narwhal sightings", "Pelican roost", "Pelican nest"}
 	for index := range 5 {
 		titles = append(titles, fmt.Sprintf("Unrelated filler issue %d", index))
 	}
 	keys := apitest.SeedRelatedTitles(t, database, "COORD", titles)
-	repeater, holder := keys[0], keys[1]
+	repeater, holder, rarer := keys[0], keys[1], keys[2]
+	apitest.SeedExec(t, database, "date the issue of the rarer word", `
+		update issues set updated_at = updated_at - interval '1 day' where key = $1`, rarer)
 	for _, stage := range []struct {
 		name     string
 		embedder embed.Embedder
@@ -170,12 +174,13 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 			deps := deps
 			deps.Embedder = stage.embedder
 			suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps),
-				*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "COORD", Text: "Zymurgy ledger quokka marmot", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+				*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "COORD", Text: "Zymurgy ledger quokka marmot narwhal pelican", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
-			if got := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(got, []string{holder, repeater}) {
-				t.Fatalf("related = %v, want %s (three chosen words once each) above %s (one chosen word eight times)", got, holder, repeater)
+			if got := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(got, []string{holder, repeater, rarer}) {
+				t.Fatalf("related = %v, want %s (three chosen words once each) above %s (one chosen word eight times) above the older %s (a word one item holds), and none of the newer issues whose word two items hold",
+					got, holder, repeater, rarer)
 			}
 		})
 	}
