@@ -29,7 +29,7 @@
  */
 
 import type { AgentStreamToolKind } from "@legion/contracts/agent-stream-tools";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, type Ref, useId } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { TruncatedText } from "../../../components/TruncatedText";
@@ -50,6 +50,7 @@ export function ToolGroup({
   label,
   onOpenChange,
   open,
+  ref,
 }: {
   children: ReactNode;
   counts: readonly GroupedToolCount[];
@@ -57,6 +58,7 @@ export function ToolGroup({
   label: string;
   onOpenChange: (open: boolean) => void;
   open: boolean;
+  ref?: Ref<HTMLDivElement>;
 }): ReactNode {
   const contentId = useId();
   return (
@@ -66,6 +68,7 @@ export function ToolGroup({
       data-open={open ? "" : undefined}
       data-slot="tool-group"
       data-testid="agent-tool-run"
+      ref={ref}
     >
       <DisclosureToggle
         controls={contentId}

@@ -29,7 +29,7 @@
  */
 
 import type { AgentStreamToolKind } from "@legion/contracts/agent-stream-tools";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, type Ref, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { TruncatedText } from "../../../components/TruncatedText";
@@ -93,6 +93,7 @@ export function ToolFallback({
   kind,
   onOpenChange,
   open: controlledOpen,
+  ref,
   status,
   title,
 }: {
@@ -103,6 +104,7 @@ export function ToolFallback({
   kind?: AgentStreamToolKind;
   onOpenChange?: (open: boolean) => void;
   open?: boolean;
+  ref?: Ref<HTMLDivElement>;
   status: ToolFallbackStatus;
   title: string;
 }): ReactNode {
@@ -117,6 +119,7 @@ export function ToolFallback({
       data-slot="tool-fallback-root"
       data-status={status.name}
       data-testid="agent-tool-call"
+      ref={ref}
     >
       <DisclosureToggle
         controls={contentId}

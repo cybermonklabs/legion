@@ -19,6 +19,7 @@ import {
   type RunKey,
   type ToolRunView,
   useMessageRuns,
+  useRunFocus,
   useRunOpen,
   useRunStore,
 } from "./tool-run-store";
@@ -48,6 +49,7 @@ function ToolRun({
   const store = useRunStore();
   const ids = useMemo(() => run.members.map((member) => member.id), [run]);
   const open = useRunOpen(ids);
+  const group = useRunFocus(ids, open);
   const parts = useMemo(() => ({ tools: { Fallback: Tool } }), [Tool]);
   return (
     <ToolGroup
@@ -56,6 +58,7 @@ function ToolRun({
       label={RUN_WORDS[run.kind](run.members.length)}
       onOpenChange={(next) => store?.setRunOpen(ids, next)}
       open={open}
+      ref={group}
     >
       {children}
       {run.members

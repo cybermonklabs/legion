@@ -26,7 +26,7 @@ import { TerminalBlock } from "./assistant-ui/terminal-block";
 import { ToolFallback } from "./assistant-ui/tool-fallback";
 import type { ToolFields, ToolThreadPart } from "./conversation";
 import { readNativeQuestion } from "./native-question";
-import { useToolRowOpen } from "./tool-run-store";
+import { useRowFocus, useToolRowOpen } from "./tool-run-store";
 
 export type ToolPartProps = ToolCallMessagePartProps &
   Pick<ToolThreadPart, "images" | "title" | "tool">;
@@ -99,6 +99,7 @@ function ToolRow({
   const [toggled, setToggled] = useToolRowOpen(part.toolCallId);
   const look = TOOL_STATUS_LOOKS[tool.status];
   const duration = useRunningTime(tool);
+  const row = useRowFocus(part.toolCallId);
   return (
     <ToolFallback
       duration={duration}
@@ -106,6 +107,7 @@ function ToolRow({
       kind={tool.kind}
       onOpenChange={setToggled}
       open={toggled ?? defaultOpen}
+      ref={row}
       status={{
         failed: tool.status === "failed",
         name: tool.status,

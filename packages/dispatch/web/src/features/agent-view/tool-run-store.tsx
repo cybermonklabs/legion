@@ -3,12 +3,15 @@ import type { AgentStreamToolKind } from "@legion/contracts/agent-stream-tools";
 import {
   createContext,
   type ReactNode,
+  type RefObject,
   useContext,
   useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 
+import { focusLost } from "../../components/focus-place";
 import type { ToolFields } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 
@@ -68,6 +71,13 @@ export interface LaidMessage {
 }
 
 const NO_RUNS: MessageRuns = { folded: false, keys: new Map(), runs: new Map(), signature: "" };
+
+interface FocusMark {
+  readonly id: string;
+  readonly index: number;
+  readonly run: boolean;
+  readonly tag: string;
+}
 
 function foldableTool(part: LaidPart): KindedTool | undefined {
   const { tool } = part;
@@ -154,6 +164,7 @@ export function layoutRuns(
 }
 
 class ToolRunStore {
+  private focus: FocusMark | undefined;
   private layout: ReadonlyMap<string, MessageRuns>;
   private opened: ReadonlySet<string> = new Set();
   private rows: ReadonlyMap<string, boolean> = new Map();
@@ -201,14 +212,43 @@ class ToolRunStore {
 
   setRowOpen(id: string, open: boolean): void {
     this.rows = new Map(this.rows).set(id, open);
-    const folding = [...this.layout.values()].some((runs) => runs.keys.has(id));
-    if (!folding) this.opened = changed(this.opened, [id], open);
+    if (!this.folds(id)) this.opened = changed(this.opened, [id], open);
     this.emit();
+  }
+
+  folds(id: string): boolean {
+    return [...this.layout.values()].some((runs) => runs.keys.has(id));
+  }
+
+  keepFocus(id: string, root: Element, run: boolean): void {
+    const active = document.activeElement;
+    if (active === null || !(run ? active === headerButton(root) : root.contains(active))) return;
+    const mark: FocusMark = {
+      id,
+      index: [...root.getElementsByTagName(active.tagName)].indexOf(active),
+      run,
+      tag: active.tagName,
+    };
+    this.focus = mark;
+    queueMicrotask(() => {
+      if (this.focus === mark) this.focus = undefined;
+    });
+  }
+
+  takeFocus(wants: (mark: FocusMark) => boolean): FocusMark | undefined {
+    const mark = this.focus;
+    if (mark === undefined || !wants(mark)) return undefined;
+    this.focus = undefined;
+    return focusLost() ? mark : undefined;
   }
 
   private emit(): void {
     for (const listener of this.listeners) listener();
   }
+}
+
+function headerButton(root: Element): HTMLButtonElement | null {
+  return root.querySelector("button");
 }
 
 function changed(set: ReadonlySet<string>, ids: readonly string[], add: boolean): Set<string> {
@@ -249,6 +289,41 @@ export function useToolRowOpen(
   const [local, setLocal] = useState<boolean>();
   const shared = useSyncExternalStore(store?.subscribe ?? noSubscribe, () => store?.rowOpen(id));
   return store === null ? [local, setLocal] : [shared, (open) => store.setRowOpen(id, open)];
+}
+
+export function useRowFocus(id: string): RefObject<HTMLDivElement | null> {
+  const store = useContext(RunsContext);
+  const row = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = row.current;
+    if (store === null || root === null) return undefined;
+    const mark = store.takeFocus((kept) => kept.id === id && !(kept.run && store.folds(id)));
+    if (mark !== undefined) {
+      const held = mark.run ? null : root.getElementsByTagName(mark.tag).item(mark.index);
+      if (held instanceof HTMLElement) held.focus({ preventScroll: true });
+      if (focusLost()) headerButton(root)?.focus({ preventScroll: true });
+    }
+    return () => store.keepFocus(id, root, false);
+  }, [id, store]);
+  return row;
+}
+
+export function useRunFocus(
+  ids: readonly string[],
+  open: boolean
+): RefObject<HTMLDivElement | null> {
+  const store = useContext(RunsContext);
+  const group = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = group.current;
+    const [first] = ids;
+    if (store === null || root === null || first === undefined) return undefined;
+    if (store.takeFocus((kept) => ids.includes(kept.id) && (kept.run || !open)) !== undefined) {
+      headerButton(root)?.focus({ preventScroll: true });
+    }
+    return () => store.keepFocus(first, root, true);
+  }, [ids, open, store]);
+  return group;
 }
 
 export function ToolRunsProvider({
