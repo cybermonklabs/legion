@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { PriorityBadge } from "../../components/list/priority-badge";
+import { PriorityBadge } from "../../components/list/priority";
 import type { PriorityView } from "../issue/issue-priority";
 import { laneLabel } from "../project/board-model";
 
