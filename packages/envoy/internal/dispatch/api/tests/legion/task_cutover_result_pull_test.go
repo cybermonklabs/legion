@@ -642,6 +642,14 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 			}
 			attempt := f.Take(t, "source", f.Team)
 			worker := f.Worker(t, "session-0123456789abcdef")
+			if tc.conflictingReads {
+				refused, _ := f.LaunchAt(t, attempt, worker, apitest.TaskWorkflowHead)
+				apitest.RequireRefused(t, refused, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				if launches := len(apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Launches); launches != 0 {
+					t.Fatalf("contradictory answers left %d launches, want none", launches)
+				}
+				f.Github.Answer(http.MethodGet, pullPath, http.NotFound)
+			}
 			var binding string
 			if tc.noPullAtLaunch {
 				binding = f.Confirm(t, attempt, f.Team, worker)
@@ -658,7 +666,7 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 				t.Fatalf("read confirmed launch placement: %v", err)
 			}
 			wantRepoID, wantPullID := repositoryID, pullID
-			if !tc.anchor || tc.conflictingReads {
+			if !tc.anchor {
 				wantRepoID = 0
 			}
 			if !tc.anchored {
@@ -673,7 +681,9 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 					placement.RepositoryID, placement.PullID, wantRepoID, wantPullID)
 			}
 			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("c", 40))
-			if !tc.staleAtLaunch && !tc.conflictingReads {
+			if tc.conflictingReads {
+				servePullAs(repositoryID + 1)
+			} else if !tc.staleAtLaunch {
 				servePullAs(repositoryID)
 			}
 			if tc.replaceRepository {

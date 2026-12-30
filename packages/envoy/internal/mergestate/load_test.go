@@ -175,6 +175,13 @@ type loadBucket struct {
 	revision uint64
 	keys     []string
 	values   map[string]memValue
+	writes   *Writes
+}
+
+func (b *loadBucket) wrote(key string, value []byte) {
+	if b.writes != nil && wakes(key, value) {
+		b.writes.Wrote()
+	}
 }
 
 func (b *loadBucket) Get(key string) ([]byte, uint64, error) {
@@ -197,6 +204,7 @@ func (b *loadBucket) Create(key string, value []byte) (uint64, error) {
 	b.keys = slices.Insert(b.keys, at, key)
 	b.revision++
 	b.values[key] = memValue{value, b.revision}
+	b.wrote(key, value)
 	return b.revision, nil
 }
 
@@ -208,6 +216,7 @@ func (b *loadBucket) Update(key string, value []byte, last uint64) (uint64, erro
 	}
 	b.revision++
 	b.values[key] = memValue{value, b.revision}
+	b.wrote(key, value)
 	return b.revision, nil
 }
 
@@ -541,7 +550,7 @@ func newLoadSimulation(t *testing.T, row loadRow) *loadSimulation {
 	began := time.Now()
 	l := &loadSimulation{
 		row: row, began: began,
-		bucket:   &loadBucket{values: map[string]memValue{}},
+		bucket:   &loadBucket{values: map[string]memValue{}, writes: &Writes{}},
 		github:   &loadGitHub{row: row, began: began, slots: map[string]chan struct{}{}, pulls: map[PullRequest]*loadPull{}, pushed: map[loadBase]int{}, requests: map[string][]loadRequest{}},
 		stream:   &loadStream{began: began, first: map[string]time.Duration{}},
 		sessions: &loadSubscribers{sessions: map[PullRequest][]string{}},
