@@ -1,0 +1,10 @@
+name = "include_earlier"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLeancArgs = ["-Inative/a", "-Inative/b", "-include", "shim.h"]
+
+[[lean_lib]]
+name = "X"

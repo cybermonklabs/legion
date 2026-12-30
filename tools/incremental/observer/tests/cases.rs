@@ -3,6 +3,7 @@
 //! Each case runs one small program under the recorder and asks the record at once. Then it changes one input and asks
 //! again. The controls hide one call at a time from the recorder: at least one case must then fail, or no case rests on it.
 
+mod forms;
 mod outside;
 mod small;
 
@@ -43,6 +44,8 @@ struct Case {
     want: Want,
     setup: Option<Step>,
     during: Option<Step>,
+    /// Makes the files as they were before the run, where the work leaves other ones. Then the record must hold.
+    put_back: Option<Step>,
     change: Option<Step>,
     env: BTreeMap<&'static str, String>,
     env_after: BTreeMap<&'static str, String>,
@@ -57,6 +60,8 @@ struct Case {
     traces: bool,
     /// The only way to watch for which it is so.
     by: Option<&'static str>,
+    /// The recorder and the work are root, in a user namespace.
+    is_root: bool,
 }
 
 /// `{d}` in the words is the directory of the case.
@@ -69,6 +74,7 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
         want,
         setup: None,
         during: None,
+        put_back: None,
         change: None,
         env: env.into_iter().map(|(name, value)| (name, value.to_owned())).collect(),
         env_after: BTreeMap::new(),
@@ -78,6 +84,7 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
         input: Input::None,
         traces: false,
         by: None,
+        is_root: false,
     }
 }
 
@@ -102,6 +109,10 @@ impl Case {
         self.setup = Some(Box::new(step));
         self
     }
+    fn put_back(mut self, step: impl Fn(&Path) + Send + Sync + 'static) -> Self {
+        self.put_back = Some(Box::new(step));
+        self
+    }
     fn during(mut self, step: impl Fn(&Path) + Send + Sync + 'static) -> Self {
         self.during = Some(Box::new(step));
         self
@@ -117,6 +128,32 @@ impl Case {
     fn leaves(mut self) -> Self {
         self.leaves = true;
         self
+    }
+}
+
+impl From<forms::Form> for Case {
+    fn from(form: forms::Form) -> Self {
+        let words: Vec<&str> = form.command.iter().map(|word| if word == "{odd}" { ODD } else { word }).collect();
+        let want = match form.must {
+            forms::Must::Run(says) => Want::Changed(says),
+            forms::Must::Keep => Want::Same,
+            forms::Must::RunAlways(says) => Want::Gap(says),
+        };
+        let (ready, change) = (std::sync::Arc::new(form.ready), form.change);
+        let again = ready.clone();
+        // What the work left is no input of it, and the files are as they were before it ran.
+        let mut case =
+            case(form.name, &words, want).setup(move |d| ready(d)).put_back(move |d| again(d)).change(change);
+        case.is_root = form.is_root;
+        case.during = form.meanwhile.map(|step| -> Step {
+            Box::new(move |d| {
+                let until = Instant::now() + Duration::from_secs(10);
+                while !forms::does_meanwhile(&step, d) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        });
+        case
     }
 }
 
@@ -136,6 +173,14 @@ fn write(at: PathBuf, text: &str) {
 fn file(name: &str, text: &str) -> impl Fn(&Path) + Send + Sync + use<> {
     let (name, text) = (name.to_owned(), text.to_owned());
     move |d| write(d.join(&name), &text)
+}
+
+/// The recorder's program, which is root in a user namespace where the case says so.
+fn observe(is_root: bool) -> Command {
+    let Some(root) = forms::root().filter(|_| is_root) else { return Command::new(OBSERVE) };
+    let mut observe = Command::new(root[0]);
+    observe.args(&root[1..]).arg(OBSERVE);
+    observe
 }
 
 fn remove(name: &'static str) -> impl Fn(&Path) + Send + Sync + 'static {
@@ -161,24 +206,30 @@ fn both(one: impl Fn(&Path) + Send + Sync + 'static, two: impl Fn(&Path) + Send 
 fn program(name: &'static str, text: &'static str) -> impl Fn(&Path) + Send + Sync + 'static {
     move |d| {
         fs::create_dir_all(d.join(name).parent().unwrap()).unwrap();
-        let line = "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"";
-        let text = text.replace("{d}", d.to_str().unwrap());
-        let done = Command::new("/bin/sh").args(["-c", line, "sh", &text]).arg(d.join(name)).status().unwrap();
-        assert!(done.success());
+        forms::program(&d.join(name), &text.replace("{d}", d.to_str().unwrap()));
     }
 }
 
-/// What a case needs alive for as long as the tests run: a server that answers, a socket that holds an address. The
-/// process frees it at its end, and nothing here is leaked to make a lifetime fit.
-static HELD: Mutex<Vec<Box<dyn std::any::Any + Send>>> = Mutex::new(Vec::new());
+/// What a case needs alive while it runs, by its directory: a server that answers, a lock, a socket that holds an
+/// address. It is let go when the case has ended, since the control runs all cases more than a hundred times and a
+/// process may have 1024 files open. What a list of cases needs for all its time is here by the empty path.
+static HELD: Mutex<BTreeMap<PathBuf, Vec<Box<dyn std::any::Any + Send>>>> = Mutex::new(BTreeMap::new());
 
-fn hold<T: Send + 'static>(what: T) {
-    HELD.lock().unwrap().push(Box::new(what));
+fn hold<T: Send + 'static>(d: &Path, what: T) {
+    HELD.lock().unwrap().entry(d.to_owned()).or_default().push(Box::new(what));
 }
 
-/// A Unix server that takes each call and closes it.
-fn serve(at: PathBuf) {
-    let server = UnixListener::bind(at).unwrap();
+/// A Unix server in this directory that takes each call and closes it.
+fn serve(d: &Path) {
+    struct Serves(UnixListener);
+    impl Drop for Serves {
+        fn drop(&mut self) {
+            // The thread waits for a call, and closing one of two descriptors would not wake it.
+            unsafe { libc::shutdown(std::os::fd::AsRawFd::as_raw_fd(&self.0), libc::SHUT_RDWR) };
+        }
+    }
+    let server = UnixListener::bind(d.join("sock")).unwrap();
+    hold(d, Serves(server.try_clone().unwrap()));
     std::thread::spawn(move || while server.accept().is_ok() {});
 }
 
@@ -379,8 +430,8 @@ fn cases() -> Vec<Case> {
             .during(once_ready(new())),
         odd(
             "what the kernel makes up changes during the run",
-            &["slow-read", "/proc/uptime"],
-            gap("moved: /proc/uptime"),
+            &["slow-read", "/proc/sys/kernel/random/uuid"],
+            gap("moved: /proc/sys/kernel/random/uuid"),
         ),
         odd("a TCP server outside", &["tcp", &tcp], gap(&format!("network: {tcp}"))),
         odd("a UDP server outside", &["udp", &udp], gap(&format!("network: {udp}"))),
@@ -388,21 +439,20 @@ fn cases() -> Vec<Case> {
         odd("its own server on a port that the kernel picked", &["port-closed"], Want::Same),
         odd("a UDP server of its own", &["udp-own"], Want::Same),
         odd("a Unix server of its own", &["unix-own", "{d}/sock"], Want::Same).change(remove("sock")).leaves(),
-        odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix sock")).setup(|d| serve(d.join("sock"))),
-        odd("a Unix socket that is absent", &["unix", "{d}/sock"], changed("file sock: was nothing"))
-            .change(|d| serve(d.join("sock"))),
+        odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix sock")).setup(serve),
+        odd("a Unix socket that is absent", &["unix", "{d}/sock"], changed("file sock: was nothing")).change(serve),
         odd("a port where nobody listens", &["tcp", &free], gap(&format!("network: {free}: nobody listens"))),
         odd("a stranger on a port that was the work's own", &["port-again", &again], gap(&format!("network: {again}")))
             .during({
                 let again = again.clone();
                 // Its own server there has closed by then.
-                once_ready(move |_| hold(std::net::TcpListener::bind(&again).unwrap()))
+                once_ready(move |d| hold(d, std::net::TcpListener::bind(&again).unwrap()))
             }),
         odd("a try for a lock", &["lock-try", "{d}/l"], gap("lock: l")).setup(file("l", "")),
         odd("a try for a lock that a stranger holds", &["lock-try", "{d}/l"], gap("lock: l")).setup(|d| {
             let held = fs::File::create(d.join("l")).unwrap();
             held.lock().unwrap();
-            hold(held);
+            hold(d, held);
         }),
         odd("a try for a lock, by fcntl", &["setlk", "{d}/l"], gap("lock: l")).setup(file("l", "")),
         odd("a lock that waits", &["lock-wait", "{d}/l"], Want::Same).setup(file("l", "")),
@@ -533,6 +583,8 @@ fn cases() -> Vec<Case> {
         &["raw", "pidfd_open", &me],
         gap("process: it asks for a process"),
     ));
+    let tables = [forms::rights::forms(), forms::meanwhile::forms(), forms::open::forms()];
+    all.extend(tables.into_iter().flatten().map(Case::from));
     all.extend(small::cases());
     all.extend(outside::cases());
     let mut own_net =
@@ -574,6 +626,13 @@ fn cases() -> Vec<Case> {
     );
     // The Go runtime asks for each process that it starts, and for its own, by number.
     all.push(odd("its own process and its own child by number", &["pidfd-own"], Want::Same));
+    // Each of them asks at its start how much memory is free. `bun` also lists each directory above the one that it starts in,
+    // and the other cases make names above this one.
+    for (name, runtime) in [("node", "/usr/local/bin/node"), ("bun", "/usr/local/bin/bun")] {
+        if Path::new(runtime).exists() {
+            all.push(case(name, &["/bin/sh", "-c", "cd /usr && exec \"$0\" -e 1", runtime], Want::Same));
+        }
+    }
     if Path::new("/usr/bin/strace").exists() {
         let line = ["/usr/bin/strace", "-f", "-o", "/dev/null", ODD, "read", "{d}/a"];
         let mut strace = case("a read under strace", &line, changed("file a")).setup(old()).change(new());
@@ -591,8 +650,9 @@ enum End {
     Bad(String),
 }
 
-fn check(record: &Path, d: &Path, env: &BTreeMap<&str, String>) -> (i32, String) {
-    let asked = Command::new(OBSERVE).arg("check").arg(record).env_clear().envs(env).current_dir(d).output().unwrap();
+fn check(case: &Case, record: &Path, d: &Path, env: &BTreeMap<&str, String>) -> (i32, String) {
+    let mut asks = observe(case.is_root);
+    let asked = asks.arg("check").arg(record).env_clear().envs(env).current_dir(d).output().unwrap();
     (asked.status.code().unwrap_or(-1), String::from_utf8_lossy(&asked.stdout).into_owned())
 }
 
@@ -603,20 +663,24 @@ fn run(case: &Case, way: &str, blind: Option<i64>) -> End {
     fs::create_dir_all(&d).unwrap();
     let record = d.with_extension("json");
     let end = run_in(case, way, blind, &d, &record);
-    let _ = fs::remove_dir_all(&d);
+    HELD.lock().unwrap().remove(&d);
+    forms::take_all(&d);
     let _ = fs::remove_file(&record);
     end
 }
 
 fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -> End {
     let here = |text: &str| text.replace("{d}", d.to_str().unwrap());
+    if case.is_root && forms::root().is_none() {
+        return End::Refused("no user namespace".to_owned());
+    }
     if let Some(setup) = &case.setup {
         setup(d);
     }
     // Older than one tick of the clock, so that the recorder goes by the stamp.
     std::thread::sleep(Duration::from_millis(30));
     let env: BTreeMap<&str, String> = case.env.iter().map(|(name, value)| (*name, here(value))).collect();
-    let mut work = Command::new(OBSERVE);
+    let mut work = observe(case.is_root);
     work.args(["run", "--by", way, "-o"]).arg(record).env_clear().envs(&env).current_dir(d);
     for name in ["PATH", "HOME", "GIVEN", "NOT_GIVEN"] {
         work.args(["--variable", name]);
@@ -658,13 +722,16 @@ fn run_in(case: &Case, way: &str, blind: Option<i64>, d: &Path, record: &Path) -
         _ => {}
     }
     let Ok(text) = fs::read_to_string(record) else { return End::Bad(format!("it left no record: {printed}")) };
-    let before = check(record, d, &env);
+    if let Some(put_back) = &case.put_back {
+        put_back(d);
+    }
+    let before = check(case, record, d, &env);
     if let Some(change) = &case.change {
         change(d);
     }
     let mut env = env;
     env.extend(case.env_after.iter().map(|(name, value)| (*name, value.clone())));
-    let after = check(record, d, &env);
+    let after = check(case, record, d, &env);
     let at_once = case.leaves || before.0 == 0;
     let is_good = match &case.want {
         Want::Changed(what) => at_once && after.0 == 10 && after.1.contains(&here(what)),
@@ -752,12 +819,22 @@ fn watched() -> Vec<(String, i64)> {
 
 /// Calls that no case can rest on, each with the reason.
 const NOT_TRIED: &[(&str, &str)] = &[
+    ("SYS_rt_sigaction", "it brings nothing in, and tests/signals.rs has what comes of it"),
     ("SYS_faccessat", "the recorder's own test look, so every record is incomplete without it"),
     ("SYS_fork", "only units have use for it, and tests/marks.rs has them"),
     ("SYS_vfork", "as fork"),
     ("SYS_clone", "as fork"),
     ("SYS_clone3", "as fork"),
     ("SYS_prctl", "only units have use for it, and it says only who takes in an orphan"),
+    ("SYS_setfsgid", "a namespace that anybody may make has one user and one group, so there is nobody else to become"),
+    ("SYS_setfsuid", "as setfsgid"),
+    ("SYS_setgid", "as setfsgid"),
+    ("SYS_setgroups", "as setfsgid"),
+    ("SYS_setregid", "as setfsgid"),
+    ("SYS_setresgid", "as setfsgid"),
+    ("SYS_setresuid", "as setfsgid"),
+    ("SYS_setreuid", "as setfsgid"),
+    ("SYS_setuid", "as setfsgid"),
 ];
 
 /// Calls that no case can rest on under gVisor. It does not know the first two. A new attribute moves no time of the file
@@ -770,21 +847,28 @@ macro_rules! numbers {
 }
 
 const NUMBERS: &[(&str, i64)] = numbers! {
-    SYS_access SYS_alarm SYS_bind SYS_capget SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
+    SYS_access SYS_alarm SYS_bind SYS_capget SYS_capset SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
     SYS_creat SYS_execve SYS_execveat SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
     SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
-    SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr
-    SYS_lsetxattr SYS_lstat SYS_mkdir SYS_mkdirat SYS_mknod SYS_mknodat SYS_mount SYS_move_mount SYS_newfstatat
-    SYS_open SYS_openat SYS_openat2 SYS_pidfd_open SYS_pivot_root SYS_prctl SYS_prlimit64 SYS_process_vm_readv
+    SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr SYS_lsetxattr
+    SYS_lstat SYS_mkdir SYS_mkdirat SYS_mknod SYS_mknodat SYS_mount SYS_move_mount SYS_newfstatat SYS_open SYS_openat
+    SYS_openat2 SYS_pidfd_open SYS_pidfd_send_signal SYS_pivot_root SYS_prctl SYS_prlimit64 SYS_process_vm_readv
     SYS_process_vm_writev SYS_ptrace SYS_readlink SYS_readlinkat SYS_removexattr SYS_rename SYS_renameat SYS_renameat2
     SYS_rmdir SYS_rt_sigaction SYS_rt_sigqueueinfo SYS_rt_tgsigqueueinfo SYS_sched_getaffinity SYS_sched_getattr
     SYS_sched_getparam SYS_sched_getscheduler SYS_sched_rr_get_interval SYS_sched_setattr SYS_sched_setparam
     SYS_sched_setscheduler SYS_seccomp SYS_sendmmsg SYS_sendmsg SYS_sendto SYS_setitimer SYS_setpriority SYS_setxattr
-    SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat
-    SYS_sysinfo SYS_tgkill SYS_timer_settime SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat
-    SYS_utime SYS_utimensat SYS_utimes SYS_vfork
+    SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat SYS_sysinfo SYS_tgkill SYS_timer_settime
+    SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat SYS_utime SYS_utimensat SYS_utimes SYS_vfork
+    SYS_fchdir SYS_unshare SYS_setfsgid SYS_setfsuid SYS_setgid SYS_setgroups SYS_setregid SYS_setresgid SYS_setresuid
+    SYS_setreuid SYS_setuid
 };
+
+/// Without that, no case about a right shows anything, and the tests here would pass all the same.
+#[test]
+fn the_cases_about_rights_are_judged() {
+    forms::rights_bind();
+}
 
 #[test]
 fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
@@ -801,7 +885,6 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
                 continue;
             }
             // The cases that name this call come first, since one of them is the likely one to notice.
-            let all = cases();
             let short = name.trim_start_matches("SYS_").trim_end_matches("64");
             let mut good = good.clone();
             good.sort_by_key(|place| !all[*place].command.iter().any(|word| word.contains(short)));
@@ -821,6 +904,22 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
     assert!(unseen.is_empty(), "no case rests on these calls: {unseen:?}");
 }
 
+/// A program whose threads end while they ask loses those calls. The shell that waits for it and then looks has lost none.
+#[test]
+fn a_shell_around_a_program_that_loses_calls_gets_no_gap() {
+    let around = |line: &str| {
+        let line = line.replace("ODD", ODD);
+        sh("a shell around a program that ends while it asks", &line, Want::Same).setup(file("a", "old"))
+    };
+    let lines = ["ODD ends-asking; [ -e a ]", "[ -e a ]; ODD ends-asking; true"];
+    let all: Vec<Case> = (0..100).flat_map(|_| lines.map(around)).collect();
+    for way in ways() {
+        let (bad, _) = run_all(&all, &places(&all, way), way, None, false);
+        println!("{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
+        assert!(bad.is_empty(), "{way}: {} of {}: {:?}", bad.len(), all.len(), bad.first());
+    }
+}
+
 #[test]
 fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_no_work() {
     for way in ways() {
@@ -831,6 +930,8 @@ fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_no_work() {
         let mut work = Command::new(OBSERVE)
             .args(["run", "--by", way, "-o", "record.json", "--", "/bin/sh", "-c", line])
             .current_dir(&d)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
             .spawn()
             .unwrap();
         while !d.join("begun").exists() {

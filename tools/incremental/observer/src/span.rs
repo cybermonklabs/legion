@@ -5,15 +5,23 @@
 //!
 //! A mark belongs to the process that made it and to everything below that process, and never to the whole request: eight
 //! test programs side by side, each with one mark of its own, are eight spans. Where a process and its parents have more
-//! than one mark open together, nothing is guessed: the use is shared, and counts for each unit that had not ended.
+//! than one mark open together, nothing is guessed: the use is shared, and counts for each unit that had not ended. Where uses
+//! are told apart by families, as below, it counts for the units that were open together, and for no other.
 //!
 //! What is used outside the marks counts for every unit that ends later. Only where the client accepts [`crate::PLUG_IN`]
 //! it is told apart by families of processes. A family is a program that was started, with all processes that it forked and
 //! all that these started. The uses of a family count for the units that one of its processes marked: they have its memory,
 //! or can read from it. What another process hands to a family is an argument, a variable or a pipe, and for that the client
 //! answers.
+//!
+//! A process whose maker has ended is in the hands of another one, and its parents say nothing of who made it. What it does
+//! still counts for the family that it is of ([`Image`]).
+//!
+//! By a third look a program says that the unit's own code begins now. Until then it only started, and the client can answer
+//! for what a program uses for that alone ([`Spans::ready`]).
 
 use crate::mem;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -64,26 +72,34 @@ impl Mark {
         path.strip_prefix(&self.at[..]).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
     }
 
-    /// The unit that this path marks, and whether it begins there.
-    fn read(&self, path: &[u8]) -> Option<(String, bool)> {
+    /// The unit that this path marks, and what it says of it.
+    fn read(&self, path: &[u8]) -> Option<(String, At)> {
         let rest = path.strip_prefix(&self.at[..])?;
-        let (name, begins) = match rest.strip_prefix(b"/begin/") {
-            Some(name) => (name, true),
-            None => (rest.strip_prefix(b"/end/")?, false),
-        };
-        Self::unit(name).map(|unit| (unit, begins))
+        let words = [(&b"/begin/"[..], At::Begin), (b"/ready/", At::Ready), (b"/end/", At::End)];
+        let (name, at) = words.into_iter().find_map(|(word, at)| Some((rest.strip_prefix(word)?, at)))?;
+        Self::unit(name).map(|unit| (unit, at))
     }
+}
+
+/// What a look at a mark says of its unit: it begins, its own code begins, or it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum At {
+    Begin,
+    Ready,
+    End,
 }
 
 /// One thing that was used.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
-    /// The place of a path's answers, and which of its questions: [`FILE`], [`LINK`] or [`NAMES`].
+    /// The place of a path's answers, and which of its questions: [`FILE`], [`LINK`], [`NAMES`] or a right.
     Path(usize, u8),
     /// A fact of the machine.
     Host(&'static str),
     /// A variable that the work was given.
     Variable(String),
+    /// The work named a path below the root by its whole path, so it knows where the root is.
+    Whole,
 }
 
 /// What is at the end of a path, with its content.
@@ -92,6 +108,67 @@ pub const FILE: u8 = 1;
 pub const LINK: u8 = 2;
 /// The names in a directory.
 pub const NAMES: u8 = 4;
+/// Whether it may be read, or its names listed.
+pub const READ: u8 = 8;
+/// Whether it may be written to, or its names changed.
+pub const WRITE: u8 = 16;
+/// Whether it may be run, or gone through.
+pub const RUN: u8 = 32;
+
+/// The name of the right that a question is about ([`crate::answer::RIGHTS`]), where it is about one.
+pub fn right(kind: u8) -> Option<&'static str> {
+    match kind {
+        READ => Some("read"),
+        WRITE => Some("write"),
+        RUN => Some("run"),
+        _ => None,
+    }
+}
+
+/// A set of programs, by its number in [`Users`].
+pub type By = usize;
+
+/// Nobody can tell which program it was.
+pub const UNKNOWN: By = 0;
+
+/// The programs of the work, each by the real path of its file, and every set of them that used one thing.
+struct Users {
+    programs: HashMap<Vec<u8>, By>,
+    /// The programs in each set. A program alone is a set, and has its number.
+    sets: Vec<Vec<By>>,
+    both: HashMap<(By, By), By>,
+}
+
+impl Default for Users {
+    fn default() -> Self {
+        Self { programs: HashMap::new(), sets: vec![vec![UNKNOWN]], both: HashMap::new() }
+    }
+}
+
+impl Users {
+    fn program(&mut self, path: Vec<u8>) -> By {
+        *self.programs.entry(path).or_insert_with(|| {
+            self.sets.push(vec![self.sets.len()]);
+            self.sets.len() - 1
+        })
+    }
+
+    /// All that are in one of these two sets.
+    fn both(&mut self, one: By, other: By) -> By {
+        if one == other {
+            return one;
+        }
+        *self.both.entry((one, other)).or_insert_with(|| {
+            let mut all = [&self.sets[one][..], &self.sets[other]].concat();
+            all.sort_unstable();
+            all.dedup();
+            self.sets.iter().position(|had| *had == all).unwrap_or_else(|| {
+                self.sets.push(all);
+                self.sets.len() - 1
+            })
+        })
+    }
+}
 
 /// Something that was not seen.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,8 +181,17 @@ pub struct Gap {
     pub what: String,
 }
 
+/// A program in the memory of a process, by where its stack begins. The kernel picks that place anew for each program that it
+/// starts, and a process that is made has the one of its maker. So a process says by it of which program it is, also where its
+/// maker has ended and another process took it in.
+#[derive(Default)]
+struct Image {
+    /// The families of it, each with those above. There are two only where the kernel picks no places, and then nobody can
+    /// tell.
+    of: Vec<(Root, Vec<Root>)>,
+}
+
 /// A process that asked for another program.
-#[derive(Clone, Copy)]
 struct Program {
     /// When the process began, since the kernel uses the numbers again.
     began: u64,
@@ -113,17 +199,42 @@ struct Program {
     stack: u64,
     /// Whether it did it before.
     is_one: bool,
+    /// The families above it. `None` where nobody can tell.
+    above: Option<Vec<Root>>,
 }
+
+impl Program {
+    /// Whether the kernel started a program that it asked for. `now` is when the process began and where its stack
+    /// begins.
+    fn has_started(&self, now: Option<(u64, u64)>) -> bool {
+        now.is_some_and(|(began, stack)| self.began == began && (self.is_one || self.stack != stack))
+    }
+
+    /// Whether the kernel has not started the last one that it asked for, or has refused it, or nobody can tell.
+    fn is_asked_for(&self, now: Option<(u64, u64)>) -> bool {
+        now.is_none_or(|(began, stack)| stack == 0 || (began, stack) == (self.began, self.stack))
+    }
+}
+
+/// Files by their device and inode.
+pub type Files = HashSet<(u64, u64)>;
 
 /// A process that started a program: its number, and when it began, since the kernel uses the numbers again.
 type Root = (i32, u64);
 
-/// What one unit used, or what a family of processes used outside the units.
-#[derive(Default)]
+/// What one unit used, or several that were open together, or what a family of processes used outside the units.
 pub struct Target {
     /// Each thing once, in the order in which it was asked first.
     pub items: Vec<Item>,
-    noted: HashSet<Item>,
+    /// The same, each with the programs that used it. Where the own code of a unit has begun, `before` has those of the time
+    /// before that, and a thing that is used again is in both.
+    noted: HashMap<Item, By>,
+    before: HashMap<Item, By>,
+    /// What the span did itself at a path is no question. So here is where another program than the one that did it used
+    /// that. `None` once the record of the unit is made.
+    crossed: Option<HashMap<Vec<u8>, By>>,
+    /// Every path of its own doing at which it looked, whichever program that was.
+    own_looks: HashSet<Vec<u8>>,
     /// The directories that it made and listed itself, where all that was in them was its own.
     pub own_listed: BTreeSet<Vec<u8>>,
     /// The facts of the machine among them.
@@ -135,26 +246,45 @@ pub struct Target {
     /// The families above that one.
     above: Vec<Root>,
     is_unit: bool,
+    /// When it began.
+    at: u64,
+    /// The units that were open together when this was used, where it is theirs.
+    units: Vec<usize>,
     /// The processes that did something for this unit, beside the one that marked it.
     helpers: HashSet<i32>,
     /// The lists that together hold these uses, where they are no unit's: the name of each, and where it begins and ends.
     lists: Vec<(String, usize, usize)>,
+    /// A unit left a process running that did something for it, and what the unit used is here too.
+    has_left: bool,
+}
+
+impl Default for Target {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            noted: HashMap::new(),
+            before: HashMap::new(),
+            crossed: Some(HashMap::new()),
+            own_looks: HashSet::new(),
+            own_listed: BTreeSet::new(),
+            hosts: BTreeSet::new(),
+            gaps: BTreeMap::new(),
+            root: None,
+            above: Vec::new(),
+            is_unit: false,
+            at: 0,
+            units: Vec::new(),
+            helpers: HashSet::new(),
+            lists: Vec::new(),
+            has_left: false,
+        }
+    }
 }
 
 impl Target {
-    /// Notes a use.
-    pub fn note(&mut self, item: Item) {
-        if self.noted.insert(item.clone()) {
-            if let Item::Host(what) = item {
-                self.hosts.insert(what);
-            }
-            self.items.push(item);
-        }
-    }
-
     /// Whether this use is noted already.
     pub fn has(&self, item: &Item) -> bool {
-        self.noted.contains(item)
+        self.noted.contains_key(item)
     }
 
     fn is_empty(&self) -> bool {
@@ -167,11 +297,39 @@ struct Unit {
     ended: bool,
     /// Its two marks came from two processes, so nobody knows whose the uses in between are.
     is_split: bool,
-    /// The process that marked its begin, and when.
+    /// The process that marked its begin.
     by: i32,
-    at: u64,
     /// A process that it started and that was still running at its end mark.
     lives_on: Option<i32>,
+    /// What its program did to start, once that is known, by its place in [`Spans::starts`].
+    start: Option<usize>,
+}
+
+/// What was used before the own code of a unit began.
+#[derive(Default)]
+struct Start {
+    /// The spans that have such uses, each with how many it had then. A thing that is used again later is in it once more.
+    until: Vec<(usize, usize)>,
+    /// The files that somebody held then: a read of one of them does not stop. `None` where nobody can tell, and then nothing
+    /// is of the start.
+    held: Option<Files>,
+}
+
+/// A start whose files nobody has looked for yet.
+pub struct Look {
+    start: usize,
+    pub of: mem::Holders,
+}
+
+/// The first look by which a process said that the own code of a unit begins.
+struct Ready {
+    /// When the process began.
+    began: u64,
+    /// The units that were open then, and those of them that have not said it yet. Until each has, code of one of them can have
+    /// run before.
+    units: Vec<usize>,
+    waits: Vec<usize>,
+    start: usize,
 }
 
 /// Where a thread is in the tree of processes.
@@ -182,8 +340,14 @@ struct Line {
     /// Its family, and the families above.
     root: Option<Root>,
     above: Vec<Root>,
+    /// Which program it is, once somebody asked, and whether that can be another one at the next look.
+    program: Option<By>,
+    is_asking: bool,
     /// Whose use it is what it does. That changes only at a mark or where a program starts, and then the line is forgotten.
     target: Option<usize>,
+    /// When its process began, and where the stack of its program begins.
+    began: u64,
+    stack: u64,
     /// A process in the chain asked for a program, and the kernel has not started it, or has refused it. So this line can be
     /// another one at the next look.
     is_open: bool,
@@ -202,17 +366,28 @@ pub struct Spans {
     /// Where each thread is. It is forgotten at each mark, because the kernel uses its numbers again.
     lines: HashMap<i32, Line>,
     units: HashMap<String, Unit>,
-    /// The first process.
+    /// The processes that said that the own code of a unit begins, and what was used until then. The first of these is for a
+    /// unit of which nobody can tell.
+    ready: HashMap<i32, Ready>,
+    starts: Vec<Start>,
+    /// The files that some process sent to another one. `None` where nobody can tell which.
+    sent: Option<Files>,
+    /// The first process, once it is there.
     first: i32,
     /// Whether the client answers for what one family hands to another.
     by_family: bool,
     families: HashMap<Root, usize>,
+    /// Where the uses are of units that were open together.
+    groups: HashMap<Vec<usize>, usize>,
     /// The processes that started a program, with when they began.
     programs: HashMap<i32, Program>,
+    users: Users,
+    /// The programs by where their stacks begin, and for each process when it began and the last such place that was seen. One
+    /// that has ended does not say it any more.
+    images: HashMap<u64, Image>,
+    stacks: HashMap<i32, (u64, u64)>,
     /// The threads whose program is about to start, with whose use its files are.
     starting: HashMap<i32, usize>,
-    /// The processes that set a handler after which the kernel does not make an interrupted call again.
-    endable: HashMap<i32, Program>,
     /// The processes that take in the orphans below them, and when each process of the work made another one.
     reapers: HashSet<i32>,
     forks: HashMap<i32, Vec<u64>>,
@@ -227,21 +402,27 @@ pub struct Spans {
 }
 
 impl Spans {
-    /// `first` is the first process, and `name` tells its lists from those of every other. `by_family` says that the client
-    /// answers for what one family of processes hands to another.
-    pub fn new(mark: Option<&Path>, first: i32, by_family: bool, name: String) -> Self {
+    /// `name` tells its lists from those of every other. `by_family` says that the client answers for what one family of
+    /// processes hands to another.
+    pub fn new(mark: Option<&Path>, by_family: bool, name: String) -> Self {
         Self {
             mark: mark.map(Mark::new),
             targets: vec![Target::default()],
             open: HashMap::new(),
             lines: HashMap::new(),
             units: HashMap::new(),
-            first,
+            ready: HashMap::new(),
+            starts: vec![Start::default()],
+            sent: Some(Files::new()),
+            first: 0,
             by_family,
             families: HashMap::new(),
+            groups: HashMap::new(),
             programs: HashMap::new(),
+            users: Users::default(),
+            images: HashMap::new(),
+            stacks: HashMap::new(),
             starting: HashMap::new(),
-            endable: HashMap::new(),
             reapers: HashSet::new(),
             forks: HashMap::new(),
             known: HashSet::new(),
@@ -251,13 +432,219 @@ impl Spans {
         }
     }
 
-    /// Takes a look at a mark.
-    pub fn look(&mut self, tid: i32, path: &[u8]) {
-        let Some((unit, begins)) = self.mark.as_ref().and_then(|mark| mark.read(path)) else {
-            return;
+    /// The first process of the work is there.
+    pub fn begins(&mut self, first: i32) {
+        self.first = first;
+        self.lines.clear();
+    }
+
+    /// Notes a use, and which program it was.
+    pub fn note(&mut self, target: usize, item: Item, by: By) {
+        let Self { targets, users, .. } = self;
+        let target = &mut targets[target];
+        match target.noted.entry(item) {
+            Entry::Occupied(mut had) => {
+                let both = users.both(*had.get(), by);
+                had.insert(both);
+            }
+            Entry::Vacant(new) => {
+                if let Item::Host(what) = new.key() {
+                    target.hosts.insert(*what);
+                }
+                target.items.push(new.key().clone());
+                new.insert(by);
+            }
+        }
+    }
+
+    /// Whether this use is noted already. If it is, this program is one of those that made it.
+    pub fn has_with(&mut self, target: usize, item: &Item, by: By) -> bool {
+        let Some(had) = self.targets[target].noted.get_mut(item) else { return false };
+        *had = self.users.both(*had, by);
+        true
+    }
+
+    /// A program uses what another one did at this path for the same span.
+    pub fn cross(&mut self, target: usize, path: &[u8], by: By) {
+        let Some(crossed) = &mut self.targets[target].crossed else { return };
+        if let Some(had) = crossed.get_mut(path) {
+            *had = self.users.both(*had, by);
+        } else {
+            crossed.insert(path.to_vec(), by);
+        }
+    }
+
+    /// It looks at a path of its own doing, which no question says.
+    pub fn looks_at_own(&mut self, target: usize, path: &[u8]) {
+        let looks = &mut self.targets[target].own_looks;
+        if !looks.contains(path) {
+            looks.insert(path.to_vec());
+        }
+    }
+
+    /// Notes all that was used here for another one too.
+    fn copy(&mut self, from: usize, to: usize) {
+        let Self { targets, users, .. } = self;
+        let Target { items, noted, before, crossed, own_looks, .. } = &targets[from];
+        let mut of = |item: &Item| match (before.get(item), noted.get(item)) {
+            (Some(one), Some(other)) => users.both(*one, *other),
+            (one, other) => one.or(other).copied().unwrap_or(UNKNOWN),
         };
+        let items: Vec<(Item, By)> = items.iter().map(|item| (item.clone(), of(item))).collect();
+        let (crossed, own_looks) = (crossed.clone(), own_looks.clone());
+        self.targets[to].own_looks.extend(own_looks);
+        items.into_iter().for_each(|(item, by)| self.note(to, item, by));
+        match crossed {
+            Some(crossed) => crossed.into_iter().for_each(|(path, by)| self.cross(to, &path, by)),
+            None => self.targets[to].crossed = None,
+        }
+    }
+
+    /// Whether it is noted which programs use what.
+    pub fn tells_programs(&self) -> bool {
+        self.by_family
+    }
+
+    /// Which program this thread is now, by the file that the kernel runs there. It waits in a call, so it is no other one
+    /// before that call is over. A process that was only forked is the program of the one that made it, whatever that one is
+    /// by now. Where the client answers for nothing that one program hands to another, nobody asks.
+    pub fn program(&mut self, tid: i32) -> By {
+        if !self.by_family {
+            return UNKNOWN;
+        }
+        if let Some(by) = self.lines.get(&tid).filter(|line| !line.is_open).and_then(|line| line.program) {
+            return by;
+        }
+        let by = mem::runs(tid).map_or(UNKNOWN, |path| self.users.program(path));
+        if let Some(line) = self.lines.get_mut(&tid).filter(|line| !line.is_asking) {
+            line.program = Some(by);
+        }
+        by
+    }
+
+    /// The number of the program in this file, if the work ever was that one.
+    pub fn known_program(&self, path: &[u8]) -> Option<By> {
+        self.users.programs.get(path).copied()
+    }
+
+    /// Whether each program in a set is one of these.
+    pub fn are_among(&self, by: By, these: &HashSet<By>) -> bool {
+        self.users.sets[by].iter().all(|one| these.contains(one))
+    }
+
+    /// The uses of paths here, each with the programs that made it.
+    pub fn users_of(&self, target: usize) -> impl Iterator<Item = (usize, u8, By)> {
+        let target = &self.targets[target];
+        target.before.iter().chain(&target.noted).filter_map(|(item, by)| match item {
+            Item::Path(place, kind) => Some((*place, *kind, *by)),
+            _ => None,
+        })
+    }
+
+    /// Every path at which this span looked: those of the questions and those of its own doing. `path_of` gives the path of a
+    /// place. `None` once the record of the unit is made, or where the paths of its own doing are not noted.
+    pub fn looks<'a>(
+        &'a self,
+        target: usize,
+        path_of: impl Fn(usize) -> &'a [u8] + 'a,
+    ) -> Option<impl Iterator<Item = &'a [u8]>> {
+        let one = &self.targets[target];
+        (self.by_family && one.crossed.is_some()).then(|| {
+            let asked = self.users_of(target).map(move |(place, ..)| path_of(place));
+            asked.chain(one.own_looks.iter().map(|path| &path[..]))
+        })
+    }
+
+    /// The paths at which programs used what another one did for the same span. `None` once the record of the unit is made.
+    pub fn crossed(&self, target: usize) -> Option<&HashMap<Vec<u8>, By>> {
+        self.targets[target].crossed.as_ref()
+    }
+
+    /// The span of a unit that was marked, whatever is wrong with its marks.
+    pub fn span_of(&self, unit: &str) -> Option<usize> {
+        self.units.get(unit).map(|one| one.target)
+    }
+
+    /// The record of a unit is made, so nobody asks any more which programs used what.
+    pub fn is_told(&mut self, target: usize) {
+        self.targets[target].crossed = None;
+        self.targets[target].own_looks = HashSet::new();
+    }
+
+    /// Takes a look at a mark. Where a start ends with it, that is given back: somebody has to say what is held now
+    /// ([`Spans::held`]), and to find it can take until a call of another thread is over, which can need the spans.
+    pub fn look(&mut self, tid: i32, path: &[u8]) -> Option<Look> {
+        let (unit, at) = self.mark.as_ref().and_then(|mark| mark.read(path))?;
         // The kernel uses its process numbers again, so what was learnt of the tree before a mark is not trusted after it.
         self.lines.clear();
+        match at {
+            At::Ready => self.ready(tid, &unit),
+            At::Begin | At::End => {
+                self.leave_unended();
+                self.begins_or_ends(tid, unit, at == At::Begin);
+                None
+            }
+        }
+    }
+
+    /// What was held when a start ended. What was ever sent counts too, since a message can hold it that nobody has taken yet.
+    pub fn held(&mut self, look: &Look, held: Option<Files>) {
+        self.starts[look.start].held = held.zip(self.sent.as_ref()).map(|(mut all, sent)| {
+            all.extend(sent);
+            all
+        });
+    }
+
+    /// A process sends these files to another one.
+    pub fn sends(&mut self, files: Option<Files>) {
+        self.sent = self.sent.take().zip(files).map(|(mut all, files)| {
+            all.extend(files);
+            all
+        });
+    }
+
+    /// A process can end without the end mark of a unit that it began. What it left running can hand on what it had from it, so
+    /// that counts as where the mark came.
+    fn leave_unended(&mut self) {
+        let began = |open: &[usize]| open.first().map(|one| self.targets[*one].at);
+        let is_over = |(who, open): &(&i32, &Vec<usize>)| began(open).is_some_and(|at| mem::is_over(**who, at));
+        let over: Vec<i32> = self.open.iter().filter(is_over).map(|(who, _)| *who).collect();
+        for who in over {
+            for target in self.open.remove(&who).unwrap_or_default() {
+                let is_left = self.left_running(target, who).is_some();
+                self.leave(target, is_left);
+            }
+        }
+    }
+
+    /// A process that a unit started, or one below that, which still runs. `by` is the process that began the unit.
+    fn left_running(&self, target: usize, by: i32) -> Option<i32> {
+        let Target { root, at, .. } = self.targets[target];
+        let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
+        let is_others = |orphan: i32| self.is_others(root, orphan);
+        let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others };
+        self.forked.contains(&target).then(|| mem::started_below(by, at, &orphans)).flatten()
+    }
+
+    /// Whether a parent only took in a child that began at this time.
+    fn is_adopted(&self, parent: i32, began: u64) -> bool {
+        let made = self.forks.get(&parent).map_or(&[][..], Vec::as_slice);
+        self.reapers.contains(&parent) && !made.iter().any(|at| (*at..at + 20).contains(&began))
+    }
+
+    /// Whether an orphan is of another family than this one and of none below it.
+    fn is_others(&self, of: Option<Root>, orphan: i32) -> bool {
+        let line = self.new_line(orphan);
+        of.zip(line.root).is_some_and(|(of, root)| root != of && !line.above.contains(&of))
+    }
+
+    /// A unit is over, so what it used and what it used together with others can be handed on.
+    fn leave(&mut self, target: usize, is_left: bool) {
+        let groups: Vec<usize> = self.groups.values().copied().filter(|one| self.reaches(*one, target)).collect();
+        groups.into_iter().chain([target]).for_each(|used| self.hand_on(used, is_left));
+    }
+
+    fn begins_or_ends(&mut self, tid: i32, unit: String, begins: bool) {
         let old = self.units.get(&unit).map(|one| one.target).filter(|_| begins);
         if let Some(target) = self.units.get(&unit).map(|one| one.target) {
             self.open.values_mut().for_each(|open| open.retain(|one| *one != target));
@@ -266,96 +653,142 @@ impl Spans {
             let line = self.line(tid).clone();
             let by = *line.chain.first().unwrap_or(&tid);
             let target = self.targets.len();
-            self.targets.push(Target { root: line.root, above: line.above, is_unit: true, ..Target::default() });
+            let at = mem::now();
+            self.targets.push(Target { root: line.root, above: line.above, is_unit: true, at, ..Target::default() });
             // The same unit once more: this time can go on from what the first time left in the memory of the process.
             if let Some(old) = old {
-                let (items, gaps) = (self.targets[old].items.clone(), self.targets[old].gaps.clone());
-                items.into_iter().for_each(|item| self.targets[target].note(item));
-                self.targets[target].gaps = gaps;
+                self.copy(old, target);
+                self.targets[target].gaps = self.targets[old].gaps.clone();
             }
             self.open.entry(by).or_default().push(target);
-            self.units.insert(unit, Unit { target, ended: false, is_split: false, by, at: mem::now(), lives_on: None });
+            // What it used the first time is no start of this time.
+            let one = Unit { target, ended: false, is_split: false, by, lives_on: None, start: old.map(|_| 0) };
+            self.units.insert(unit, one);
             return;
         }
         let who = self.line(tid).chain.first().copied();
         let Some(one) = self.units.get_mut(&unit).filter(|one| !one.ended) else { return };
         one.ended = true;
         one.is_split = who != Some(one.by);
-        let (target, by, at) = (one.target, one.by, one.at);
+        let (target, by) = (one.target, one.by);
         // The unit can still be at work in a process that it started, and then its record stops in the middle.
-        if self.forked.contains(&target) {
-            let is_adopted = |parent: i32, began: u64| {
-                let made = self.forks.get(&parent).map_or(&[][..], Vec::as_slice);
-                self.reapers.contains(&parent) && !made.iter().any(|at| (*at..at + 20).contains(&began))
-            };
-            one.lives_on = mem::started_below(by, self.first, at, &is_adopted);
+        let lives_on = self.left_running(target, by);
+        if let Some(one) = self.units.get_mut(&unit) {
+            one.lives_on = lives_on;
         }
-        // A process that did something for this unit and lives on can hand that to a later one, over a pipe or from its
-        // memory. So all that this unit used counts for the later ones as well.
-        if self.targets[target].helpers.iter().any(|pid| !mem::is_dead(*pid)) {
-            let shared = match self.targets[target].root {
-                Some(root) => self.family(root, self.targets[target].above.clone()),
-                None => SHARED,
-            };
-            let (items, gaps) = (self.targets[target].items.clone(), self.targets[target].gaps.clone());
-            items.into_iter().for_each(|item| self.targets[shared].note(item));
-            for (gap, times) in gaps {
-                *self.targets[shared].gaps.entry(gap).or_default() += times;
+        self.leave(target, false);
+    }
+
+    /// A process that did something for a unit and lives on can hand that to a later one, over a pipe or from its memory. So
+    /// all that was used here counts for the later ones as well. `is_left` says that some process lives on, whether it did
+    /// something or not.
+    fn hand_on(&mut self, used: usize, is_left: bool) {
+        let helpers = std::mem::take(&mut self.targets[used].helpers);
+        if !is_left && !helpers.iter().any(|pid| !mem::is_dead(*pid)) {
+            return;
+        }
+        let shared = match self.targets[used].root {
+            Some(root) => self.family(root, self.targets[used].above.clone()),
+            None => SHARED,
+        };
+        self.copy(used, shared);
+        for (gap, times) in self.targets[used].gaps.clone() {
+            *self.targets[shared].gaps.entry(gap).or_default() += times;
+        }
+        self.targets[shared].has_left = true;
+    }
+
+    /// The own code of a unit begins. The start of a process is over at its first such look, and only where no process above it
+    /// had one: else the code of a unit has run there already. It is the start of each unit that is open at that look, once all
+    /// of these have said it.
+    fn ready(&mut self, tid: i32, unit: &str) -> Option<Look> {
+        let chain = self.line(tid).chain.clone();
+        let began = |who: &i32| mem::process(*who).map(|(_, began)| began);
+        let (who, now) = chain.first().and_then(|who| Some((*who, began(who)?)))?;
+        let mut look = None;
+        if !chain.iter().any(|who| self.ready.get(who).is_some_and(|one| Some(one.began) == began(who))) {
+            let units = self.open_in(&chain);
+            look = self.start_of(&units);
+            let start = look.as_ref().map_or(0, |look| look.start);
+            self.ready.insert(who, Ready { began: now, waits: units.clone(), units, start });
+        }
+        if let Some(target) = self.units.get(unit).map(|one| one.target)
+            && let Some(said) = self.ready.get_mut(&who).filter(|one| one.began == now)
+        {
+            said.waits.retain(|one| *one != target);
+            if said.waits.is_empty() {
+                for one in self.units.values_mut().filter(|one| one.start.is_none() && said.units.contains(&one.target))
+                {
+                    one.start = Some(said.start);
+                }
             }
         }
+        look
+    }
+
+    /// What was used until now for these units, which are all that are open here. `None` where nobody can tell.
+    fn start_of(&mut self, units: &[usize]) -> Option<Look> {
+        // What their own program used before they began is of the start too. What is shared by all is not: it can be anybody's.
+        let families: BTreeSet<usize> =
+            units.iter().filter_map(|one| self.families.get(&self.targets[*one].root?).copied()).collect();
+        if families.iter().any(|one| self.targets[*one].has_left) {
+            return None;
+        }
+        let own = self.units.values().filter(|one| units.contains(&one.target)).map(|one| one.by).collect();
+        // The process that made the family, where a unit is in one that was forked, and the orphans of the family.
+        let roots: BTreeSet<Option<Root>> = units.iter().map(|one| self.targets[*one].root).collect();
+        let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
+        let is_others = |orphan: i32| roots.iter().all(|root| self.is_others(*root, orphan));
+        let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others }.all();
+        let makers =
+            roots.iter().flatten().filter(|(who, began)| mem::process(*who).is_some_and(|(_, now)| now == *began));
+        let around = makers.map(|(who, _)| *who).chain(orphans).collect();
+        // What other units hold is not for these.
+        let others = self.open.iter().filter(|(_, open)| open.iter().any(|one| !units.contains(one)));
+        let others = others.map(|(who, _)| *who).collect();
+        let groups =
+            self.groups.iter().filter(|(all, _)| all.iter().all(|one| units.contains(one))).map(|(_, group)| *group);
+        let used: Vec<usize> = groups.chain(families).chain(units.iter().copied()).collect();
+        let until = used.iter().map(|of| (*of, self.targets[*of].items.len())).collect();
+        for of in used {
+            let target = &mut self.targets[of];
+            for (item, by) in target.noted.drain() {
+                let had = target.before.entry(item).or_insert(by);
+                *had = self.users.both(*had, by);
+            }
+        }
+        self.starts.push(Start { until, held: None });
+        Some(Look { start: self.starts.len() - 1, of: mem::Holders { own, around, others } })
+    }
+
+    /// The uses of paths that count for a unit, each with whether it came before the unit's own code began, and the files that
+    /// were held at that moment. `None` where nobody can tell.
+    pub fn of_start(&self, unit: &str) -> Option<(Vec<(usize, bool)>, &Files)> {
+        let (one, mut uses) = (self.units.get(unit)?, Vec::new());
+        let start = &self.starts[one.start?];
+        let held = start.held.as_ref()?;
+        for of in self.shared_with(one.target).0.into_iter().chain([one.target]) {
+            let until = start.until.iter().find(|(at, _)| *at == of).map_or(0, |(_, until)| *until);
+            uses.extend(self.targets[of].items.iter().enumerate().filter_map(|(at, item)| match item {
+                Item::Path(place, _) => Some((*place, at < until)),
+                _ => None,
+            }));
+        }
+        Some((uses, held))
     }
 
     /// A process is about to be made.
     pub fn fork(&mut self, tid: i32) {
-        if self.mark.is_none() {
-            return;
-        }
-        let chain = self.line(tid).chain.clone();
-        let open = chain.iter().filter_map(|who| self.open.get(who)).flatten();
-        self.forked.extend(open);
-        if let Some(who) = chain.first() {
-            self.forks.entry(*who).or_default().push(mem::now());
-        }
+        let who = if self.mark.is_some() || self.by_family {
+            let chain = self.line(tid).chain.clone();
+            self.forked.extend(self.open_in(&chain));
+            chain.first().copied()
+        } else {
+            None
+        };
+        self.forks.entry(who.unwrap_or_else(|| mem::group(tid))).or_default().push(mem::now());
         // The new process can get the number of one that is known here and has ended.
         self.lines.clear();
-    }
-
-    /// A process sets a handler after which the kernel does not make an interrupted call again.
-    pub fn can_be_ended(&mut self, tid: i32) {
-        let who = mem::group(tid);
-        if let Some((began, stack)) = mem::program(who) {
-            self.endable.insert(who, Program { began, stack, is_one: true });
-        }
-    }
-
-    /// Whose use it is what the processes do that have such a handler now. A new program has none, and a fork has all that the
-    /// process had which made it.
-    pub fn where_a_signal_ends_calls(&mut self) -> Vec<usize> {
-        let Self { endable, .. } = self;
-        endable.retain(|who, one| mem::program(*who).is_some_and(|now| now == (one.began, one.stack)));
-        if endable.is_empty() {
-            return Vec::new();
-        }
-        let mut found = Vec::new();
-        for pid in mem::below(self.first).into_iter().chain([self.first]) {
-            let mut at = pid;
-            let has_one = loop {
-                if self.endable.contains_key(&at) {
-                    break true;
-                }
-                let is_program = at == self.first || self.programs.get(&at).is_some_and(|one| one.is_one);
-                match mem::process(at) {
-                    Some((parent, _)) if !is_program => at = parent,
-                    _ => break false,
-                }
-            };
-            if has_one {
-                found.push(self.target(pid));
-            }
-        }
-        found.sort_unstable();
-        found.dedup();
-        found
     }
 
     /// A process says that it takes in the orphans below it.
@@ -368,19 +801,20 @@ impl Spans {
     pub fn exec(&mut self, tid: i32) -> Option<usize> {
         let line = self.line(tid).clone();
         let who = line.chain.first().copied().unwrap_or(tid);
-        let (began, stack) = mem::program(who)?;
-        let before = self.programs.get(&who).filter(|one| one.began == began);
-        let is_one = before.is_some_and(|one| one.is_one || one.stack != stack);
-        self.programs.insert(who, Program { began, stack, is_one });
+        let (began, stack) = self.with_last(who, mem::program(who)?);
+        let is_one = self.programs.get(&who).is_some_and(|one| one.has_started(Some((began, stack))));
+        let own = (who, began);
+        let above =
+            line.root.map(|root| if root == own { line.above.clone() } else { [&[root], &line.above[..]].concat() });
+        self.programs.insert(who, Program { began, stack, is_one, above: above.clone() });
+        // Only the process itself and what is below it are of another family now.
+        self.lines.retain(|_, line| !line.chain.contains(&who));
         if !self.by_family {
             return None;
         }
-        // Only the process itself and what is below it are of another family now.
-        self.lines.retain(|_, line| !line.chain.contains(&who));
         let has_unit = line.chain.iter().any(|who| self.open.get(who).is_some_and(|open| !open.is_empty()));
-        let old = line.root.filter(|root| *root != (who, began) && !has_unit)?;
-        let above = [&[old][..], &line.above].concat();
-        Some(self.family((who, began), above))
+        let is_new = line.root.is_some_and(|root| root != own) && !has_unit;
+        above.filter(|_| is_new).map(|above| self.family(own, above))
     }
 
     /// Says whose use it is what is asked for this thread, until it is said again with `None`.
@@ -402,32 +836,81 @@ impl Spans {
     }
 
     fn line(&mut self, tid: i32) -> &Line {
-        let (programs, first, by_family) = (&self.programs, self.first, self.by_family);
-        let known = &mut self.known;
-        if self.lines.get(&tid).is_some_and(|line| line.is_open) {
-            self.lines.remove(&tid);
+        if self.lines.get(&tid).is_none_or(|line| line.is_open) {
+            let line = self.new_line(tid);
+            self.known.extend(&line.chain);
+            if let Some(who) = line.chain.first().filter(|_| line.stack != 0) {
+                self.stacks.insert(*who, (line.began, line.stack));
+                if let Some(root) = line.root.filter(|root| *root == (*who, line.began)) {
+                    let of = &mut self.images.entry(line.stack).or_default().of;
+                    if of.len() < 2 && of.iter().all(|(one, _)| *one != root) {
+                        of.push((root, line.above.clone()));
+                    }
+                }
+            }
+            self.lines.insert(tid, line);
         }
-        self.lines.entry(tid).or_insert_with(|| {
-            let mut line = Line { chain: mem::parents(tid), ..Line::default() };
-            known.extend(&line.chain);
-            // An orphan has lost its parents, and with them whose memory it has or who reads from it.
-            if by_family && line.chain.last() == Some(&first) {
-                // The recorder sees a call before the kernel answers, and the kernel can refuse the program. Then the process
-                // still has the memory of the one that made it.
-                let is_program = |who: &i32| {
-                    let (began, stack) = mem::program(*who)?;
-                    let is_one = |one: &Program| one.began == began && (one.is_one || one.stack != stack);
-                    (*who == first || programs.get(who).is_some_and(is_one)).then_some((*who, began))
-                };
-                let mut roots = line.chain.iter().filter_map(is_program);
+        &self.lines[&tid]
+    }
+
+    /// When a process began and where its stack begins, with the last such place that was seen of it where the kernel does not
+    /// say it now: it has ended, or nobody may read of it.
+    fn with_last(&self, who: i32, (began, stack): (u64, u64)) -> (u64, u64) {
+        match self.stacks.get(&who) {
+            Some((then, last)) if stack == 0 && *then == began => (began, *last),
+            _ => (began, stack),
+        }
+    }
+
+    fn new_line(&self, tid: i32) -> Line {
+        // One look for all of it. A second one could be of another program.
+        let mut all = mem::parents(tid);
+        for (who, now) in &mut all {
+            *now = now.map(|now| self.with_last(*who, now));
+        }
+        let mut line = Line { chain: all.iter().map(|(who, _)| *who).collect(), ..Line::default() };
+        (line.began, line.stack) = all.first().and_then(|(_, now)| *now).unwrap_or_default();
+        if self.by_family
+            && let Some((who, now)) = all.first()
+        {
+            line.is_asking = self.programs.get(who).is_some_and(|one| one.is_asked_for(*now));
+        }
+        if self.by_family && !all.is_empty() {
+            // The recorder sees a call before the kernel answers, and the kernel can refuse the program. Then the
+            // process still has the memory of the one that made it.
+            let is_program = |(who, now): &(i32, Option<(u64, u64)>)| {
+                let is_one = *who == self.first || self.programs.get(who).is_some_and(|one| one.has_started(*now));
+                now.filter(|_| is_one).map(|(began, _)| (*who, began))
+            };
+            // Up to one that can be in the hands of another process than the one that made it.
+            let end = (1..all.len()).find(|at| self.reapers.contains(&all[*at].0)).unwrap_or(all.len());
+            let mut roots: Vec<Root> = all[..end].iter().filter_map(is_program).collect();
+            line.is_open |= all[..end]
+                .iter()
+                .any(|(who, _)| self.programs.contains_key(who) && !roots.iter().any(|(one, _)| one == who));
+            if let Some(above) = self.above(all[end - 1]) {
+                roots.extend(above);
+                let mut roots = roots.into_iter();
                 line.root = roots.next();
                 line.above = roots.collect();
-                let of_root = line.root.into_iter().chain(line.above.iter().copied());
-                let started: Vec<i32> = of_root.map(|(who, _)| who).collect();
-                line.is_open = line.chain.iter().any(|who| programs.contains_key(who) && !started.contains(who));
             }
-            line
-        })
+        }
+        line
+    }
+
+    /// The families that this process is below, where it is no program, or that its program is below. `None` where nobody can
+    /// tell.
+    fn above(&self, (who, now): (i32, Option<(u64, u64)>)) -> Option<Vec<Root>> {
+        if who == self.first {
+            return Some(Vec::new());
+        }
+        if let Some(program) = self.programs.get(&who).filter(|one| one.has_started(now)) {
+            return program.above.clone();
+        }
+        match &self.images.get(&now?.1)?.of[..] {
+            [(root, above)] => Some([&[*root], &above[..]].concat()),
+            _ => None,
+        }
     }
 
     /// Whose use it is what this thread does now.
@@ -441,30 +924,48 @@ impl Spans {
         if let Some(target) = self.lines.get(&tid).filter(|line| !line.is_open).and_then(|line| line.target) {
             return target;
         }
-        let target = self.find_target(tid);
+        let line = self.line(tid).clone();
+        let target = self.find_target(&line, tid);
         if let Some(line) = self.lines.get_mut(&tid) {
             line.target = Some(target);
         }
         target
     }
 
-    fn find_target(&mut self, tid: i32) -> usize {
-        let Line { chain, root, above, .. } = self.line(tid).clone();
-        let mut open = chain.iter().filter_map(|who| self.open.get(who)).flatten();
-        match (open.next(), open.next()) {
-            (Some(one), None) => {
-                let (one, who) = (*one, chain.first().copied());
-                if !self.open.contains_key(&who.unwrap_or(tid)) {
-                    self.targets[one].helpers.extend(who);
-                }
-                return one;
-            }
+    /// Whose use it is what a thread does that is here.
+    fn find_target(&mut self, line: &Line, tid: i32) -> usize {
+        let Line { chain, root, above, .. } = line;
+        let open = self.open_in(chain);
+        let used = match (&open[..], root) {
+            (&[one], _) => one,
             // More than one unit is open in one tree: nothing is guessed, and it counts for each of them.
-            (Some(_), _) => return SHARED,
-            (None, _) => {}
+            ([_, ..], Some(_)) => self.group(&open),
+            ([], Some(root)) => return self.family(*root, above.clone()),
+            (_, None) => return SHARED,
+        };
+        let who = chain.first().copied();
+        if !self.open.contains_key(&who.unwrap_or(tid)) {
+            self.targets[used].helpers.extend(who);
         }
-        let Some(root) = root else { return SHARED };
-        self.family(root, above)
+        used
+    }
+
+    /// The units that these processes marked and that have not ended.
+    fn open_in(&self, chain: &[i32]) -> Vec<usize> {
+        chain.iter().filter_map(|who| self.open.get(who)).flatten().copied().collect()
+    }
+
+    /// Where the uses are of these units, which are open together.
+    fn group(&mut self, open: &[usize]) -> usize {
+        let mut units = open.to_vec();
+        units.sort_unstable();
+        if let Some(group) = self.groups.get(&units) {
+            return *group;
+        }
+        let Target { root, above, .. } = &self.targets[units[0]];
+        self.targets.push(Target { root: *root, above: above.clone(), units: units.clone(), ..Target::default() });
+        self.groups.insert(units, self.targets.len() - 1);
+        self.targets.len() - 1
     }
 
     /// Where the uses of a family outside the units are.
@@ -475,10 +976,16 @@ impl Spans {
         })
     }
 
-    /// Whether what a family used outside the units counts for this target.
-    fn reaches(&self, family: usize, target: usize) -> bool {
-        let of = &self.targets[family];
-        match self.targets[target].root {
+    /// Whether what units used together, or a family outside the units, counts for this target.
+    fn reaches(&self, used: usize, target: usize) -> bool {
+        let (of, to) = (&self.targets[used], &self.targets[target]);
+        if !to.units.is_empty() {
+            return to.units.iter().all(|one| self.reaches(used, *one));
+        }
+        if !of.units.is_empty() {
+            return of.units.contains(&target);
+        }
+        match to.root {
             Some(root) => of.root == Some(root) || of.above.contains(&root),
             None => true,
         }
@@ -490,14 +997,14 @@ impl Spans {
         by == target || by == SHARED || (is_told && !self.targets[by].is_unit && self.reaches(by, target))
     }
 
-    /// What was used outside the units and counts for this one: [`SHARED`], and the families that reach it. Then whether
-    /// there is more, for which the client answers.
+    /// What is not this unit's alone and counts for it: [`SHARED`], what it used together with others, and the families that
+    /// reach it. Then whether there is more that was used outside the units, for which the client answers.
     pub fn shared_with(&self, target: usize) -> (Vec<usize>, bool) {
         let families =
             (1..self.targets.len()).filter(|one| !self.targets[*one].is_unit && !self.targets[*one].is_empty());
         let (mut counts, more): (Vec<usize>, Vec<usize>) = families.partition(|one| self.reaches(*one, target));
         counts.insert(0, SHARED);
-        (counts, !more.is_empty())
+        (counts, more.into_iter().any(|one| self.is_family(one)))
     }
 
     /// Whether something that was used outside the units is in a list already, and so in records.
@@ -507,7 +1014,7 @@ impl Spans {
 
     /// Whether this is what a family of processes did outside the units.
     pub fn is_family(&self, target: usize) -> bool {
-        target != SHARED && !self.targets[target].is_unit
+        target != SHARED && !self.targets[target].is_unit && self.targets[target].units.is_empty()
     }
 
     /// Whether some process marked the begin of this unit.
@@ -517,9 +1024,9 @@ impl Spans {
 
     /// What families of processes used outside the units.
     pub fn beside(&self) -> Vec<Item> {
-        let families = self.targets[1..].iter().filter(|one| !one.is_unit);
+        let families = (1..self.targets.len()).filter(|one| self.is_family(*one));
         let mut seen = HashSet::new();
-        families.flat_map(|one| &one.items).filter(|item| seen.insert(*item)).cloned().collect()
+        families.flat_map(|one| &self.targets[one].items).filter(|item| seen.insert(*item)).cloned().collect()
     }
 
     /// Notes what was not seen.
@@ -576,12 +1083,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_use_by_nobody_knows_which_program_is_never_one_of_these() {
+        let mut spans = Spans::new(None, true, "process".to_owned());
+        let me = std::process::id().cast_signed();
+        let (own, gone) = (spans.program(me), spans.program(i32::MAX));
+        assert_eq!((own == UNKNOWN, gone), (false, UNKNOWN));
+        assert_eq!(spans.known_program(std::env::current_exe().unwrap().as_os_str().as_encoded_bytes()), Some(own));
+        let one = Item::Path(0, FILE);
+        spans.note(SHARED, one.clone(), own);
+        let these = HashSet::from([own]);
+        let by = |spans: &Spans| spans.users_of(SHARED).next().unwrap().2;
+        assert!(spans.are_among(by(&spans), &these));
+        assert!(spans.has_with(SHARED, &one, gone));
+        assert!(!spans.are_among(by(&spans), &these));
+    }
+
+    #[test]
     fn few_lists_hold_all_that_is_shared() {
-        let mut spans = Spans::new(None, 1, false, "process".to_owned());
+        let mut spans = Spans::new(None, false, "process".to_owned());
         let mut given: HashMap<String, Vec<Item>> = HashMap::new();
         let mut handed = 0;
         for place in 0..1000 {
-            spans.targets[SHARED].note(Item::Path(place, FILE));
+            spans.note(SHARED, Item::Path(place, FILE), UNKNOWN);
             let (new, names) = spans.cut(SHARED);
             let (_, name, items) = new.expect("something is new");
             handed += items.len();
@@ -598,9 +1121,9 @@ mod tests {
     fn a_mark_names_its_unit() {
         let mark = Mark::new(Path::new("/m"));
         for unit in ["a", "//pkg:target", "a b%/ü", ".."] {
-            for (word, begins) in [("begin", true), ("end", false)] {
+            for (word, at) in [("begin", At::Begin), ("ready", At::Ready), ("end", At::End)] {
                 let path = format!("/m/{word}/{}", Mark::name(unit));
-                assert_eq!(mark.read(path.as_bytes()), Some((unit.to_owned(), begins)));
+                assert_eq!(mark.read(path.as_bytes()), Some((unit.to_owned(), at)));
             }
         }
         assert_eq!(Mark::name("//pkg:target"), "%2F%2Fpkg%3Atarget");

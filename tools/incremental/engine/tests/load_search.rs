@@ -23,10 +23,15 @@
 //!   it does not need, where that unit wrote it anew in the run after the answer: nothing orders the two.
 //! - Standard output names each unit once, and a unit that the plug-in ran is reported as run. A plug-in that starts
 //!   anew finds nothing of its old process in its temporary directory.
+//! - The run right after a `status` does what it said: a unit that holds is kept, one that restores is restored, one that
+//!   runs runs, and one that fails fails. A unit that waits, or that is unknown, may end in any way; they are counted.
+//!   With `LOAD_SEARCH_PLANT` set, an input of a unit that holds is edited between the two, and that has to be found.
 //!
 //! A unit whose param is another text in each load is never kept. The search prints how often it did each thing.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![allow(missing_docs)]
+
+mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -319,12 +324,9 @@ impl State {
     /// What each unit of the project at this root writes if it runs now (`loadgen-plugin expect`), with the variables
     /// that the plug-in gets, as [`Search::outputs`] gives it.
     fn expect(&self, root: &Path) -> Result<BTreeMap<String, String>, String> {
-        let mut expect = Command::new(env!("CARGO_BIN_EXE_loadgen-plugin"));
+        let mut expect = common::program(env!("CARGO_BIN_EXE_loadgen-plugin"));
         expect.arg("expect").current_dir(root);
-        match self.variable.filter(|_| self.give != 2) {
-            Some(value) => expect.env("V", value),
-            None => expect.env_remove("V"),
-        };
+        expect.envs(self.variable.filter(|_| self.give != 2).map(|value| ("V", value)));
         let done = expect.output().map_err(|error| format!("loadgen-plugin expect: {error}"))?;
         let all: BTreeMap<String, (String, Option<String>)> = serde_json::from_slice(&done.stdout)
             .map_err(|error| format!("loadgen-plugin expect: {error}: {}", String::from_utf8_lossy(&done.stderr)))?;
@@ -364,7 +366,7 @@ impl State {
 
     /// The engine for this project and these options.
     fn command(&self, root: &Path, store: &Path, verb: &str, words: &[String], jobs: usize) -> Command {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = common::engine_program();
         engine.arg(verb).arg("--store").arg(store).arg("--root").arg(root);
         engine.args(["--maker", "loadgen=1", "--jobs", &jobs.to_string()]);
         for name in [&[][..], &["V"], &["W"]][self.give] {
@@ -379,10 +381,7 @@ impl State {
         let temporary = root.with_file_name("tmp");
         let _ = fs::create_dir_all(&temporary);
         engine.env("TMPDIR", temporary);
-        match self.variable {
-            Some(value) => engine.env("V", value),
-            None => engine.env_remove("V"),
-        };
+        engine.envs(self.variable.map(|value| ("V", value)));
         engine
     }
 }
@@ -551,6 +550,8 @@ struct Counts {
     /// Units kept, or that `status` says hold, that are otherwise from nothing and as running them now gives: they read an
     /// old output of a unit that they do not need ([`State::reads_unneeded`]).
     as_now: usize,
+    /// Builds from nothing that never end well, so that running each unit now was the judge.
+    judged_now: usize,
     /// Units that ran in a pass and that a later pass restored, on an older record.
     restored_after_run: usize,
     /// Starts of the plug-in; of them, those after the first in a run, and those that kept a worker.
@@ -562,6 +563,11 @@ struct Counts {
     /// Runs that ended with the error that a unit made something anew after the load had read it.
     too_early: usize,
     mute_quiet: usize,
+    /// Units whose word in `status` was held against the run right after it; of them those that it said restore, and
+    /// those that it said wait or that it did not know, which may end in any way.
+    said_then: usize,
+    said_restores: usize,
+    said_waits: usize,
 }
 
 impl Counts {
@@ -572,6 +578,7 @@ impl Counts {
         self.statuses += other.statuses;
         self.checks += other.checks;
         self.fresh_runs += other.fresh_runs;
+        self.judged_now += other.judged_now;
         self.kept_on_the_answer += other.kept_on_the_answer;
         self.kept_on_a_layer += other.kept_on_a_layer;
         self.kept_free_asked += other.kept_free_asked;
@@ -595,6 +602,9 @@ impl Counts {
         self.mute_ended += other.mute_ended;
         self.too_early += other.too_early;
         self.mute_quiet += other.mute_quiet;
+        self.said_then += other.said_then;
+        self.said_restores += other.said_restores;
+        self.said_waits += other.said_waits;
     }
 
     fn text(&self) -> String {
@@ -605,7 +615,7 @@ impl Counts {
         };
         let kinds = KINDS.iter().zip(self.steps).map(|((kind, _), count)| format!("{kind} {count} ({})", share(count)));
         format!(
-            "{} sequences, {steps} steps, {} runs, {} statuses, {} builds from nothing in {} runs; units kept on the \
+            "{} sequences, {steps} steps, {} runs, {} statuses, {} builds from nothing in {} runs, {} of them without an end; units kept on the \
              load's answer {}, of them through another answer {}; kept on a layer that does not rest on the load {}, kept \
              free and asked {}; held in status {}; ran {}, of them compared with a run now {}, read an output that changed \
              in the run {}, ran on an early read {}, kept free on an early read {} (the next run ran {} again, kept {} with \
@@ -613,12 +623,14 @@ impl Counts {
              unit that they do not need {}; ran in a pass and restored in a later one {}; loads started {}, runs in which \
              nothing on the load was kept {}, second passes {}; starts of the plug-in {}, of them anew in \
              a run {}, with a worker {}; plug-in mute at its second start: the run ended with the error {}, no second \
-             start {}; runs that ended with the error that a unit made anew what the load had read {}; steps: {}",
+             start {}; runs that ended with the error that a unit made anew what the load had read {}; units of a status \
+             held against the next run {}, of them it said restore {}, wait or unknown {}; steps: {}",
             self.sequences,
             self.runs,
             self.statuses,
             self.checks,
             self.fresh_runs,
+            self.judged_now,
             self.kept_on_the_answer,
             self.kept_via,
             self.kept_on_a_layer,
@@ -642,6 +654,9 @@ impl Counts {
             self.mute_ended,
             self.mute_quiet,
             self.too_early,
+            self.said_then,
+            self.said_restores,
+            self.said_waits,
             kinds.collect::<Vec<_>>().join(", "),
         )
     }
@@ -946,7 +961,7 @@ impl Search {
         // The first run there starts the plug-in before any output is there, and a unit may run on what it read then (its
         // early read of an output that a unit of the run writes), and a unit beside it on that output: the runs go on
         // until each output is as after the run before, from the second run on, as in `Case`.
-        let (mut printed, mut last) = (String::new(), None);
+        let (mut printed, mut last, mut has_no_end) = (String::new(), None, false);
         for number in 1..=6 {
             self.counts.fresh_runs += 1;
             let (code, out, errors) = finish(spawn(self.state.command(&root, &store, "run", &[], 2)));
@@ -958,6 +973,7 @@ impl Search {
                 return Err(format!("from nothing the engine did not end well ({code:?}):\n{errors}"));
             }
             printed = out;
+            has_no_end = is_early;
             let outputs: BTreeMap<String, String> = ends(&printed)
                 .into_keys()
                 .map(|unit| {
@@ -971,11 +987,18 @@ impl Search {
             last = Some(outputs);
         }
         let fresh = ends(&printed);
+        // Where the load reads what a unit writes otherwise each time, no build from nothing ends well, and it names no unit.
+        // Then what running a unit now gives is the judge.
+        let runs_now = if has_no_end { Some(self.state.expect(&self.root())?) } else { None };
+        self.counts.judged_now += usize::from(has_no_end);
         let mut differ = Vec::new();
         for (unit, word) in compared {
             let now = self.outputs(&self.root(), unit);
             let new = fresh.get(*unit).filter(|word| ["ran", "kept", "restored"].contains(&word.as_str()));
-            let judge = new.map(|_| self.outputs(&root, unit));
+            let judge = match &runs_now {
+                Some(all) => all.get(*unit).cloned(),
+                None => new.map(|_| self.outputs(&root, unit)),
+            };
             // A unit that ran may have run on what the plug-in read at its start, before a unit of the run wrote it, and a
             // free unit may be kept on an answer that read an output before its unit wrote it anew: the next run runs it
             // again, or keeps it with another output ([`Search::early_reads`]).
@@ -1013,18 +1036,56 @@ impl Search {
 
     /// A run that has to end with each unit settled, and its check.
     fn run(&mut self, words: &[String], jobs: usize) -> Result<(), String> {
+        self.run_said(words, jobs).map(drop)
+    }
+
+    /// The same, with what the run said where it was checked.
+    fn run_said(&mut self, words: &[String], jobs: usize) -> Result<Option<Said>, String> {
         self.counts.runs += 1;
         let said = self.engine("run", words, jobs);
         match said.code {
-            Some(0 | 1) => self.check(&said, Check::Run),
+            Some(0 | 1) => self.check(&said, Check::Run).map(|()| Some(said)),
             // It says itself that a result can come from an old output, so there is nothing to compare. Only a unit that
             // makes another thing each time brings that about.
             Some(2) if said.errors.contains(TOO_EARLY) && self.state.makes_another_thing_each_time() => {
                 self.counts.too_early += 1;
-                Ok(())
+                Ok(None)
             }
             code => Err(format!("the engine did not end well ({code:?}):\n{}", said.errors)),
         }
+    }
+
+    /// Holds what a `status` said of each unit against what the run right after it did (the module's doc).
+    fn as_said(&mut self, status: &Said, ran: &Said) -> Result<(), String> {
+        for (unit, now) in &status.units {
+            let did = ran.units.get(unit).map_or("-", String::as_str);
+            let is_as_said = match now.as_str() {
+                "holds" => did == "kept",
+                "restores" => did == "restored",
+                "runs" => ["ran", "failed"].contains(&did),
+                "fails" => did == "failed",
+                _ => {
+                    self.counts.said_waits += 1;
+                    true
+                }
+            };
+            self.counts.said_then += 1;
+            self.counts.said_restores += usize::from(now == "restores");
+            if !is_as_said {
+                return Err(format!("{unit}: status says \"{now}\", and the run right after it says \"{did}\""));
+            }
+        }
+        Ok(())
+    }
+
+    /// An input of a unit that `status` says holds, edited: the run after it has to run that unit.
+    fn plant(&mut self, status: &Said) -> Option<String> {
+        let (unit, _) = status.units.iter().find(|(unit, now)| *now == "holds" && !unit.contains('.'))?;
+        let path = format!("in/{unit}.txt");
+        let text = format!("planted {}", self.random.below(1_000_000));
+        self.state.files.insert(path.clone(), text.clone());
+        self.state.put(&self.root());
+        Some(format!("{path} = {text:?}"))
     }
 
     /// Some units, by name, or all where it picks none.
@@ -1334,7 +1395,17 @@ impl Search {
                 if said.code != Some(0) {
                     return Err(format!("status did not end well ({:?}):\n{}", said.code, said.errors));
                 }
-                self.check(&said, Check::Status)
+                self.check(&said, Check::Status)?;
+                if std::env::var_os("LOAD_SEARCH_PLANT").is_some()
+                    && let Some(what) = self.plant(&said)
+                {
+                    self.steps.push(format!("{number:>3} planted after the status: {what}"));
+                }
+                self.steps.push(format!("{number:>3} run after the status: {some:?} --jobs {jobs}"));
+                match self.run_said(&some, jobs)? {
+                    Some(ran) => self.as_said(&said, &ran),
+                    None => Ok(()),
+                }
             }
             7 => {
                 let mut words = self.some();
@@ -1789,6 +1860,24 @@ fn a_unit_that_ran_on_the_output_of_a_keep_on_the_load_runs_again_once_that_keep
     assert_eq!((said["u1"].as_str(), said["u2"].as_str()), ("ran", "ran"), "{errors}");
     assert_eq!(case.out(1), case.made_from(1, 0), "{errors}");
     assert_eq!(case.out(2), case.made_from(2, 1), "{errors}");
+}
+
+/// Several outputs that the load reads are made one after the other, so the units are decided again after each, and a pass
+/// can end before it comes to u4, which an earlier one ran. An empty store has nothing to keep, so the run says "ran" of
+/// each unit (seed 71 of the search).
+#[test]
+fn a_unit_that_an_earlier_pass_ran_is_told_so_where_a_pass_between_did_not_come_to_it() {
+    let units: [(&str, &[&str]); 5] = [
+        ("p2", &["e:hidfile", "e:lazy", "via"]),
+        ("p2", &["q:out:u0", "e:out:u0", "q:lazy", "needs:u0", "writes"]),
+        ("p0", &["e:var", "e:out:u1", "q:lazy", "needs:u1"]),
+        ("p1", &["q:hid", "q:hid", "q:lazy", "needs:u0", "free"]),
+        ("p1", &["e:lazy", "needs:u1", "via", "free", "writes"]),
+    ];
+    let case = Case::new("between", &units);
+    let (said, errors) = case.run();
+    assert!(errors.matches("load: the units are decided again").count() >= 1, "there was one pass: {errors}");
+    assert!(said.len() == units.len() && said.values().all(|word| word == "ran"), "{said:?} {errors}");
 }
 
 /// The load reads an output that is another one each time that it is made, as one with a time in it, so what u1 made from

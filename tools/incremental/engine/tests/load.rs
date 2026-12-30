@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::Scratch;
+use common::{Scratch, engine_program};
 use incremental::message::Question;
 use incremental::store::{Maker, OLDER_PARTS, Store};
 use incremental::world::digest;
@@ -43,7 +43,7 @@ impl Project {
     }
 
     fn command(&self, extra: &[&str]) -> Command {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = engine_program();
         engine.arg("run").arg("--store").arg(self.scratch.store_dir()).arg("--root").arg(self.scratch.path(""));
         engine.args(["--maker", "loader=1"]).args(extra).env("INCREMENTAL_PROFILE", "1");
         engine.args(["--", env!("CARGO_BIN_EXE_loader-plugin"), "--load"]);
@@ -79,7 +79,7 @@ impl Project {
 
     /// What `incremental-engine` with these words printed, with the plug-in started with these arguments.
     fn printed(&self, words: &[&str], plugin: &[&str]) -> String {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = engine_program();
         engine.args(words).arg("--store").arg(self.scratch.store_dir()).arg("--root").arg(self.scratch.path(""));
         let done = engine.arg("--").arg(env!("CARGO_BIN_EXE_loader-plugin")).args(plugin).output().unwrap();
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
@@ -256,15 +256,17 @@ fn what_the_recorder_cannot_see_at_a_path_that_the_load_leaves_out_does_not_coun
     }
 }
 
-/// `/proc/stat` is another one at each look. A client that accepts that by its name accepts it for the load as well.
+/// The kernel's `random/uuid` is another one at each look. A client that accepts that by its name accepts it for the load as well.
 #[test]
 fn a_change_that_the_client_accepts_is_no_reason_against_the_load() {
     let project = Project::new(&[("a", "one")]);
-    project.scratch.write("gap.txt", "/proc/stat");
-    let space = ["--accept", "host: /proc/stat"];
+    project.scratch.write("gap.txt", "/proc/sys/kernel/random/uuid");
+    let space = ["--accept", "host: /proc/sys/kernel/random/uuid"];
     let not_accepted = project.run_with(&space);
-    assert!(not_accepted.errors.contains(NOT_KEPT) && not_accepted.errors.contains("moved: /proc/stat"));
-    let accepts = [&space[..], &["--accept", "moved: /proc/stat"]].concat();
+    assert!(
+        not_accepted.errors.contains(NOT_KEPT) && not_accepted.errors.contains("moved: /proc/sys/kernel/random/uuid")
+    );
+    let accepts = [&space[..], &["--accept", "moved: /proc/sys/kernel/random/uuid"]].concat();
     for _ in 0..2 {
         let said = project.run_with(&accepts);
         assert!(!said.errors.contains("load: "), "{}", said.errors);
@@ -478,7 +480,7 @@ fn an_older_store_with_a_held_load_and_sets_fails_nothing_and_is_not_believed() 
         (project.scratch.read("out/a.txt"), project.scratch.read("out/b.txt")),
         ("one2in".into(), "two2in".into())
     );
-    let mut collect = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+    let mut collect = engine_program();
     let collected = collect.arg("collect").arg("--store").arg(&store).output().unwrap();
     assert!(collected.status.success(), "{}", String::from_utf8_lossy(&collected.stderr));
     for part in OLDER_PARTS {

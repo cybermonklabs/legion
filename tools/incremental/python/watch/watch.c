@@ -82,6 +82,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <elf.h>
+#include <emmintrin.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fts.h>
@@ -977,11 +978,26 @@ static uint64_t stamp_key(const struct stat *s) {
     return key & ~7ull ? key : 8;
 }
 
+// Where the instruction syscall (0f 05) stands next, or NULL. The libraries that a stage loads can have 50 MB of code, and
+// memmem takes them byte by byte: ten times as long, while the stage waits.
+static const unsigned char *next_syscall(const unsigned char *c, const unsigned char *end) {
+    const __m128i first = _mm_set1_epi8(0x0f), second = _mm_set1_epi8(0x05);
+    for (; end - c > 16; c += 16) {
+        __m128i here = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)c), first);
+        __m128i next = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(c + 1)), second);
+        int found = _mm_movemask_epi8(_mm_and_si128(here, next));
+        if (found) return c + __builtin_ctz((unsigned)found);
+    }
+    for (; end - c > 1; c++)
+        if (c[0] == 0x0f && c[1] == 0x05) return c;
+    return NULL;
+}
+
 // Does machine code open files by an instruction of its own? Then the C library has no part in it. The mark: the number of
 // openat or openat2 is loaded (b8 nn nn 00 00) at most 24 bytes before the instruction syscall (0f 05). That of the old open
 // is 2, which code loads for other reasons too, so it is no mark.
 static int has_mark(const unsigned char *code, size_t size) {
-    for (const unsigned char *c = code; (c = memmem(c, size - (size_t)(c - code), "\x0f\x05", 2)); c += 2)
+    for (const unsigned char *c = code; (c = next_syscall(c, code + size)); c += 2)
         for (long back = 5; back <= 29 && c - back >= code; back++)
             if (c[-back] == 0xb8 && c[-back + 2] < 2 && !c[-back + 3] && !c[-back + 4]) {
                 int number = c[-back + 1] | c[-back + 2] << 8;
@@ -1176,6 +1192,9 @@ static void say_library(const char *path, int marked, int project) {
     if (project) note_at('r', 0, AT_FDCWD, path, NULL);
 }
 
+static int read_kept(struct place *p);
+static int asks_kept;  // this look has not yet asked what other processes found
+
 static int look_at_library(struct dl_phdr_info *info, size_t size, void *again) {
     (void)size;
     if (info->dlpi_adds == library_adds && !*(int *)again) return 1;
@@ -1192,6 +1211,10 @@ static int look_at_library(struct dl_phdr_info *info, size_t size, void *again) 
     if (!key && K4(SYS_newfstatat, AT_FDCWD, info->dlpi_name, &s, 0) == 0) key = stamp_key(&s);
     struct place *p = enter();
     int verdict = p && key ? known_verdict(p, key) : 0;
+    if (!verdict && p && key && asks_kept) {  // the processes of a run start together, before the first of them knows any
+        asks_kept = 0;
+        if (read_kept(p)) verdict = known_verdict(p, key);
+    }
     if (!verdict) {
         verdict = memory_has_mark(info) ? OWN_CALLS : HEARD;
         if (p && key) keep_verdict(p->notes->known, key, verdict);
@@ -1214,6 +1237,7 @@ static int note_adds(struct dl_phdr_info *info, size_t size, void *unused) {
 static void look_at_libraries(int again) {
     if (!listening() || only_programs) return;
     int before = errno;
+    asks_kept = 1;
     dl_iterate_phdr(look_at_library, &again);
     dl_iterate_phdr(note_adds, NULL);
     errno = before;
@@ -2561,10 +2585,31 @@ __attribute__((destructor)) static void stop(void) {
 
 static uint64_t kept[KNOWN];
 static int kept_count;
+static uint64_t kept_stamp;  // of the file, as `kept` has it
 static char keep_at[PATH_MAX];
 
 static void fill_known(_Atomic uint64_t *known) {
     for (int i = 0; i < kept_count; i++) keep_verdict(known, kept[i], (int)(kept[i] & 7));
+}
+
+// Takes the answers that the file has now, where another process wrote it since this one read it. Whether it did.
+static int read_kept(struct place *p) {
+    if (!*keep_at) return 0;
+    char path[PATH_MAX + 16];
+    snprintf(path, sizeof path, "%s/known", keep_at);
+    int fd = (int)K3(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat s;
+    uint64_t stamp = K2(SYS_fstat, fd, &s) == 0 ? stamp_key(&s) : 0;
+    long n = stamp && stamp != kept_stamp ? K3(SYS_read, fd, kept, sizeof kept / 2) : -1;
+    K1(SYS_close, fd);
+    if (n < 0) return 0;
+    kept_stamp = stamp;
+    kept_count = (int)(n / 8);
+    for (int i = 0; i < kept_count; i++)
+        if (!kept[i]) kept[i--] = kept[--kept_count];
+    if (p) fill_known(p->notes->known);
+    return 1;
 }
 
 static int in_order(const void *a, const void *b) {
@@ -2725,18 +2770,10 @@ OUT int watch_keep(const char *directory) {
     size_t size = strlen(directory);
     if (size + 32 >= sizeof keep_at) return ENAMETOOLONG;
     memcpy(keep_at, directory, size + 1);
-    char path[PATH_MAX + 16];
-    snprintf(path, sizeof path, "%s/known", keep_at);
-    int fd = (int)K3(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) {
-        long n = K3(SYS_read, fd, kept, sizeof kept / 2);
-        K1(SYS_close, fd);
-        kept_count = n > 0 ? (int)(n / 8) : 0;
-        for (int i = 0; i < kept_count; i++)
-            if (!kept[i]) kept[i--] = kept[--kept_count];
-    }
+    kept_count = 0, kept_stamp = 0;
     struct place *p = enter();
-    if (p) fill_known(p->notes->known), leave();
+    read_kept(p);
+    if (p) leave();
     errno = before;
     return 0;
 }

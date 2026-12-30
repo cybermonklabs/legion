@@ -15,6 +15,7 @@ pub mod answer;
 mod cache;
 mod child;
 mod filter;
+mod guard;
 mod mem;
 mod net;
 mod notify;
@@ -39,7 +40,9 @@ pub const NEVER_SEEN: &[&str] = &[
     "random numbers",
     "the processor's own answers (cpuid, rdtsc)",
     "the order in which threads and processes ran",
-    "permission bits other than execute, which is one for all, and the owner, of a path",
+    "a right of a path that the work did not need: its other permission bits are never compared",
+    "the owner of a path, also where only an owner may do a thing, as to change its mode or its times, or to take it out of \
+     a directory such as /tmp",
     "the number, the names, the holes and the flags of a file, and whether two names are one file",
     "the time of a file whose content is the same, the time of a directory, and the size of a file that may not be read",
     "the order in which a directory gives its names",
@@ -84,10 +87,15 @@ pub enum Ask {
     Dir(String, Vec<String>),
     /// The names in a directory without these, and none where nothing is there: what others have put beside the work's own.
     Others(String, Vec<String>),
+    /// Whether this may be done with what is at a path: one of the names in [`answer::RIGHTS`].
+    May(String, String),
     /// An environment variable.
     Variable(String),
     /// A fact of the machine: one of [`answer::HOST`].
     Host(String),
+    /// Where a place is, with the empty name for the root: the work named a path below it by a whole path, so a result of
+    /// it holds in that checkout alone. The engine gives the answer.
+    Place(String),
 }
 
 /// What was found.
@@ -136,7 +144,8 @@ pub struct Settings {
     /// one does not make a record incomplete, and every record that has one names it. See also [`PLUG_IN`].
     pub accepted: Vec<String>,
     /// The path at which the work says where a unit begins and ends: it looks at `<mark>/begin/<unit>` and
-    /// `<mark>/end/<unit>`, with the unit's name in the form of [`Mark::name`]. Nothing is ever there.
+    /// `<mark>/end/<unit>`, with the unit's name in the form of [`Mark::name`]. Nothing is ever there. For a third such look
+    /// see [`Watched::at_start`].
     pub mark: Option<PathBuf>,
     /// How to watch.
     pub way: Way,
@@ -152,6 +161,8 @@ pub struct Settings {
     /// A planted fault: these calls pass the filter unseen, so that the recorder misses what they did. Only the controls
     /// of the tests give any, to show that a check of the record can fail at all.
     pub blind: Vec<i64>,
+    /// Another planted fault: the tables of sockets are read from this directory and not from `/proc/<number>/net`.
+    pub sockets: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -168,6 +179,7 @@ impl Default for Settings {
             cache: None,
             known: Arc::default(),
             blind: Vec::new(),
+            sockets: None,
         }
     }
 }
@@ -246,28 +258,26 @@ pub fn start(
         Way::Either => Way::Trace,
         way => way,
     };
-    let filter = match way {
-        Way::Notify => Some(filter::build(filter::RET_USER_NOTIF, &settings.blind)),
-        Way::Trace => Some(filter::build(filter::RET_TRACE, &settings.blind)),
-        Way::None | Way::Either => None,
-    };
     // An orphan of the work is given to this process, so that the chain of its parents never breaks.
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
-    let mut process = child::start(command, dir, env, filter.as_ref(), way == Way::Notify, piped)?;
     // The kernel uses its numbers again, and a client can keep the lists of several processes.
     static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let name = format!("watched process {}, list", STARTED.fetch_add(1, Relaxed));
-    let world = Arc::new(World::new(settings.clone(), env, process.pid, name));
+    let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
-    let (mut watching, mut tracing) = (None, None);
-    match way {
-        Way::Notify => {
-            watching =
-                process.listener().map(|listener| notify::watch(listener, &world, settings.threads, settings.hand_over))
-        }
-        Way::Trace => tracing = Some(trace::watch(process.pid, world.clone())?),
-        Way::None | Way::Either => {}
-    }
+    let watching = if way == Way::Notify {
+        let filter = || filter::build(filter::RET_USER_NOTIF, &settings.blind);
+        let keeper = child::Keeper::new(filter())?;
+        let _ = world.guard.set(guard::Guard::new(filter()));
+        Some(notify::watch(keeper, &world, settings.threads, settings.hand_over))
+    } else {
+        None
+    };
+    let filter = (way == Way::Trace).then(|| filter::build(filter::RET_TRACE, &settings.blind));
+    let keeper = watching.as_ref().map(|watching| &watching.keeper);
+    let mut process = child::start(command, dir, env, keeper, filter, piped)?;
+    world.begins(process.pid);
+    let tracing = if way == Way::Trace { Some(trace::watch(process.pid, world.clone())?) } else { None };
     world.inherited(piped);
     process.go()?;
     Ok(Watched { world, process, way, watching, tracing, ended: None })
@@ -290,6 +300,41 @@ impl Watched {
     /// the client answers, with all that is below them: nothing about them is a gap.
     pub fn seen(&self, unit: &str, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
         self.world.seen_of(Some(unit), results, parts)
+    }
+
+    /// Which of these files, with all below them, the program of a unit used only to start, each named as in the questions. A
+    /// client that answers for those gives them to [`seen`](Self::seen) as `parts`.
+    ///
+    /// The program says that its start is over by a look at `<mark>/ready/<unit>` ([`Settings::mark`]) right before the unit's
+    /// own code. That counts from the process that made the begin mark or from one below it, once in the life of a process.
+    /// Where several units are open there it has to come for each of them, and the start was over at the first. A file that is
+    /// used again after the look is none of these, whoever uses it and by which path. Nor is one that a process of the unit or
+    /// of its family still held at the look, since a read of that does not stop: it had it open or mapped, a message that
+    /// nobody has taken yet carried it, or a thread was just opening it. The program that such a process runs is not meant.
+    /// Without the look there are none, and also where nobody could tell what was held.
+    pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+        self.world.at_start(unit, files)
+    }
+
+    /// What of these files, with all that is below them, only these programs used for this unit, each named as in the
+    /// questions. A client that answers for that gives it to [`seen`](Self::seen) as `parts`, and has to ask this first.
+    ///
+    /// A program is a file, by its real path, and what it did is what each process did while the kernel ran that file. So a
+    /// script is its interpreter, a process that was only forked is still the program that made it, and whoever starts a
+    /// file uses it. A program whose bytes the record does not have is as any other, and so is one that nobody could tell.
+    /// Where another program used a file, or used what one of these did there for the unit, that file is none of these.
+    /// Nothing is where the client does not accept [`PLUG_IN`]. What a program reads from a file that another one opened
+    /// and handed to it counts as a use by that other one.
+    pub fn used_by(&self, unit: &str, files: &[PathBuf], programs: &[PathBuf]) -> Vec<String> {
+        self.world.used_by(unit, files, programs)
+    }
+
+    /// Whether anything that counts for this unit looked at one of these paths: whichever program it was, whether or not
+    /// something was there or the look failed, and also where the unit made that file itself. It is so too where nobody can
+    /// tell: for a unit that nobody marked, where the client does not accept [`PLUG_IN`], and once [`seen`](Self::seen) was
+    /// asked.
+    pub fn looked_at(&self, unit: &str, files: &[PathBuf]) -> bool {
+        self.world.looked_at(unit, files)
     }
 
     /// Whether some process marked the begin of this unit.
@@ -338,11 +383,7 @@ impl Watched {
             return Ok(ended);
         }
         let (ended, lives_on) = match (self.watching.take(), self.tracing.take()) {
-            (Some(watching), _) => {
-                let ended = watching.wait(self.process.pid);
-                watching.end();
-                ended
-            }
+            (Some(mut watching), _) => watching.wait(self.process.pid),
             // Only the thread that traces may wait for it.
             (None, Some(thread)) => thread.join().unwrap_or((125, false)),
             (None, None) => (child::wait(self.process.pid), false),
@@ -372,8 +413,5 @@ impl Watched {
 impl Drop for Watched {
     fn drop(&mut self) {
         self.kill();
-        if let Some(watching) = self.watching.take() {
-            watching.end();
-        }
     }
 }

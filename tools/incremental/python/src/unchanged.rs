@@ -6,13 +6,14 @@
 //! engine decides with the answers of then. Where anything is another thing, or a unit would not be kept, nobody is told
 //! anything, and the host starts as always.
 //!
-//! What the host read is for the host to say, and all of it: also its variables and arguments, which go in the key.
+//! What the host read is for the host to say, and all of it: also its variables and arguments ([`Asked::same`]).
 
 use incremental::drive::{Now, status};
 use incremental::engine::Engine;
+use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Do, Given, Handed, Question};
 use incremental::plugin::{Event, Plugin};
-use incremental::store::{Maker, Store};
+use incremental::store::{Maker, Store, key_for_look, key_in};
 use incremental::world::World;
 use incremental::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -24,14 +25,18 @@ use std::time::{Instant, SystemTime};
 /// What a run was asked in which nothing changed, and what its host answered.
 #[derive(Serialize, Deserialize)]
 pub struct Asked {
-    /// What has to be the same before anything is compared: the arguments and the variables of the host, say.
-    pub key: Vec<String>,
+    /// What has to be the same before anything is compared: the arguments and the variables of the host, say. The note has a
+    /// digest of them, as no value goes into it.
+    pub same: Vec<String>,
     pub store: PathBuf,
     pub root: PathBuf,
     pub wanted: Vec<String>,
     pub given: Vec<String>,
     pub accepted: Vec<String>,
     pub command: Vec<String>,
+    /// The variables that hold no secret ([`World::hiding`]).
+    #[serde(default)]
+    pub plain: Vec<String>,
     pub name: String,
     pub version: String,
     pub takes: usize,
@@ -74,8 +79,18 @@ impl Plugin for Noted<'_> {
         0
     }
 
-    fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {
-        let answer = |question| self.answers.get(question).map(|given| (*given).clone()).ok_or_else(not_noted);
+    fn answer(
+        &mut self,
+        _: Option<&str>,
+        questions: Vec<Question>,
+        _: Vec<Handed>,
+    ) -> Result<Vec<Given>> {
+        let answer = |question| {
+            self.answers
+                .get(question)
+                .map(|given| (*given).clone())
+                .ok_or_else(not_noted)
+        };
         questions.iter().map(answer).collect()
     }
 
@@ -92,34 +107,59 @@ impl Plugin for Noted<'_> {
     }
 }
 
-fn open(asked: &Asked) -> Result<(World, Store)> {
+/// The digest of what has to be the same.
+fn digest_of(same: &[String], key: &Key) -> Vec<String> {
+    vec![Hidden::new(key.clone(), Vec::new()).value("", &format!("{same:?}"))]
+}
+
+fn open(asked: &Asked, key: Key) -> Result<(World, Store)> {
     let command = asked.command.iter().map(OsString::from).collect();
     let world = World::new(asked.root.clone())
         .accepting(asked.accepted.clone())
-        .starting(Some(asked.given.clone()), command);
-    Ok((world, Store::open(&asked.store)?))
+        .starting(Some(asked.given.clone()), command)
+        .hiding(Some(key), asked.plain.clone());
+    Ok((world, Store::open_to_run(&asked.store)?))
 }
 
 /// Notes this run. False where something that its host read since `then` can have changed.
-pub fn note(path: &Path, asked: Asked, mut read: Vec<Question>, then: Instant, at: SystemTime) -> Result<bool> {
-    for (_, given) in &asked.answers {
+pub fn note(
+    path: &Path,
+    mut asked: Asked,
+    key: Option<Key>,
+    mut read: Vec<Question>,
+    then: Instant,
+    at: SystemTime,
+) -> Result<bool> {
+    if !asked.command.is_empty() {
+        return Err(Error::new(
+            "a host that starts its units by a command can note nothing: its arguments would stand in the note",
+        ));
+    }
+    for (_, given) in &mut asked.answers {
         if let Given::Full(full) = given {
             read.extend(full.rests_on.iter().cloned());
+            // Nobody reads it where nothing changed, and it can show a value.
+            full.text = None;
         }
     }
     read.sort();
     read.dedup();
-    let (world, store) = open(&asked)?;
+    let key = key.map_or_else(|| key_in(&asked.store), Ok)?;
+    asked.same = digest_of(&asked.same, &key);
+    let (world, store) = open(&asked, key)?;
     let _lock = world.lock()?;
     let engine = Engine::new(world, store, None, Maker::default())?;
     engine.share_looks();
     let read = engine.as_read(then, at, read)?;
-    let known: Vec<(Question, Answer)> =
-        read.iter().filter_map(|(question, answer)| Some((question.clone(), answer.clone()?))).collect();
+    let known: Vec<(Question, Answer)> = read
+        .iter()
+        .filter_map(|(question, answer)| Some((question.clone(), answer.clone()?)))
+        .collect();
     if known.len() < read.len() {
         return Ok(false);
     }
-    let text = serde_json::to_vec(&Note { asked, read: known }).map_err(|error| Error::new(error.to_string()))?;
+    let text = serde_json::to_vec(&Note { asked, read: known })
+        .map_err(|error| Error::new(error.to_string()))?;
     let draft = path.with_extension(format!("{}", std::process::id()));
     std::fs::write(&draft, text)
         .and_then(|()| std::fs::rename(&draft, path))
@@ -128,20 +168,43 @@ pub fn note(path: &Path, asked: Asked, mut read: Vec<Question>, then: Instant, a
 }
 
 /// What the run that made this note said, where each unit would be kept now too.
-pub fn unchanged(path: &Path, key: &[String]) -> Result<Option<String>> {
-    let Ok(text) = std::fs::read(path) else { return Ok(None) };
-    let Ok(Note { asked: note, read }) = serde_json::from_slice(&text) else { return Ok(None) };
-    if note.key != key {
+pub fn unchanged(path: &Path, same: &[String], key: Option<Key>) -> Result<Option<String>> {
+    let Ok(text) = std::fs::read(path) else {
+        return Ok(None);
+    };
+    let Ok(Note { asked: note, read }) = serde_json::from_slice(&text) else {
+        return Ok(None);
+    };
+    if !note.store.is_dir() {
         return Ok(None);
     }
-    let (world, store) = open(&note)?;
+    // A look: a store whose key is gone holds nothing that the key of a run could tell, and none is made here.
+    let key = key.map_or_else(|| key_for_look(&note.store), Ok)?;
+    if note.same != digest_of(same, &key) {
+        return Ok(None);
+    }
+    let (world, store) = open(&note, key)?;
     let _lock = world.lock()?;
-    let mut plugin = Noted { note: &note, answers: note.answers.iter().map(|(question, given)| (question, given)).collect() };
+    let mut plugin = Noted {
+        note: &note,
+        answers: note
+            .answers
+            .iter()
+            .map(|(question, given)| (question, given))
+            .collect(),
+    };
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
     engine.share_looks();
     if !engine.are_as(&read)? {
         return Ok(None);
     }
-    let all_hold = status(&mut engine, &note.wanted)?.values().all(|now| matches!(now, Now::Holds(_)));
-    Ok(all_hold.then(|| note.said.clone()))
+    // An error is a question that the note has no answer for, which only comes up where something is another thing now. Or it
+    // is a fault that the host will meet as well, and tell.
+    let Ok(now) = status(&mut engine, &note.wanted) else {
+        return Ok(None);
+    };
+    Ok(now
+        .values()
+        .all(|now| matches!(now, Now::Holds(_)))
+        .then(|| note.said.clone()))
 }

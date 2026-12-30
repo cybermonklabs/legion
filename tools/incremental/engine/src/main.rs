@@ -1,15 +1,19 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
+use incremental::apart::{self, Opens};
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
+use incremental::facts::Notes;
+use incremental::hidden::Key;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
-use incremental::message::{Answer, Load, Observer, Question, Why};
+use incremental::message::{Kept, Load};
 use incremental::plugin::{Plugin, Program};
+use incremental::say::{because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
-use incremental::store::{Maker, Store, Withdrawal};
+use incremental::store::{self, Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host, profile};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::File;
@@ -46,10 +50,13 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
 
-<watch> is [--watch] [--give <variable>]... [--accept <what>]...
+<watch> is [--watch] [--give <variable>]... [--key <file>] [--plain <variable>]... [--accept <what>]...
 --watch   the engine sees what each unit uses. Without it, a unit has a record only if the plug-in vouches for it
 --give    a variable that the plug-in gets, beside PATH. It then gets no other. A watched plug-in never gets one that is not
           named so. Each counts for each unit of a watched run
+--key     a file of 32 random bytes. No record has the value of a variable, but a digest made with these. Machines that share
+          a store share the key too, or a unit that used a variable runs again on each. Without it the store has its own
+--plain   a variable that holds no secret, beside the usual ones such as TZ: its digest needs no key. NAME* names many
 --accept  something that the engine may miss or not compare, by its kind or the start of its text, such as \"host: cpus\"
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
@@ -73,6 +80,8 @@ struct Options {
     beside: usize,
     watch: Watch,
     is_forced: bool,
+    key: Option<PathBuf>,
+    plain: Vec<String>,
 }
 
 fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
@@ -101,6 +110,8 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
             }
             Some("--elsewhere") => options.elsewhere = Some(value()?.into()),
+            Some("--key") => options.key = Some(value()?.into()),
+            Some("--plain") => options.plain.push(text(value()?)?),
             Some("--give") => options.watch.given.push(text(value()?)?),
             Some("--accept") => options.watch.accepted.push(text(value()?)?),
             Some("--rerun") => {
@@ -128,22 +139,28 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
     Ok(options)
 }
 
-fn open(options: &Options) -> Result<(World, Store)> {
+fn key_of(path: &Path) -> Result<Key> {
+    let bytes = std::fs::read(path).map_err(|error| Error::new(format!("{}: {error}", path.display())))?;
+    Key::new(&bytes).ok_or_else(|| Error::new(format!("{} has not the 32 bytes of a key", path.display())))
+}
+
+fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, Store)> {
     let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
-    let store = Store::open(dir)?;
+    let store = how(dir)?;
     for refused in &store.refused {
         eprintln!("not used: {refused}");
     }
     let root =
         options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
-    let world = World::new(root).accepting(options.watch.accepted.clone());
+    let key = options.key.as_deref().map(key_of).transpose()?;
+    let world = World::new(root).accepting(options.watch.accepted.clone()).hiding(key, options.plain.clone());
     Ok((world.starting(options.given(), options.plugin.clone()), store))
 }
 
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
 fn enter(options: &Options) -> Result<(World, Store, File)> {
     let _span = profile::Span::new(profile::Class::Open);
-    let (world, store) = open(options)?;
+    let (world, store) = open(options, Store::open_to_run)?;
     let lock = world.lock()?;
     put_back(&world, &store)?;
     Ok((world, store, lock))
@@ -228,13 +245,18 @@ fn run(options: &Options) -> Result<bool> {
     let lines = engine.lines();
     let kept = ends.iter().filter(|(_, end)| matches!(end, End::Kept(_) | End::Restored(_)));
     let made_by: MadeBy =
-        kept.filter_map(|(unit, _)| Some((unit.clone(), engine.used(unit)?.maker.by.clone()))).collect();
+        kept.clone().filter_map(|(unit, _)| Some((unit.clone(), engine.used(unit)?.maker.by.clone()))).collect();
+    let word = |unit: &String| match engine.outputs(unit)?.get("word")? {
+        Kept::Text(word) => Some((unit.clone(), word.clone())),
+        Kept::Path(..) => None,
+    };
+    let words: BTreeMap<String, String> = kept.filter_map(|(unit, _)| word(unit)).collect();
     {
         let _span = profile::Span::new(profile::Class::Free);
         drop(engine);
     }
     plugin.end()?;
-    report(&ends, &made_by, &options.maker.by);
+    report(&ends, &made_by, &words, &options.maker.by);
     report_lines(&lines);
     Ok(ends.values().all(End::is_good))
 }
@@ -263,13 +285,16 @@ fn say_status(options: &Options) -> Result<()> {
     if options.is_forced {
         engine.force_all();
     }
-    for (unit, now) in status(&mut engine, &options.units)? {
+    let now = status(&mut engine, &options.units)?;
+    engine.keep_digests();
+    for (unit, now) in now {
         match now {
             Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
-            Now::Restores => println!("restores  {unit}"),
+            Now::Restores(by, outputs) => println!("restores  {unit}: {} ({})", outputs.join(", "), seen(by)),
             Now::Runs(why) => println!("runs      {unit}: {}", because(&why)),
             Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
             Now::Unknown => println!("unknown   {unit}: it rests on the load of the project, which only a run starts"),
+            Now::Unplaced(unplaced) => println!("fails     {unit}: {unplaced}"),
         }
     }
     note_counts(&engine);
@@ -283,7 +308,8 @@ fn check_beside(options: &Options) -> Result<bool> {
         return Err(Error::new("--beside needs --watch and --accept plug-in: without them all that is seen counts"));
     }
     let (_, _, _lock) = enter(options)?;
-    let (mut open, mut start) = (|| open(options), |world: &World, store: &mut Store| start(options, world, store));
+    let (mut open, mut start) =
+        (|| open(options, Store::open_to_run), |world: &World, store: &mut Store| start(options, world, store));
     let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
     for one in &report.unsaid {
         let (file, changed, one) = (&one.file, one.change.text(), &one.answer);
@@ -329,7 +355,7 @@ fn check_elsewhere(options: &Options, root: &Path) -> Result<bool> {
     let there = Options { root: root.to_owned(), ..options.clone() };
     let anew = Options { store: Some(store.clone()), ..there.clone() };
     let (world, mut moved_store, _lock) = enter(&there)?;
-    let (new_world, mut new_store) = open(&anew)?;
+    let (new_world, mut new_store) = open(&anew, Store::open_to_run)?;
     let mut plugin = start(&there, &world, &mut moved_store)?;
     let mut new_plugin = start(&anew, &new_world, &mut new_store)?;
     let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker.clone())?;
@@ -396,21 +422,31 @@ fn check(options: &Options) -> Result<bool> {
 }
 
 fn show(options: &Options) -> Result<()> {
-    let (_, store) = open(options)?;
+    let (_, store) = open(options, Store::open)?;
     for record in options.units.iter().flat_map(|unit| store.records(unit)) {
-        let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| {
-            let note = store.facts.notes.get(*note);
-            (store.facts.questions.get(note.question), &note.answer)
-        });
-        let record = json!({
+        let (asked, carried) = record.asked_and_carried();
+        let facts = |lists: &[Notes]| -> Value {
+            let notes = lists.iter().flat_map(|list| list.iter()).map(|note| store.facts.notes.get(*note));
+            notes.map(|note| json!([store.facts.questions.get(note.question), &note.answer])).collect()
+        };
+        let mut shown = json!({
             "id": record.first(), "unit": record.unit, "at_ms": record.at_ms, "took_ms": record.took_ms,
             "by": record.maker.by, "plugin": [record.maker.plugin, record.maker.version], "ended": record.ended,
-            "word": record.word, "complete": record.complete, "observed_by": record.observed_by,
+            "complete": record.complete, "observed_by": record.observed_by,
             "never_compared": never_compared(record.observed_by),
             "outputs": record.outputs,
-            "asked": notes.collect::<Vec<_>>(),
+            "asked": facts(asked),
         });
-        println!("{record}");
+        if !carried.is_empty() {
+            let lists = record.carried.iter().zip(carried);
+            let notes = lists.flat_map(|(runs, list)| list.iter().map(move |note| (runs, *note)));
+            let shown_as = |(runs, note)| {
+                let note = store.facts.notes.get(note);
+                json!([store.facts.questions.get(note.question), &note.answer, runs])
+            };
+            shown["carried"] = notes.map(shown_as).collect();
+        }
+        println!("{shown}");
     }
     Ok(())
 }
@@ -418,7 +454,12 @@ fn show(options: &Options) -> Result<()> {
 /// The texts of `--by` with which records were made, for each unit.
 type MadeBy = BTreeMap<String, BTreeMap<String, String>>;
 
-fn report(ends: &BTreeMap<String, End>, made_by: &MadeBy, given: &BTreeMap<String, String>) {
+fn report(
+    ends: &BTreeMap<String, End>,
+    made_by: &MadeBy,
+    words: &BTreeMap<String, String>,
+    given: &BTreeMap<String, String>,
+) {
     for (unit, end) in ends {
         // Where the record was made with another text for a name given now, that text: nothing runs for it.
         let by = made_by.get(unit);
@@ -428,46 +469,8 @@ fn report(ends: &BTreeMap<String, End>, made_by: &MadeBy, given: &BTreeMap<Strin
         });
         let then: Vec<String> = then.collect();
         let from = if then.is_empty() { String::new() } else { format!("from {}: ", then.join(", ")) };
-        match end {
-            End::Kept(by) => println!("kept      {unit}: {from}{}", seen(*by)),
-            End::Restored(by) => println!("restored  {unit}: {from}{}", seen(*by)),
-            End::Ran(why, None) => println!("ran       {unit}: {}", because(why)),
-            End::Ran(why, Some(word)) => println!("ran       {unit} ({word}): {}", because(why)),
-            End::Failed(why, word) => println!("failed    {unit}: {word}; it ran, because {}", because(why)),
-            End::CannotRun(why) => println!("no run    {unit}: {why}"),
-            End::Unplaced(word) => println!("failed    {unit}: {word}"),
-        }
-    }
-}
-
-fn seen(by: Observer) -> &'static str {
-    match by {
-        Observer::Engine => "nothing that it used changed; the engine saw its run",
-        Observer::PlugIn => "nothing that it used changed; the plug-in vouches that this is all",
-    }
-}
-
-fn because(why: &Why) -> String {
-    // A fact of the machine is a list of short values, and which of them moved is what a reader needs to see.
-    let is_whole =
-        |question: &Question| matches!(question, Question::Variables(()) | Question::Arguments(()) | Question::Host(_));
-    let short = |question: &Question, answer: &Answer, text: &Option<String>| match (text, answer) {
-        (Some(text), _) => text.clone(),
-        (_, Answer::Found(text)) if text.chars().count() > 20 && !is_whole(question) => {
-            text.chars().take(12).chain("…".chars()).collect()
-        }
-        (_, Answer::Found(text)) => text.clone(),
-        (_, Answer::Absent) => "nothing".to_owned(),
-        (_, Answer::Unknown) => "not known".to_owned(),
-    };
-    match why {
-        Why::NoRecord => "it has no record".to_owned(),
-        Why::Excluded(why) => format!("its record is not used: {why}"),
-        Why::Changed { question, then, now, then_text, now_text } => {
-            let (then, now) = (short(question, then, then_text), short(question, now, now_text));
-            format!("{} was {then}, and is {now}", serde_json::to_string(question).unwrap_or_default())
-        }
-        Why::OutputLost(name) => format!("its output {name} is gone, and the store does not have it"),
+        let named = words.get(unit).map_or_else(|| unit.clone(), |word| format!("{unit} ({word})"));
+        println!("{}", line(&named, end, &from));
     }
 }
 
@@ -503,7 +506,7 @@ fn withdraw(options: &Options) -> Result<()> {
         Withdrawal::Off { .. } => Withdrawal::Off { why: options.why.clone() },
         Withdrawal::On => Withdrawal::On,
     };
-    let (_, store) = open(options)?;
+    let (_, store) = open(options, Store::open)?;
     let withdrawal = match withdrawal {
         Withdrawal::Record { id, why } => {
             let record = store.record(&id).ok_or_else(|| Error::new(format!("the store has no record {id}")))?;
@@ -516,11 +519,11 @@ fn withdraw(options: &Options) -> Result<()> {
 }
 
 fn collect(options: &Options) -> Result<()> {
-    let (_, mut store) = open(options)?;
+    let (_, mut store) = open(options, Store::open)?;
     if options.drop_refused {
         store.drop_refused()?;
     }
-    let collected = store.collect(Duration::from_secs(options.days * 24 * 60 * 60))?;
+    let collected = store.collect(Duration::from_secs(options.days * 24 * 60 * 60), store::LOOKED_AT)?;
     println!("removed {} files of records and {} objects", collected.records, collected.objects);
     Ok(())
 }
@@ -528,6 +531,8 @@ fn collect(options: &Options) -> Result<()> {
 fn main() -> ExitCode {
     let began = Instant::now();
     profile::begin();
+    // Nobody else has a file open in this process.
+    apart::set(Opens::Here);
     let mut given = std::env::args_os().skip(1);
     let command = given.next();
     let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
@@ -549,21 +554,5 @@ fn main() -> ExitCode {
             eprintln!("incremental: {error}");
             ExitCode::from(2)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::because;
-    use incremental::message::{Answer, Question, Why};
-
-    #[test]
-    fn a_fact_of_the_machine_that_changed_is_shown_whole() {
-        let (then, now) = ("-1 -1, 8192 8192, -1 -1, nice 0", "-1 -1, 8192 8192, -1 -1, nice 5");
-        let found = |text: &str| Answer::Found(text.to_owned());
-        let question = Question::Host("limits".to_owned());
-        let why = Why::Changed { question, then: found(then), now: found(now), then_text: None, now_text: None };
-        let said = because(&why);
-        assert!(said.contains(then) && said.contains(now), "{said}");
     }
 }

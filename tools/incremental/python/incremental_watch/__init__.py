@@ -85,6 +85,7 @@ from incremental_watch._load import (
     questions,
 )
 from incremental_watch._places import modules_like_pythons
+from incremental_watch._revision import revision
 from incremental_watch._stage import (
     Record,
     before_stages,
@@ -114,5 +115,6 @@ __all__ = [
     "modules_like_pythons",
     "pause",
     "questions",
+    "revision",
     "write_library",
 ]

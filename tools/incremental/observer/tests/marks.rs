@@ -97,6 +97,63 @@ fn two_units_at_once_in_one_process_share_everything_and_guess_nothing() {
     worker.end();
 }
 
+/// Does these orders, with the client's answer for what one program hands to another or without, and gives the files that count
+/// for each of these units.
+fn counted(name: &str, is_accepted: bool, orders: &[&str], units: &[&str]) -> Vec<Vec<String>> {
+    let (scratch, mut settings) = ready(&format!("{name}-{is_accepted}"));
+    settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
+    let mut worker = start(&settings, &scratch.at);
+    for order in orders {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let mut lists = Lists::default();
+    let all = units.iter().map(|unit| files(&lists.all(&worker.watched.seen(unit, &[], &[])))).collect();
+    worker.end();
+    all
+}
+
+#[test]
+fn what_units_used_together_counts_for_no_other_where_the_client_answers_for_what_is_handed_on() {
+    let together = ["begin one", "begin two", "read a.txt", "end one", "end two"];
+    let orders = [&together[..], &["begin three", "read b.txt", "end three"]].concat();
+    for is_accepted in [false, true] {
+        let all = counted("together", is_accepted, &orders, &["one", "two", "three"]);
+        let has = |path: &str| all.iter().map(|files| files.contains(&path.to_owned())).collect::<Vec<_>>();
+        assert_eq!(has("a.txt"), [true, true, !is_accepted], "{all:?}");
+        assert_eq!(has("b.txt"), [false, false, true], "{all:?}");
+    }
+}
+
+#[test]
+fn a_server_that_units_started_together_or_that_was_there_before_them_is_theirs() {
+    let (scratch, mut settings) = ready("together-server");
+    settings.accepted.push(observer::PLUG_IN.to_owned());
+    let mut worker = start(&settings, &scratch.at);
+    let all = ["serve before", "begin one", "begin two", "begin three", "call before", "serve ours", "call ours"];
+    let fewer = ["end three", "call ours", "end two", "call ours", "end one", "begin four", "call ours", "end four"];
+    for order in [&all[..], &fewer].concat() {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    for unit in ["one", "two", "three"] {
+        let seen = worker.watched.seen(unit, &[], &[]);
+        assert_eq!(seen.gaps, Vec::<String>::new(), "{unit}");
+        assert!(!seen.accepted.iter().any(|what| what.contains("the plug-in started")), "{unit}: {:?}", seen.accepted);
+    }
+    let four = worker.watched.seen("four", &[], &[]);
+    assert!(four.gaps.iter().any(|gap| gap.contains("another unit of this process started it")), "{:?}", four.gaps);
+    worker.end();
+}
+
+#[test]
+fn what_a_helper_read_for_units_that_were_open_together_counts_for_the_next() {
+    let together = ["begin one", "begin two", "helper", "ask a.txt", "end one", "end two"];
+    let orders = [&together[..], &["begin three", "ask b.txt", "end three"]].concat();
+    for is_accepted in [false, true] {
+        let all = counted("together-helper", is_accepted, &orders, &["three"]);
+        assert!(all[0].contains(&"a.txt".to_owned()), "{is_accepted}: {all:?}");
+    }
+}
+
 #[test]
 fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     let (scratch, settings) = ready("child-over");
@@ -370,19 +427,23 @@ fn what_is_shared_and_read_again_after_a_change_has_both_answers() {
 #[test]
 fn what_moved_and_is_accepted_by_its_name_is_no_question() {
     for (accepted, is_question, is_whole) in
-        [("moved: /proc/uptime", false, true), ("moved", true, true), ("host", true, false)]
+        [("moved: /proc/sys/kernel/random/uuid", false, true), ("moved", true, true), ("host", true, false)]
     {
         let (scratch, mut settings) = ready(&format!("accepted-{}", accepted.len()));
         settings.accepted = vec![accepted.to_owned()];
         let mut worker = start(&settings, &scratch.at);
-        for order in ["begin one", "read /proc/uptime", "wait", "end one"] {
+        for order in ["begin one", "read /proc/sys/kernel/random/uuid", "wait", "end one"] {
             worker.ask(order);
         }
         let one = worker.watched.seen("one", &[], &[]);
-        let ask = Ask::File("/proc/uptime".to_owned());
+        let ask = Ask::File("/proc/sys/kernel/random/uuid".to_owned());
         assert_eq!(asked(&one.asked, &ask).is_some(), is_question, "{accepted}: {:?}", one.asked);
         assert_eq!(one.gaps.is_empty(), is_whole, "{accepted}: {:?}", one.gaps);
-        assert_eq!(one.accepted.iter().any(|what| what.starts_with("moved: /proc/uptime")), is_whole, "{accepted}");
+        assert_eq!(
+            one.accepted.iter().any(|what| what.starts_with("moved: /proc/sys/kernel/random/uuid")),
+            is_whole,
+            "{accepted}"
+        );
         worker.end();
     }
 }
@@ -420,6 +481,66 @@ fn a_unit_that_lists_the_directory_that_it_made_for_its_result_has_a_question_fo
     worker.end();
 }
 
+/// Whoever runs a unit makes room for its results, and can lock them once they are made. So that one of them may no more be
+/// written to is no reason to make it again. For everybody else its right is a question, and so is that of the directory.
+#[test]
+fn whether_a_unit_may_write_to_its_own_result_is_no_question() {
+    use std::os::unix::fs::PermissionsExt;
+    let (scratch, settings) = ready("own-result-right");
+    scratch.write("out/a", "before");
+    let mut worker = start(&settings, &scratch.at);
+    let orders = ["begin one", "make out/a", "make d.txt", "take out/b", "make out/b", "end one"];
+    scratch.write("out/b", "before");
+    for order in orders.into_iter().chain(["begin two", "make out/a", "end two"]) {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let may = |path: &str| Ask::May(path.to_owned(), "write".to_owned());
+    let yes = Some(Got::Found("yes".to_owned()));
+    let one = worker.watched.seen("one", &[scratch.at.join("out/a"), scratch.at.join("out/b")], &[]);
+    assert_eq!(one.gaps, Vec::<String>::new());
+    for (path, wants) in [("out/a", None), ("out/b", None), ("out", yes.clone()), ("d.txt", yes.clone())] {
+        assert_eq!(asked(&one.asked, &may(path)), wants, "{path}: {:?}", one.asked);
+    }
+    let two = worker.watched.seen("two", &[], &[]);
+    assert_eq!(asked(&two.asked, &may("out/a")), yes, "{:?}", two.asked);
+    // They are locked. Nothing that `one` asked about a right is another now.
+    for name in ["out/a", "out/b"] {
+        std::fs::set_permissions(scratch.at.join(name), std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    for (ask, got) in &one.asked {
+        if let Ask::May(path, what) = ask {
+            let now = answer::now(&Ask::May(scratch.at.join(path).display().to_string(), what.clone()));
+            assert_eq!(now, *got, "{path}");
+        }
+    }
+    worker.end();
+}
+
+/// The recorder looks at a path once and tells each unit that asks for it what it saw. A link into `/proc/self` leads it to
+/// something else than the work, and that is so for the second unit too.
+#[test]
+fn a_link_into_what_a_process_has_is_a_gap_for_each_unit_that_uses_it() {
+    let (scratch, settings) = ready("by-way-of-proc");
+    for (at, to) in [("cwd", "/proc/self/cwd"), ("fd", "/proc/self/fd")] {
+        std::os::unix::fs::symlink(to, scratch.at.join(at)).unwrap();
+    }
+    let mut worker = start(&settings, &scratch.at);
+    for unit in ["one", "two"] {
+        for order in ["begin", "read cwd/a.txt", "read fd/77/a.txt", "end"] {
+            let order = if order.contains(' ') { order.to_owned() } else { format!("{order} {unit}") };
+            assert_eq!(worker.ask(&order), "ok");
+        }
+    }
+    for unit in ["one", "two"] {
+        let gaps = worker.watched.seen(unit, &[], &[]).gaps;
+        for path in ["cwd/a.txt", "fd/77/a.txt"] {
+            let has = gaps.iter().any(|gap| gap.starts_with("process: ") && gap.contains(path));
+            assert!(has, "{unit} has no gap for {path}: {gaps:?}");
+        }
+    }
+    worker.end();
+}
+
 #[test]
 fn what_others_have_beside_the_own_is_nothing_where_nothing_is() {
     let scratch = Scratch::new("others");
@@ -431,7 +552,8 @@ fn what_others_have_beside_the_own_is_nothing_where_nothing_is() {
     scratch.write("out/b", "");
     assert_eq!(ask("out"), Got::Found(answer::list(&[(b"b".to_vec(), libc::S_IFREG)])));
     // A file is there, or on the way there: that is no empty directory.
-    assert_eq!((ask("out/a"), ask("out/a/x")), (Got::Absent, Got::Absent));
+    let no = || Got::Found(answer::NO_DIRECTORY.to_owned());
+    assert_eq!((ask("out/a"), ask("out/a/x")), (no(), no()));
 }
 
 /// A helper that is asked over a pipe tells `two` what it read for `one`.
@@ -602,4 +724,475 @@ fn a_unit_that_is_done_twice_has_what_it_used_both_times() {
     assert_eq!(files(&one.asked), ["a.txt", "b.txt"]);
     assert_eq!(one.gaps, Vec::<String>::new());
     worker.end();
+}
+
+/// Does these orders. Gives which of these files, below the project, the program of a unit used only to start, and the gaps
+/// of the unit where the client answers for those. `is_accepted` says that it answers for what one program hands to another.
+fn started(is_accepted: bool, orders: &[&str], unit: &str, files: &[&str]) -> (Vec<String>, Vec<String>) {
+    static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let number = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (scratch, mut settings) = ready(&format!("of-the-start-{number}"));
+    settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
+    std::fs::copy("/bin/true", scratch.at.join("prog")).unwrap();
+    std::os::unix::fs::symlink("a.txt", scratch.at.join("link")).unwrap();
+    std::fs::hard_link(scratch.at.join("a.txt"), scratch.at.join("other")).unwrap();
+    scratch.write("tool/x", "x\n");
+    scratch.write("tool/y", "y\n");
+    scratch.write("look", "#!/bin/sh\ntest -e $INCREMENTAL_MARK/ready/one\n");
+    std::fs::set_permissions(scratch.at.join("look"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut worker = start(&settings, &scratch.at);
+    for order in orders {
+        assert_eq!(worker.ask(&order.replace("{d}", scratch.at.to_str().unwrap())), "ok", "{order}");
+    }
+    let files: Vec<PathBuf> = files.iter().map(|path| scratch.at.join(path)).collect();
+    let at_start = worker.watched.at_start(unit, &files);
+    let parts: Vec<PathBuf> = at_start.iter().map(|path| scratch.at.join(path)).collect();
+    let gaps = worker.watched.seen(unit, &[], &parts).gaps;
+    worker.end();
+    (at_start, gaps)
+}
+
+#[test]
+fn a_file_is_only_of_the_start_where_no_use_of_it_comes_after_the_look() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        ("used before it only", &["begin one", "read a.txt", "ready one", "end one"], &["a.txt"]),
+        ("the look never came", &["begin one", "read a.txt", "end one"], &[]),
+        ("read again", &["begin one", "read a.txt", "read b.txt", "ready one", "read a.txt", "end one"], &["b.txt"]),
+        ("read after it only", &["begin one", "ready one", "read a.txt", "end one"], &[]),
+        ("only the first look counts", &["begin one", "ready one", "read a.txt", "ready one", "end one"], &[]),
+        ("the program ran", &["begin one", "run ./prog", "ready one", "end one"], &["prog"]),
+        ("the program runs once more", &["begin one", "run ./prog", "ready one", "run ./prog", "end one"], &[]),
+        ("it is open", &["begin one", "hold a.txt", "ready one", "end one"], &[]),
+        ("it was open", &["begin one", "hold a.txt", "let-go", "ready one", "end one"], &["a.txt"]),
+        ("it is open by another name", &["begin one", "read a.txt", "hold other", "ready one", "end one"], &[]),
+        (
+            "a file of the kernel is open",
+            &["begin one", "read a.txt", "hold /proc/self/stat", "ready one", "end one"],
+            &[],
+        ),
+        ("a listing after it", &["begin one", "read a.txt", "ready one", "list .", "end one"], &["a.txt"]),
+        (
+            "read by the kernel's names",
+            &["begin one", "read a.txt", "ready one", "read /proc/self/cwd/a.txt", "end one"],
+            &[],
+        ),
+        ("the look of another unit", &["begin one", "read a.txt", "ready two", "end one"], &[]),
+        ("a look before the begin", &["ready one", "begin one", "read a.txt", "end one"], &[]),
+        ("a look from below", &["begin one", "read a.txt", "run ./look", "read b.txt", "end one"], &["a.txt"]),
+        ("a look from above", &["begins one", "read a.txt", "ready one", "ask end"], &[]),
+        ("the unit once more", &["begin one", "read a.txt", "begin one", "ready one", "end one"], &[]),
+    ];
+    for is_accepted in [false, true] {
+        for (name, orders, wants) in cases {
+            let (at_start, gaps) = started(is_accepted, orders, "one", &["a.txt", "b.txt", "prog"]);
+            assert_eq!(at_start, *wants, "{name}, {is_accepted}");
+            assert_eq!(gaps, Vec::<String>::new(), "{name}, {is_accepted}");
+        }
+    }
+}
+
+#[test]
+fn what_the_program_used_before_the_unit_is_of_its_start_where_nobody_else_can_have_used_it() {
+    let orders = ["read a.txt", "begin one", "ready one", "end one"];
+    assert_eq!(started(true, &orders, "one", &["a.txt"]).0, ["a.txt"]);
+    assert_eq!(started(false, &orders, "one", &["a.txt"]).0, Vec::<String>::new(), "it can be anybody's");
+}
+
+#[test]
+fn a_program_that_reads_its_own_file_or_starts_itself_again_used_it_after_the_start() {
+    let own = worker().canonicalize().unwrap();
+    let own = own.to_str().unwrap();
+    for (step, is_at_start) in [
+        ("read b.txt".to_owned(), true),
+        (format!("read {own}"), false),
+        ("read /proc/self/exe".to_owned(), false),
+        (format!("run {own}"), false),
+        (format!("again {own}"), false),
+    ] {
+        let (at_start, _) = started(true, &["begin one", "ready one", &step, "end one"], "one", &[own]);
+        assert_eq!(at_start, if is_at_start { vec![own.to_owned()] } else { Vec::new() }, "{step}");
+    }
+}
+
+#[test]
+fn a_file_is_of_the_start_for_no_unit_that_came_after_the_first_look_of_its_process() {
+    let first = ["begin one", "read a.txt", "ready one", "end one"];
+    let second = [&first[..], &["begin two", "read a.txt", "ready two", "end two"]].concat();
+    let none = Vec::<String>::new();
+    for is_accepted in [false, true] {
+        assert_eq!(started(is_accepted, &second, "one", &["a.txt"]).0, ["a.txt"]);
+        assert_eq!(started(is_accepted, &second, "two", &["a.txt"]).0, none, "the first unit's code ran before");
+    }
+    // A process that did something for the first unit is still there, and can hand it on.
+    let left = ["helper", "begin one", "ask a.txt", "end one", "begin two", "read b.txt", "ready two", "end two"];
+    assert_eq!(started(true, &left, "two", &["a.txt", "b.txt"]).0, none);
+}
+
+#[test]
+fn units_that_are_open_together_have_one_start_once_each_of_them_said_that_it_is_over() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        ("each said it", &["read a.txt", "ready one", "ready two"], &["a.txt"]),
+        ("one did not", &["read a.txt", "ready one"], &[]),
+        (
+            "one used it after the first look",
+            &["read a.txt", "read b.txt", "ready one", "read a.txt", "ready two"],
+            &["b.txt"],
+        ),
+        (
+            "one began after the first look",
+            &["read a.txt", "ready one", "begin three", "ready two", "end three"],
+            &["a.txt"],
+        ),
+        (
+            "one had ended",
+            &["begin three", "read a.txt", "end three", "read b.txt", "ready one", "ready two"],
+            &["b.txt"],
+        ),
+    ];
+    for (name, orders, wants) in cases {
+        let orders = [&["begin one", "begin two"][..], orders, &["end one", "end two"]].concat();
+        for unit in ["one", "two"] {
+            assert_eq!(started(true, &orders, unit, &["a.txt", "b.txt"]).0, *wants, "{name}, {unit}");
+            // Else what they used is shared by all.
+            assert_eq!(started(false, &orders, unit, &["a.txt", "b.txt"]).0, Vec::<String>::new(), "{name}, {unit}");
+        }
+    }
+}
+
+#[test]
+fn a_directory_is_only_of_the_start_with_all_that_was_used_below_it() {
+    let of = |last| {
+        let orders = ["begin one", "list tool", "read tool/x", "read tool/y", "ready one", last, "end one"];
+        started(false, &orders, "one", &["tool"]).0
+    };
+    assert_eq!(of("read a.txt"), ["tool", "tool/x", "tool/y"]);
+    assert_eq!(of("read tool/y"), ["tool/x"], "whoever names the directory means all below it");
+}
+
+#[test]
+fn a_gap_about_a_file_of_the_start_is_none() {
+    let gaps = |last| started(false, &["begin one", "lock a.txt", "ready one", last, "end one"], "one", &["a.txt"]).1;
+    assert_eq!(gaps("read b.txt"), Vec::<String>::new());
+    assert!(gaps("read a.txt").iter().any(|gap| gap.starts_with("lock: a.txt")));
+}
+
+/// Does these orders in a unit. Gives what of `tool` only these programs used. `{d}` stands for the project.
+fn used_by(orders: &[&str], programs: &[&str]) -> Vec<String> {
+    static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let number = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (scratch, mut settings) = ready(&format!("used-by-{number}"));
+    settings.accepted.push(observer::PLUG_IN.to_owned());
+    let at = |path: &str| scratch.at.join(path);
+    for (name, what) in [
+        ("tool/x", "x\n"),
+        ("tool/y", "y\n"),
+        ("script", "#!/bin/sh\nread x < tool/x\n"),
+        // The pipe opens for the process that it forks only once the shell itself is `cat`, and `cat` ends with that process.
+        ("forks", "(read x < tool/x) > pipe & exec /bin/cat tool/y pipe\n"),
+        ("tool/last", "ok\n"),
+        ("tool/had/in", "in\n"),
+        ("tool/had-1", "beside\n"),
+        ("helper", "while read what; do read kept < $what; echo; done\n"),
+    ] {
+        scratch.write(name, what);
+    }
+    std::fs::set_permissions(at("script"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::copy("/bin/true", at("tool/prog")).unwrap();
+    std::fs::copy("/bin/cat", at("tool/cat")).unwrap();
+    std::fs::copy("/bin/sh", at("mine")).unwrap();
+    std::os::unix::fs::symlink("/bin/cat", at("link")).unwrap();
+    let pipe = std::ffi::CString::new(at("pipe").into_os_string().into_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    let here = |text: &str| text.replace("{d}", scratch.at.to_str().unwrap());
+    let mut worker = start(&settings, &scratch.at);
+    assert_eq!(worker.ask("begin one"), "ok");
+    for order in orders {
+        assert_eq!(worker.ask(&here(order)), "ok", "{order}");
+    }
+    if !orders.iter().any(|order| order.starts_with("becomes ")) {
+        assert_eq!(worker.ask("end one"), "ok");
+    }
+    let programs: Vec<PathBuf> = programs.iter().map(|program| PathBuf::from(here(program))).collect();
+    let used = worker.watched.used_by("one", &[at("tool")], &programs);
+    worker.watched.seen("one", &[], &[]);
+    let none = worker.watched.used_by("one", &[at("tool")], &programs);
+    assert_eq!(none, Vec::<String>::new(), "nobody knows it any more once the record is made");
+    worker.end();
+    used
+}
+
+const CAT: &str = "/bin/cat";
+const HEAD: &str = "/usr/bin/head";
+const CP: &str = "/bin/cp";
+const ENV: &str = "/usr/bin/env";
+const LS: &str = "/bin/ls";
+const SHELL: &str = "/bin/sh";
+
+/// A name of the case, the orders, the programs, and what of `tool` only these used.
+type ByCase = (&'static str, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
+
+fn check_used_by(cases: &[ByCase]) {
+    for (name, orders, programs, wants) in cases {
+        assert_eq!(used_by(orders, programs), *wants, "{name}");
+    }
+}
+
+#[test]
+fn a_file_is_of_its_programs_only_where_no_other_one_read_it_before_or_after() {
+    check_used_by(&[
+        ("the listed one alone", &["runs /bin/cat tool/x"], &[CAT], &["tool"]),
+        ("another one alone", &["runs /usr/bin/head tool/x"], &[CAT], &[]),
+        ("another one before", &["runs /usr/bin/head tool/x", "runs /bin/cat tool/x tool/y"], &[CAT], &["tool/y"]),
+        ("another one after", &["runs /bin/cat tool/x tool/y", "runs /usr/bin/head tool/x"], &[CAT], &["tool/y"]),
+        ("both are listed", &["runs /bin/cat tool/x tool/y", "runs /usr/bin/head tool/x"], &[CAT, HEAD], &["tool"]),
+        ("the unit itself", &["read tool/x", "runs /bin/cat tool/x tool/y"], &[CAT], &["tool/y"]),
+        ("another one below it", &["runs /bin/ls tool/had", "runs /bin/cat tool/had/in tool/had-1"], &[LS], &[]),
+        ("another one beside it", &["runs /bin/ls tool/had", "runs /bin/cat tool/had-1"], &[LS], &["tool/had"]),
+        ("another one lists it", &["runs /bin/cat tool/x", "list tool"], &[CAT], &["tool/x"]),
+        (
+            "used again after the start",
+            &["runs /usr/bin/head tool/x", "ready one", "runs /bin/cat tool/x"],
+            &[CAT],
+            &[],
+        ),
+    ]);
+}
+
+/// What a unit made itself is no question, so what its program found there before that is all that stands in the way.
+#[test]
+fn a_file_is_of_its_programs_only_where_no_other_one_used_what_they_did_there() {
+    const NEW: &str = "runs /bin/cp a.txt tool/new";
+    const DIR: &str = "runs /bin/mkdir tool/dir";
+    const IN_DIR: &str = "runs /bin/cp a.txt tool/dir/new";
+    check_used_by(&[
+        ("another one reads what it made", &[NEW, "runs /bin/cat tool/new"], &[CP], &[]),
+        ("another one reads what it wrote to", &["runs /bin/cp a.txt tool/x", "runs /bin/cat tool/x"], &[CP], &[]),
+        ("it reads that itself", &[NEW, "runs /bin/cp tool/new other"], &[CP], &["tool"]),
+        ("another one made it", &["runs /usr/bin/touch tool/new", "runs /bin/cat tool/new"], &[CAT], &[]),
+        ("below a new directory", &[DIR, IN_DIR, "runs /bin/cat tool/dir/new"], &["/bin/mkdir", CP], &[]),
+        ("all are listed", &[DIR, IN_DIR, "runs /bin/cat tool/dir/new"], &["/bin/mkdir", CP, CAT], &["tool"]),
+        ("another one sees that it is gone", &["runs /bin/rm tool/x", "read tool/x"], &["/bin/rm"], &[]),
+    ]);
+}
+
+#[test]
+fn a_process_that_was_only_forked_is_the_program_that_made_it_also_once_that_is_another_one() {
+    check_used_by(&[
+        ("what it became is listed", &["runs /bin/sh forks"], &[CAT], &["tool/y"]),
+        ("what it was is listed", &["runs /bin/sh forks"], &[SHELL], &["tool/x"]),
+    ]);
+}
+
+#[test]
+fn what_a_started_program_uses_is_its_own_and_its_file_is_used_by_who_starts_it() {
+    check_used_by(&[
+        ("a program", &["runs /usr/bin/env /bin/cat tool/x"], &[ENV], &[]),
+        ("that is listed too", &["runs /usr/bin/env /bin/cat tool/x"], &[ENV, CAT], &["tool"]),
+        ("a script", &["runs /usr/bin/env ./script"], &[ENV], &[]),
+        ("whose interpreter is listed too", &["runs /usr/bin/env ./script"], &[ENV, SHELL], &["tool"]),
+        ("a file among these", &["runs /usr/bin/env tool/prog"], &[ENV], &["tool"]),
+        ("which another one starts", &["runs tool/prog"], &[ENV], &[]),
+    ]);
+}
+
+#[test]
+fn a_program_counts_as_listed_only_with_its_bytes_in_the_record() {
+    check_used_by(&[
+        ("they are left out", &["runs /usr/bin/env tool/cat tool/x"], &[ENV, "{d}/tool/cat"], &["tool/cat"]),
+        ("listed by a link", &["runs /bin/cat tool/x"], &["{d}/link"], &["tool"]),
+        ("one that is not there", &["runs /bin/cat tool/x"], &[CAT, "{d}/none"], &["tool"]),
+        ("it is still there", &["starts ./mine helper", "ask tool/x"], &["{d}/mine"], &["tool"]),
+        ("it is gone", &["starts ./mine helper", "take mine", "ask tool/x"], &["{d}/mine"], &[]),
+        ("another one is there", &["starts ./mine helper", "take mine", "make mine", "ask tool/x"], &["{d}/mine"], &[]),
+    ]);
+}
+
+/// One thread starts another program while the first one looks at one path after the other.
+#[test]
+fn a_look_beside_the_start_of_another_program_is_of_the_right_one() {
+    let own = worker().canonicalize().unwrap();
+    for _ in 0..20 {
+        // It sets no handler, for which the recorder would look at everything anew.
+        let orders = ["becomes tool /bin/cat tool/last -"];
+        let of_cat = used_by(&orders, &[CAT]);
+        // The kernel ends the call in which the first thread is when the other program starts. Nobody gets an answer to it.
+        let ended: Vec<&String> = of_cat.iter().filter(|path| *path != "tool/last").collect();
+        assert!(of_cat.contains(&"tool/last".to_owned()) && ended.len() <= 1, "{of_cat:?}");
+        let of_worker = used_by(&orders, &[own.to_str().unwrap()]);
+        assert!(!of_worker.is_empty(), "it looked for some");
+        assert!(!of_worker.iter().any(|path| ["tool", "tool/last"].contains(&path.as_str())), "{of_worker:?}");
+    }
+}
+
+#[test]
+fn nothing_is_of_a_program_where_the_client_does_not_answer_for_what_one_hands_to_another() {
+    let (scratch, settings) = ready("used-by-nobody");
+    scratch.write("tool/x", "x\n");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "runs /bin/cat tool/x", "end one"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    assert_eq!(worker.watched.used_by("one", &[scratch.at.join("tool")], &[CAT.into()]), Vec::<String>::new());
+    worker.end();
+}
+
+#[test]
+fn a_file_that_somebody_still_holds_at_the_look_is_not_of_the_start() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        ("it is mapped", &["map a.txt", "ready one"], &[]),
+        ("it is mapped and has no name any more", &["read b.txt", "map a.txt", "take a.txt", "ready one"], &[]),
+        ("it is on its way over a socket", &["send a.txt", "ready one"], &[]),
+        (
+            "an earlier unit sent it",
+            &["begin two", "send a.txt", "end two", "begin one", "read a.txt", "ready one"],
+            &[],
+        ),
+        ("a thread has it open in a table of its own", &["apart a.txt", "ready one"], &[]),
+        // The recorder let that call go on, and it is open a moment later.
+        ("a thread is opening one, and nobody can tell which", &["read a.txt", "opens pipe", "ready one"], &[]),
+        ("the process that forked the one of the unit has it open", &["hold a.txt", "forks one", "let-go"], &[]),
+        ("that one had it open", &["hold a.txt", "let-go", "forks one"], &["a.txt"]),
+        ("another unit beside it has it open", &["read a.txt", "beside a.txt", "forks one"], &["a.txt"]),
+    ];
+    let mut bad = Vec::new();
+    for is_accepted in [false, true] {
+        for (name, orders, wants) in cases {
+            let begins = orders.contains(&"begin one");
+            let forks = orders.iter().any(|order| order.starts_with("forks"));
+            // Without that the unit has nothing of what was used before it began.
+            if forks && !is_accepted {
+                continue;
+            }
+            let before: &[&str] = if forks || begins { &[] } else { &["begin one"] };
+            let after: &[&str] = if forks { &[] } else { &["end one"] };
+            let (at_start, _) = started(is_accepted, &[before, *orders, after].concat(), "one", &["a.txt", "b.txt"]);
+            if at_start != *wants {
+                bad.push(format!("{name}, {is_accepted}: {at_start:?}"));
+            }
+        }
+    }
+    // The program that the process runs is mapped too, and that alone says nothing.
+    let program = worker().to_str().expect("its path").to_owned();
+    let (at_start, _) = started(true, &["begin one", "ready one", "end one"], "one", &[&program]);
+    if at_start != [program] {
+        bad.push(format!("the program itself: {at_start:?}"));
+    }
+    assert_eq!(bad, Vec::<String>::new());
+}
+
+/// Whose use it is what a thread does changes where another process ends the unit that its own began.
+#[test]
+fn what_a_process_does_after_another_one_ended_its_unit_counts_for_the_next() {
+    let (scratch, settings) = ready("ended-by-another");
+    script(&scratch, "end", "test -e $M/end/one");
+    let mut worker = start(&settings, &scratch.at);
+    // It uses something in its first unit, so that it is known whose its uses are. And the unit of a process below it is still
+    // open when the first one ends, since else nobody has to ask whose a use is.
+    for order in ["begin one", "read c.txt", "begins three", "run ./end", "read b.txt", "begin two", "end two"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let mut lists = Lists::default();
+    let two = files(&lists.all(&worker.watched.seen("two", &[], &[])));
+    assert!(two.contains(&"b.txt".to_owned()), "{two:?}");
+    worker.end();
+}
+
+/// The same for a process below the one that makes the marks, which was at work for its unit before.
+#[test]
+fn what_a_helper_does_in_the_next_unit_counts_for_that_one() {
+    for accepted in [vec![], vec![observer::PLUG_IN.to_owned()]] {
+        let (scratch, mut settings) = ready("helper-goes-on");
+        settings.accepted = accepted;
+        let mut worker = start(&settings, &scratch.at);
+        for order in ["reader", "begin one", "ask c.txt", "end one", "begin two", "ask a.txt", "end two"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let mut lists = Lists::default();
+        let two = files(&lists.all(&worker.watched.seen("two", &[], &[])));
+        assert!(two.contains(&"a.txt".to_owned()), "{:?}: {two:?}", settings.accepted);
+        worker.end();
+    }
+}
+
+fn script(scratch: &Scratch, name: &str, lines: &str) {
+    scratch.write(name, &format!("#!/bin/sh\nM=$INCREMENTAL_MARK\n{lines}\n"));
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(scratch.at.join(name), mode).expect("a program");
+}
+
+/// Does these orders. Gives whether the unit `one` looked at this path, and the same once its record is made.
+fn looked_at(number: usize, orders: &[&str], file: &str, accepts: bool) -> (bool, bool) {
+    let (scratch, mut settings) = ready(&format!("looked-at-{number}"));
+    settings.accepted.extend(accepts.then(|| observer::PLUG_IN.to_owned()));
+    let at = |path: &str| scratch.at.join(path);
+    ["tool/x", "tool/y", "shut/x"].iter().for_each(|name| drop(scratch.write(name, "x\n")));
+    std::os::unix::fs::symlink("tool", at("other")).unwrap();
+    let set_mode = |mode| std::fs::set_permissions(at("shut"), std::os::unix::fs::PermissionsExt::from_mode(mode));
+    set_mode(0).unwrap();
+    let mut worker = start(&settings, &scratch.at);
+    orders.iter().for_each(|order| assert_eq!(worker.ask(order), "ok", "{order}"));
+    let files = [at("tool/never"), at(file)];
+    let looked = worker.watched.looked_at("one", &files);
+    worker.watched.seen("one", &[], &[]);
+    let after = worker.watched.looked_at("one", &files);
+    worker.end();
+    set_mode(0o755).unwrap();
+    (looked, after)
+}
+
+/// A client asks this to know whether a program can have taken the result of other work from its memory. A look that it is not
+/// told of is a result that is kept wrongly.
+#[test]
+fn a_unit_looked_at_a_path_whoever_did_it_for_it_and_whatever_was_there() {
+    let cases: [(&str, &[&str], &str, bool); 18] = [
+        ("at another file", &["begin one", "runs /bin/cat tool/x", "end one"], "tool/y", false),
+        ("a program that it started", &["begin one", "runs /bin/cat tool/x", "end one"], "tool/x", true),
+        ("its own program", &["begin one", "read tool/x", "end one"], "tool/x", true),
+        ("nothing is there", &["begin one", "read tool/none", "end one"], "tool/none", true),
+        ("nor its directory", &["begin one", "read none/none", "end one"], "none/none", true),
+        ("it may not look", &["begin one", "runs /bin/cat shut/x", "end one"], "shut/x", true),
+        ("by a link to the directory", &["begin one", "read other/x", "end one"], "tool/x", true),
+        ("the client names it by the link", &["begin one", "read tool/x", "end one"], "other/x", true),
+        // What it made itself, and all below that, is no question.
+        (
+            "in its own directory",
+            &["begin one", "dir tool/dir", "read tool/dir/none", "end one"],
+            "tool/dir/none",
+            true,
+        ),
+        (
+            "in one from before it",
+            &["dir tool/dir", "begin one", "read tool/dir/none", "end one"],
+            "tool/dir/none",
+            true,
+        ),
+        ("not in one from before it", &["dir tool/dir", "begin one", "end one"], "tool/dir/none", false),
+        ("before it began", &["read tool/x", "begin one", "end one"], "tool/x", true),
+        ("another unit", &["begin two", "read tool/x", "end two", "begin one", "end one"], "tool/x", false),
+        ("two at once", &["begin one", "begin two", "read tool/x", "end two", "end one"], "tool/x", true),
+        (
+            "two at once, in a directory from before them",
+            &["dir tool/dir", "begin one", "begin two", "read tool/dir/none", "end two", "end one"],
+            "tool/dir/none",
+            true,
+        ),
+        (
+            "the first time that it ran",
+            &["begin one", "dir tool/dir", "read tool/dir/none", "end one", "begin one", "end one"],
+            "tool/dir/none",
+            true,
+        ),
+        (
+            "a helper of another unit, which lives on",
+            &["begin two", "dir tool/dir", "helper", "ask tool/dir/none", "end two", "begin one", "end one"],
+            "tool/dir/none",
+            true,
+        ),
+        ("nobody marked it", &["begin two", "end two"], "tool/x", true),
+    ];
+    for (number, (name, orders, file, wants)) in cases.into_iter().enumerate() {
+        assert_eq!(looked_at(number, orders, file, true), (wants, true), "{name}");
+    }
+    let nothing = ["begin one", "end one"];
+    assert!(looked_at(99, &nothing, "tool/x", false).0, "what it made itself is not noted, so nobody can tell");
 }

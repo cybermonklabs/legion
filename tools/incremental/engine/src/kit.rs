@@ -160,7 +160,7 @@ pub fn change_what_the_plug_in_read(
     let (world, store) = open()?;
     let used = with(world, store, &mut |engine| {
         drive(engine, &[], jobs)?;
-        made = engine.made().cloned().collect();
+        made = engine.made().collect();
         Ok(())
     })?;
     let (mut asked, mut before) = (BTreeSet::new(), Answers::new());
@@ -239,7 +239,8 @@ pub fn in_another_place(moved: &mut Engine, fresh: &mut Engine, jobs: usize) -> 
         let outputs = |engine: &Engine| engine.outputs(&unit).cloned().unwrap_or_default();
         let (kept, now) = (outputs(moved), outputs(fresh));
         let failed = match ran.remove(&unit) {
-            Some(End::Failed(_, why) | End::CannotRun(why) | End::Unplaced(why)) => Some(why),
+            Some(End::Failed(_, why) | End::CannotRun(why)) => Some(why),
+            Some(End::Unplaced(unplaced)) => Some(unplaced.to_string()),
             Some(_) => None,
             None => Some("there is no such unit".to_owned()),
         };
