@@ -198,14 +198,14 @@ marked_processes_gone() {
     pid=${proc#/proc/}
     pid=${pid%/environ}
     [[ $pid != "$$" && $pid != "$check_pid" ]] || continue
+    cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || continue
     ((++pending))
-    printf '%s\n' "$pid"
+    printf 'pid %s: %s\n' "$pid" "$cmdline"
     if [ "$action" = term ]; then
       [ -z "${told[$pid]:-}" ] || continue
       told[$pid]=1
       kill -TERM "$pid" 2>/dev/null || true
     elif [ "$action" = kill ]; then
-      cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || continue
       grep -qszxF -- "CLUSTER_TEST_MARK=$mark" "$proc" || continue
       if kill -KILL "$pid" 2>/dev/null; then
         printf 'cleanup: sent KILL to pid %s after %ss of TERM grace: %s\n' \
@@ -1555,6 +1555,14 @@ case $verb in
           exit 1
         fi
         exit 0
+        ;;
+      *"/work/loadgen copy-fills -before-multiply "*)
+        if [ -n "${FAKE_SEARCH_ITEMS_UNFILLED:-}" ]; then
+          echo '{"rows":{"issue":12,"milestone":3},"eligible":{"issue":12},"queued":{"issue":0}}'
+          echo 'loadgen copy-fills: search_items holds a kind that the copy does not fill: milestone (3 rows)' >&2
+          exit 1
+        fi
+        echo '{"rows":{"issue":11,"ask":0},"eligible":{"issue":12,"ask":4},"queued":{"issue":0,"ask":0}}'
         ;;
       *"/work/loadgen copy-fills "*"-mark-serving"*)
         [[ $* != *" exec -i "* ]] || cat >/dev/null
@@ -4055,10 +4063,20 @@ write_typing_bundle() {
 }
 
 readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals "
+
+# check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
+# part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.
+# That time ends 2 s before the proof's guard, so that a process that stays is named before the proof is
+# stopped.
 check_part_end() {
-  local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
+  local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes left=$3/part-left count end
   local -A told=()
-  wait_for "the remaining processes of part $label to end (PIDs at the last poll)" marked_processes_gone term
+  end=$(($(proof_now_ms) + cleanup_term_seconds * 1000))
+  if [ -n "$proof_deadline_ms" ] && ((end > proof_deadline_ms - 2000)); then end=$((proof_deadline_ms - 2000)); fi
+  until marked_processes_gone term >"$left"; do
+    (($(proof_now_ms) < end)) || fail "part $label: processes of the part stayed after their TERM: $(cat "$left")"
+    "$real_sleep" 0.1
+  done
   [ ! -s "$long_arguments" ] || fail "part $label: a program was given an argument over $argument_limit bytes, near the $((128 * 1024)) that the kernel takes; pass it by a file or standard input"
   if [ -s "$fake_dir/kubectl-no-ns.log" ]; then
     fail "part $label: kubectl was called without -n $ns: $(head -n 5 "$fake_dir/kubectl-no-ns.log")"
@@ -4724,7 +4742,7 @@ pass "a paused seed fill is refused without starting a server"
   jq -cn '{payload:("x" * 150000)}' >"$RUN_DIR/payload.json"
   PREPARE_GRAPH_DROP=$(cat "$RUN_DIR/payload.json")
   PREPARE_SEARCH_BUILD=$PREPARE_GRAPH_DROP PREPARE_BEFORE_WRITES="[$PREPARE_GRAPH_DROP]"
-  PREPARE_DATABASES='["dispatch","postgres"]'
+  PREPARE_DATABASES='["dispatch","postgres"]' PREPARE_SEARCH_ITEMS='{"rows":{"issue":3},"eligible":{"issue":3},"queued":{"issue":0}}'
   copy_image_migrated() { return 1; }
   runner_put() { :; }
   runner_exec() { :; }
@@ -4734,6 +4752,7 @@ pass "a paused seed fill is refused without starting a server"
     .meaning_graphs_dropped == $payload[0] and .search_index_build == $payload[0]
       and .before_multiply == [$payload[0]] and .database_size_bytes == 42
       and .databases_before_neighbours == ["dispatch","postgres"]
+      and .search_items_before_multiply == {rows: {issue: 3}, eligible: {issue: 3}, queued: {issue: 0}}
       and .dispatch_env == {"DISPATCH_EXAMPLE":"on"}' "$RUN_DIR/prepare.json" >/dev/null ||
     fail "prepare's writer changed an oversized input"
   PREPARE_SEARCH_BUILD=''
@@ -5223,6 +5242,45 @@ pass "stop_daemon stops the daemon that its one read of the pidfile names, write
   check_part_end late-child late-child "$late_dir" >"$late_dir/out"
 ) || fail "a part's end does not stop a daemon that waits for a child which it started once the TERM was sent"
 pass "a part's end stops a daemon that waits for a child which it started once the TERM was sent"
+
+(
+  slow_dir=$tmp/slow-to-end
+  mkdir -p "$slow_dir"
+  printf 1 >"$slow_dir/kubectl-count"
+  (
+    set +m
+    CLUSTER_TEST_MARK=slow-to-end setsid bash -c 'trap "trap \"\" TERM; \"\$0\" 1; exit 0" TERM; : >"$1"; while :; do "$0" 0.05; done' \
+      "$real_sleep" "$slow_dir/ready" </dev/null >/dev/null 2>&1 &
+  )
+  wait_for "the stand-in daemon to be ready for its TERM" test -e "$slow_dir/ready"
+  LEGION_PROOF_DEADLINE_MS=$(proof_now_ms)
+  proof_deadline_ms=$((LEGION_PROOF_DEADLINE_MS + 20000))
+  check_part_end slow-to-end slow-to-end "$slow_dir" >"$slow_dir/out"
+) || fail "a part's end past the deadline of its waits does not give a daemon the second that it takes to end"
+pass "a part's end past the deadline of its waits gives a daemon the second that it takes to end"
+
+(
+  stays_dir=$tmp/stays
+  mkdir -p "$stays_dir"
+  printf 1 >"$stays_dir/kubectl-count"
+  (
+    set +m
+    CLUSTER_TEST_MARK=stays setsid bash -c 'trap "" TERM; echo "$$" >"$1"; exec "$0" 61' \
+      "$real_sleep" "$stays_dir/pid" </dev/null >/dev/null 2>&1 &
+  )
+  wait_for "the stand-in that ignores TERM to have its pid written" test -s "$stays_dir/pid"
+  pid=$(cat "$stays_dir/pid")
+  LEGION_PROOF_DEADLINE_MS=$(proof_now_ms)
+  proof_deadline_ms=$((LEGION_PROOF_DEADLINE_MS + 4000))
+  rc=0
+  (check_part_end stays stays "$stays_dir") >"$stays_dir/out" 2>&1 || rc=$?
+  ended=$(proof_now_ms)
+  kill -KILL "$pid"
+  ((rc == 1)) && grep -qF "pid $pid: $real_sleep 61" "$stays_dir/out" ||
+    fail "a part's end with a process that ignores TERM exited $rc, not 1, or did not name its command: $(cat "$stays_dir/out")"
+  ((ended < proof_deadline_ms)) || fail "a part's end waited past its proof's guard for a process that ignores TERM"
+) || fail "a part's end does not fail by the name of a process that stays"
+pass "a part's end names the command of a process that stays after TERM, and fails before its proof's guard"
 
 reset_fake
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 6940Gi
@@ -10028,7 +10086,7 @@ in_order "create=$(head -n1 "$fake/scratch-sql-calls" | cut -d' ' -f1)" "up=$(kl
   "fill-done=$(awk -v end="$(kline 'scale deployment dispatch-fill --replicas 0')" 'NR < end && index($0, "select case when done then") { last = NR } END { print last }' "$fake/kubectl.log")" \
   "search-build-read=$(kline 'pg_stat_progress_create_index' last)" "search-build-log=$(kline 'logs deployment/dispatch-fill -c envoy-dispatch' last)" \
   "fill-down=$(kline 'scale deployment dispatch-fill --replicas 0')" "fill-deleted=$(kline 'delete deployment/dispatch-fill')" \
-  "drop=$(kline 'drop index public."meaning_vectors_p1_hnsw"')" "clone=$clone_at" \
+  "search-items=$(kline '/work/loadgen copy-fills -before-multiply')" "drop=$(kline 'drop index public."meaning_vectors_p1_hnsw"')" "clone=$clone_at" \
   "rank-make=$(kline 'copy-rank-make')" "rank-drop=$(kline 'copy-rank-drop')" "multiply=$(kline 'copy-multiply')" \
   "dispatch-up=$(kline 'scale deployment dispatch --replicas 1')" "fills=$(kline 'copy-seed-finish')" "m10=$(kline '-out /work/copy/hnsw-m10.json')" \
   "largest-graph=$(kline 'cat /work/copy/hnsw-m10.json')" "graph-builds=$(kline 'logs dispatch-5d9c -c envoy-dispatch')" \
@@ -10118,9 +10176,10 @@ jq -e --arg i "$inst" --arg s "$restore_snapshot" '.instance.name == $i and .sna
   and .dispatch_env == {DISPATCH_MEANING_VECTOR_ARMS: "on"}
   and .build_started_at == "2026-12-19T10:00:00Z" and ((has("graph_wait_estimate") or has("graph_wait_measured") or has("first_wave_replay_start")) | not)
   and .frozen_at >= ([.steps[] | select(.step == "checkpoint")][0].ended_at) and (.frozen_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"))
+  and .search_items_before_multiply == {rows: {issue: 11, ask: 0}, eligible: {issue: 12, ask: 4}, queued: {issue: 0, ask: 0}}
   and .graph_build_timeout == "18h"' \
   "$prep_json" >/dev/null ||
-  fail "prepare.json lacks the instance, the dump's snapshot, the size, a step's times, the fills and the copy's steps inside the copy, the dropped graphs, the --dispatch-env, the restore's start or frozen_at, or records a graph wait: $(cat "$prep_json")"
+  fail "prepare.json lacks the instance, the dump's snapshot, the size, search_items' counts, a step's times, the fills and the copy's steps inside the copy, the dropped graphs, the --dispatch-env, the restore's start or frozen_at, or records a graph wait: $(cat "$prep_json")"
 jq -e --slurpfile p "$prep_json" '.ready_at == $p[0].frozen_at' "$fake/runner/work/copy/copy.json" >/dev/null &&
   [ "$(grep -c -- '-mark-ready ' "$fake/mark-ready-runs")" = 1 ] ||
   fail "copy.json's ready_at is not prepare.json's frozen_at, written once: $(cat "$fake/runner/work/copy/copy.json" 2>/dev/null) frozen_at $(jq -r .frozen_at "$prep_json") $(cat "$fake/mark-ready-runs" 2>/dev/null)"
@@ -10357,6 +10416,15 @@ grep -qF 'embeddings_missing' "$tmp/out" || fail "prepare's stop does not say wh
 [ ! -f "$fake/lock.json" ] || fail "the failed prepare did not run down"
 grep -qF -- "delete $inst" "$tmp/out" || fail "the failed prepare does not name the instance's delete command: $(cat "$tmp/out")"
 pass "a failed SQL before the multiply stops prepare before the copy, and leaves the instance with its delete command"
+
+prepare_stop_setup "$tmp/root-prepare-search-items-unfilled"
+FAKE_SEARCH_ITEMS_UNFILLED=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 1)) && grep -qF 'milestone (3 rows)' "$tmp/out" && grep -qF 'so nothing was multiplied' "$tmp/out" ||
+  fail "prepare did not stop at a dump whose search_items holds a kind that no copy fills (exit $RC): $(cat "$tmp/out")"
+! grep -qF 'copy-multiply' "$fake/kubectl.log" && ! grep -q '^clone ' <(scratch_verbs) ||
+  fail "prepare multiplied or cloned a dump whose search_items holds a kind that no copy fills"
+[ ! -f "$fake/lock.json" ] || fail "prepare that stopped at its search_items did not run down"
+pass "a dump whose search_items holds a kind that no copy fills stops prepare before the 1x clone and the multiply"
 }
 
 part_prepare_instance_checks() {
