@@ -57,6 +57,7 @@ go_test(
         "googleaccounts_test.go",
         "legion_daemon_prefix_test.go",
         "membership_held_test.go",
+        "omitted_projects_test.go",
         "principal_test.go",
         "resultstoken_test.go",
         "revocation_model_test.go",
