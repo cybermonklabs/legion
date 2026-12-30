@@ -95,16 +95,9 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 		}
 		workflow = snapshot.TaskWorkflow
 	}
-	counted, reads := ciRecordReadsCounted(ctx)
-	gate := newCIGate(repo, number)
-	body, _, err := g.s.readIssueChecks(counted, issueKey, head, false, gate, nil)
+	body, gate, err := g.checksAt(ctx, issueKey, head, repo, number)
 	if err != nil {
 		return mergebot.IssueResults{}, err
-	}
-	if gate.ListenerHeads > 0 {
-		listings, gets := reads()
-		g.s.Log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
-			"number", number, "head", head, "ci_heads", gate.ListenerHeads, "listings", listings, "gets", gets)
 	}
 	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body, gate.Heads, gate.CiOKAbsent, workflow)
 	if err != nil {
@@ -114,22 +107,51 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	return results, nil
 }
 
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, body core.IssueCheckResults, claims *core.GateOpenHeads, ciOKAbsent map[string]bool, workflow *workflowstore.TaskWorkflow) (mergebot.IssueResults, error) {
+func (g *GateReader) checksAt(ctx context.Context, issueKey, head, repo string, number int) (core.IssueCheckResults, *core.CiGate, error) {
+	counted, reads := ciRecordReadsCounted(ctx)
+	gate := newCIGate(repo, number)
+	body, _, err := g.s.readIssueChecks(counted, issueKey, head, false, gate, nil)
+	if err != nil {
+		return core.IssueCheckResults{}, nil, err
+	}
+	if gate.ListenerHeads > 0 {
+		listings, gets := reads()
+		g.s.Log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
+			"number", number, "head", head, "ci_heads", gate.ListenerHeads, "listings", listings, "gets", gets)
+	}
+	return body, gate, nil
+}
+
+type gateHeadChecks struct {
+	row        delivery.AttributedHead
+	applicable []string
+	known      bool
+	stale      *mergebot.StaleHead
+}
+
+func (g *GateReader) headChecksOf(ctx context.Context, issueKey, head, repo string, number int, atHead []displaymodel.CheckBlock, claims *core.GateOpenHeads) (gateHeadChecks, error) {
 	row, err := g.storedGateHead(ctx, issueKey, repo, number, claims)
+	if err != nil {
+		return gateHeadChecks{}, err
+	}
+	checks := gateHeadChecks{row: row}
+	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return check.When == docs.CheckWhenBeforeMerge }) {
+		checks.known = row.Open && strings.EqualFold(row.HeadSHA, head)
+		if !checks.known {
+			checks.stale = &mergebot.StaleHead{Stored: row.HeadSHA, Asked: head}
+		}
+		checks.applicable = checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
+	}
+	return checks, nil
+}
+
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, body core.IssueCheckResults, claims *core.GateOpenHeads, ciOKAbsent map[string]bool, workflow *workflowstore.TaskWorkflow) (mergebot.IssueResults, error) {
+	atHead := body.Checks
+	checks, err := g.headChecksOf(ctx, issueKey, head, repo, number, atHead, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	atHead := body.Checks
-	var applicable []string
-	var stale *mergebot.StaleHead
-	known := false
-	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return check.When == docs.CheckWhenBeforeMerge }) {
-		known = row.Open && strings.EqualFold(row.HeadSHA, head)
-		if !known {
-			stale = &mergebot.StaleHead{Stored: row.HeadSHA, Asked: head}
-		}
-		applicable = checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
-	}
+	row, applicable, stale, known := checks.row, checks.applicable, checks.stale, checks.known
 	var taskResult taskGateResult
 	if workflow != nil {
 		taskResult, err = g.taskMergeEvidence(ctx, workflow, head, repo, base, number)
