@@ -2697,8 +2697,8 @@ func changedNodeAuthors(payload any) []string {
 	}
 	var sessions []string
 	for _, node := range changed.Nodes {
-		if node.AuthorSession != "" && !slices.Contains(sessions, node.AuthorSession) {
-			sessions = append(sessions, node.AuthorSession)
+		if session := node.Author.ActingSession(); session != "" && !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
 		}
 	}
 	return sessions

@@ -470,7 +470,7 @@ func TestAnOpenPagesNodeChangedCarriesNoWordsFieldsOrAuthors(t *testing.T) {
 	full := model.NodeChangedEventPayload{ByPerson: true, Nodes: []model.ChangedNode{{
 		Address: "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d", Kind: "check", Text: "PRIVATE_NODE_WORDS",
 		Under: "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10", StateBefore: new("proposed"), StateAfter: "proposed",
-		Act: model.NodeActEdited, Author: model.Actor{Kind: "session", ID: "ses_private_author"}, AuthorSession: "ses_private_author",
+		Act: model.NodeActEdited, Author: model.Actor{Kind: "session", ID: "ses_private_author"},
 		Fields: map[string]string{"surface": "PRIVATE_FIELD_VALUE"}, Serves: []string{"dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"},
 	}}}
 	stored, err := json.Marshal(full)
@@ -589,9 +589,9 @@ func TestANodeChangedHearsWhoActedAndWhichSessionWroteTheNodeFromTheTokens(t *te
 
 	proposal := byAgent("an agent proposes with a broker token", create)
 	if got := lastEvent("the broker token's proposal"); !got.quiet || got.notify || got.payload.ByPerson ||
-		got.payload.Nodes[0].AuthorSession != agent.session || len(proposal.recipients.Items) != 0 {
-		t.Errorf("the broker token's proposal: quiet %v, notify %v, by_person %v, author_session %q, reaches %v; want quiet, nobody, author_session %s",
-			got.quiet, got.notify, got.payload.ByPerson, got.payload.Nodes[0].AuthorSession, sessionsOf(proposal.recipients), agent.session)
+		got.payload.Nodes[0].Author.ActingSession() != agent.session || len(proposal.recipients.Items) != 0 {
+		t.Errorf("the broker token's proposal: quiet %v, notify %v, by_person %v, author's session %q, reaches %v; want quiet, nobody, the author's session %s",
+			got.quiet, got.notify, got.payload.ByPerson, got.payload.Nodes[0].Author.ActingSession(), sessionsOf(proposal.recipients), agent.session)
 	}
 	tokens := byToken("a person's own token without approve proposes", create)
 	if got := lastEvent("the personal token's proposal"); !got.quiet || got.notify || got.payload.ByPerson || len(tokens.recipients.Items) != 0 {

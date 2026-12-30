@@ -16,7 +16,6 @@ func nodeChangedForm() NodeChangedEventPayload {
 			Address: "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10", Kind: "requirement",
 			Text: "Writes keep their order.", Under: "dispatch://ACME-1/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
 			StateAfter: "proposed", Act: NodeActProposed, Author: Actor{Kind: "session", ID: "ses_architect01", Proven: true},
-			AuthorSession: "ses_architect01",
 		},
 		{
 			Address: "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d", Kind: "check",

@@ -1025,7 +1025,6 @@ function changedNode(
     act,
     address: kind === "requirement" ? requirementAddress : checkAddress,
     author: { id: "s1", kind: "session" },
-    author_session: "s1",
     kind,
     state_after: "proposed",
     state_before: null,
