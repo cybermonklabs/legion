@@ -108,7 +108,7 @@ func TestAnAgentsEditOfAnAskNobodyAnsweredNamesNoAsk(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			service, document := newTestService(t)
-			openParcels(t, service, document)
+			openParcels(t, service, document, parcelsDocument)
 			if resolved {
 				decideParcels(t, service, document, false)
 				settleCurrentGeneration(t, service, document)

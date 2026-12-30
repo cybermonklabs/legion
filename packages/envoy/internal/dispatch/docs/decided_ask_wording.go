@@ -18,10 +18,13 @@ import (
 
 const versionsForDecidedWording = 10
 
+// versionAsk is an ask block as a stored version holds it. A version holds no id of a block that is not
+// typed, so sums has the text of each of the document's under the id that this parse minted.
 type versionAsk struct {
 	number int
 	node   *pmdoc.Node
 	sums   map[string]string
+	count  map[string]int
 }
 
 func decidedAskIn(stored versions.Stored, blockID string, decided model.AskEditPrevious) *versionAsk {
@@ -37,16 +40,15 @@ func decidedAskIn(stored versions.Stored, blockID string, decided model.AskEditP
 	if err != nil {
 		return nil
 	}
-	source := &versionAsk{number: stored.Number, node: block.node, sums: make(map[string]string, len(offsets))}
+	source := &versionAsk{
+		number: stored.Number, node: block.node, sums: make(map[string]string, len(offsets)), count: make(map[string]int, len(offsets)),
+	}
 	for _, offset := range offsets {
 		if !pmdoc.IsTypedBlock(offset.Type) {
-			source.sums[offset.ID] = refs.BlockTextSum(markdown[offset.From:offset.To])
+			sum := refs.BlockTextSum(markdown[offset.From:offset.To])
+			source.sums[offset.ID] = sum
+			source.count[sum]++
 		}
-	}
-	// No version and no block index records the id of a list item, so only the item that stands in
-	// its place can give one back.
-	for _, item := range listItems(askBlockLists(block.node)) {
-		source.sums[item.ID()] = ""
 	}
 	return source
 }
@@ -74,11 +76,10 @@ func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest l
 		return nil, err
 	}
 	whole := withDecidedContent(block.node, source.node)
-	unnamed, err := source.nameBlocks(ctx, tx, artifactID, tree, block.node, whole)
-	if err != nil {
+	if err := source.nameBlocks(ctx, tx, artifactID, tree, block.node, whole); err != nil {
 		return nil, err
 	}
-	keepStandingIDs(block.node, whole, unnamed)
+	nameItems(block.node, whole)
 	return whole, nil
 }
 
@@ -89,13 +90,6 @@ func plainDecidedAsk(node *pmdoc.Node, ask asks.Ask) (*pmdoc.Node, error) {
 		return nil, err
 	}
 	whole := withDecidedContent(node, plain)
-	held := blockIDsUnder(node)
-	unnamed := map[*pmdoc.Node]bool{}
-	pmdoc.Walk(whole, func(written *pmdoc.Node) bool {
-		unnamed[written] = !held[written.ID()]
-		return true
-	})
-	keepStandingIDs(node, whole, unnamed)
 	pmdoc.EnsureBlockIDs(whole)
 	return whole, nil
 }
@@ -191,39 +185,77 @@ func blockIDsUnder(node *pmdoc.Node) map[string]bool {
 	return ids
 }
 
-func (source *versionAsk) nameBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced, whole *pmdoc.Node) (unnamed map[*pmdoc.Node]bool, err error) {
-	taken := blockIDsUnder(tree)
-	for id := range blockIDsUnder(replaced) {
-		delete(taken, id)
-	}
+// nameBlocks gives each block that whole takes from the version the id it had there. A block whose id
+// is in doubt keeps its new one, since links and comments would follow a wrong id to other words.
+func (source *versionAsk) nameBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced, whole *pmdoc.Node) error {
 	var restored []*pmdoc.Node
 	var sums []string
+	kept := map[string]bool{}
 	pmdoc.Walk(whole, func(node *pmdoc.Node) bool {
 		if sum, fromVersion := source.sums[node.ID()]; fromVersion {
 			restored, sums = append(restored, node), append(sums, sum)
 		} else {
-			taken[node.ID()] = true
+			kept[node.ID()] = true
 		}
 		return true
 	})
 	if len(restored) == 0 {
-		return nil, nil
+		return nil
 	}
 	named, err := blockIDsAtVersion(ctx, tx, artifactID, source.number, sums)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	unnamed = make(map[*pmdoc.Node]bool, len(restored))
-	for index, node := range restored {
-		free := slices.IndexFunc(named[sums[index]], func(id string) bool { return !taken[id] })
-		if free < 0 {
-			unnamed[node] = true
-			continue
+	taken := blockIDsUnder(tree)
+	var left []string
+	pmdoc.Walk(replaced, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" && !kept[id] {
+			left = append(left, id)
 		}
-		id := named[sums[index]][free]
-		node.Attrs.BlockID, taken[id] = pmdoc.Some(id), true
+		return true
+	})
+	for index, node := range restored {
+		sum := sums[index]
+		ids := named[sum]
+		if at := slices.IndexFunc(left, func(id string) bool { return slices.Contains(ids, id) }); at >= 0 {
+			node.Attrs.BlockID = pmdoc.Some(left[at])
+			left = slices.Delete(left, at, at+1)
+		} else if source.count[sum] == 1 && len(ids) == 1 && !taken[ids[0]] {
+			node.Attrs.BlockID = pmdoc.Some(ids[0])
+		}
 	}
-	return unnamed, nil
+	return nil
+}
+
+// nameItems gives a list item that whole takes from the version the id of the item it replaces. The
+// block index holds no list item, so that is the one that holds its paragraph, or the one item that is
+// replaced where it stands.
+func nameItems(replaced, whole *pmdoc.Node) {
+	held, written := listItems(askBlockLists(replaced)), listItems(askBlockLists(whole))
+	without := func(items, others []*pmdoc.Node) []*pmdoc.Node {
+		return slices.DeleteFunc(slices.Clone(items), func(item *pmdoc.Node) bool { return slices.Contains(others, item) })
+	}
+	left, restored := without(held, written), without(written, held)
+	itemOf := map[string]string{}
+	eachItem := func(items []*pmdoc.Node, visit func(item *pmdoc.Node, paragraph string)) {
+		for _, item := range items {
+			pmdoc.Walk(item, func(node *pmdoc.Node) bool {
+				if node.Type == "list_item" && len(node.Children) > 0 {
+					visit(node, node.Children[0].ID())
+				}
+				return true
+			})
+		}
+	}
+	eachItem(left, func(item *pmdoc.Node, paragraph string) { itemOf[paragraph] = item.ID() })
+	eachItem(restored, func(item *pmdoc.Node, paragraph string) {
+		if id := itemOf[paragraph]; id != "" {
+			item.Attrs.BlockID = pmdoc.Some(id)
+		}
+	})
+	if len(left) == 1 && len(restored) == 1 && slices.Index(held, left[0]) == slices.Index(written, restored[0]) {
+		restored[0].Attrs.BlockID = left[0].Attrs.BlockID
+	}
 }
 
 func blockIDsAtVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, sums []string) (map[string][]string, error) {
@@ -240,6 +272,7 @@ func blockIDsAtVersion(ctx context.Context, tx pgx.Tx, artifactID string, versio
 			offset 0
 		) held
 		where stood.present and held.text_sha256 = any($3)
+		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = $2)
 		order by stood.block_id
 	`, artifactID, version, sums)
 	if err != nil {
@@ -254,40 +287,4 @@ func blockIDsAtVersion(ctx context.Context, tx pgx.Tx, artifactID string, versio
 		return nil, fmt.Errorf("read the block ids of version %d of %s: %w", version, artifactID, err)
 	}
 	return named, nil
-}
-
-func keepStandingIDs(replaced, whole *pmdoc.Node, unnamed map[*pmdoc.Node]bool) {
-	if len(unnamed) == 0 {
-		return
-	}
-	kept := blockIDsUnder(whole)
-	var take func(node, standing *pmdoc.Node)
-	take = func(node, standing *pmdoc.Node) {
-		if node.Type != standing.Type {
-			return
-		}
-		if id := standing.ID(); unnamed[node] && id != "" && !kept[id] {
-			node.Attrs.BlockID, kept[id] = pmdoc.Some(id), true
-		}
-		for index := range min(len(node.Children), len(standing.Children)) {
-			take(node.Children[index], standing.Children[index])
-		}
-	}
-	content, _ := pmdoc.TypedContent(replaced)
-	wholeContent, _ := pmdoc.TypedContent(whole)
-	for _, pair := range [][2][]*pmdoc.Node{
-		{askBlockParagraphs(content), askBlockParagraphs(wholeContent)},
-		{listItems(askBlockLists(replaced)), listItems(askBlockLists(whole))},
-	} {
-		held, written := pair[0], pair[1]
-		at := -1
-		for _, node := range written {
-			if index := slices.Index(held, node); index >= 0 {
-				at = index
-			} else if next := at + 1; next < len(held) && !slices.Contains(written, held[next]) {
-				at = next
-				take(node, held[next])
-			}
-		}
-	}
 }
