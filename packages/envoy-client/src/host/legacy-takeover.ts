@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { dedupeKeyNamesItsEvent } from "@legion/contracts";
 import { readInboundCard } from "../inbound-card";
 import type { HandledIdentity } from "./identity";
-import { commandKey, decideDelivery, digestOfWords, namesOf } from "./identity";
+import { commandKey, decideDelivery, digestOfWords, isSameAttempt, namesOf } from "./identity";
 import type {
   Binding,
   CommandPayload,
@@ -242,14 +242,6 @@ function startedCopy(
 
 export function hasStarted(view: RecordView, identity: HandledIdentity): boolean {
   return startedCopy(view, identity, undefined) !== undefined;
-}
-
-function isSameAttempt({ person }: HandledIdentity, other: HandledIdentity): boolean {
-  return (
-    person !== undefined &&
-    person.id === other.person?.id &&
-    person.attempt === other.person.attempt
-  );
 }
 
 export function wasTakenBack(

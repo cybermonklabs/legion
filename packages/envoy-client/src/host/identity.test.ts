@@ -4,6 +4,7 @@ import {
   digestOfWords,
   type HandledIdentity,
   heldAs,
+  mayRepeat,
   type PersonIdentity,
   repeats,
 } from "./identity";
@@ -191,6 +192,19 @@ describe("a second copy of a message on record", () => {
     ...PERSON,
     eventId: `event-${number}`,
     person: { ...PERSON.person, attempt: number },
+  });
+
+  const editedAt = "2026-12-30T01:00:00Z";
+  test.each([
+    { what: "the same attempt", change: {}, expected: true },
+    { what: "an earlier attempt", change: { attempt: 1 }, expected: true },
+    { what: "a Retry in another mode", change: { attempt: 3, mode: "aside" }, expected: true },
+    { what: "another message", change: { attempt: 3, id: "another" }, expected: false },
+    { what: "corrected words", change: { attempt: 3, edited_at: editedAt }, expected: false },
+  ] as const)("$what may repeat an attempt: $expected", ({ change, expected }) => {
+    const { dedupeKey: _key, ...held } = attempt(2);
+    const person = { ...PERSON.person, attempt: 2, ...change };
+    expect(mayRepeat(held, { ...held, eventId: "another-event", person })).toBe(expected);
   });
 
   test("counts the 72 hours from the last time the agent saw an attempt of it", () => {

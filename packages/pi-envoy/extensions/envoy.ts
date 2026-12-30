@@ -136,7 +136,9 @@ import {
   decideDelivery,
   type HandledIdentity,
   heldAs,
+  isSameAttempt,
   MAY_BE_A_REPEAT,
+  mayRepeat,
   repeats,
   STILL_HELD,
   wordsKey,
@@ -1008,6 +1010,8 @@ interface MovableBtw {
   readonly file: string;
 }
 
+type PossibleRepeat = "no" | "until-read" | "yes";
+
 interface PendingDispatchInput {
   readonly address: CommandAddress;
   readonly cancellation: AbortController;
@@ -1016,8 +1020,7 @@ interface PendingDispatchInput {
   readonly identity: HandledIdentity;
   readonly delivery: DispatchDelivery;
   readonly work: DeliveryWork<unknown>;
-  mayBeRepeat: boolean;
-  mayHaveRun: boolean;
+  mayBeRepeat: PossibleRepeat;
   isShell: boolean;
   silentSince: number;
   silentBefore: number;
@@ -3447,32 +3450,8 @@ interface Relay {
   missing: string | undefined;
 }
 
-function cameAsCard(owner: Relay, attemptKey: string): boolean {
-  return owner.earlier.cards.some(
-    ({ person }) =>
-      isTargetedPost(person) && handledAttemptKey(person.id, person.attempt) === attemptKey
-  );
-}
-
-function isEarlierCopy(held: HandledIdentity, identity: HandledIdentity): boolean {
-  if (repeats(heldAs(held, STILL_HELD), identity, 0)) return true;
-  const { person } = identity;
-  const earlier = held.person;
-  return (
-    earlier !== undefined &&
-    person !== undefined &&
-    earlier.resource === person.resource &&
-    earlier.id === person.id &&
-    earlier.target === person.target &&
-    earlier.attempt < person.attempt &&
-    (person.edited_at === undefined ||
-      (earlier.edited_at !== undefined &&
-        Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
-  );
-}
-
-function mayRepeat(owner: Relay, identity: HandledIdentity): boolean {
-  return owner.earlier.cards.some((card) => isEarlierCopy(card, identity));
+function mayRepeatCard(owner: Relay, identity: HandledIdentity): boolean {
+  return owner.earlier.cards.some((card) => mayRepeat(card, identity));
 }
 
 function earlierAttempts(
@@ -3481,13 +3460,11 @@ function earlierAttempts(
 ): readonly number[] {
   const { person } = identity;
   if (person === undefined) return [];
-  const isOwn = ({ person: held }: HandledIdentity): boolean =>
-    held?.id === person.id &&
-    held.attempt === person.attempt &&
-    attempts.has(handledAttemptKey(person.id, person.attempt));
+  const isKept = attempts.has(handledAttemptKey(person.id, person.attempt));
   return earlier.attempts.flatMap((held) =>
     held.person !== undefined &&
-    (isOwn(held) || (held.person.attempt < person.attempt && isEarlierCopy(held, identity)))
+    ((isKept && isSameAttempt(held, identity)) ||
+      (held.person.attempt < person.attempt && mayRepeat(held, identity)))
       ? [held.person.attempt]
       : []
   );
@@ -3635,8 +3612,7 @@ function newPendingInput(scope: {
   readonly identity: HandledIdentity;
   readonly claim: RelayDeliveryClaim;
   readonly work: DeliveryWork<unknown>;
-  readonly mayBeRepeat: boolean;
-  readonly mayHaveRun: boolean;
+  readonly mayBeRepeat: PossibleRepeat;
 }): PendingDispatchInput {
   const { session, delivery, identity, claim, work } = scope;
   const cancellation = new AbortController();
@@ -3653,7 +3629,6 @@ function newPendingInput(scope: {
     delivery,
     work,
     mayBeRepeat: scope.mayBeRepeat,
-    mayHaveRun: scope.mayHaveRun,
     isShell: false,
     silentSince: Date.now(),
     silentBefore: 0,
@@ -3804,16 +3779,18 @@ function* acceptPersonTurn(
     if (relayOpen(owner) && !owner.attempts.has(key) && earlier.length > 0) {
       const shown = yield* awaited(shownAttemptOf(owner, delivery).catch(() => undefined));
       if (held.cancellation.signal.aborted) return undefined;
-      held.mayBeRepeat ||= shown === undefined || wasTaken(shown);
-      held.mayHaveRun = false;
+      if (held.mayBeRepeat !== "yes") {
+        held.mayBeRepeat = shown === undefined || wasTaken(shown) ? "yes" : "no";
+      }
     }
     if (relayOpen(owner) && owner.attempts.has(key)) {
       const { shown, view, ended } = yield* awaited(readRecorded());
       if (held.cancellation.signal.aborted) return undefined;
       const endedAs =
         ended ?? (shown === undefined ? undefined : stopOutcome(shown, session, delivery));
-      held.mayBeRepeat ||= shown !== undefined && wasTaken(shown);
-      if (shown !== undefined) held.mayHaveRun = false;
+      if (shown !== undefined && held.mayBeRepeat !== "yes") {
+        held.mayBeRepeat = wasTaken(shown) ? "yes" : "no";
+      }
       if (endedAs !== undefined) {
         endAs(endedAs);
         return undefined;
@@ -3832,7 +3809,7 @@ function* acceptPersonTurn(
             identity,
             delivery,
             via: "typed",
-            mayBeRepeat: held.mayBeRepeat,
+            mayBeRepeat: held.mayBeRepeat === "yes",
           })
         );
         return undefined;
@@ -3842,7 +3819,9 @@ function* acceptPersonTurn(
       const body = queued?.command ?? taken ?? delivery.body;
       const kind = commandKind(body);
       const notAccepted = shown !== undefined && taken === undefined && queued === undefined;
-      if (notAccepted && !cameAsCard(owner, key)) owner.attempts.delete(key);
+      if (notAccepted && !owner.earlier.cards.some((card) => isSameAttempt(card, identity))) {
+        owner.attempts.delete(key);
+      }
       if (kind !== undefined && !notAccepted) {
         const replying = answers.get(scoped);
         cancelReturnedShell(scoped);
@@ -4595,8 +4574,11 @@ function installDelivery(
         identity,
         claim,
         work,
-        mayBeRepeat: mayRepeat(owner, identity),
-        mayHaveRun: earlierAttempts(owner, identity).length > 0,
+        mayBeRepeat: mayRepeatCard(owner, identity)
+          ? "yes"
+          : earlierAttempts(owner, identity).length > 0
+            ? "until-read"
+            : "no",
       });
       if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
     }
@@ -4757,7 +4739,7 @@ function installDelivery(
           returnBtw,
           outcome.input,
           held,
-          held?.mayBeRepeat ?? mayRepeat(owner, identity)
+          held === undefined ? mayRepeatCard(owner, identity) : held.mayBeRepeat === "yes"
         );
       });
       owner.handoff = handoff.catch(() => undefined);
@@ -7055,7 +7037,7 @@ function installAgentStream(
                   identity: input.identity,
                   delivery: input.delivery,
                   via: "typed",
-                  mayBeRepeat: input.mayBeRepeat || input.mayHaveRun,
+                  mayBeRepeat: input.mayBeRepeat !== "no",
                 },
                 WITHDRAWN_UNHANDED,
                 save

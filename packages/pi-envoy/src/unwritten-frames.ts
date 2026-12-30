@@ -208,13 +208,11 @@ export class UnwrittenFrames {
     if (turn !== undefined) turn.handedAt = this.#moments;
   }
 
-  async turnStopped(messageID: string, save?: (turn: HandedTurn) => Promise<void>): Promise<void> {
+  async turnStopped(messageID: string, save: (turn: HandedTurn) => Promise<void>): Promise<void> {
     const turn = this.#turns.get(messageID);
     if (turn === undefined) return;
-    if (save !== undefined) {
-      turn.stop = "saving";
-      await save(turn);
-    }
+    turn.stop = "saving";
+    await save(turn);
     turn.stop = "saved";
   }
 
@@ -225,7 +223,7 @@ export class UnwrittenFrames {
   async turnWithdrawn(
     messageID: string,
     reason: string,
-    save?: (turn: HandedTurn) => Promise<void>
+    save: (turn: HandedTurn) => Promise<void>
   ): Promise<boolean> {
     const turn = this.#takeTurn(messageID);
     if (turn === undefined) return false;
@@ -236,11 +234,11 @@ export class UnwrittenFrames {
     messageID: string,
     turn: HandedTurn,
     reason: string,
-    save?: (turn: HandedTurn) => Promise<void>
+    save: (turn: HandedTurn) => Promise<void>
   ): Promise<boolean> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
     if (turn.mayBeRepeat) {
-      await save?.(turn);
+      await save(turn);
       const late = Promise.withResolvers<undefined>();
       const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
       await Promise.race([
