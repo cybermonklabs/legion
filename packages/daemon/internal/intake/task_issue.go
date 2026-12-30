@@ -25,9 +25,9 @@ import (
 
 // IssueHint names an issue to read again and what asked for the read. Revision is the least revision
 // that the read must show, and 0 where none is known: the seq of a task dependency wake is no
-// revision of Issue. VerifyEvent marks a notification that has waited taskEventVerifyAfter of
-// redelivery delay: where the issue's workflow still does not reach its revision, its event is read
-// by id.
+// revision of Issue. VerifyEvent marks a notification whose earlier deliveries have waited
+// taskEventVerifyAfter of redelivery delay: where the issue's workflow still does not reach its
+// revision, its event is read by id.
 type IssueHint struct {
 	Issue         string
 	Revision      int64
@@ -42,9 +42,20 @@ type IssueHint struct {
 }
 
 // taskEventVerifyAfter is the redelivery delay a notification waits for the issue's workflow to reach
-// its revision before the issue worker reads its event by id: two returns at the daemon's 1 s delay.
-// Until then a workflow behind the notification only returns it, and nothing is read.
+// its revision before the issue worker reads its event by id: at the daemon's 1 s delay, doubled on
+// each return, the third delivery reads (1 s + 2 s). Until then a workflow behind the notification
+// only returns it, and nothing is read.
 const taskEventVerifyAfter = 2 * time.Second
+
+// redeliveryWaited adds the delays (nakDelay) that the issue worker asks on each delivery it cannot
+// settle, over the deliveries before this one. It stops counting at taskEventVerifyAfter.
+func redeliveryWaited(delivered uint64, spec ConsumerSpec) time.Duration {
+	var waited time.Duration
+	for earlier := uint64(1); earlier < delivered && waited < taskEventVerifyAfter; earlier++ {
+		waited += nakDelay(earlier, spec)
+	}
+	return waited
+}
 
 // eventNotStoredAlone returns the EventNotStoredError of hint's own issue and event when it is err's
 // only failure. An error that joins it with any other failure is no reason to drop the notification.
@@ -163,14 +174,35 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return dispatchEvent{}, false, fmt.Errorf("decode Dispatch event %d: %w", hint.Event, err)
 	}
-	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind || event.IssueKey != hint.Issue {
+	if event.ID != hint.Event || event.IssueKey != hint.Issue {
 		return dispatchEvent{}, false, fmt.Errorf("Dispatch event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
+	}
+	if event.Seq != hint.Revision || publishedType(event) != hint.Kind {
+		return dispatchEvent{}, false, &EventNotStoredError{Issue: hint.Issue, Event: hint.Event, Seq: hint.Revision,
+			Answer: fmt.Sprintf("%s at revision %d", event.Type, event.Seq)}
 	}
 	return event, true, nil
 }
 
+// publishedType is the type Dispatch's outbox publishes a stored event under: a
+// subscription.remove_requested that no longer waits goes out as subscription.removed (asPublished
+// in envoy's outbox). A notification names the published type.
+func publishedType(event dispatchEvent) string {
+	if event.Type != "subscription.remove_requested" {
+		return event.Type
+	}
+	var payload struct {
+		Pending bool `json:"pending"`
+	}
+	if json.Unmarshal(event.Payload, &payload) == nil && !payload.Pending {
+		return "subscription.removed"
+	}
+	return event.Type
+}
+
 // EventNotStoredError says Dispatch holds no event under the id a notification named, for that
-// notification's issue. Nothing of such a notification applies.
+// notification's issue, or holds that id at another revision or of another type. Nothing of such a
+// notification applies.
 type EventNotStoredError struct {
 	Issue  string
 	Event  int64
@@ -1032,13 +1064,17 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 }
 
 func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(string) bool) (IssueHint, bool, error) {
-	subject := intakeSubject(project, message.Subject())
+	return taskIssueHintOf(project, message.Subject(), message.Data(), outsideIssue)
+}
+
+func taskIssueHintOf(project, delivered string, data []byte, outsideIssue func(string) bool) (IssueHint, bool, error) {
+	subject := intakeSubject(project, delivered)
 	key, _, named := subjectforms.IssueEventKey(subject)
 	if !named || !projectIssueKey(key, project) && (outsideIssue == nil || !outsideIssue(key)) {
 		return IssueHint{}, false, nil
 	}
 	var envelope envoyEnvelope
-	if err := json.Unmarshal(message.Data(), &envelope); err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return IssueHint{}, true, fmt.Errorf("read the Dispatch notification: %w", err)
 	}
 	if err := envelope.valid(); err != nil {
@@ -1107,7 +1143,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		}
 		return true
 	}
-	hint.VerifyEvent = metadata.NumDelivered > 1 && time.Duration(metadata.NumDelivered-1)*c.spec.NakDelay >= taskEventVerifyAfter
+	hint.VerifyEvent = redeliveryWaited(metadata.NumDelivered, c.spec) >= taskEventVerifyAfter
 	complete := func(err error) {
 		if ctx.Err() != nil {
 			return
@@ -1116,9 +1152,13 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message,
 				"event_id", DispatchEventID(hint.Event), "issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", notStored.Answer)
 		} else if err != nil {
-			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
-				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
-			c.returnDispatchMessage(message, metadata)
+			// A notification the worker cannot settle takes the intake's failure path: a recorded
+			// failure, a delay that doubles from NakDelay to NakDelayCap, and a give-up at giveUpDue,
+			// which wakes the issue's reconcile (DispatchGivenUp).
+			decoded := decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event), IssueKey: hint.Issue, ClaimedSeq: hint.Revision}
+			if run.failed(ctx, message, metadata, decoded, nakOutcome(issueNotSettledLine, "intake: could not return a Dispatch notification to JetStream", err)) {
+				progress.settle(metadata, c.spec.Clock.Now())
+			}
 			return
 		}
 		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
@@ -1130,6 +1170,9 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 	}
 	return true
 }
+
+// issueNotSettledLine is the warning of each delivery the issue worker cannot settle.
+const issueNotSettledLine = "intake: the issue worker could not settle the notification"
 
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 	if err := message.NakWithDelay(c.spec.NakDelay); err != nil {

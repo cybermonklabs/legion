@@ -428,9 +428,8 @@ func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.Issue
 		return err
 	}
 	if !found {
-		q.work.log.Warn(intake.DispatchEventNotStoredLine, "issue", hint.Issue, "seq", hint.Revision,
-			"event_id", intake.DispatchEventID(hint.Event), "dispatch_answer", "[]")
-		return nil
+		// The intake drops the notification with its one warning, and a replay closes as no fact.
+		return &intake.EventNotStoredError{Issue: hint.Issue, Event: hint.Event, Seq: hint.Revision, Answer: "[]"}
 	}
 	return q.applyStopNotice(ctx, hint.Event, fact)
 }

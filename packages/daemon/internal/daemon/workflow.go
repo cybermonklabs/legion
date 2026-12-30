@@ -109,6 +109,7 @@ type workflowRuntime struct {
 	caughtUp                                                map[string]struct{}
 	catchUpRootTimeout                                      time.Duration
 	catchUpRetryDelay                                       time.Duration
+	editIntakeSpec                                          func(*intake.ConsumerSpec)
 	holdPollInterval                                        time.Duration
 	controllerWake                                          time.Duration
 	controllerFirstWake                                     time.Duration
