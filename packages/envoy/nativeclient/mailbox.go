@@ -68,6 +68,8 @@ type mailbox struct {
 	reach      uint64
 	more       bool
 	until      time.Time
+	pastGaps   bool
+	sentMost   uint64
 }
 
 func newMailbox(session string) *mailbox {
@@ -85,7 +87,7 @@ func (m *mailbox) moved(store string) bool {
 	}
 	m.store, m.otherStore = store, false
 	m.connected()
-	m.copies, m.answered, m.stands, m.reach = nil, spot{}, spot{}, 0
+	m.copies, m.answered, m.stands, m.reach, m.sentMost = nil, spot{}, spot{}, 0, 0
 	m.more, m.until = false, time.Time{}
 	for id := range m.done {
 		m.done[id] = 0
@@ -112,6 +114,8 @@ func (m *mailbox) isDone(id string) bool {
 	return done
 }
 
+func (m *mailbox) isFinished(c seenCopy) bool { return c.id == "" || m.isDone(c.id) }
+
 func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, open func(id string) bool) fate {
 	if m.store == "" {
 		m.store = c.store
@@ -122,7 +126,11 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, open func(id 
 	}
 	fits := m.reading == readingStands && !m.rests() && !c.isGap && c.before == m.number.Seq &&
 		c.list.logID == first.logID && c.list.seq >= first.seq
-	switch known := m.isDone(c.id) || open(c.id); {
+	known := m.isDone(c.id) || open(c.id)
+	if known && c.Seq > m.answered.Seq {
+		m.takes(c.seenCopy)
+	}
+	switch {
 	case c.Seq <= m.number.Seq:
 	case fits && free:
 		m.takes(c.seenCopy)
@@ -142,8 +150,11 @@ func (m *mailbox) takes(c seenCopy) {
 		m.done[c.id] = max(d, c.Seq)
 	}
 	at, found := slices.BinarySearchFunc(m.copies, c.Seq, func(have seenCopy, seq uint64) int { return cmp.Compare(have.Seq, seq) })
-	if !found {
+	switch {
+	case !found:
 		m.copies = slices.Insert(m.copies, at, c)
+	case m.copies[at].id == "":
+		m.copies[at] = c
 	}
 }
 
@@ -161,10 +172,14 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 	m.log = p.LogID
 	if named && after == nil {
 		m.reading, m.number = readingStands, through
-		m.copies = slices.DeleteFunc(m.copies, func(c seenCopy) bool { return !open(c.id) })
+		m.copies = slices.DeleteFunc(m.copies, func(c seenCopy) bool { return !open(c.id) && !m.isFinished(c) })
 	}
 	if through.Seq > m.number.Seq {
 		m.number = through
+	}
+	if named {
+		m.pastGaps = after != nil && (m.pastGaps || through.Seq > *after) || !p.More && p.RetryAfterMs == 0 ||
+			slices.ContainsFunc(p.Copies, func(c native.SessionMailCopy) bool { return c.Session == m.session })
 	}
 	for _, c := range p.Copies {
 		if c.Session != m.session {
@@ -176,6 +191,9 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 		if !known {
 			fresh = append(fresh, c)
 		}
+	}
+	if through.Seq != 0 {
+		m.takes(seenCopy{spot: through})
 	}
 	m.more, m.until, m.otherStore = p.More, until, false
 	if m.reach <= m.number.Seq || !m.rests() {
@@ -214,7 +232,7 @@ func (m *mailbox) place() (at spot, moves bool) {
 		if c.Seq > m.number.Seq {
 			break
 		}
-		if !m.isDone(c.id) {
+		if !m.isFinished(c) {
 			if at.Seq < m.answered.Seq && m.answered.Seq < c.Seq {
 				at = m.answered
 			}
@@ -234,6 +252,9 @@ func (m *mailbox) isWithin(at spot) bool {
 
 func (m *mailbox) confirmed(at spot, reads bool) {
 	m.stands = at
+	if at.Seq > m.number.Seq || slices.ContainsFunc(m.copies, func(c seenCopy) bool { return c.Seq <= at.Seq && !m.isFinished(c) }) {
+		at, _ = m.place()
+	}
 	if at.Seq > m.answered.Seq {
 		m.answered = at
 	}
@@ -241,7 +262,7 @@ func (m *mailbox) confirmed(at spot, reads bool) {
 }
 
 func (m *mailbox) forget(reads bool) {
-	m.copies = slices.DeleteFunc(m.copies, func(c seenCopy) bool { return c.Seq <= m.answered.Seq && m.isDone(c.id) })
+	m.copies = slices.DeleteFunc(m.copies, func(c seenCopy) bool { return c.Seq <= m.answered.Seq && m.isFinished(c) })
 	if reads {
 		return
 	}

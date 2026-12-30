@@ -83,8 +83,8 @@ func TestMailJudge_NF1_UnknownFieldsDoNotRefuseGoodCopies(t *testing.T) {
 	judge := mailJudge(me, nil)
 	c := judgeCopy(1)
 	c.Body = strings.TrimSuffix(judgeBody, "}") + `,"a_future_field":{"anything":true}}`
-	if reason, _ := judge(c); reason != nil {
-		t.Fatal(reason)
+	if fault := judge(c); fault != nil {
+		t.Fatal(fault)
 	}
 }
 
@@ -205,7 +205,7 @@ func TestMailJudge_NF6_UnsupportedModesAreRefusedWithoutHostCalls(t *testing.T) 
 			for _, payload := range []string{"", `{}`, `not json`, `{"delivery":{"mode":"steer"}}`} {
 				c := judgeCopy(1)
 				c.Body = judgeWithPayload(payload)
-				if r, _ := mailJudge(me, []string{"steer"})(c); r != nil {
+				if r := mailJudge(me, []string{"steer"})(c); r != nil {
 					t.Fatal(payload, r)
 				}
 			}
@@ -251,7 +251,7 @@ func TestMailJudge_NF1_BadFiveAndSixDoNotHoldSeven(t *testing.T) {
 			if strings.Join(w.heard, "; ") != "copy 5; copy 6; copy 7" || len(w.refusals) != 0 {
 				t.Fatal(w.heard, w.refusals)
 			}
-			if w.b.items[0].reason.Format != 3 || w.b.items[1].reason.Kind != native.RefuseKindUnreadable {
+			if w.b.items[0].fault.format != 3 || w.b.items[1].fault.reason.Kind != native.RefuseKindUnreadable {
 				t.Fatal("the notices lack their reasons")
 			}
 			w.says(5, boxHandled)
@@ -346,6 +346,8 @@ func TestMailJudge_NF6_OnlyDirectMailChecksTheHostsModes(t *testing.T) {
 		{"team topic", "notifications.team.builds", false},
 		{"legacy direct", "notifications.agent.ses_a", true},
 		{"project direct", "notifications.agent.ACME.ses_a", true},
+		{"direct without a project", "notifications.agent._.ses_a", true},
+		{"own subagent", "notifications.agent.subagent~ses_a~child", true},
 		{"dispatch direct", "notifications.dispatch.agent.ACME.ses_a", true},
 		{"legacy predecessor", "notifications.agent.ses_b", true},
 		{"project predecessor", "notifications.agent.ACME.ses_b", true},
@@ -391,7 +393,7 @@ func TestInbox_LV9_AnUnknownLiveKindIsToldBeforeRefusal(t *testing.T) {
 	if len(w.refusals) != 0 {
 		t.Fatal("the unreadable-copy notice has not been saved", w.refusals)
 	}
-	if len(w.b.items) != 2 || w.b.items[0].reason == nil || w.b.items[0].reason.Kind != native.RefuseKindNewerFormat || w.b.items[0].reason.Format != 0 {
+	if len(w.b.items) != 2 || w.b.items[0].fault == nil || w.b.items[0].fault.reason.Kind != native.RefuseKindNewerFormat || w.b.items[0].fault.format != 0 {
 		t.Fatal("the first host call is not a newer-kind notice without a format number")
 	}
 	w.says(1, boxHandled)
@@ -417,5 +419,72 @@ func TestMailJudge_NF6_ANonModeCapabilityDoesNotMakeADeliveryMode(t *testing.T) 
 	w.hears("copy 2")
 	if len(w.refusals) != 1 || w.refusals[0].Seq != 1 || w.refusals[0].Reason.Kind != native.RefuseKindHostRefused {
 		t.Fatalf("the refusals are %+v, want copy 1 refused as host_refused because role-mail is no delivery mode", w.refusals)
+	}
+}
+
+func TestMailJudge_NF6_EachOwnAddressTakesASupportedModeAndNone(t *testing.T) {
+	for _, subject := range []string{"notifications.agent.ses_a", "notifications.agent.ACME.ses_a", "notifications.agent._.ses_a", "notifications.agent.subagent~ses_a~child"} {
+		for _, payload := range []string{`{}`, `{"delivery":{"mode":"steer"}}`} {
+			c := judgeCopy(1)
+			c.OriginSubject, c.Body = subject, judgeWithPayload(payload)
+			if fault := mailJudge(me, []string{"steer"})(c); fault != nil {
+				t.Errorf("%s with %s is refused: %+v", subject, payload, fault)
+			}
+		}
+	}
+}
+
+func TestMailJudge_NF1_TheRefusalNamesOnlyAFormatThatTheCallCanWrite(t *testing.T) {
+	const most = native.JSONSequenceMax
+	for _, run := range []struct {
+		body     string
+		reported float64
+		wire     uint64
+	}{{"2", 2, 2}, {"9007199254740991", most, most}, {"9007199254740992", most + 1, 0}, {"1e30", 1e30, 0}} {
+		for _, live := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, live %t", run.body, live), func(t *testing.T) {
+				w := newInboxCase(t, 16)
+				w.b.limits.judge = mailJudge(me, nil)
+				newer := judgeCopy(1)
+				newer.Body = `{"format":` + run.body + `}`
+				if live {
+					w.page(pageOf(0))
+					w.judges(newer, judgeCopy(2))
+				} else {
+					p := pageOf(2)
+					p.Copies = []native.SessionMailCopy{newer, judgeCopy(2)}
+					w.page(p)
+				}
+				w.hears("copy 1; copy 2")
+				if told := w.b.items[0].fault.format; told != run.reported {
+					t.Errorf("the host is told of format %g, want %g as the reader gave it", told, run.reported)
+				}
+				w.says(1, boxHandled)
+				w.says(2, boxHandled)
+				if len(w.refusals) != 1 || w.refusals[0].Reason.Kind != native.RefuseKindNewerFormat || w.refusals[0].Reason.Format != run.wire {
+					t.Fatalf("the refusals are %+v, want one of a newer format with the number %d", w.refusals, run.wire)
+				}
+				call := w.refusals[0]
+				call.Session = "01a2679b-d3f9-7552-956c-c99340dccb93"
+				if _, err := native.EncodeSessionRefuseRequest(call); err != nil {
+					t.Errorf("the refusal cannot be written: %v", err)
+				}
+				if at, _ := w.b.place(); at.Seq != 0 {
+					t.Errorf("the place is %d before the refusal is answered", at.Seq)
+				}
+				w.endsRefusal(1)
+				if at, _ := w.b.place(); at != spotOf(2) {
+					t.Errorf("the place is %+v after the refusal is answered, want 2", at)
+				}
+			})
+		}
+	}
+}
+
+func TestMailJudge_NF1_NoFormatIsRoundedOrCutOnTheWire(t *testing.T) {
+	for format, want := range map[float64]uint64{1: 1, 1.5: 0, 0.5: 0, 0: 0, -3: 0, 2.0000001: 0} {
+		if got := wireFormat(format); got != want {
+			t.Errorf("the format %g goes out as %d, want %d", format, got, want)
+		}
 	}
 }

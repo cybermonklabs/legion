@@ -3,6 +3,7 @@ package nativeclient
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 
@@ -11,10 +12,23 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func mailJudge(session string, capabilities []string) func(native.SessionMailCopy) (*native.SessionRefuseReason, bool) {
-	return func(c native.SessionMailCopy) (*native.SessionRefuseReason, bool) {
-		refuse := func(kind string, silent bool) (*native.SessionRefuseReason, bool) {
-			return &native.SessionRefuseReason{DeadLetterReason: native.DeadLetterReason{Kind: kind}}, silent
+type mailFault struct {
+	reason native.SessionRefuseReason
+	format float64
+	silent bool
+}
+
+func wireFormat(format float64) uint64 {
+	if format < 1 || format > native.JSONSequenceMax || format != math.Trunc(format) {
+		return 0
+	}
+	return uint64(format)
+}
+
+func mailJudge(session string, capabilities []string) func(native.SessionMailCopy) *mailFault {
+	return func(c native.SessionMailCopy) *mailFault {
+		refuse := func(kind string, silent bool) *mailFault {
+			return &mailFault{reason: native.SessionRefuseReason{DeadLetterReason: native.DeadLetterReason{Kind: kind}}, silent: silent}
 		}
 		if c.Fault != "" {
 			return refuse(native.RefuseKindUnreadable, false)
@@ -24,12 +38,16 @@ func mailJudge(session string, capabilities []string) func(native.SessionMailCop
 		}
 		var input *native.AgentInputRefusal
 		if _, err := native.ReadOrigin("", c.OriginSubject, c.OriginProject, session); errors.As(err, &input) {
-			return &native.SessionRefuseReason{DeadLetterReason: native.DeadLetterReason{Kind: native.AgentInputRefused, Case: input.Case}}, true
+			fault := refuse(native.AgentInputRefused, true)
+			fault.reason.Case = input.Case
+			return fault
 		}
 		envelope, err := listenerwire.DecodeEnvelope([]byte(c.Body))
 		var newer *listenerwire.UnsupportedEnvelopeFormatError
 		if errors.As(err, &newer) {
-			return &native.SessionRefuseReason{DeadLetterReason: native.DeadLetterReason{Kind: native.RefuseKindNewerFormat}, Format: uint64(newer.Format)}, false
+			fault := refuse(native.RefuseKindNewerFormat, false)
+			fault.format, fault.reason.Format = newer.Format, wireFormat(newer.Format)
+			return fault
 		}
 		if err != nil {
 			return refuse(native.RefuseKindUnreadable, false)
@@ -38,7 +56,7 @@ func mailJudge(session string, capabilities []string) func(native.SessionMailCop
 		if (strings.HasPrefix(c.OriginSubject, contracts.AgentTopicPrefix) || dispatch) && !mailModeAllowed(envelope.Payload, capabilities) {
 			return refuse(native.RefuseKindHostRefused, true)
 		}
-		return nil, false
+		return nil
 	}
 }
 

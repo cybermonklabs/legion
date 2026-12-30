@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -102,23 +103,33 @@ func TestMailCore_LV8_ABadKindUnderTheRightListIsReadAgain(t *testing.T) {
 	}
 }
 
-func TestMailCore_LO11_ALowerListLowersTheFirstOneWithoutANewSignIn(t *testing.T) {
+func TestMailCore_LO11_NoLowerListLowersTheFirstOne(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{native.SessionListStatusStored, native.SessionListStatusChanged} {
-		t.Run(status, func(t *testing.T) {
+	for _, run := range []struct {
+		status  string
+		seq     uint64
+		isGiven bool
+	}{
+		{native.SessionListStatusStored, 80, false},
+		{native.SessionListStatusStored, 99, false},
+		{native.SessionListStatusStored, 100, true},
+		{native.SessionListStatusChanged, 80, false},
+		{native.SessionListStatusChanged, 99, false},
+		{native.SessionListStatusChanged, 100, true},
+	} {
+		t.Run(fmt.Sprint(run.status, " 80, a copy by ", run.seq), func(t *testing.T) {
 			w := signedCoreAt(t, 40)
 			w.follows(topicB)
-			w.answer(coreList(status, 80))
-			if status == native.SessionListStatusChanged {
+			w.answer(coreList(run.status, 80))
+			if run.status == native.SessionListStatusChanged {
 				w.c.list.hostList([]followChange{{topic: topicA, number: 30, id: "host-a", since: w.now}}, true, w.now)
 				w.pump()
 			}
-			l, whole := coreLive(41, listNumber{logOne, 80})
+			l, whole := coreLive(41, listNumber{logOne, run.seq})
 			w.c.live(l, whole, w.now)
 			w.pump()
-			w.hasGiven(nameOf(41))
-			if w.read != nil {
-				t.Fatalf("the read %+v goes for a copy that the new list lets through", w.read)
+			if (len(w.given) == 1) != run.isGiven || (w.read == nil) != run.isGiven {
+				t.Fatalf("the host has got %+v and the read %+v goes, want the copy at once %t", w.given, w.read, run.isGiven)
 			}
 		})
 	}
@@ -178,12 +189,14 @@ func TestMailCore_RD3_AFullRecordPageIsNoFirstPage(t *testing.T) {
 	p.GapsFull, p.RetryAfterMs = true, 1000
 	w.page(p)
 	w.hasGiven(gapKey(gap.GapID))
-	if w.given[0].slept || w.save != nil || w.c.box.number.Seq != 0 {
+	if !w.given[0].slept || w.save != nil || w.c.box.number.Seq != 0 {
 		t.Fatalf("the page gives %+v, saves %+v and moves the number to %d", w.given[0], w.save, w.c.box.number.Seq)
 	}
 	w.passes(time.Second)
 	w.page(pageOf(0))
-	if w.save == nil || !w.save.listAskIsOver {
-		t.Fatalf("the host is to save %+v, want the end of the mark with the first normal page", w.save)
+	if w.save != nil {
+		t.Fatalf("the host is to save %+v before it has saved the gap", w.save)
 	}
+	w.handles(gapKey(gap.GapID))
+	w.isReadToTheEnd()
 }
