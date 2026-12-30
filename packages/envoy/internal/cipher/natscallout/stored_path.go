@@ -18,10 +18,16 @@ import (
 // the time of the hold's row. It keeps nothing free for memberLimit, so the question for a person's kind
 // gets only what those two leave until the decision's deadline. The machine's clock counts it
 // (projectaccess.ReadContext): a context's deadline is a time of that clock, and the service's can differ.
+//
+// pathLimit and listLimit bound each question to the login's database. Only a write that shares its commit
+// waits longer, for as long as the decision has left but for listLimit, where the list is still to come, and
+// answerReserve: a disk that stands still for a moment is no reason to refuse anybody. The answer itself
+// takes far less than answerReserve, but the answers of a whole batch are due at the same moment.
 const (
-	memberLimit = 200 * time.Millisecond
-	pathLimit   = 200 * time.Millisecond
-	listLimit   = 200 * time.Millisecond
+	memberLimit   = 200 * time.Millisecond
+	pathLimit     = 200 * time.Millisecond
+	listLimit     = 200 * time.Millisecond
+	answerReserve = 100 * time.Millisecond
 )
 
 const contactMargin = 2 * time.Second
@@ -87,7 +93,7 @@ func memberBy(right *sessionpath.Right, state *people.State) rights.Member {
 }
 
 func admitPath(ctx context.Context, deps Deps, valid answerDeadline) (sessionpath.Admission, error) {
-	ctx, cancel := deps.clock().WithTimeout(ctx, pathLimit)
+	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), pathLimit, listLimit+answerReserve)
 	defer cancel()
 	login := sessionpath.LoginOf(valid.answer)
 	if valid.right != nil {
@@ -127,7 +133,7 @@ func holdList(ctx context.Context, deps Deps, valid answerDeadline, state *peopl
 	if deps.Lists == nil {
 		return "", nil, time.Time{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(errors.New("natscallout: no store of the sessions' lists of projects"))
 	}
-	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
+	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), listLimit, answerReserve)
 	defer cancel()
 	list := sessionlist.Of(answer)
 	for {

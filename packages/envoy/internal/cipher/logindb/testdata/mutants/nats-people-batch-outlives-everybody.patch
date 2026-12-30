@@ -1,0 +1,16 @@
+# nats-people-batch-outlives-everybody: a batch that nobody waits for any more still holds up those behind it.
+# package: ./internal/cipher/logindb/
+# must fail: TestABatchThatNobodyWaitsForHoldsUpNobody
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -125,9 +125,7 @@
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+ 	b, open := mine.in, mine.in == w.next
+-	if b.left--; b.left == 0 {
+-		b.end()
+-	}
++	b.left--
+ 	switch {
+ 	case open && b.left == 0:
+ 		w.next = nil

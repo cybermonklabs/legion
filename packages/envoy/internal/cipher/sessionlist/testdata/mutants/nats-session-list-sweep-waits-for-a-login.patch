@@ -1,0 +1,14 @@
+# nats-session-list-sweep-waits-for-a-login: the sweep waits for a list that a login is renewing, and then deletes it.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestTheSweepDeletesTheListsThatAreOverAlone
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -225,7 +225,7 @@
+ // while it has others locked could hold up a batch of logins.
+ func (s Store) Sweep(ctx context.Context) error {
+ 	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select session from `+s.table()+`
+-		where ends_at <= clock_timestamp() order by ends_at limit $1 for update skip locked)
++		where ends_at <= clock_timestamp() order by ends_at limit $1)
+ 		delete from `+s.table()+` held using over where held.session = over.session`)
+ 	if err != nil {
+ 		return fmt.Errorf("sessionlist: delete the lists that are over: %w", err)

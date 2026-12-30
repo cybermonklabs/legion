@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -222,13 +223,33 @@ func eachServiceClock(t *testing.T, f func(t *testing.T, ahead time.Duration)) {
 
 // timedSignIn is a sign-in at the hub of a person whom Dispatch last answered to be full and not held.
 // The caller says how long each part takes, and decide records when each began, from the sign-in's arrival.
+// path and list are questions to the login's database, and a write that takes pathCommit or listCommit follows each.
 // The service's clock runs ahead of the machine's by ahead.
 type timedSignIn struct {
 	ahead                                 time.Duration
 	dispatch                              *timedDispatch
 	afterTheGate, holdRow, path, list     time.Duration
+	pathCommit, listCommit                time.Duration
 	keptKind                              func(ctx context.Context) error
 	memberAt, keptAt, pathAt, listAt, end time.Duration
+}
+
+func asksAndWrites(ctx context.Context, asks, commits time.Duration) error {
+	asking, end, err := logindb.Ask(ctx)
+	if err != nil {
+		return err
+	}
+	err = takes(asking, asks)
+	end()
+	if err != nil {
+		return err
+	}
+	waiting, end, err := logindb.Wait(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
+	return takes(waiting, commits)
 }
 
 func (s *timedSignIn) decide(t *testing.T) *Refusal {
@@ -274,17 +295,17 @@ func (s *timedSignIn) decide(t *testing.T) *Refusal {
 		},
 		Paths: func(ctx context.Context, _ sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 			s.pathAt = time.Since(start)
-			return sessionpath.Admission{Path: sessionpath.Native}, nil, takes(ctx, s.path)
+			return sessionpath.Admission{Path: sessionpath.Native}, nil, asksAndWrites(ctx, s.path, s.pathCommit)
 		},
 		Lists: func(ctx context.Context, _ string, _ sessionlist.List, _ time.Duration) (string, []string, error) {
 			s.listAt = time.Since(start)
-			return "a-list", nil, takes(ctx, s.list)
+			return "a-list", nil, asksAndWrites(ctx, s.list, s.listCommit)
 		},
 	}
-	deadline := service.Now().Add(decideBudget)
-	ctx, cancel := service.WithDeadline(t.Context(), deadline)
+	turn := &turn{deciding: make(chan struct{}, 1), committing: make(chan struct{}, 1), ends: service.Now().Add(decideBudget)}
+	ctx, cancel := service.WithDeadline(t.Context(), turn.ends)
 	defer cancel()
-	_, refused := (&answerer{deps: deps, decide: Decide, clock: service}).decideWithin(ctx, deadline)(session.request(t, "nonce"))
+	_, refused := (&answerer{deps: deps, decide: Decide, clock: service}).decideWithin(ctx, turn)(session.request(t, "nonce"))
 	s.end = time.Since(start)
 	return refused
 }
@@ -300,22 +321,28 @@ func TestASignInWhosePartsTakeAllTheirTimeIsAnsweredWithinItsBudget(t *testing.T
 		"hold-row-at-once": 0, "slow-hold-row": 300 * time.Millisecond, "slowest-hold-row": natshold.ReadDeadline - lastMoment,
 	} {
 		t.Run(name+"/kept-kind-at-the-last-moment", func(t *testing.T) {
-			eachServiceClock(t, func(t *testing.T, ahead time.Duration) {
-				s := timedSignIn{
-					ahead: ahead, dispatch: &timedDispatch{}, holdRow: holdRow, path: pathLimit - lastMoment, list: listLimit - lastMoment,
-					keptKind: func(ctx context.Context) error {
-						ends, ok := ctx.Deadline()
-						require.True(t, ok, "the kept kind is read without an end")
-						return takes(ctx, time.Until(ends)-lastMoment)
-					},
-				}
-				refused := s.decide(t)
-				require.Less(t, s.end, decideBudget, "the hub waited past the budget for the answer %v", refused)
-				require.LessOrEqual(t, s.pathAt, pathAskedByThen, "the path and the list did not get their whole time")
-				require.Nil(t, refused)
-				require.Equal(t, s.pathAt+s.path, s.listAt)
-				require.Equal(t, s.listAt+s.list, s.end)
-			})
+			for part, long := range map[string]timedSignIn{
+				"questions": {path: pathLimit - lastMoment, list: listLimit - lastMoment},
+				"commits":   {pathCommit: pathLimit - lastMoment, listCommit: listLimit - lastMoment},
+			} {
+				t.Run("long-"+part, func(t *testing.T) {
+					eachServiceClock(t, func(t *testing.T, ahead time.Duration) {
+						s := long
+						s.ahead, s.dispatch, s.holdRow = ahead, &timedDispatch{}, holdRow
+						s.keptKind = func(ctx context.Context) error {
+							ends, ok := ctx.Deadline()
+							require.True(t, ok, "the kept kind is read without an end")
+							return takes(ctx, time.Until(ends)-lastMoment)
+						}
+						refused := s.decide(t)
+						require.Less(t, s.end, decideBudget, "the hub waited past the budget for the answer %v", refused)
+						require.LessOrEqual(t, s.pathAt, pathAskedByThen, "the path and the list did not get their whole time")
+						require.Nil(t, refused)
+						require.Equal(t, s.pathAt+s.path+s.pathCommit, s.listAt)
+						require.Equal(t, s.listAt+s.list+s.listCommit, s.end)
+					})
+				})
+			}
 		})
 		t.Run(name+"/kept-kind-never", func(t *testing.T) {
 			eachServiceClock(t, func(t *testing.T, ahead time.Duration) {
@@ -328,6 +355,50 @@ func TestASignInWhosePartsTakeAllTheirTimeIsAnsweredWithinItsBudget(t *testing.T
 				require.NotNil(t, refused, "a sign-in was judged without the person's kind")
 				require.Equal(t, labelPathTryAgain, refused.Label)
 				require.Zero(t, s.pathAt, "the path was asked about a person of no known kind")
+			})
+		})
+	}
+}
+
+func TestASignInHasTimeForTwoSlowCommits(t *testing.T) {
+	t.Parallel()
+	for _, stands := range []time.Duration{200 * time.Millisecond, 500 * time.Millisecond} {
+		t.Run(stands.String(), func(t *testing.T) {
+			eachServiceClock(t, func(t *testing.T, ahead time.Duration) {
+				const usual = 20 * time.Millisecond
+				s := timedSignIn{
+					ahead: ahead, dispatch: &timedDispatch{answersAfter: usual}, holdRow: usual, path: usual, pathCommit: stands, listCommit: stands,
+					keptKind: func(ctx context.Context) error { return takes(ctx, usual) },
+				}
+				refused := s.decide(t)
+				require.Nil(t, refused, "refused after %s", s.end)
+			})
+		})
+	}
+}
+
+func TestADatabaseThatDoesNotAnswerIsGivenUpInTimeForTheRefusal(t *testing.T) {
+	t.Parallel()
+	const never = time.Hour
+	for name, row := range map[string]struct {
+		s     timedSignIn
+		gives func(s timedSignIn) time.Duration
+	}{
+		"the-stored-path":       {timedSignIn{path: never}, func(s timedSignIn) time.Duration { return s.pathAt + pathLimit }},
+		"the-list-that-differs": {timedSignIn{list: never}, func(s timedSignIn) time.Duration { return s.listAt + listLimit }},
+		"the-commit-of-a-path":  {timedSignIn{pathCommit: never}, func(timedSignIn) time.Duration { return 1200 * time.Millisecond }},
+		"the-commit-of-a-list":  {timedSignIn{listCommit: never}, func(timedSignIn) time.Duration { return 1400 * time.Millisecond }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachServiceClock(t, func(t *testing.T, ahead time.Duration) {
+				const usual = 5 * time.Millisecond
+				s := row.s
+				s.ahead, s.dispatch, s.holdRow = ahead, &timedDispatch{answersAfter: usual}, usual
+				s.keptKind = func(ctx context.Context) error { return takes(ctx, usual) }
+				refused := s.decide(t)
+				require.NotNil(t, refused, "a sign-in was let in with no answer of the database")
+				require.Equal(t, labelPathTryAgain, refused.Label)
+				require.Equal(t, row.gives(s), s.end, "when the sign-in was refused")
 			})
 		})
 	}

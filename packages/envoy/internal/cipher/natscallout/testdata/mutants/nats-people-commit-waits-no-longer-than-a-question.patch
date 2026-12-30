@@ -1,0 +1,16 @@
+# nats-people-commit-waits-no-longer-than-a-question: a write that shares its commit stops after 0.2 s, like a question.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASignInHasTimeForTwoSlowCommits/500ms
+# must fail: TestACommitThatStandsStillRefusesNoSignIn/a-new-session/500ms
+# must fail: TestACommitThatStandsStillRefusesNoSignIn/a-known-session/500ms
+--- a/packages/envoy/internal/cipher/natscallout/turn.go
++++ b/packages/envoy/internal/cipher/natscallout/turn.go
+@@ -47,7 +47,7 @@
+ 	turn, _ := ctx.Value(turnKey{}).(*turn)
+ 	longest := limit
+ 	if turn != nil {
+-		longest = max(limit, turn.ends.Sub(clk.Now())-keep)
++		longest = limit
+ 	}
+ 	ctx, cancel := clk.WithTimeout(ctx, longest)
+ 	return logindb.WithPlace(ctx, questions{turn, clk, limit}), cancel
