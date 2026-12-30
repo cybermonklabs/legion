@@ -520,18 +520,15 @@ The release workflow builds the worker, Listener, merge window, intake receiver 
 It builds the loadtest image only if the selected commit contains `packages/envoy/docker/loadtest.Dockerfile`.
 It builds the PostgreSQL fixture only if the selected commit contains `bazel/images/postgres/BUILD.bazel`.
 After the build succeeds, the "Publish the Envoy Listener release" workflow on `main` pushes only `test-<full commit SHA>` tags.
-If the selected commit has the loadtest Dockerfile, the publisher requires both architecture archives before it pushes any tag.
-If the selected commit requires the PostgreSQL fixture, the publisher checks its archive before pushing any tag.
+Before writing to the registry, the publisher stages every required image locally and checks its digest against the archive index.
+The publisher uploads from those staged copies, including each required architecture of the loadtest image and PostgreSQL fixture.
 The PostgreSQL fixture uses `ghcr.io/cybermonklabs/legion/postgres-fixture`, separate from the NATS hub's `ci` package.
 Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
-Production releases run only on a push to `main`, and one whole run finishes, publication included, before the next one starts.
-While a run is under way, GitHub keeps only the newest push run that waits and cancels the one it replaces before any of its jobs starts.
-The run that starts next carries the changes of every run that was replaced, so a push run cancelled while it waited needs no retry.
-Retry only the newest push-triggered release, with `gh run rerun <run-id> --failed`: a rerun waits in the same group and replaces the run that waits there.
-A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
-Within a run, each signer publishes in a queue of its own, so a slow publisher holds up no other signer, but the next release waits for it.
+Production releases run only on a push to `main`, one whole run after another.
+[How it is built](kubernetes/how-it-is-built--and-the-iteration-rule.md) says which push run waits, which changes it carries and which run to retry.
+Within a run, each signer publishes in a queue of its own, so a slow publisher holds up no other signer.
 A publishing job whose source a newer public release supersedes skips its versioned writes, and the run succeeds and names that release in the run summary; images tagged only with their commit may already be pushed.
-Manual chosen-commit builds use neither production planning nor the production lock, and each is in a concurrency group of its own, so none waits for a release or replaces one.
+Manual chosen-commit builds neither wait for a release nor replace one.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
@@ -1119,8 +1116,10 @@ Runs without it keep the default Bazel configuration.
 The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$' --jobs=64`, with the comparison inputs when supplied and the requested labels as array arguments.
 Each label is first checked with an exact-label Bazel query.
 
-A skipped case in the `test.xml` of a requested target refuses the whole request and turns the run red, although Bazel reports the target as passed.
-Run that target in its own request so the other targets can still pass.
+A case that the test itself declares as skipped is part of the verdict: each attempt line prints `skipped=<n>`, `proof.json` records `skipped_cases` for each label, and a run that passes names the labels with declared skips.
+The certified count is the cases that ran.
+The collector still refuses a report whose cases were all skipped, a report that declares failures, errors or disabled cases, a skip count that does not match the cases, and a skip or a test case outside a suite.
+A skip of a case that a `required_cases_check` declares required fails the target itself.
 
 The hosted runner builds the requested inputs and runs each test locally.
 The setup restores no Bazel repository cache: Bazel downloads the external repositories that the labels need.
@@ -1172,7 +1171,7 @@ The default `evidence=target-exit` proves target exit only.
 A Bazel-generated wrapper report counts no native cases and leaves nested case completeness unknown, including when it wraps a nested suite that skipped.
 Single-shell targets remain supported.
 For Go case-level proof, add `-f evidence=go-cases` to the dispatch.
-That level requires each attempt's BEP-bound Go test events and native XML to agree, with no missing, skipped, failed or unfinished case.
+That level requires each attempt's BEP-bound Go test events and native XML to agree, with no missing, failed or unfinished case; a case the events show as skipped must be the case the XML declares as skipped.
 Every XML testcase must belong to a suite whose producer, top-level test identity and classname match the bound Go producer.
 The tested rule must be a direct `go_test`, or a shell or service test with one direct data dependency on a `ci-inner` Go test producer.
 A configured provider query selects that producer's internal `GoArchive.direct` entry by exact target label and name, and uses its effective importpath.
@@ -1481,24 +1480,28 @@ shapes both runtimes build from those paths — the agent command, the session i
 rules, the MCP document and Claude Code's own variables — are one package,
 `packages/daemon/internal/claudelaunch`; the pod's side of it is in `docs/kubernetes/configuration.md`.
 
-The daemon names no model for Claude Code under either runtime.
-In a pane its key reaches it the
-way an Oh My Pi pane's does: `provider_keys` (for example
-`ANTHROPIC_API_KEY: <secretsd key>`) is exported by the shim into `legion claude-bridge`'s
-environment, which Claude Code inherits, and into every Oh My Pi pane's as well. A key meant for the
-Claude Code roles alone goes in the claim's directory instead, before the claim first launches: a
-`settings.json` there whose `apiKeyHelper` prints the key, as `scripts/e2e/claude-backend-tmux.sh`,
-the live proof, writes it. In a pod the route is the operator's the same way: `provider_keys`
-carries `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, which are not
-credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes/configuration.md`, "Configuration").
+The deployment supplies Claude Code's model route.
+Set `model_key_command` to a shell command that prints the current model gateway credential, for example `cat /path/to/key`.
+The file or program it names must be available inside the role.
+Legion checks the command at launch and resume, and Claude Code runs it again after its cached credential expires.
+The cached credential expires after five minutes by default.
+The bridge supplies the helper and uses the host's destination, proxy and TLS trust for model requests.
+The role and repository keep their other settings and hooks.
+Put `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env`.
+Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
+
+For an environment key, name `ANTHROPIC_API_KEY` in `provider_keys`.
 Where `ANTHROPIC_API_KEY` is in the role's environment, `legion claude-bridge` sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` for Claude Code.
 Claude Code then takes its model address, its proxy and its key from that environment and from no settings file, so the repository's `.claude/settings.json` and `.claude/settings.local.json` cannot send a role's model calls to another address.
 It also ignores the variables of a settings file that it counts to a model route, a proxy, certificates, or git's TLS, proxy or configuration (such as `GIT_SSL_CAINFO` and `GIT_CONFIG_GLOBAL`), `AWS_REGION` and `GOOGLE_CLOUD_PROJECT` among them: put one that a role needs in the role's environment.
 The same holds for the role's own `settings.json`; the hooks of both still load.
 Claude Code leaves its model credentials out of the environment of the commands, hooks and MCP servers it runs, so a test that expects `ANTHROPIC_API_KEY` there does not find it, and a `claude` that the role starts itself is not signed in.
 This does not keep the key from the repository's code, which runs as the role and can read what the role can.
-A role that has only an `apiKeyHelper` or only `ANTHROPIC_AUTH_TOKEN` is not covered.
-A role that has a key in its environment and an `apiKeyHelper` uses the key, and the helper does not run.
+A role can supply its own route with `apiKeyHelper` or `ANTHROPIC_AUTH_TOKEN` when the deployment leaves both `model_key_command` and `ANTHROPIC_API_KEY` unset.
+`ANTHROPIC_API_KEY` takes precedence when both it and `model_key_command` are configured.
+
+Every Claude bridge launch defaults `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` to `65536` so Claude Code can include long Model Context Protocol (MCP) tool descriptions.
+A value supplied in the role's environment takes precedence.
 
 ### How a harness plugs in
 
