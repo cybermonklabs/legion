@@ -361,6 +361,54 @@ func TestAnEditAnswersWithinItsTimeWhileACatchUpHoldsItsRoom(t *testing.T) {
 	}
 }
 
+func TestAnEditDoesNotWaitOutACatchUpThatWaitsInTheDatabase(t *testing.T) {
+	t.Parallel()
+	const other = "a background catch-up"
+	ctx := testwait.Context(t)
+	lagging := newLaggingRoom(t)
+	service, room := lagging.service, lagging.room
+	var workers sync.WaitGroup
+	holder, err := lagging.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() {
+		_ = holder.Rollback(context.Background())
+		workers.Wait()
+	})
+	if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
+		t.Fatalf("hold a table that a catch-up reads: %v", err)
+	}
+	caughtUp := startCaller(t, &workers, other, func() error { return poolCatchUps[other](lagging) })
+	storetest.WaitForLockWaiters(t, holder, 1)
+
+	edit := startCaller(t, &workers, "the edit", func() error {
+		loaded, done, err := service.LoadBeforeLock(context.Background(), room, false)
+		if err != nil {
+			return err
+		}
+		defer done()
+		return applyAfterLoad(loaded, service, room, replaceOp("First.", "First, edited."), nil)
+	})
+	edit.awaitIn(t, "docs.(*Service).readyOpenRoom(", forATurn)
+	requireDueAt(t, lagging.clock, "the edit's wait for the open document", lagging.clock.Now().Add(openRoomWait))
+	lagging.clock.Advance(time.Nanosecond)
+	storetest.WaitForLockWaiters(t, holder, 2)
+	requireLogged(t, lagging.logs, "a write loads its document itself", room, "before the edit's lock", "waited_ms=1000", waitsInTheLog[forATurn])
+
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let go of the held table: %v", err)
+	}
+	for _, caller := range []waitingCaller[error]{caughtUp, edit} {
+		if err := testwait.Receive(t, caller.what+" to end once the table is free", caller.answered); err != nil {
+			t.Fatalf("%s: %v", caller.what, err)
+		}
+	}
+	if stored := storedMarkdown(t, lagging.database, room); !strings.Contains(stored, "First, edited.") {
+		t.Errorf("the store holds %q, want the edit in it", stored)
+	}
+}
+
 func TestAnEditWaitsOneSecondInAllForABusyOpenDocument(t *testing.T) {
 	t.Parallel()
 	const beforeItsLock = 600 * time.Millisecond
