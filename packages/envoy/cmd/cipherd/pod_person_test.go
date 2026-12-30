@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -1699,6 +1700,154 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	}
 	time.Sleep(time.Until(holderExpires.Add(2 * time.Second)))
 	refused(heldOpen, "/v1/holder-after-adoption", http.StatusForbidden, unverified)
+}
+
+// TestManagedPersonPodAirlockVerifiesThePodAfterAGrantRowWait: a managed Pod's call through the
+// Airlock whose handoff, once the Airlock holds its connection to the origin, waits behind a writer
+// that took the grant's row and changes nothing, while the Pod is replaced. The origin is resolved
+// to a relay that holds the Airlock's connection until the writer holds the row, so the wait comes
+// after every check made before the dial. Once the writer rolls back, the Airlock must verify the
+// Pod again and refuse the call with 403 MANAGED_POD_UNVERIFIED, sending the origin nothing.
+func TestManagedPersonPodAirlockVerifiesThePodAfterAGrantRowWait(t *testing.T) {
+	t.Parallel()
+	const host = "handoff.airlock.test"
+	const name = "HANDOFF_TOKEN"
+	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{host}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(upstream.Close)
+	relay, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { relay.Close() })
+	dialed := make(chan net.Conn, 1)
+	go func() {
+		if conn, err := relay.Accept(); err == nil {
+			dialed <- conn
+		}
+	}()
+	upstreamCA := filepath.Join(t.TempDir(), "upstream-ca.pem")
+	writeWhole(t, upstreamCA, string(upstream.Authority().CertificatePEM()))
+	certFile, keyFile := airlockCAFiles(t)
+	listenerCert, listenerKey, roots := writeAirlockKeyPair(t)
+	authority, err := os.ReadFile(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !roots.AppendCertsFromPEM(authority) {
+		t.Fatal("could not read the fixture Airlock's authority")
+	}
+	b := startManagedPersonPodBroker(t, []memory.Secret{
+		requesterRow(name, personPodPerson, policy.TierAgent, "the-real-handoff-token", map[string]string{policy.TagProxy: rereadKind}),
+	},
+		"BROKER_AIRLOCK_PROXY_URL=http://127.0.0.1:13381",
+		"BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_AIRLOCK_CA_CERT_FILE="+certFile,
+		"BROKER_AIRLOCK_CA_KEY_FILE="+keyFile,
+		"BROKER_AIRLOCK_TLS_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_AIRLOCK_TLS_CERT_FILE="+listenerCert,
+		"BROKER_AIRLOCK_TLS_KEY_FILE="+listenerKey,
+		"BROKER_AIRLOCK_TEST_RESOLVE="+host+"="+relay.Addr().String(),
+		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+host+":443",
+		"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="+upstreamCA,
+		"BROKER_PROFILES_FILE="+profilesFile(t, policytest.KindsFileOf(rereadKinds(t, []string{host}, `[{"method":"GET","pathPrefix":"/v1/"}]`))),
+	)
+	line := b.process.AwaitRecord(t, "airlock TLS proxy listening", nil)
+	addr, _ := line["addr"].(string)
+	if addr == "" {
+		t.Fatal("the broker did not bind its TLS proxy")
+	}
+	managed := b.enrol(b.oldToken, b.live.podUID)
+	grant := b.airlockGrant(managed, name, b.oldToken)
+	transport := managedProxyTransport(addr, roots, grant, b.oldToken)
+	t.Cleanup(transport.CloseIdleConnections)
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	type answered struct {
+		status          int
+		code, forwarded string
+		err             error
+	}
+	done := make(chan answered, 1)
+	go func() {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+"/v1/handoff", nil)
+		if err != nil {
+			done <- answered{err: err}
+			return
+		}
+		request.Header.Set("Authorization", "Bearer "+grant.placeholder)
+		answer, err := client.Do(request)
+		if err != nil {
+			done <- answered{err: err}
+			return
+		}
+		defer answer.Body.Close()
+		_, err = io.Copy(io.Discard, answer.Body)
+		done <- answered{answer.StatusCode, answer.Header.Get("Cipher-Proxy-Code"), answer.Header.Get("Cipher-Proxy-Forwarded"), err}
+	}()
+	var early answered
+	held := testwait.Until(t, "the Airlock to dial the origin, or the call to answer", func() (net.Conn, bool) {
+		select {
+		case conn := <-dialed:
+			return conn, true
+		case early = <-done:
+			return nil, true
+		default:
+			return nil, false
+		}
+	})
+	if held == nil {
+		t.Fatalf("the call answered %d %s, forwarded %q, error %v before the Airlock dialed the origin; want it to reach the dial", early.status, early.code, early.forwarded, early.err)
+	}
+	t.Cleanup(func() { held.Close() })
+	db := connectToBroker(t, b.databaseURL)
+	writer, err := db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+	if _, err := writer.Exec(t.Context(), `select 1 from grants where id=$1 for update`, grant.id); err != nil {
+		t.Fatalf("take the grant's row for update: %v", err)
+	}
+	origin, err := net.Dial("tcp", upstream.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { origin.Close() })
+	go func() { _, _ = io.Copy(origin, held) }()
+	go func() { _, _ = io.Copy(held, origin) }()
+	monitor := connectToBroker(t, b.databaseURL)
+	pid := int32(writer.Conn().PgConn().PID())
+	waiting := testwait.Until(t, "the handoff to wait behind the writer of the grant's row, or the call to answer", func() ([]string, bool) {
+		select {
+		case early = <-done:
+			return nil, true
+		default:
+		}
+		var queries []string
+		if err := monitor.QueryRow(t.Context(), `select coalesce(array_agg(query), '{}') from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`, pid).Scan(&queries); err != nil {
+			t.Fatalf("read the backends waiting behind the writer: %v", err)
+		}
+		return queries, slices.Contains(queries, `select 1 from grants where id=$1 for share`)
+	})
+	if waiting == nil {
+		t.Fatalf("the call answered %d %s, forwarded %q, error %v while the writer held its grant's row after the dial; want it to wait behind that writer",
+			early.status, early.code, early.forwarded, early.err)
+	}
+	replacement := b.live
+	replacement.podUID = "replacement-pod-uid"
+	b.state.Store(&replacement)
+	if err := writer.Rollback(t.Context()); err != nil {
+		t.Fatalf("roll the writer back: %v", err)
+	}
+	got := testwait.Receive(t, "the call that waited behind the writer", done)
+	if seen := upstream.Requests(); len(seen) != 0 {
+		t.Fatalf("the origin was sent %d request(s) once the Pod was replaced while the handoff waited behind the writer; want none", len(seen))
+	}
+	if got.err != nil || got.status != http.StatusForbidden || got.code != "MANAGED_POD_UNVERIFIED" || got.forwarded != "false" {
+		t.Fatalf("the call answered %d %s, forwarded %q, error %v; want proxy 403 MANAGED_POD_UNVERIFIED, not forwarded", got.status, got.code, got.forwarded, got.err)
+	}
 }
 
 func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
