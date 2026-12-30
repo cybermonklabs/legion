@@ -70,9 +70,11 @@ go_test(
         "members_test.go",
         "models_test.go",
         "nodes_test.go",
+        "oldread_test.go",
         "place_test.go",
         "read_cache_test.go",
         "read_test.go",
+        "readpasses_test.go",
         "rules_test.go",
         "scenariofiles_test.go",
         "schema_test.go",
@@ -90,6 +92,7 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specgraph/specgraph_test.tsv",
     data = glob(["testdata/**"]) + [
+        "//:dispatch_spec",  # keep
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
     deadline = 600,  # keep
@@ -102,6 +105,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_santhosh_tekuri_jsonschema_v6//kind",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

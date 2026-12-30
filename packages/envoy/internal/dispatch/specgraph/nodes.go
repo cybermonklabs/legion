@@ -245,8 +245,11 @@ func quoteScalars(node *yaml.Node) {
 	}
 }
 
+// quotedScalar reports whether the printer double-quotes s. strings.Contains finds U+2028 and
+// U+2029 where strings.ContainsAny does: a byte E2 never continues another rune, so the runes of
+// s start at each E2 that s holds, and an invalid byte is U+FFFD, neither of the two.
 func quotedScalar(s string) bool {
-	return strings.ContainsAny(s, "\u2028\u2029") || nonStringPlain.MatchString(s)
+	return strings.Contains(s, "\u2028") || strings.Contains(s, "\u2029") || nonStringPlain.MatchString(s)
 }
 
 var nonStringPlain = regexp.MustCompile(`^(?:` + strings.Join([]string{
