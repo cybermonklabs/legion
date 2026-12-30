@@ -283,52 +283,58 @@ func baselineCases(historical log, expectedFail, expectedSkip int) ([]baselineCa
 	return selected, nil
 }
 
-type mapping struct {
-	target      testID
-	equivalence string
+type testPair struct {
+	baseline, current testID
 }
 
-func readMap(path string, baseline []baselineCase) (map[testID]mapping, map[testID]bool, error) {
+func testPairOf(fields map[string]any) (testPair, bool) {
+	oldPkg, _ := fields["baseline_package"].(string)
+	oldName, _ := fields["baseline_test"].(string)
+	pkg, _ := fields["current_package"].(string)
+	name, _ := fields["current_test"].(string)
+	return testPair{testID{oldPkg, oldName}, testID{pkg, name}},
+		validName(oldPkg) && validName(oldName) && validName(pkg) && validName(name)
+}
+
+func readRows(path string) ([]json.RawMessage, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal(data, &entries); err != nil || entries == nil {
-		return nil, nil, fmt.Errorf("%s: expected a JSON array of map rows", path)
+		return nil, fmt.Errorf("%s: expected a JSON array", path)
+	}
+	return entries, nil
+}
+
+func readMap(path string, baseline []baselineCase) (map[testID]testID, map[testID]bool, error) {
+	entries, err := readRows(path)
+	if err != nil {
+		return nil, nil, err
 	}
 	selected := make(map[testID]bool)
 	for _, c := range baseline {
 		selected[c.testID] = true
 	}
-	mapped, targets := make(map[testID]mapping), make(map[testID]int)
+	mapped, targets := make(map[testID]testID), make(map[testID]int)
 	for i, raw := range entries {
 		fields, err := readObject(raw)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: map row %d: %w", path, i+1, err)
 		}
-		oldPkg, _ := fields["baseline_package"].(string)
-		oldName, _ := fields["baseline_test"].(string)
-		pkg, _ := fields["current_package"].(string)
-		name, _ := fields["current_test"].(string)
-		if !validName(oldPkg) || !validName(oldName) || !validName(pkg) || !validName(name) {
+		pair, ok := testPairOf(fields)
+		if !ok {
 			return nil, nil, fmt.Errorf("%s: map row %d requires baseline and current package and test names", path, i+1)
 		}
-		original, target := testID{oldPkg, oldName}, testID{pkg, name}
+		original, target := pair.baseline, pair.current
 		if !selected[original] {
-			return nil, nil, fmt.Errorf("%s: map row %d names a test outside the selected baseline: %s %s", path, i+1, oldPkg, oldName)
+			return nil, nil, fmt.Errorf("%s: map row %d names a test outside the selected baseline: %s %s", path, i+1, original.pkg, original.name)
 		}
 		if _, exists := mapped[original]; exists {
-			return nil, nil, fmt.Errorf("%s: map row %d repeats the same baseline case: %s %s", path, i+1, oldPkg, oldName)
+			return nil, nil, fmt.Errorf("%s: map row %d repeats the same baseline case: %s %s", path, i+1, original.pkg, original.name)
 		}
-		ref, ok := fields["equivalence"].(string)
-		if fields["equivalence"] != nil && !ok {
-			return nil, nil, fmt.Errorf("%s: map row %d requires a text equivalence reference", path, i+1)
-		}
-		if strings.TrimSpace(ref) == "" {
-			ref = ""
-		}
-		mapped[original] = mapping{target, ref}
+		mapped[original] = target
 		targets[target]++
 	}
 	ambiguous := make(map[testID]bool)
@@ -349,6 +355,53 @@ func readMap(path string, baseline []baselineCase) (map[testID]mapping, map[test
 		}
 	}
 	return mapped, ambiguous, nil
+}
+
+func validRevision(revision string) bool {
+	return (len(revision) == 40 || len(revision) == 64) &&
+		!strings.ContainsFunc(revision, func(r rune) bool {
+			return (r < '0' || r > '9') && (r < 'a' || r > 'f')
+		})
+}
+
+func readReplacementEvidence(path, mapPath, baselineRevision, currentRevision string) (map[testPair]string, error) {
+	evidenceFile, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	mapFile, err := os.Stat(mapPath)
+	if err != nil {
+		return nil, err
+	}
+	if os.SameFile(evidenceFile, mapFile) {
+		return nil, errors.New("replacement evidence and comparison map must be separate files")
+	}
+	entries, err := readRows(path)
+	if err != nil {
+		return nil, err
+	}
+	approved := make(map[testPair]string)
+	for i, raw := range entries {
+		fields, err := readObject(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%s: replacement evidence row %d: %w", path, i+1, err)
+		}
+		pair, ok := testPairOf(fields)
+		from, _ := fields["baseline_revision"].(string)
+		to, _ := fields["current_revision"].(string)
+		ref, _ := fields["equivalence"].(string)
+		if !ok || !validRevision(from) || !validRevision(to) || strings.TrimSpace(ref) == "" {
+			return nil, fmt.Errorf("%s: replacement evidence row %d requires both test identities, full revisions and an equivalence reference", path, i+1)
+		}
+		if from != baselineRevision || to != currentRevision {
+			continue
+		}
+		if _, exists := approved[pair]; exists {
+			return nil, fmt.Errorf("%s: replacement evidence row %d repeats the same test pair and revisions", path, i+1)
+		}
+		approved[pair] = ref
+	}
+	return approved, nil
 }
 
 func currentLogs(paths []string, baseline log) (map[string][]*packageRun, error) {
@@ -486,6 +539,9 @@ type row struct {
 
 type options struct {
 	baseline, mapPath          string
+	replacementEvidence        string
+	baselineRevision           string
+	currentRevision            string
 	expectedFail, expectedSkip int
 	inventory                  bool
 	current                    []string
@@ -500,13 +556,20 @@ func compare(opts options, out io.Writer) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	var mapped map[testID]mapping
+	var mapped map[testID]testID
+	var approved map[testPair]string
 	var ambiguous map[testID]bool
 	var current map[string][]*packageRun
 	if !opts.inventory {
 		mapped, ambiguous, err = readMap(opts.mapPath, baseline)
 		if err != nil {
 			return 2, err
+		}
+		if opts.replacementEvidence != "" {
+			approved, err = readReplacementEvidence(opts.replacementEvidence, opts.mapPath, opts.baselineRevision, opts.currentRevision)
+			if err != nil {
+				return 2, err
+			}
 		}
 		current, err = currentLogs(opts.current, history)
 		if err != nil {
@@ -518,21 +581,24 @@ func compare(opts options, out io.Writer) (int, error) {
 	for _, c := range baseline {
 		result := row{BaselineFile: opts.baseline, BaselinePackage: c.pkg, BaselineTest: c.name,
 			BaselineLine: c.line, BaselineVerdict: c.verdict, CurrentFiles: []string{}, Verdict: "UNKNOWN"}
-		m, exists := mapped[c.testID]
+		target, exists := mapped[c.testID]
 		if exists {
-			result.CurrentPackage, result.CurrentTest, result.Equivalence = &m.target.pkg, &m.target.name, m.equivalence
+			result.CurrentPackage, result.CurrentTest = &target.pkg, &target.name
+			if target.name != c.name {
+				result.Equivalence = approved[testPair{c.testID, target}]
+			}
 		}
 		switch {
 		case opts.inventory:
 			result.CurrentStatus = "inventory-only"
 		case !exists:
 			result.CurrentStatus = "absent-mapping"
-		case ambiguous[m.target]:
+		case ambiguous[target]:
 			result.CurrentStatus = "ambiguous-mapping"
-		case m.target.name != c.name && m.equivalence == "":
+		case target.name != c.name && result.Equivalence == "":
 			result.CurrentStatus = "unsupported-replacement"
 		default:
-			result.Verdict, result.CurrentStatus, result.CurrentFiles = currentOutcome(current, m.target)
+			result.Verdict, result.CurrentStatus, result.CurrentFiles = currentOutcome(current, target)
 		}
 		if !opts.inventory {
 			switch result.Verdict {
@@ -556,14 +622,18 @@ const help = `Compare named historical Go test failures and skips with current G
       --map reviewed.json --current new.jsonl --current more.jsonl
 
 The map is a JSON array of rows with baseline_package, baseline_test,
-current_package and current_test. For a changed test name, supply an
-"equivalence" string that references the approved equivalence. Name both
-packages for every mapped case, including tests with unchanged names.
+current_package and current_test. Name both packages on every row.
 
-Use complete, unbatched stdout from go test -json -count=1. This command
-writes a JSON object per historical fail or skip root in baseline terminal
-line order. Establish log revisions, equivalence and workflow coverage
-from separate evidence.
+For a changed test name, pass --replacement-evidence FILE with
+--baseline-revision and --current-revision. The separate, independently
+reviewed evidence file is a JSON array. Each row names both test identities,
+baseline_revision, current_revision and an equivalence reference. The pair
+and both full Git revisions must match. The comparison map cannot supply
+this evidence.
+
+Use complete, unbatched stdout from go test -json -count=1. The command
+writes one JSON object per historical fail or skip root in terminal line
+order. Use independent run records to identify the source of each log.
 
 Exit 0 for a complete inventory in inventory-only mode or all cases passing
 in comparison mode. Exit 1 for failures or skips when every case has an
@@ -579,7 +649,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.IntVar(&opts.expectedFail, "expected-fail", -1, "independently counted failing roots")
 	flags.IntVar(&opts.expectedSkip, "expected-skip", -1, "independently counted skipped roots")
 	flags.BoolVar(&opts.inventory, "inventory-only", false, "list the historical cases without current evidence")
-	flags.StringVar(&opts.mapPath, "map", "", "reviewed per-case mapping JSON file")
+	flags.StringVar(&opts.mapPath, "map", "", "per-case comparison mapping JSON file")
+	flags.StringVar(&opts.replacementEvidence, "replacement-evidence", "", "independently reviewed replacement evidence JSON file")
+	flags.StringVar(&opts.baselineRevision, "baseline-revision", "", "full Git revision of the historical log")
+	flags.StringVar(&opts.currentRevision, "current-revision", "", "full Git revision of the current logs")
 	flags.Func("current", "current Go JSONL log (repeatable)", func(path string) error {
 		if path == "" {
 			return errors.New("expected a log path")
@@ -603,6 +676,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if opts.inventory == (opts.mapPath != "") || opts.inventory == (len(opts.current) != 0) {
 		fmt.Fprintln(stderr, "use --current with --map, or use --inventory-only alone")
 		return 2
+	}
+	if opts.replacementEvidence != "" || opts.baselineRevision != "" || opts.currentRevision != "" {
+		if opts.inventory || opts.replacementEvidence == "" || !validRevision(opts.baselineRevision) || !validRevision(opts.currentRevision) {
+			fmt.Fprintln(stderr, "use --replacement-evidence with both full Git revisions in comparison mode")
+			return 2
+		}
 	}
 	code, err := compare(opts, stdout)
 	if err != nil {

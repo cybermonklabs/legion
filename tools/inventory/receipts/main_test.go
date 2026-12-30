@@ -87,7 +87,7 @@ func invoke(t *testing.T, code int, args ...string) ([]map[string]any, string) {
 	return rows, stderr.String()
 }
 
-func compareFixture(t *testing.T, code int, mappings []map[string]string, logs ...string) ([]map[string]any, []string, string) {
+func comparisonArgs(t *testing.T, mappings []map[string]string, logs ...string) ([]string, []string) {
 	t.Helper()
 	dir := t.TempDir()
 	args := baselineArgs(t, dir, failingBaseline())
@@ -102,6 +102,12 @@ func compareFixture(t *testing.T, code int, mappings []map[string]string, logs .
 		files = append(files, path)
 		args = append(args, "--current", path)
 	}
+	return args, files
+}
+
+func compareFixture(t *testing.T, code int, mappings []map[string]string, logs ...string) ([]map[string]any, []string, string) {
+	t.Helper()
+	args, files := comparisonArgs(t, mappings, logs...)
 	rows, stderr := invoke(t, code, args...)
 	return rows, files, stderr
 }
@@ -215,25 +221,95 @@ func TestReceiptNestedOutcomes(t *testing.T) {
 	}
 }
 
-func TestReceiptReplacementAndOverlap(t *testing.T) {
+func TestReceiptReplacementNeedsSeparateEvidence(t *testing.T) {
+	replacement := "TestReadsWithoutTheOriginalAssertion"
+	log := packageLog(newPackage, "pass",
+		caseLog(newPackage, replacement, "pass")+caseLog(newPackage, skippedCase, "pass"))
+	for name, claim := range map[string]string{
+		"unreviewed text": "These tests exercise unrelated behaviors",
+		"borrowed link":   "https://example.org/reviews/42",
+	} {
+		t.Run(name, func(t *testing.T) {
+			mappings := defaultMap()
+			mappings[0] = mappingRow(failedCase, newPackage, replacement)
+			mappings[0]["equivalence"] = claim
+			rows, _, _ := compareFixture(t, 2, mappings, log)
+			wantOutcomes(t, rows, "UNKNOWN", "unsupported-replacement", "PASS", "passed")
+		})
+	}
+}
+
+func TestReceiptReplacementMatchesReviewedPairAndRevisions(t *testing.T) {
+	const (
+		baselineRevision = "0123456789abcdef0123456789abcdef01234567"
+		currentRevision  = "89abcdef0123456789abcdef0123456789abcdef"
+		reference        = "https://example.org/reviews/42"
+	)
 	mappings := defaultMap()
 	replacement := "TestRecordsApprovedResult"
 	mappings[0] = mappingRow(failedCase, newPackage, replacement)
 	renamed := packageLog(newPackage, "pass", caseLog(newPackage, replacement, "pass")+caseLog(newPackage, skippedCase, "pass"))
 	rows, _, _ := compareFixture(t, 2, mappings, renamed)
 	wantOutcomes(t, rows, "UNKNOWN", "unsupported-replacement", "PASS", "passed")
-	mappings[0]["equivalence"] = "review-42"
-	rows, _, _ = compareFixture(t, 2, mappings, passingCandidate())
-	wantOutcomes(t, rows, "UNKNOWN", "missing-observation", "PASS", "passed")
-	rows, _, _ = compareFixture(t, 0, mappings, renamed)
-	wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
-	if rows[0]["equivalence"] != "review-42" {
-		t.Fatalf("equivalence reference missing from %v", rows[0])
+	t.Run("map as evidence", func(t *testing.T) {
+		mapped := defaultMap()
+		mapped[0] = mappingRow(failedCase, newPackage, replacement)
+		for _, row := range mapped {
+			row["baseline_revision"] = baselineRevision
+			row["current_revision"] = currentRevision
+			row["equivalence"] = reference
+		}
+		args, files := comparisonArgs(t, mapped, renamed)
+		path := filepath.Join(filepath.Dir(files[0]), "map.json")
+		rows, stderr := invoke(t, 2, append(args, "--replacement-evidence", path,
+			"--baseline-revision", baselineRevision, "--current-revision", currentRevision)...)
+		if len(rows) != 0 || !strings.Contains(stderr, "must be separate files") {
+			t.Fatalf("map treated as evidence: rows %v, stderr %q", rows, stderr)
+		}
+	})
+	for _, tc := range []struct {
+		name, key, wrongValue string
+		log                   string
+		exit                  int
+		verdict, status       string
+	}{
+		{name: "approved", log: renamed, exit: 0, verdict: "PASS", status: "passed"},
+		{name: "no receipt", log: passingCandidate(), exit: 2, verdict: "UNKNOWN", status: "missing-observation"},
+		{"wrong baseline package", "baseline_package", otherPackage, renamed, 2, "UNKNOWN", "unsupported-replacement"},
+		{"wrong baseline test", "baseline_test", skippedCase, renamed, 2, "UNKNOWN", "unsupported-replacement"},
+		{"wrong current package", "current_package", otherPackage, renamed, 2, "UNKNOWN", "unsupported-replacement"},
+		{"wrong current test", "current_test", skippedCase, renamed, 2, "UNKNOWN", "unsupported-replacement"},
+		{"wrong baseline revision", "baseline_revision", currentRevision, renamed, 2, "UNKNOWN", "unsupported-replacement"},
+		{"wrong current revision", "current_revision", baselineRevision, renamed, 2, "UNKNOWN", "unsupported-replacement"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			approval := mappingRow(failedCase, newPackage, replacement)
+			approval["baseline_revision"] = baselineRevision
+			approval["current_revision"] = currentRevision
+			approval["equivalence"] = reference
+			if tc.key != "" {
+				approval[tc.key] = tc.wrongValue
+			}
+			data, err := json.Marshal([]map[string]string{approval})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args, files := comparisonArgs(t, mappings, tc.log)
+			path := writeFixture(t, filepath.Dir(files[0]), "replacement-evidence.json", string(data))
+			rows, _ := invoke(t, tc.exit, append(args, "--replacement-evidence", path,
+				"--baseline-revision", baselineRevision, "--current-revision", currentRevision)...)
+			wantOutcomes(t, rows, tc.verdict, tc.status, "PASS", "passed")
+			if got := rows[0]["equivalence"]; tc.key == "" && got != reference || tc.key != "" && got != nil {
+				t.Fatalf("wrong equivalence evidence on row: %v", rows[0])
+			}
+		})
 	}
+}
+
+func TestReceiptMappingOverlap(t *testing.T) {
 	for _, target := range []string{failedCase, failedCase + "/child"} {
-		mappings = defaultMap()
+		mappings := defaultMap()
 		mappings[1] = mappingRow(skippedCase, newPackage, target)
-		mappings[1]["equivalence"] = "review-42"
 		rows, _, _ := compareFixture(t, 2, mappings, passingCandidate())
 		wantOutcomes(t, rows, "UNKNOWN", "ambiguous-mapping", "UNKNOWN", "ambiguous-mapping")
 	}
