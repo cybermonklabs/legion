@@ -1065,26 +1065,24 @@ func TestAnAcceptedPlanWriteIsChargedToTheSessionItNames(t *testing.T) {
 			t.Parallel()
 			logged, logger := apitest.ServerLog()
 			shares, charged := apitest.NewObservedShares(metrics.New(), clock.Real())
-			handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: apitest.FlooredStore(t), Logger: logger, Shares: shares})
-			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A plan that its daemon writes", "A spec")
-			body, err := json.Marshal(map[string]any{
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: apitest.FlooredStore(t), Logger: logger, Shares: shares})
+			caller := testserver.NewBrokerCaller(t)
+			const token = "the-daemon-token-of-ACT"
+			rig.Broker.Says(token, testserver.LiveDaemonTokenOf(caller.Jkt, "ACT"))
+			issue := apitest.CreateInteractionIssue(t, rig.Handler, "ACT", "A plan that its daemon writes", "A spec")
+			body := map[string]any{
 				"actor": apitest.DaemonSessionOf("ACT"), "generation": 1, "source": "owner", "artifact_id": uuid.NewString(), "version": 1,
 				"tasks": []map[string]any{{"id": "a", "block_id": uuid.NewString(), "steps": []string{"implementer"}}},
-			})
-			if err != nil {
-				t.Fatal(err)
 			}
 			target := "/api/v1/issues/" + issue.Key + "/plans/" + uuid.NewString()
 			write := func() *http.Request {
-				request := httptest.NewRequest(http.MethodPut, target, bytes.NewReader(body))
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set("Authorization", "Bearer agent-token")
+				request := caller.Presenting(t, http.MethodPut, target, token, body)
 				if row.key != "" {
 					request.Header.Set(contracts.IdempotencyKeyHeader, row.key)
 				}
 				return request
 			}
-			accepted := apitest.MeasureCharges(handler, logged, charged, "session", http.StatusOK)
+			accepted := apitest.MeasureCharges(rig.Handler, logged, charged, "session", http.StatusOK)
 			accepted.Send(t, write(), "legion-daemon:ACT")
 			accepted.Send(t, write(), "legion-daemon:ACT")
 		})
