@@ -181,6 +181,9 @@ func memoryUpdates(ctx context.Context, updates [][]byte) updateSource {
 func fold(ctx context.Context, updates updateSource, maxPending int) (state []byte, readBack *crdt.Doc, misread error, err error) {
 	var doc *crdt.Doc
 	apply := func(update []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if doc == nil {
 			doc = newCappedDocumentCopy(maxPending)
 		}
@@ -307,11 +310,7 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 		if err != nil || doc == nil {
 			return err
 		}
-		guarded, err := cuts.guarded()
-		if err != nil {
-			return err
-		}
-		return restoreGuardedScratch(doc, guarded)
+		return cuts.restore(ctx, doc)
 	})
 	if err != nil {
 		return LoadedDocument{}, err
