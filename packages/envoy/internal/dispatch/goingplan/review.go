@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"reflect"
 	"slices"
 
@@ -201,8 +202,7 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 		case "issue", "ask", "project", "release", "force", "expected_sequence", "advances_revision":
 			return Row{}, refusal("%q cannot be changed in a review", key)
 		}
-		before, _ := json.Marshal(args[key])
-		if SameValue(before, raw) {
+		if SameValue(args[key], raw) {
 			continue
 		}
 		if hasSymbolicIssue(args[key]) {
@@ -228,16 +228,25 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 	return row, err
 }
 
-func hasSymbolicIssue(value any) bool {
-	if values, ok := value.([]any); ok {
-		for _, v := range values {
-			if hasSymbolicIssue(v) {
+func hasSymbolicIssue(value json.RawMessage) bool {
+	decoder := jsontext.NewDecoder(bytes.NewBuffer(value))
+	for {
+		if decoder.PeekKind() == jsontext.KindBeginObject {
+			if decoder.SkipValue() != nil {
+				return false
+			}
+			continue
+		}
+		token, err := decoder.ReadToken()
+		if err != nil {
+			return false
+		}
+		if token.Kind() == jsontext.KindString {
+			if _, found := issueRef(token.String()); found {
 				return true
 			}
 		}
 	}
-	_, found := issueRef(value)
-	return found
 }
 
 // ResolveCreates uses only keys attached to committed creates of this plan.
@@ -246,29 +255,14 @@ func ResolveCreates(row Row, created map[int]string) (Row, error) {
 	if err != nil {
 		return Row{}, err
 	}
-	resolve := func(v any) (any, error) {
-		if n, symbolic := issueRef(v); symbolic {
-			if key := created[n]; key != "" {
-				return key, nil
-			}
-			return nil, refusal("required create row %d did not create an issue", n)
+	err = args.rewriteIssueRefs(row.Tool, func(create int) (string, error) {
+		if key := created[create]; key != "" {
+			return key, nil
 		}
-		return v, nil
-	}
-	for _, field := range issueRefArguments(row.Tool) {
-		if list, ok := args[field].([]any); ok {
-			for i, item := range list {
-				list[i], err = resolve(item)
-				if err != nil {
-					return Row{}, err
-				}
-			}
-		} else if value, exists := args[field]; exists {
-			args[field], err = resolve(value)
-			if err != nil {
-				return Row{}, err
-			}
-		}
+		return "", refusal("required create row %d did not create an issue", create)
+	})
+	if err != nil {
+		return Row{}, err
 	}
 	row.Arguments, err = json.Marshal(args)
 	return row, err

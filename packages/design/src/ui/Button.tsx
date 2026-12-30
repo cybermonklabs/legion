@@ -4,6 +4,7 @@ import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
+import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
@@ -42,7 +43,6 @@ export type PressProps = Omit<
   ComponentPropsWithRef<"button">,
   "children" | "className" | "disabled" | "style" | "type"
 > & {
-  readonly variant?: StandardButtonVariant;
   readonly refused?: string | ShownReason;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
@@ -60,7 +60,7 @@ export function PressButton({
   title,
   children,
   ...props
-}: Omit<PressProps, "variant"> &
+}: PressProps &
   (
     | { readonly square: true; readonly variant?: IconButtonVariant }
     | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
@@ -84,16 +84,15 @@ export function PressButton({
         onClick={(event) => {
           if (held) {
             event.preventDefault();
-            const form = type === "submit" ? event.currentTarget.form : null;
-            if (form !== null && !form.noValidate) form.reportValidity();
+            const { form, formNoValidate } = event.currentTarget;
+            if (type !== "submit" || form === null || formNoValidate) return;
+            if (Element.prototype.hasAttribute.call(form, "novalidate")) return;
+            HTMLFormElement.prototype.reportValidity.call(form);
             return;
           }
           onClick?.(event);
         }}
-        onKeyDown={(event) => {
-          onKeyDown?.(event);
-          if (event.repeat && event.key === "Enter") event.preventDefault();
-        }}
+        onKeyDown={pressOnce(onKeyDown)}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
       >
@@ -108,7 +107,7 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & {
+export type ButtonProps = PressProps & {
   readonly children: string;
   readonly enterKey?: boolean;
 } & (
