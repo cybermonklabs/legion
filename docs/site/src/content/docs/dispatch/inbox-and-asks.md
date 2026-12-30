@@ -496,9 +496,10 @@ card. A document draws it in the ask block itself, and the drawer draws it in th
 1. Read the question. In the Inbox, the head band above it holds the issue with its priority, the
    ask's urgency and state, and the card's actions, with the kind of ask at its right and **Copy
    reference** in its **More** (⋯); below 1024 px the strip over the item holds the issue instead.
-   The line under the band says who asked and when. On the issue page and in a document, one line
-   above the question holds the kind of ask, who asked and when, and the copy button at its end
-   copies the ask's `dispatch://` reference. The question uses the full width of the card.
+   The line under the band says who asked and when. The issue page's **Threads** tab draws the same
+   head without the issue. On the issue page's other tabs and in a document, one line above the
+   question holds the kind of ask, who asked and when, and the copy button at its end copies the
+   ask's `dispatch://` reference. The question uses the full width of the card.
    Where the turn is not yours, a line under the question says whose it is.
 2. Pick an option. When the ask allows more than one, the options are checkboxes. To answer in your
    own words, pick **Other** and type your answer; Other needs text.
