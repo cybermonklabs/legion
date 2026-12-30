@@ -694,7 +694,6 @@
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_6	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:no_database_test
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_7	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/documents:no_database_test
 //packages/envoy/internal/dispatch/api/tests/issues:norace_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_norace_test
-//packages/envoy/internal/dispatch/api/tests/issues:pg_stat_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_pg_stat_test
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	medium	moderate	150	//packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_21
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_22
@@ -717,7 +716,7 @@
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/plain:norace_test
 //packages/envoy/internal/dispatch/api/tests/search:search_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_29
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_30
-//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/conversations:no_database_test
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/search:no_database_test
 //packages/envoy/internal/dispatch/architecture/notes:notes_test	medium	long	600
 //packages/envoy/internal/dispatch/architecture:architecture_alone_test	medium	long	600
 //packages/envoy/internal/dispatch/architecture:architecture_test	medium	moderate	-
@@ -858,10 +857,10 @@
 //packages/envoy/internal/dispatch/mergebot/runner:runner_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2	medium	moderate	-
-//packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	medium	moderate	-
+//packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	medium	short	-
 //packages/envoy/internal/dispatch/mergewindow/conflicts:conflicts_test	medium	moderate	-
-//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:mergewindowtest_test	medium	moderate	-
-//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test	medium	moderate	-
+//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:mergewindowtest_test	medium	short	-
+//packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test	medium	short	60
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_2	medium	moderate	-
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_3	medium	moderate	-
