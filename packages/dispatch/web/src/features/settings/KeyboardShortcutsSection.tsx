@@ -347,7 +347,7 @@ export function KeyboardShortcutsSection(): ReactNode {
             key={scope}
           >
             <h3
-              className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}
+              className={`text-xs font-semibold ${textMutedOnCanvas}`}
               id={`${SHORTCUTS_SECTION_ID}-${scope}`}
             >
               {SCOPE_LABELS[scope]}
@@ -378,7 +378,7 @@ export function KeyboardShortcutsSection(): ReactNode {
                   return (
                     <li
                       aria-labelledby={`${SHORTCUTS_SECTION_ID}-${action}`}
-                      className={`flex flex-wrap items-center gap-x-4 gap-y-1 border-t py-1.5 text-sm ${borderDefault}`}
+                      className={`flex flex-wrap items-center gap-x-4 gap-y-1 border-t py-1 text-sm ${borderDefault}`}
                       data-changed={changed ? "true" : undefined}
                       data-keymap-action={action}
                       key={action}

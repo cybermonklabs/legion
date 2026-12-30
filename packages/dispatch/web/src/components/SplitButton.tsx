@@ -306,7 +306,7 @@ export function SplitButton({
                       <span {...wordsMark}>{item.label}</span>
                       {key.drawn ? (
                         <kbd
-                          className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
+                          className={`inline-flex min-h-5 min-w-5 items-center justify-center rounded-md px-1 font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                         >
                           {key.drawn}
                         </kbd>

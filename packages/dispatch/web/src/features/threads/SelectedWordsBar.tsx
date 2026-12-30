@@ -103,7 +103,7 @@ function BarButton({
       {label}
       {keys.length === 0 ? null : (
         <kbd
-          className={`min-w-[18px] rounded px-1 text-center font-mono text-xs leading-4 font-medium ${selectionBarKey}`}
+          className={`min-w-[18px] rounded-md px-1 text-center font-mono text-xs font-medium ${selectionBarKey}`}
         >
           {keys.map((key) => keyText(key)).join(" / ")}
         </kbd>
