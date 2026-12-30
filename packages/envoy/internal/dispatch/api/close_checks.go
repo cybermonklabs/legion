@@ -255,7 +255,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		facts = newGitHubFacts()
 		ctx = withGitHubFacts(ctx, facts)
 	}
-	read, schema, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) (*closeCheckRead, error) {
+	read, schema, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) (*closeCheckRead, error) {
 		return s.readCloseChecksUnderSchema(ctx, key, edit, readOnly)
 	})
 	if err != nil || read == nil {
