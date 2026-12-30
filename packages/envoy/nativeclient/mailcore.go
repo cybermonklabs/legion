@@ -59,6 +59,7 @@ func (c *mailCore) settles() {
 	} else {
 		c.box.shuts()
 	}
+	c.list.recordIsRead(c.box.isReadToTheEnd())
 }
 
 func (c *mailCore) listed(number uint64, a *native.SessionCallAnswer[native.SessionListResult], now time.Time) {
@@ -91,7 +92,7 @@ func (c *mailCore) live(l liveCopy, whole native.SessionMailCopy, now time.Time)
 
 func (c *mailCore) paged(number uint64, a *native.SessionCallAnswer[native.SessionMailPage], now time.Time) error {
 	counts := a != nil && number != 0 && c.box.read.number == number && !c.box.read.stale
-	first, hasNewGap, err := c.box.paged(number, a, now)
+	err := c.box.paged(number, a, now)
 	switch {
 	case !counts || err != nil:
 	case a.Refusal != nil && a.Refusal.Code == native.SessionCallRefusalNoList:
@@ -99,17 +100,12 @@ func (c *mailCore) paged(number uint64, a *native.SessionCallAnswer[native.Sessi
 	case a.Refusal == nil && !a.Result.GapsFull:
 		c.list.mailCame()
 	}
-	if first {
-		c.list.firstPage(hasNewGap, now)
-	}
 	c.settles()
 	return err
 }
 
 func (c *mailCore) said(key string, given uint64, word boxWord, reason native.SessionRefuseReason, now time.Time) {
-	if c.box.said(key, given, word, reason, now) {
-		c.list.sleptGapIsSaved(now)
-	}
+	c.box.said(key, given, word, reason, now)
 	c.settles()
 }
 

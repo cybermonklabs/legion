@@ -219,9 +219,6 @@ func (w *coreCase) handles(key string) {
 	if at < 0 {
 		w.t.Fatalf("the host has %+v, and not %s", w.given, key)
 	}
-	if w.given[at].slept {
-		w.disk.list.wasAsked = false
-	}
 	w.c.said(key, w.given[at].given, boxHandled, native.SessionRefuseReason{}, w.now)
 	w.pump()
 }
@@ -361,7 +358,7 @@ func TestMailCore_FO26_ALossOfNoListWaitsForTheNextList(t *testing.T) {
 	w.follows(topicB)
 	w.now = at("10:04:00")
 	w.answer(native.SessionListResult{Status: native.SessionListStatusNoList, Lacks: lacking(true, "P")})
-	if w.save == nil || !w.save.listWasAsked || len(w.save.missing) != 0 || w.save.projectRecord != `{"open":{}}` {
+	if w.save == nil || !w.save.listWasAsked || w.save.list != nil || len(w.save.missing) != 0 || w.save.projectRecord != `{"open":{}}` {
 		t.Fatalf("the host is to save %+v, want the mark without the loss", w.save)
 	}
 	w.persist()

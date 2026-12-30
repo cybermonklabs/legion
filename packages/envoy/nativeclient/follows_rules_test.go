@@ -187,9 +187,11 @@ func TestFollows_FO4_AfterGoneTheOldListIsNoneToCompareWith(t *testing.T) {
 	r.beats("l2", 0)
 	r.brings("list start")
 	r.hears(noList())
+	r.brings("save marked")
+	r.saves()
 	r.brings("asks the host")
 	r.f.hostList(nil, false, r.now)
-	r.brings("save gone, marked")
+	r.brings("save gone")
 	r.brings()
 	r.saves()
 	r.brings("list start, whole []")
@@ -214,6 +216,8 @@ func TestFollows_LO2_OnANewLogNoListAsksTheHostOnceItHasSaved(t *testing.T) {
 	r.brings("list start")
 	r.hears(noList())
 	r.brings()
+	r.saves()
+	r.brings("save marked")
 	r.saves()
 	r.brings("asks the host")
 	r.f.hostList([]followChange{hostChange(topicC, false, 40), hostChange(topicA, false, 41), *r.f.pending(topicB)}, true, r.now)
@@ -279,6 +283,8 @@ func TestFollows_FO17_TheHostsTopicsOfAWholeListAreAnsweredOnce(t *testing.T) {
 	r := runsWith(t, followed{})
 	r.brings("list start")
 	r.hears(noList())
+	r.brings("save marked")
+	r.saves()
 	r.brings("asks the host")
 	r.f.hostList([]followChange{hostChange(topicC, false, 40), hostChange(topicA, false, 41), hostChange(topicB, false, 42)}, true, r.now)
 	r.brings("list start, whole [c a b]")
@@ -473,7 +479,6 @@ func TestFollows_FO12_OneHeartbeatsWordIsNoNewsInTheNext(t *testing.T) {
 func TestFollows_FO21_WhatWaitsBehindASaveGoesInOne(t *testing.T) {
 	t.Parallel()
 	r := signedInWith(t, topicC)
-	r.f.listWasAsked = true
 	first := r.wishes(topicA, false)
 	r.brings("list add a, on l1:11")
 	r.hears(storedList("l1", 12, topicC, topicA))
@@ -488,9 +493,8 @@ func TestFollows_FO21_WhatWaitsBehindASaveGoesInOne(t *testing.T) {
 	a.Later = &native.SessionTopicsLater{Topics: []string{topicC}, RetryAfterMs: 30000}
 	a.Added = []string{"notifications.e"}
 	r.hears(a)
-	r.f.firstPage(false, r.now)
 	r.saves()
-	r.brings("save l1:14 [a b d e], on e move, "+second+", over", "list add d, on l1:14")
+	r.brings("save l1:14 [a b d e], on e move, "+second, "list add d, on l1:14")
 }
 
 func TestFollows_FO17_AMadeFollowWaitsBehindASaveWithItsList(t *testing.T) {
@@ -595,7 +599,6 @@ func TestFollows_FO29_EachAnswersGapHasTheMarkUntilASaveEndsIt(t *testing.T) {
 	r := sendsWhole(t, topicC)
 	r.hears(withGap(storedList("l1", 12, topicC)))
 	r.brings("save l1:12 [c], gap, slept, over")
-	r.f.sleptGapIsSaved(r.now)
 	r.wishes(topicA, false)
 	r.brings("list add a, on l1:12")
 	r.hears(withGap(changedList("l1", 13, topicC)))
@@ -603,77 +606,7 @@ func TestFollows_FO29_EachAnswersGapHasTheMarkUntilASaveEndsIt(t *testing.T) {
 	r.brings("save l1:13 [c], gap, slept, over", "list add a, on l1:13")
 }
 
-func TestFollows_FO5_TheMarkLastsToTheFirstPageWithoutAGap(t *testing.T) {
-	t.Parallel()
-	slept := func(r *followRun, want bool) {
-		t.Helper()
-		if got := r.f.mail().slept; got != want {
-			t.Fatalf("a page's gap says that the follows slept %t, want %t", got, want)
-		}
-	}
-	r := sendsWhole(t, topicC)
-	r.f.firstPage(false, r.now)
-	r.brings()
-	r.hears(storedList("l1", 12, topicC))
-	r.brings("save l1:12 [c]")
-	r.saves()
-	slept(r, true)
-	r.f.firstPage(true, r.now)
-	r.brings()
-	slept(r, true)
-	r.f.firstPage(false, r.now)
-	r.brings("save over")
-	slept(r, false)
-	r.f.firstPage(false, r.now)
-	r.saves()
-	r.f.firstPage(false, r.now)
-	r.brings()
-	slept(r, false)
-}
-
-func TestFollows_FO5_ASleptGapsSaveEndsTheMark(t *testing.T) {
-	t.Parallel()
-	r := sendsWhole(t, topicC)
-	r.hears(storedList("l1", 12, topicC))
-	r.f.firstPage(true, r.now)
-	r.f.sleptGapIsSaved(r.now)
-	r.wishes(topicA, false)
-	r.brings("save l1:12 [c]", "list add a, on l1:12")
-	r.saves()
-	r.hears(withGap(changedList("l1", 13, topicC)))
-	r.brings("save l1:13 [c], gap", "list add a, on l1:13")
-}
-
-func TestFollows_FO5_AnEarlierGapsSaveLeavesTheMarkOfTheNextRecovery(t *testing.T) {
-	t.Parallel()
-	r := sendsWhole(t, topicC)
-	r.hears(storedList("l1", 12, topicC))
-	r.brings("save l1:12 [c]")
-	r.saves()
-	r.f.firstPage(true, r.now)
-	r.beats("l1", 0)
-	r.brings("list on l1:12")
-	r.hears(noList())
-	r.brings("save marked")
-	r.saves()
-	r.brings("list start, whole [c], on l1:12")
-	r.hears(storedList("l1", 13, topicC))
-	r.brings("save l1:13 [c]")
-	r.saves()
-	r.f.sleptGapIsSaved(r.now)
-	r.brings("save marked")
-	r.saves()
-	r.f.firstPage(true, r.now)
-	if !r.f.mail().slept {
-		t.Fatal("the gap of the second recovery does not say that the follows slept")
-	}
-	r.f.sleptGapIsSaved(r.now)
-	if r.f.mail().slept {
-		t.Error("the mark outlives the gap of the second recovery")
-	}
-}
-
-func TestFollows_FO30_AFirstPageEndsNoMarkWhileTheHostIsAsked(t *testing.T) {
+func TestFollows_FO30_NoPageEndsTheMarkWhileTheHostIsAsked(t *testing.T) {
 	t.Parallel()
 	r := sendsWhole(t, topicC)
 	r.hears(storedList("l1", 12, topicC))
@@ -683,26 +616,12 @@ func TestFollows_FO30_AFirstPageEndsNoMarkWhileTheHostIsAsked(t *testing.T) {
 	r.brings("list add a, on l1:12")
 	r.hears(withGap(changedList("l1", 3)))
 	r.brings("asks the host")
-	if m := r.f.mail(); m.slept || !slices.Equal(m.answerGaps, []string{caseGap(7).GapID}) {
-		t.Errorf("while the host is asked the mailbox gets %+v, want the answer's gap, and no word that the follows slept", m)
+	if m := r.f.mail(); !m.slept || !slices.Equal(m.answerGaps, []string{caseGap(7).GapID}) {
+		t.Errorf("while the host is asked the mailbox gets %+v, want the answer's gap, and that the follows slept", m)
 	}
-	r.f.firstPage(false, r.now)
+	r.f.recordIsRead(true)
 	r.f.hostList([]followChange{hostChange(topicC, false, 40)}, true, r.now)
 	r.brings("save l1:3 [], on c changed_elsewhere, gap, slept, over")
-}
-
-func TestFollows_FO5_AWholeListWaitsForTheRenewedMark(t *testing.T) {
-	t.Parallel()
-	r := runsWith(t, savedList(10, topicC))
-	r.brings("list start, on l1:10")
-	r.hears(noList())
-	r.brings("save marked")
-	r.saves()
-	r.f.sleptGapIsSaved(r.now)
-	r.brings("save marked")
-	r.brings()
-	r.saves()
-	r.brings("list start, whole [c], on l1:10")
 }
 
 func TestFollows_HB11_WhichHeartbeatConfirmsTheList(t *testing.T) {
@@ -872,14 +791,21 @@ func TestFollows_LO3_BeforeTheFirstListEachLogIsRight(t *testing.T) {
 
 func TestFollows_LO12_NothingStartsBesideARecovery(t *testing.T) {
 	t.Parallel()
-	noListWith := func(t *testing.T, cameBy uint64, want string) *followRun {
+	noListWith := func(t *testing.T, cameBy uint64) *followRun {
 		t.Helper()
 		r := runsWith(t, savedList(10, topicC))
 		r.brings("list start, on l1:10")
 		a := noList()
 		a.CameBy = cameBy
 		r.hears(a)
-		r.brings(want)
+		r.brings("save marked")
+		return r
+	}
+	asksWith := func(t *testing.T) *followRun {
+		t.Helper()
+		r := noListWith(t, 7)
+		r.saves()
+		r.brings("asks the host")
 		return r
 	}
 	for word, disturbs := range map[string]func(*followRun){
@@ -890,29 +816,29 @@ func TestFollows_LO12_NothingStartsBesideARecovery(t *testing.T) {
 	} {
 		for name, run := range map[string]func(*testing.T) (r *followRun, whole string){
 			"the mark waits": func(t *testing.T) (*followRun, string) {
-				r := noListWith(t, 0, "save marked")
+				r := noListWith(t, 0)
 				disturbs(r)
 				r.brings()
 				r.saves()
 				return r, "[c]"
 			},
 			"the host is asked": func(t *testing.T) (*followRun, string) {
-				r := noListWith(t, 7, "asks the host")
+				r := asksWith(t)
 				disturbs(r)
 				r.f.hostList([]followChange{hostChange(topicC, false, 40)}, true, r.now)
 				return r, "[c]"
 			},
 			"gone waits": func(t *testing.T) (*followRun, string) {
-				r := noListWith(t, 7, "asks the host")
+				r := asksWith(t)
 				r.f.hostList(nil, false, r.now)
-				r.brings("save gone, marked")
+				r.brings("save gone")
 				disturbs(r)
 				r.brings()
 				r.saves()
 				return r, "[]"
 			},
 			"the whole list waits": func(t *testing.T) (*followRun, string) {
-				r := noListWith(t, 0, "save marked")
+				r := noListWith(t, 0)
 				r.saves()
 				return r, "[c]"
 			},
@@ -1165,10 +1091,43 @@ func TestFollows_FO28_NoListOfAnotherStayAsksTheHost(t *testing.T) {
 		a := noList()
 		a.CameBy = stays[1]
 		r.hears(a)
+		r.brings("save marked")
+		r.saves()
 		want := "asks the host"
 		if stays[0] == stays[1] {
-			want = "save marked"
+			want = "list start, whole [c], on l1:10"
 		}
 		r.brings(want)
+	}
+}
+
+func TestFollows_AWishMadeWhileTheListWaitsExplainsIt(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		topic  string
+		ends   bool
+		topics []string
+		says   string
+		goes   string
+	}{
+		{topicB, false, []string{topicC, topicA, topicB}, "save l1:13 [c a b]", "list add b, on l1:13"},
+		{topicC, true, []string{topicA}, "save l1:13 [a]", "list remove c, on l1:13"},
+		{topicD, false, []string{topicC, topicA, topicB}, "save l1:13 [c a b], on b changed_elsewhere", "list add d, on l1:13"},
+	} {
+		t.Run(run.says+", "+run.goes, func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t, topicC)
+			a := r.wishes(topicA, false)
+			r.brings("list add a, on l1:11")
+			r.hears(storedList("l1", 12, topicC, topicA))
+			r.brings("save l1:12 [c a], " + a)
+			r.beats("l1", 13)
+			r.brings("list on l1:12")
+			r.hears(changedList("l1", 13, run.topics...))
+			r.wishes(run.topic, run.ends)
+			r.brings(run.goes)
+			r.saves()
+			r.brings(run.says)
+		})
 	}
 }

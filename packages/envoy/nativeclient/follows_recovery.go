@@ -118,8 +118,8 @@ func (f *follows) adopt(r *native.SessionListResult, n followNews, now time.Time
 	if r.Gap != nil && !f.gapped[r.List.SessionListBase] {
 		g := *r.Gap
 		n.gap = &g
-		n.followsSlept = f.listWasAsked
-		n.listAskIsOver = f.listWasAsked
+		n.recovery = f.recovering
+		n.followsSlept, n.listAskIsOver = f.recovering != 0, f.recovering != 0
 		f.gapped[r.List.SessionListBase] = true
 	}
 	f.tell(n)
@@ -136,18 +136,48 @@ func (f *follows) noList(r *native.SessionListResult, paused boxCall, now time.T
 		f.call = paused
 		return
 	}
-	f.noListIn = f.sign
-	remember := f.base != nil && f.latest.at != nil && *f.latest.at == *f.base && f.latest.cameBy == r.CameBy
-	if remember {
-		has := f.latest
-		f.tell(followNews{listWasAsked: true, marker: &has})
-	} else {
+	if f.fresh {
 		f.asksHost, f.asked = true, false
+		return
+	}
+	f.recoveries++
+	f.recovering = f.recoveries
+	f.dropsOldEnds(now)
+	n := followNews{listWasAsked: true}
+	if f.base != nil && f.latest.at != nil && *f.latest.at == *f.base && f.latest.cameBy == r.CameBy {
+		has := f.latest
+		n.marker = &has
+	}
+	f.tell(n)
+}
+
+func (f *follows) recovers(n *followNews, now time.Time) {
+	if n.marker != nil {
+		f.sendsWhole(n.marker.topics, now)
+		return
+	}
+	f.asksHost, f.asked = true, false
+}
+
+func (f *follows) dropsOldEnds(now time.Time) {
+	if f.dropsEnds(func(n *followNews) bool { return n.recovery != f.recovering }) {
+		f.newsAt = now
 	}
 }
 
+func (f *follows) dropsEnds(isOld func(*followNews) bool) (wasNext bool) {
+	at := 0
+	if f.given {
+		at = 1
+	}
+	kept := slices.DeleteFunc(slices.Clone(f.news[at:]), func(n *followNews) bool { return n.listAskIsOver && n.gap == nil && isOld(n) })
+	wasNext = at < len(f.news) && (len(kept) == 0 || kept[0] != f.news[at])
+	f.news = append(slices.Clone(f.news[:at]), kept...)
+	return wasNext
+}
+
 func (f *follows) recoveryOpen() bool {
-	return f.reconcile.is || f.hasWhole || f.asksHost || f.adoption != nil || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.marker != nil || n.gone })
+	return f.reconcile.is || f.hasWhole || f.asksHost || f.adoption != nil || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.listWasAsked || n.gone })
 }
 
 func (f *follows) foreignRights() bool {
@@ -196,7 +226,7 @@ func (f *follows) mail() followMail {
 	m := followMail{
 		reads: f.online && !f.ending && !f.owes.is && !f.signs.is,
 		sign:  f.sign, first: f.first,
-		slept: f.listWasAsked && !f.pendingGap() && !slices.ContainsFunc(f.news, func(n *followNews) bool { return n.listAskIsOver }),
+		slept: f.recovering != 0,
 	}
 	for _, n := range f.news {
 		if n.gap != nil && !slices.Contains(m.answerGaps, n.gap.GapID) {
@@ -213,26 +243,18 @@ func (f *follows) pendingGap() bool {
 	return slices.ContainsFunc(f.news, func(n *followNews) bool { return n.gap != nil }) || f.adoption != nil && f.adoption.result.Gap != nil
 }
 
-func (f *follows) firstPage(hasNewGap bool, now time.Time) {
-	f.pagedIn = f.sign
-	if f.mail().reads && f.listWasAsked && !hasNewGap && !f.pendingGap() && !slices.ContainsFunc(f.news, func(n *followNews) bool { return n.listAskIsOver }) {
-		f.tell(followNews{listAskIsOver: true})
-	}
-}
-
-func (f *follows) sleptGapIsSaved(now time.Time) {
-	if f.hasWhole || f.asksHost || f.adoption != nil || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.marker != nil }) || f.pagedIn <= f.noListIn && !f.pendingGap() {
-		f.listWasAsked = true
-		f.tell(followNews{listWasAsked: true})
+func (f *follows) recordIsRead(isRead bool) {
+	if !isRead {
+		f.dropsEnds(func(*followNews) bool { return true })
 		return
 	}
-	if !f.pendingGap() {
-		f.listWasAsked = false
+	if f.recovering != 0 && f.mail().reads && !f.pendingGap() && !slices.ContainsFunc(f.news, func(n *followNews) bool { return n.listAskIsOver }) {
+		f.tell(followNews{listAskIsOver: true, recovery: f.recovering})
 	}
 }
 
 func (f *follows) confirms(h followBeat) bool {
-	if !f.online || !h.listRead || h.gaps || h.answers != f.answers || f.known.at == nil || f.adoption != nil || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.list != nil || n.marker != nil }) {
+	if !f.online || !h.listRead || h.gaps || h.answers != f.answers || f.known.at == nil || f.adoption != nil || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.list != nil || n.listWasAsked }) {
 		return false
 	}
 	return h.list.logID == f.known.at.LogID && h.list.seq == f.known.at.ListSeq && h.write == f.known.at.Write
