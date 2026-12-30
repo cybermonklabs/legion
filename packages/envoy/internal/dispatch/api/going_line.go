@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -80,9 +81,9 @@ func (s *server) readFirstLine(ctx context.Context, decider *Decider, words stri
 		}
 		return result.Answers, nil
 	}
-	var shown question.Page
+	var shown going.Page
 	if page != nil {
-		shown = question.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block}
+		shown = going.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block}
 	}
 	return s.readLine(ctx, decide, words, shown)
 }

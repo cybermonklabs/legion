@@ -2,9 +2,9 @@ package question
 
 import (
 	"encoding/json"
-	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 )
 
 // The first lines of the command bar. Each says what Enter on the person's words does.
@@ -29,12 +29,6 @@ const (
 // words to ask for that write, or its confidence where the answer gives no probabilities. Below it
 // the reading is too unsure to put a plan on top, and the words read as asking for no write.
 const SureWrite = 0.7
-
-// Page is the page of the command bar when the person typed: its path, and the project, the issue
-// and the selected block that the bar names with it.
-type Page struct {
-	Path, Project, Issue, Block string
-}
 
 // LineQuestions are the typed questions that read the first line from a person's words, asked
 // together against LineState: what the words ask Dispatch to write, whether they tell the assistant
@@ -76,38 +70,9 @@ func Asks(found map[string]agentloop.Decision) bool { return decisions(found).ye
 
 // LineState is the state that LineQuestions are asked against: the words as request, and the page
 // they were typed on in words.
-func LineState(words string, page Page) json.RawMessage {
-	state, _ := json.Marshal(map[string]string{"request": words, "page": page.words()})
+func LineState(words string, page going.Page) json.RawMessage {
+	state, _ := json.Marshal(map[string]string{"request": words, "page": page.Words()})
 	return state
-}
-
-func (p Page) words() string {
-	parts := strings.Split(strings.Trim(p.Path, "/"), "/")
-	var said string
-	switch {
-	case p.Path == "" && p.Issue != "":
-		said = "the page of issue " + p.Issue
-	case p.Path == "" && p.Project != "":
-		said = "the page of project " + p.Project
-	case p.Path == "" || p.Path == "/":
-		said = "the home page"
-	case len(parts) == 1 && parts[0] == "agents":
-		said = "the list of agent sessions"
-	case len(parts) == 2 && parts[0] == "projects":
-		said = "the page of project " + parts[1]
-	case len(parts) == 3 && parts[0] == "projects" && parts[2] == "issues":
-		said = "the issue list of project " + parts[1]
-	case len(parts) == 2 && parts[0] == "issues":
-		said = "the page of issue " + parts[1]
-	case len(parts) == 4 && parts[0] == "issues" && parts[2] == "artifacts":
-		said = "the document " + parts[3] + " of issue " + parts[1]
-	default:
-		said = "the page " + p.Path
-	}
-	if p.Block != "" {
-		said += ", with its block " + p.Block + " selected"
-	}
-	return said
 }
 
 // ReadLine reads the answers to LineQuestions. The words ask for the write that WritesID chooses

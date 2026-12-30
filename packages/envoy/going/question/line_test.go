@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 )
 
 func chose(option string, probability float64) agentloop.Decision {
@@ -99,28 +100,12 @@ func TestTheLineQuestionsOfferWhatReadLineReads(t *testing.T) {
 }
 
 func TestTheLineStateGivesTheWordsAndThePageInWords(t *testing.T) {
-	for _, row := range []struct {
-		page Page
-		want string
-	}{
-		{Page{Path: "/"}, "the home page"},
-		{Page{}, "the home page"},
-		{Page{Project: "DEMO", Issue: "DEMO-12"}, "the page of issue DEMO-12"},
-		{Page{Project: "DEMO"}, "the page of project DEMO"},
-		{Page{Path: "/agents"}, "the list of agent sessions"},
-		{Page{Path: "/projects/DEMO", Project: "DEMO"}, "the page of project DEMO"},
-		{Page{Path: "/projects/DEMO/issues", Project: "DEMO"}, "the issue list of project DEMO"},
-		{Page{Path: "/issues/DEMO-12", Project: "DEMO", Issue: "DEMO-12"}, "the page of issue DEMO-12"},
-		{Page{Path: "/issues/DEMO-12/artifacts/spec-md", Project: "DEMO", Issue: "DEMO-12"}, "the document spec-md of issue DEMO-12"},
-		{Page{Path: "/issues/DEMO-12/artifacts/spec-md", Issue: "DEMO-12", Block: "b-r3"}, "the document spec-md of issue DEMO-12, with its block b-r3 selected"},
-		{Page{Path: "/settings/models"}, "the page /settings/models"},
-	} {
-		var state map[string]string
-		if err := json.Unmarshal(LineState("close it", row.page), &state); err != nil {
-			t.Fatal(err)
-		}
-		if state["request"] != "close it" || state["page"] != row.want || len(state) != 2 {
-			t.Errorf("the state for %+v is %v, want the words as request and the page as %q", row.page, state, row.want)
-		}
+	page := going.Page{Path: "/issues/DEMO-12/artifacts/spec-md", Issue: "DEMO-12", Block: "b-r3"}
+	var state map[string]string
+	if err := json.Unmarshal(LineState("close it", page), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state["request"] != "close it" || state["page"] != page.Words() || len(state) != 2 {
+		t.Errorf("the state for %+v is %v, want the words as request and the page as %q", page, state, page.Words())
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -388,7 +389,7 @@ func TestTheFirstLineIsAskWhenTheReadingOfTheWordsPanicsOrFails(t *testing.T) {
 				question.InstructsID: {Type: "noul", Noul: 1}, question.AsksID: {Type: "noul"}}, errors.New("the decision model is down")
 		},
 	} {
-		line, decided := question.FirstLine((&server{}).readLine(t.Context(), decide, "is the gate shut", question.Page{}))
+		line, decided := question.FirstLine((&server{}).readLine(t.Context(), decide, "is the gate shut", going.Page{}))
 		if got, want := (goingLine{Line: line, Decided: decided}), (goingLine{Line: question.LineAsk}); got != want {
 			t.Errorf("when the reading of the words %s the first line is %+v, want %+v", name, got, want)
 		}
