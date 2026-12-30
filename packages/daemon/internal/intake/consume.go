@@ -1299,10 +1299,6 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 				}
 			}
 			reading.beginning.Lock()
-			if running.Err() != nil {
-				reading.beginning.Unlock()
-				return
-			}
 			if err == nil {
 				consuming, err = begin(consumer)
 			}
