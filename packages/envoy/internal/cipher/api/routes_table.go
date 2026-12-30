@@ -114,9 +114,10 @@ const (
 	// group-owned secret, and the sync that reads the identity provider alone holds it, under a
 	// name of its own, group-sync, which holds nothing else.
 	setsGroups
-	// servesSessions is telling the broker that the caller is about to serve a session on its old mail
-	// path (oauthwire.FormServes), which stores that path for a session without one. It is a word of a
-	// request that readsTokensBack already admits, so the handler asks for it and no route declares it.
+	// servesSessions is telling the broker that the caller is about to serve a session on its
+	// old mail path (oauthwire.FormServes), which stores that path for a session without one.
+	// It is a word of a request that readsTokensBack already admits, so the handler asks for it
+	// and no route declares it.
 	servesSessions
 )
 

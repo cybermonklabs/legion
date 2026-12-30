@@ -197,19 +197,22 @@ type Config struct {
 	// Either token is refused if it lives longer than an hour from its issue, as a service's login
 	// token is. A project's default Google accounts and Google-managed service agents are refused here
 	// as they are in BROKER_VM_SERVICES, since a token from one proves nothing about which machine is
-	// asking. The caller's name decides what the account may do, and the broker knows six: dispatch
-	// reaches every one of those routes but the grant log and the group members route, the ten
-	// Dispatch's server relays a person's decisions and reads through as well as introspection and
-	// every App operation;
-	// listener reaches introspection alone, since the Envoy listener reads a token back and relays
-	// no decision, and may say there which session it is about to serve; token-reader reaches
-	// introspection alone too, for every other service that reads a token back; access-review reaches
-	// GET /v1/grant-log alone, which answers every audit row of a closed period, so whoever runs the
-	// quarterly review reads the whole trail and can decide nothing, release no secret value and write
-	// no row; legion-daemond, the Legion daemons'
-	// service, reaches the App operations that read the App and its installations alone
-	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App); and group-sync, the sync that tells the
-	// broker every group's members, reaches PUT /v1/groups alone. Dispatch's server is deliberately
+	// asking. The caller's name decides what the account may do, and the broker knows six:
+	// dispatch reaches every one of those routes but the grant log and the group members route:
+	// the 13 routes whose rows in api.routes need relaysDecisions, POST /v1/oauth/revoke among
+	// them, through which Dispatch's server relays a person's decisions and reads what a person
+	// has to decide, as well as both introspection routes and every App operation; listener
+	// reaches the two introspection routes alone, since the Envoy listener reads a token back
+	// and relays no decision, and may say which session it is about to serve, but only at
+	// POST /v1/oauth/introspect, as the batch route takes no envoy_serves; token-reader
+	// reaches the two introspection routes alone too, for every other service that reads a
+	// token back; access-review reaches GET /v1/grant-log alone, which answers every audit row
+	// of a closed period, so whoever runs the quarterly review reads the whole trail and can
+	// decide nothing, release no secret value and write no row; legion-daemond, the Legion
+	// daemons' service, reaches the App operations that read the App and its installations
+	// alone (BROKER_GITHUB_APP_OPERATIONS binds it to its App); and group-sync, the sync that
+	// tells the broker every group's members, reaches PUT /v1/groups alone. Dispatch's server
+	// is deliberately
 	// not given the grant log: it already holds approval authority over every person's secrets, and
 	// the review is a reader, so the two stay separate names and separate accounts. A name the
 	// broker does not know refuses the boot naming it and the names it knows, so a typo never
@@ -249,10 +252,10 @@ type Config struct {
 	// reaches the tokens minted after it, every earlier one ending within
 	// BROKER_ACCESS_TOKEN_SECONDS, and a broker of a build older than this setting neither records
 	// nor checks one: the binding holds once every replica runs this build. The boot refuses,
-	// naming the entry: an entry of another form; an account no exchange entry lists; an API account
-	// BROKER_API_ACCOUNTS does not list, or lists under a name that reads no token back
-	// (access-review); an account bound twice; and an API account, or nats, named twice for one
-	// account.
+	// naming the entry: an entry of another form; an account no exchange entry lists; an API
+	// account BROKER_API_ACCOUNTS does not list, or lists under a name that reads no token back
+	// (access-review, group-sync or legion-daemond); an account bound twice; and an API
+	// account, or nats, named twice for one account.
 	// Introspectors is keyed by the account whose tokens it binds, each answering the listed
 	// accounts that read them back, in the order given. Unset, no token is bound.
 	Introspectors map[identity.Account][]identity.Account

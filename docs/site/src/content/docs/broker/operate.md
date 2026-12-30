@@ -237,17 +237,31 @@ the broker itself ([Approval sign-in](#approval-sign-in)). A deployment that has
 its people sign in sets `BROKER_SIGNIN=off` instead, and that broker approves nothing
 ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)).
 
-A caller's **name** decides which of those routes its account reaches, so listing an account is not one authority but a choice between them.
+A caller's **name** decides which of those routes its account reaches, so listing an account is
+not one authority but a choice between them.
 The broker knows six names: `dispatch`, which reaches every route Dispatch's server calls
-— the approval, denial, revocation and listing routes, `POST /v1/oauth/revoke`, `POST /v1/oauth/introspect`, `POST /v1/oauth/introspect/batch`, and every operation of `POST /v1/github/app-operations`;
-`listener`, the Envoy listener, which reaches the two introspection routes alone and may say there which session it is about to serve ([A session's mail path](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#a-sessions-mail-path));
-`token-reader`, which reaches the same two routes, for any other resource server that reads the broker's access tokens;
-`access-review`, which reaches `GET /v1/grant-log` alone, for the quarterly review that reads the broker's record of who asked for what and who said yes, and changes nothing in it;
-`legion-daemond`, the Legion daemons' service, which reaches the App operations that read the App and its installations alone ([GitHub App operations](/legion/broker/concepts/#github-app-operations));
-and `group-sync`, which reaches `PUT /v1/groups` alone, for the sync that tells the broker every group's members ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
+— the approval, denial, revocation and listing routes, `POST /v1/oauth/revoke`,
+`POST /v1/oauth/introspect`, `POST /v1/oauth/introspect/batch`, and every operation of
+`POST /v1/github/app-operations`;
+`listener`, the Envoy listener, which reaches the two introspection routes alone and may say which
+session it is about to serve, at `POST /v1/oauth/introspect` alone (`envoy_serves=legacy` beside
+`envoy_path=stored`; [A session's mail
+path](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#a-sessions-mail-path));
+`token-reader`, which reaches the same two routes, for any other resource server that reads the
+broker's access tokens;
+`access-review`, which reaches `GET /v1/grant-log` alone, for the quarterly review that reads the
+broker's record of who asked for what and who said yes, and changes nothing in it;
+`legion-daemond`, the Legion daemons' service, which reaches the App operations that read the App
+and its installations alone
+([GitHub App operations](/legion/broker/concepts/#github-app-operations));
+and `group-sync`, which reaches `PUT /v1/groups` alone, for the sync that tells the broker every
+group's members ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
 One name may be listed for several accounts, as each project's daemon is.
 The grant log is no part of what any name but `access-review` carries.
-A listed caller on a route its name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming the caller and the route, and an entry naming a caller the broker does not know refuses the start, naming that name and the names it knows, so a typo cannot quietly produce a caller that reaches nothing.
+A listed caller on a route its name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming
+the caller and the route, and an entry naming a caller the broker does not know refuses the start,
+naming that name and the names it knows, so a typo cannot quietly produce a caller that reaches
+nothing.
 
 Every active scalar introspection answer includes `valid_for`, a nonnegative whole number of
 seconds, after the token and hold checks.
@@ -350,8 +364,9 @@ minted after it, and a broker of an earlier build neither records nor checks one
 once every replica runs this release. The boot logs `introspection bindings` with the number of
 bound entries, and one `introspection binding` line for each, `nats` spelled as written. It refuses
 to start, naming the entry, on an entry of another form, an account no exchange entry lists, an API
-account `BROKER_API_ACCOUNTS` does not list or lists as `access-review`, which reads no token back,
-an account bound twice, and an API account, or `nats`, named twice for one account.
+account `BROKER_API_ACCOUNTS` does not list or lists as `access-review`, `group-sync` or
+`legion-daemond`, none of which reads a token back, an account bound twice, and an API account, or
+`nats`, named twice for one account.
 
 While `BROKER_NATS_URLS` enables the auth service, also set `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
