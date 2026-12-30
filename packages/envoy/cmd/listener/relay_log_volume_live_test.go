@@ -283,6 +283,7 @@ func runVolumeLifecycle(t *testing.T, binary string, observe bool) volumeLifecyc
 	const after = "ses_volume_after_rebind"
 	standIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), after, listenertest.Done)
 	registerAsTheClientDoes(t, a.Port, consumerRegistration(after, "epoch-1"))
+	(&listenerProcess{Process: b.Process, port: b.Port}).awaitSessionMachine(t, after, machineA)
 	requireFrameOf(t, standIn, publisher, after, "a frame after the rebind")
 	awaitVolumeSettled(t, publisher, after)
 	return volumeLifecycle{ordinary: ordinary, rebind: window.close(t)}
