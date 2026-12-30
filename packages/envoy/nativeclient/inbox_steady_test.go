@@ -60,7 +60,7 @@ func (w *mailWorld) settlesCall(c airCall, status string) {
 	w.box.refusalAnswered(c.ofID, c.number, &native.SessionCallAnswer[native.SessionRefuseResult]{Result: &native.SessionRefuseResult{Status: status}}, w.now)
 }
 
-func steadyAnswers(verb string) []steadyAnswer {
+func steadyMailAnswers(verb string) []steadyAnswer {
 	const inAMinute, inTen = 4, 22
 	otherOf := map[string]string{storeOne: storeTwo, storeTwo: storeOne}
 	refusal := func(code string, waitMs uint64) func(*mailWorld, airCall) {
@@ -231,7 +231,7 @@ func TestInbox_NoCallGoesRoundWhileAnAnswerStaysWrong(t *testing.T) {
 	var alone [][]heldAnswer
 	var pairs [][]heldAnswer
 	for _, verb := range []string{"read", "receipt", "refusal"} {
-		for _, answer := range steadyAnswers(verb) {
+		for _, answer := range steadyMailAnswers(verb) {
 			for _, late := range []bool{false, true} {
 				alone = append(alone, []heldAnswer{{verb, late, answer}})
 			}
