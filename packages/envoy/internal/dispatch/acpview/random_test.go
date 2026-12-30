@@ -149,7 +149,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 	for _, at := range places {
 		at.log, at.picture = l.log, noPicture
 		records, size := kept(at)
-		if records > 2*source.rows+rowsInAReply || size > forgottenText+2*source.rows*contracts.AgentStreamToolChars {
+		if records > 2*source.rows+rowsInAReply || size > 512<<10+2*source.rows*contracts.AgentStreamToolChars {
 			t.Errorf("a reading for the rows before line %d of a turn that ends at %d, with %d given, keeps %d records and %d bytes", at.line, at.to, at.offset, records, size)
 		}
 	}
