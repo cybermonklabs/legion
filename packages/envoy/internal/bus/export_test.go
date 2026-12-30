@@ -76,6 +76,10 @@ var UnreadableCount = unreadableCount
 
 const UnreadableSubjectLine = unreadableSubjectLine
 
+func WithUndeclaredReadersRefused() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.storeReplies.undeclared = false })
+}
+
 func WithBeforeRequestFlush(before func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.beforeRequestFlush = before })
 }

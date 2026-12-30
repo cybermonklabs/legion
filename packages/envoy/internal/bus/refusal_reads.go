@@ -188,6 +188,11 @@ func (r refusalReads) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, op
 }
 
 func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+	if cfg != nil && cfg.DeliverSubject != "" {
+		if err := r.owner.refusesReader(stream, cfg.DeliverSubject); err != nil {
+			return nil, err
+		}
+	}
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.ConsumerInfo, error) {
 		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
 			return r.JetStreamContext.AddConsumer(stream, cfg, opts...)
@@ -324,6 +329,11 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 	name := cmp.Or(config.Name, config.Durable)
 	if name == "" {
 		return nil, nats.ErrConsumerNameRequired
+	}
+	if config.DeliverSubject != "" {
+		if err := c.refusesReader(stream, config.DeliverSubject); err != nil {
+			return nil, err
+		}
 	}
 	data, err := consumerActionBody(stream, &config, "update")
 	if err != nil {

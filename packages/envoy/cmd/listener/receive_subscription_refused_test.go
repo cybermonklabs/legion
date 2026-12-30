@@ -18,9 +18,12 @@ import (
 
 func TestARefusedDurableSubscriptionIsNotActive(t *testing.T) {
 	t.Parallel()
-	const subject = "refused.durable.delivery"
+	const subject = "_INBOX.refused"
 	seed, public := testnats.User(t)
-	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", "$KV.>", contracts.RoleTopicPrefix+">"), []string{"-js"}, false)
+	uri := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}},
+		Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>", "$KV.>", contracts.RoleTopicPrefix + ">"}, Deny: []string{subject}},
+	}}).URL()
 	timing := testReceiveTiming()
 	timing.alarmAfter = 200 * time.Millisecond
 	rig := newReceiverRigAs(t, uri, uri, seed, "box-refused-subscription", "refused-pod", func(_ context.Context, _ *natsgo.Msg) {
