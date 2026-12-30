@@ -164,6 +164,17 @@ function readsRolePlanNeeds(reading: BlockPointerReading | undefined): boolean {
   );
 }
 
+const REQUIREMENT_NODE_ADDRESS =
+  /^dispatch:\/\/requirement\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function isRequirementNodeAddress(value: string): boolean {
+  return REQUIREMENT_NODE_ADDRESS.test(value);
+}
+
+function readsRequirementNodes(reading: BlockPointerReading | undefined): boolean {
+  return reading?.type === "plan_task" && reading.attribute === "serves";
+}
+
 function isIssueOrDefaultTask(value: string): boolean {
   const prefix = "dispatch://";
   if (!value.startsWith(prefix) || hasControlCharacter(value)) return false;
@@ -200,11 +211,15 @@ export function blockPointerValueProblem(
   return blockPointersProblem(value.split(" "), reading);
 }
 
+const BLOCK_REFERENCE_FORMS =
+  "dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>";
+
 export function blockPointersProblem(
   values: readonly string[],
   reading?: BlockPointerReading
 ): string | undefined {
   const allowIssueNeeds = readsRolePlanNeeds(reading);
+  const allowRequirementNodes = readsRequirementNodes(reading);
   const seen = new Set<string>();
   for (const value of values) {
     const item = itemBlockKind(value);
@@ -214,12 +229,16 @@ export function blockPointersProblem(
     }
     if (
       parseCanonicalBlockReference(value) === undefined &&
-      !(allowIssueNeeds && isIssueOrDefaultTask(value))
+      !(allowIssueNeeds && isIssueOrDefaultTask(value)) &&
+      !(allowRequirementNodes && isRequirementNodeAddress(value))
     ) {
+      if (allowRequirementNodes) {
+        return `${JSON.stringify(value)} is not a block reference as Dispatch writes one: ${BLOCK_REFERENCE_FORMS}, nor a requirement of an issue's conversation tree: dispatch://requirement/<uuid>, the uuid in lower case`;
+      }
       if (allowIssueNeeds) {
         return `${JSON.stringify(value)} must name a canonical document block, issue, or default task (dispatch://<ISSUE>/tasks/default/<task>)`;
       }
-      return `${JSON.stringify(value)} is not a block reference as Dispatch writes one: dispatch://<ISSUE>/spec#b-<id>, or dispatch://<ISSUE or PROJECT>/artifact/<slug>#b-<id>, the id percent-encoded in upper-case hex except ASCII letters, digits and -, optionally pinned @v<N>`;
+      return `${JSON.stringify(value)} is not a block reference as Dispatch writes one: ${BLOCK_REFERENCE_FORMS}`;
     }
     if (seen.has(value)) {
       return `names ${JSON.stringify(value)} twice`;

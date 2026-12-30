@@ -1,4 +1,7 @@
-import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
+import {
+  isRequirementNodeAddress,
+  parseBlockPointerValue,
+} from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -36,7 +39,14 @@ import { type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model"
 
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
   const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
-  return typeof value === "string" ? (parseBlockPointerValue(value) ?? []) : [];
+  return typeof value === "string"
+    ? (parseBlockPointerValue(value, {
+        type: block.type,
+        attribute: name,
+        attrs: undefined,
+        issueTreeCreatableSince: undefined,
+      }) ?? [])
+    : [];
 }
 
 function BlockLink({
@@ -290,7 +300,13 @@ function Tasks({
   }, [artifact, data]);
   const names = useMemo(() => {
     const refs: string[] = [];
-    for (const task of tasks) refs.push(task.reference, ...task.serves, ...task.needs);
+    for (const task of tasks) {
+      refs.push(
+        task.reference,
+        ...task.serves.filter((reference) => !isRequirementNodeAddress(reference)),
+        ...task.needs
+      );
+    }
     return referenceTargetsQuery(refs);
   }, [tasks]);
   const named = useQuery({ ...names, ...EVENT_FRESH }).data;
