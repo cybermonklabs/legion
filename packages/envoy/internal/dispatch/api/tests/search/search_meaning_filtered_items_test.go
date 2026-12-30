@@ -3,7 +3,6 @@
 package search_test
 
 import (
-	"regexp"
 	"testing"
 	"time"
 
@@ -45,7 +44,7 @@ func TestTheFilteredPassVisitsNoItemOfAnotherProject(t *testing.T) {
 			of := itemsReads(kind+", "+filter.name, sent, since)
 			of[0].byAuthor = *core.SearchParametersAuthorForTest(&parameters) != ""
 			if of[0].byAuthor && kind == filteredKinds[0] {
-				sent.SQL = regexp.MustCompile(`s\.project_key = (p\.project_key|any\(\$\d+::text\[\]\))`).ReplaceAllString(sent.SQL, "(nullif($0, false) is not null)")
+				sent.SQL = rangeOfAuthor.ReplaceAllString(sent.SQL, "(nullif(s.project_key = $project, false) is not null) and s.kind = $kind")
 				reads = append(reads, &itemsRead{name: "control: the project tested by no index", control: true, sent: sent})
 			}
 			if !of[0].byAuthor && *core.SearchParametersStatusForTest(&parameters) == "" {

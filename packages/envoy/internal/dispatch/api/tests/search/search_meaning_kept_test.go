@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -467,16 +468,18 @@ func (w *keptWorld) mostVectors(t *testing.T, kind, project string) int {
 	if err != nil {
 		t.Fatalf("read the reach of %s's %s vectors: %v", project, kind, err)
 	}
-	return int(core.MeaningWalkBreakEvenVectorsForTest(keptDepth, reach[kind][project].Copies))
+	return int(core.MeaningWalkBreakEvenVectorsForTest(int(w.depth.Load()), reach[kind][project].Copies))
 }
 
 // An issue, ask or message search whose filter keeps few items of a project reads those items'
 // vectors alone: it answers, unmarked, what a server that reads every vector answers, and starts no
 // walk, no count of a walk that ended short and no full read, for an author, a status, a span of
-// dates and, for issues and asks, all of them together. Each issue was made long before the dates
-// its last change lies in. A deleted message whose item and vector are still there is left out. The
-// control is a search of each kind with an index of the listing gone: it walks the project's graph,
-// ends short, reads every vector of the project and answers the same.
+// dates and, for issues and asks, all of them together. So does a filter by an author and a status,
+// or by an author and dates of issues, where the author has more items than the list may hold. Each
+// issue was made long before the dates its last change lies in. A deleted message whose item and
+// vector are still there is left out. The control is a search of each kind with an index of the
+// listing gone: it walks the project's graph, ends short, reads every vector of the project and
+// answers the same.
 func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -496,6 +499,24 @@ func TestAFilterThatKeepsFewItemsReadsThoseItemsAlone(t *testing.T) {
 		}
 		each(t, kind, keptHome, keptFiltersOf(kind), alone(keptHome))
 		each(t, kind, "", keptFilters[at:at+1], alone(""))
+	}
+	for _, kind := range keptKinds {
+		t.Run(kind+", of an author of more items than the list may hold", func(t *testing.T) {
+			defer w.depth.Store(keptDepth)
+			w.depth.Store(2)
+			author := keptFilter{name: "an author", author: true}
+			few := []keptFilter{{name: "an author and a status", author: true, status: true}, keptFilters[len(keptFilters)-1]}
+			if kind == "issue" {
+				few = append(few, keptFilter{name: "an author and a date", author: true, since: keptRecent.Add(9 * time.Minute)})
+			}
+			for _, filter := range few {
+				ids := w.readWhole(t, kind, keptHome, filter)
+				if most, all := w.mostVectors(t, kind, keptHome), len(w.keeps(kind, []string{keptHome}, author)); len(ids) > most || all <= most {
+					t.Fatalf("%s keeps %d of the author's %d rows and the list may hold %d, want the bound between them", filter.name, len(ids), all, most)
+				}
+				w.search(t, w.served, keptReader, kind, keptHome, filter).require(t, ids, kind+" "+core.SearchOutcomeOK, []string{keptHome}, "kept")
+			}
+		})
 	}
 	t.Run("a deleted message", func(t *testing.T) {
 		author, dates := keptFilters[0], keptFilters[2]
@@ -658,6 +679,21 @@ func (r *itemsRead) measure(t *testing.T, database *store.Store) (itemsCost, jso
 
 var itemsRelations = []string{"issues", "search_items"}
 
+var rangeOfAuthor = regexp.MustCompile(strings.NewReplacer("COLUMNS", regexp.QuoteMeta("(s.project_key, s.kind, (s."+store.FilteredPassAuthorIDSQL+"))"), "VALUES", `\([^(),]+, '[a-z]+', q\.author_filter\)`).Replace(
+	`COLUMNS >= \((?P<project>[^(),]+), (?P<kind>'[a-z]+'), q\.author_filter\) and COLUMNS <= VALUES`))
+
+func scansOfAnyProject(t *testing.T, plan json.RawMessage) []string {
+	t.Helper()
+	var scans []string
+	for _, scan := range explaintest.IndexScans(t, plan) {
+		items, issues := strings.HasPrefix(scan.Index, "search_items"), strings.HasPrefix(scan.Index, "issues")
+		if (items || issues) && !strings.Contains(scan.Cond, "project_key") && !(issues && strings.Contains(scan.Cond, "(key = ")) {
+			scans = append(scans, scan.String()+" "+scan.Cond)
+		}
+	}
+	return scans
+}
+
 func (r *itemsRead) requireOwnItems(t *testing.T, plan json.RawMessage) {
 	t.Helper()
 	if r.control {
@@ -667,6 +703,9 @@ func (r *itemsRead) requireOwnItems(t *testing.T, plan json.RawMessage) {
 		if scans := explaintest.ScansWithoutIndexCondOf(t, plan, relation); len(scans) > 0 {
 			t.Errorf("%s reads %s by %v, which starts from no project and no key\n%s", r.name, relation, scans, explaintest.Outline(t, plan))
 		}
+	}
+	if scans := scansOfAnyProject(t, plan); len(scans) > 0 {
+		t.Errorf("%s reads by %v, which name no project\n%s", r.name, scans, explaintest.Outline(t, plan))
 	}
 	items := 0.0
 	for _, scan := range explaintest.ScanReads(t, plan) {
@@ -743,17 +782,23 @@ func TestAFilterPastTheBoundReadsNoVectorOfItsItems(t *testing.T) {
 	}
 }
 
+func keepItemsWithoutWords(t *testing.T, database *store.Store) {
+	t.Helper()
+	apitest.SeedExec(t, database, "drop the word indexes, which no read of items takes", `do $$ declare i record; begin
+		for i in select indexname from pg_indexes where tablename = 'search_items' and indexdef ~ 'USING (bm25|gin)' loop execute format('drop index public.%I', i.indexname); end loop; end $$`)
+	for _, table := range []string{"issues", "search_items", "artifacts", "comments"} {
+		apitest.SeedExec(t, database, "write "+table+" without its triggers", `alter table `+table+` disable trigger user`)
+	}
+}
+
 func requireNoItemOfAnotherProjectVisited(t *testing.T, database *store.Store, kinds []string, home, other string, reads []*itemsRead) {
 	t.Helper()
 	const own, hidden = 500, 12_000
 	const mostRows, mostPages = 4 * own, own / 10
-	apitest.SeedExec(t, database, "drop the word indexes, which no read of items takes, and leave room in those that start with the project", `do $$ declare i record; begin
-		for i in select indexname from pg_indexes where tablename = 'search_items' and indexdef ~ 'USING (bm25|gin)' loop execute format('drop index public.%I', i.indexname); end loop;
+	keepItemsWithoutWords(t, database)
+	apitest.SeedExec(t, database, "leave room in the indexes that start with the project", `do $$ declare i record; begin
 		for i in select indexname from pg_indexes where tablename in ('issues', 'search_items') and indexdef ~ 'USING btree \(project_key' and indexdef !~ 'WHERE' loop
 			execute format('alter index public.%I set (fillfactor = 10)', i.indexname); end loop; end $$`)
-	for _, table := range []string{"issues", "search_items", "artifacts", "comments"} {
-		apitest.SeedExec(t, database, "write "+table+" without its triggers", `alter table `+table+` disable trigger user`)
-	}
 	addItems(t, database, kinds, home, 100_000, own, "z", "alice", "triage", keptMadeAt)
 	apitest.SeedExec(t, database, "build the indexes of issues with that room", `reindex table issues`)
 	apitest.SeedExec(t, database, "build the indexes of items with that room", `reindex table search_items`)
@@ -818,7 +863,7 @@ func TestTheReadOfAFiltersItemsVisitsNoItemOfAnotherProject(t *testing.T) {
 		}
 	}
 	anywhere := w.sent(t, served, tracer, "ask", keptFilters[0])
-	anywhere.SQL = regexp.MustCompile(`s\.project_key = \$\d+`).ReplaceAllString(anywhere.SQL, "(nullif($0, false) is not null)")
+	anywhere.SQL = rangeOfAuthor.ReplaceAllString(anywhere.SQL, "(nullif(s.project_key = $project, false) is not null) and s.kind = $kind")
 	reads = append(reads, &itemsRead{name: "control: the project tested by no index", control: true, sent: anywhere})
 	requireNoItemOfAnotherProjectVisited(t, w.database, keptKinds, keptHome, keptHidden, reads)
 }
@@ -938,6 +983,108 @@ func TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime(t *testing.T) {
 		t.Run(work.name, func(t *testing.T) {
 			requireColdWalkAfter(t, work.kind, work.item)
 		})
+	}
+}
+
+// Nor does a read by an author visit another project's items where they are the cheaper ones to
+// scan: a hidden project holds 7 of 10 items, one author wrote 19 of 20 in each project, and the
+// table lies in the order of kind and time. Each kind's list, below its bound and past it, and the
+// count of comments then scan at most as many items of the kind as the searched project has, with
+// pages that cost what a disk's do and what an SSD's do. The control is the author's list with one
+// test for the project and one for the kind, which PostgreSQL answers from an index that starts with
+// the kind; the check of index conditions finds it too.
+func TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	served, tracer := w.traced(t)
+	served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+		*core.MeaningFilteredBudgetPassRowsForTest(&budget) = math.MaxInt32
+		return budget
+	}
+	const own, hidden = 6_000, 14_000
+	author := keptFilter{name: "an author", author: true}
+	var reads []*itemsRead
+	for _, kind := range append(slices.Clone(keptKinds), "comment") {
+		for _, filter := range []keptFilter{author, {name: "an author and a date", author: true, since: keptNewest}, {name: "an author and a status", author: true, status: true}} {
+			name := kind + ", " + filter.name
+			if kind == "comment" {
+				tracer.take()
+				w.search(t, served, keptReader, kind, keptHome, filter)
+				reads = append(reads, &itemsRead{name: name, sent: tracer.read(t, "/* meaning pass ")})
+				continue
+			}
+			sent := w.sent(t, served, tracer, kind, filter)
+			bound := len(sent.Args) - 1
+			if most, is := sent.Args[bound].(int64); !is || most != int64(w.mostVectors(t, kind, keptHome)) {
+				t.Fatalf("the last argument of %s is %v, want the list's bound", name, sent.Args[bound])
+			}
+			for _, most := range []int64{own / 60, math.MaxInt32} {
+				of := sent
+				of.Args = slices.Clone(sent.Args)
+				of.Args[bound] = most
+				reads = append(reads, &itemsRead{name: fmt.Sprintf("%s, at most %d", name, most), sent: of})
+			}
+			if filter == author {
+				apart := reads[len(reads)-1].sent
+				apart.SQL = rangeOfAuthor.ReplaceAllString(apart.SQL, "s.project_key = $project and s.kind = $kind")
+				reads = append(reads, &itemsRead{name: "control: " + name + ", the project and the kind tested apart", control: true, sent: apart})
+			}
+		}
+	}
+	keepItemsWithoutWords(t, w.database)
+	kinds := append(slices.Clone(keptKinds), "comment")
+	for _, in := range []struct {
+		project string
+		items   int
+	}{{keptHidden, hidden}, {keptHome, own}} {
+		addItems(t, w.database, kinds, in.project, 100_000, in.items/20, "z", "alice", "triage", keptMadeAt)
+		addItems(t, w.database, kinds, in.project, 200_000, in.items*9/10, "z", keptAuthor, "triage", keptMadeAt)
+		addItems(t, w.database, kinds, in.project, 300_000, in.items/20, "z", keptAuthor, keptStatus, keptNewest)
+	}
+	apitest.SeedExec(t, w.database, "an index in the order of kind and time", `create index items_by_kind on search_items (kind, written_at, id)`)
+	apitest.SeedExec(t, w.database, "lay the items out in that order", `cluster search_items using items_by_kind`)
+	apitest.SeedExec(t, w.database, "drop that index", `drop index items_by_kind`)
+	if _, err := w.database.Pool.Exec(t.Context(), `vacuum (analyze) issues, issue_list_times, search_items, comments`); err != nil {
+		t.Fatalf("vacuum the listed tables: %v", err)
+	}
+	most := map[string]float64{}
+	rows, err := w.database.Pool.Query(t.Context(), `select kind, count(*)::float8 from search_items where project_key = $1 group by kind`, keptHome)
+	if err != nil {
+		t.Fatalf("count the project's items: %v", err)
+	}
+	var kind string
+	var items float64
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &items}, func() error { most[kind] = items; return nil }); err != nil {
+		t.Fatalf("count the project's items: %v", err)
+	}
+	for _, cost := range []string{"4", "1.1"} {
+		strayed := 0
+		for _, read := range reads {
+			of := read.sent
+			of.settings = append(slices.Clone(of.settings), "set local random_page_cost = "+cost)
+			plan := of.plan(t, w.database)
+			kind, _, _ := strings.Cut(strings.TrimPrefix(read.name, "control: "), ",")
+			visited := 0.0
+			for _, scan := range explaintest.ScanReads(t, plan) {
+				if scan.Relation == "search_items" {
+					visited = max(visited, scan.RowsRead)
+				}
+			}
+			t.Logf("%s, a random page at %s: a scan visits %.0f of the %.0f items of the project", read.name, cost, visited, most[kind])
+			read.requireOwnItems(t, plan)
+			switch {
+			case read.control && visited > most[kind]:
+				strayed++
+				if len(scansOfAnyProject(t, plan)) == 0 {
+					t.Errorf("%s, a random page at %s: a scan visits %.0f items, and each index condition names a project\n%s", read.name, cost, visited, explaintest.Outline(t, plan))
+				}
+			case !read.control && (visited == 0 || visited > most[kind]):
+				t.Errorf("%s, a random page at %s: a scan visits %.0f items, want some and at most the %.0f of the project\n%s", read.name, cost, visited, most[kind], explaintest.Outline(t, plan))
+			}
+		}
+		if cost == "1.1" && strayed == 0 {
+			t.Errorf("control: with the project and the kind tested apart, a random page at %s, no list visits more items than the project has, so this data cannot show such a read", cost)
+		}
 	}
 }
 

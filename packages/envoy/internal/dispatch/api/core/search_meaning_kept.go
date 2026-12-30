@@ -69,7 +69,7 @@ func (q *meaningQueue) endKept(item *meaningItem, outcome meaningFilteredOutcome
 	}
 }
 
-func (a meaningItemArm) keptItems(filters meaningFilters, gate, project string) string {
+func (a meaningItemArm) keptItems(filters meaningFilters, gate, project, most string) string {
 	when := func(filter meaningFilters, test string) []string {
 		if filters&filter == 0 {
 			return nil
@@ -83,29 +83,47 @@ func (a meaningItemArm) keptItems(filters meaningFilters, gate, project string) 
 		return "\n   where " + strings.Join(append([]string{gate}, tests...), "\n     and ")
 	}
 	kind, ofIssues := "'"+SearchIndexedKinds[a.arm.search]+"'", a.arm == meaningVectorIssueArm
-	items := []string{"s.project_key = " + project, "s.kind = " + kind}
-	issues := append([]string{"i.project_key = " + project}, when(meaningFilterStatus, "i.status = q.status_filter")...)
+	issues, dates := when(meaningFilterStatus, "i.status = q.status_filter"), written("s.written_at")
 	if ofIssues {
-		issues = append(issues, written("i.updated_at")...)
-	} else {
-		for _, test := range written("s.written_at") {
+		issues, dates = append(issues, written("i.updated_at")...), nil
+	}
+	leadIssues := len(issues) > 0
+	issues = append([]string{"i.project_key = " + project}, issues...)
+	perIssue := func(more ...string) string {
+		items := []string{"s.project_key = " + project, "s.kind = " + kind, "s.issue_key = i.key"}
+		for _, test := range slices.Concat(when(meaningFilterAuthor, meaningItemsAuthorTest), dates) {
 			items = append(items, meaningVectorTestNeutral(test))
 		}
+		return "select s.id, " + meaningListedIssueFromHeap + "\n    from issues i cross join q\n    cross join lateral (select s.id from search_items s where " +
+			strings.Join(items, " and ") + " offset 0) s" + where(slices.Concat(more, issues)...)
 	}
 	switch {
+	case filters&meaningFilterAuthor != 0 && leadIssues:
+		mine := a.arm.name + "_kept_of_author"
+		count := "(select count(*) from " + mine + ")"
+		return "with " + mine + " as materialized (\n    select s.id, s.issue_key, s.written_at\n      from search_items s, q" + where(meaningItemsOfAuthor(project, kind)) +
+			"\n     limit " + most + " + 1\n  )\n  select s.id, i.not_from_an_index_alone\n    from " + mine + " s cross join q\n    cross join lateral (select " + meaningListedIssueFromHeap +
+			" from issues i where " + strings.Join(append([]string{"i.key = s.issue_key"}, issues...), " and ") + " offset 0) i" +
+			where(append([]string{count + " <= " + most}, dates...)...) + "\n  union all\n  " + perIssue(count+" > "+most)
 	case filters&meaningFilterAuthor != 0:
-		items = append(items, "(s."+store.FilteredPassAuthorIDSQL+") = q.author_filter")
-		if len(issues) == 1 {
-			return "select s.id\n    from search_items s, q" + where(items...)
+		tests := []string{meaningItemsOfAuthor(project, kind)}
+		for _, test := range dates {
+			tests = append(tests, meaningVectorTestNeutral(test))
 		}
-		return "select s.id, " + meaningListedIssueFromHeap + "\n    from search_items s cross join q\n    join issues i on i.key = s.issue_key" + where(slices.Concat(items, issues)...)
+		return "select s.id\n    from search_items s, q" + where(tests...)
 	case ofIssues:
 		return "select i.key as id, " + meaningListedIssueFromHeap + "\n    from issues i, q" + where(issues...)
-	case filters&meaningFilterStatus != 0:
-		return "select s.id, " + meaningListedIssueFromHeap + "\n    from issues i cross join q\n    cross join lateral (select s.id from search_items s where " +
-			strings.Join(append(items, "s.issue_key = i.key"), " and ") + " offset 0) s" + where(issues...)
+	case leadIssues:
+		return perIssue()
 	}
 	return "select s.id\n    from search_items s, q" + where(meaningItemsWritten(filters, project, kind)) + "\n   order by " + meaningItemsWrittenOrder
+}
+
+const meaningItemsAuthorTest = "(s." + store.FilteredPassAuthorIDSQL + ") = q.author_filter"
+
+func meaningItemsOfAuthor(project, kind string) string {
+	columns, values := "(s.project_key, s.kind, (s."+store.FilteredPassAuthorIDSQL+"))", "("+project+", "+kind+", q.author_filter)"
+	return columns + " >= " + values + " and " + columns + " <= " + values + " and " + meaningItemsAuthorTest
 }
 
 const meaningItemsWrittenOrder = "s.project_key, s.kind, s.written_at"
@@ -132,7 +150,7 @@ func (a meaningItemArm) keptStatement(filters meaningFilters) meaningItemStateme
   select ` + store.FilteredPassIndexesCurrentSQL + ` as current
 ),
 ` + items + ` as materialized (
-  ` + a.keptItems(filters, gate, project) + `
+  ` + a.keptItems(filters, gate, project, most) + `
    limit ` + most + ` + 1
 ),
 ` + vectors + ` as materialized (
