@@ -113,6 +113,7 @@ func TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta(t
 	worker.awaitLog(t, sweepFinished)
 
 	for _, role := range []string{"api", "rooms"} {
+		stopRepairBoot(t, servers[role])
 		for _, line := range []string{versionPassCall, versionPassWaiting, sweepFinished} {
 			if servers[role].logged(line) {
 				t.Errorf("the %s process logged a call of the version pass (%s):\n%s", role, line, servers[role].Output.String())

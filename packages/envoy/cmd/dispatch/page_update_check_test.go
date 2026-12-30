@@ -361,13 +361,21 @@ func requireNoCheckedPageRefusal(t *testing.T, id string, processes ...*dispatch
 
 func checkedPageOneLog(t *testing.T, id, message, cause string, processes ...*dispatchProcess) map[string]string {
 	t.Helper()
-	lines := testwait.Until(t, "a process to log the refusal", func() ([]dispatchlog.Line, bool) {
+	refusals := func() []dispatchlog.Line {
 		var lines []dispatchlog.Line
 		for _, p := range processes {
 			lines = append(lines, p.linesMatching(logLine(message, "room", id))...)
 		}
+		return lines
+	}
+	testwait.Until(t, "a process to log the refusal", func() ([]dispatchlog.Line, bool) {
+		lines := refusals()
 		return lines, len(lines) > 0
 	})
+	for _, p := range processes {
+		p.awaitLinesQueuedSoFar(t)
+	}
+	lines := refusals()
 	if len(lines) != 1 {
 		t.Fatalf("the processes logged the refusal %d times, want once:\n%s", len(lines), rawLines(lines))
 	}
