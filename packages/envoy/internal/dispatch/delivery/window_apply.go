@@ -97,9 +97,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if (payload["kind"] == "policy" || envelope.GithubEvent == "repository_ruleset") && !readinessTopic {
 		return windowSource{}, nil
 	}
-	if org, owned, ok := windowOrganizationOf(repos, envelope.Topic); ok {
-		return windowOrganizationSource(org, owned, payload)
-	}
+	_ = windowOrganizationSource // mutation control: the organization's subject is not read as a source
 	if payload["kind"] == "readiness_status" || payload["kind"] == "readiness_check_run" {
 		event := "status"
 		if payload["kind"] == "readiness_check_run" {
