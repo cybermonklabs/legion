@@ -6,25 +6,25 @@ import { AgentStreamPublisher, storedAgentStreamRow } from "../src/agent-stream"
 
 const REPLIES = 200;
 const REPLY_CHARS = 200_000;
-const SLICE_CHARS = 1_024;
+const SLICE_CHARS = 16;
+const CONTROL_BUFFER_BYTES = 8 * 1024 * 1024;
 const SUBJECT = "agentstream.s1.frames";
-const encoder = new TextEncoder();
 
-export type HeapProbeMode = "empty" | "publisher" | "raw" | "substring" | "bytes";
+export type HeapProbeMode = "baseline" | "publisher" | "raw" | "substring" | "bytes";
 
 export interface HeapMeasurement {
   readonly heapChange: number;
   readonly retainedBytes: number;
+  readonly owners: ReturnType<AgentStreamPublisher["retained"]>;
 }
 
 interface ColdReply {
   readonly role: "assistant";
   readonly timestamp: number;
   readonly content: readonly { type: "text"; text: string }[];
-  readonly retainedBodyLength: number;
 }
 
-type RetainedValue = ColdReply | string | Uint8Array;
+type RetainedValue = string | Uint8Array;
 
 function collectedHeapBytes(): number {
   for (let i = 0; i < 3; i++) Bun.gc(true);
@@ -73,70 +73,63 @@ function measureRowFixedBytes(): number {
 }
 
 function coldReply(timestamp: number, mode: HeapProbeMode, retained: RetainedValue[]): ColdReply {
-  let body: string | undefined;
   return {
     role: "assistant",
     timestamp,
     get content() {
-      const source = Buffer.alloc(REPLY_CHARS, 0x78);
+      const source = Buffer.alloc(mode === "baseline" ? 1 : REPLY_CHARS, 0x78);
       source.write(String(timestamp), "ascii");
       const text = source.toString("latin1");
-      if (mode === "raw") body = text;
-      if (mode === "substring") retained.push(text.slice(0, SLICE_CHARS));
-      if (mode === "bytes") {
-        const bytes = new Uint8Array(REPLY_CHARS);
-        encoder.encodeInto(text, bytes);
-        retained.push(bytes);
+      if (timestamp === REPLIES) {
+        if (mode === "raw") retained.push(text);
+        if (mode === "substring") retained.push(text.slice(0, SLICE_CHARS));
       }
       return [{ type: "text" as const, text }];
-    },
-    get retainedBodyLength() {
-      return body?.length ?? 0;
     },
   };
 }
 
 function commitReplies(
-  publisher: AgentStreamPublisher | undefined,
+  publisher: AgentStreamPublisher,
   mode: HeapProbeMode
 ): RetainedValue[] {
   const retained: RetainedValue[] = [];
   for (let timestamp = 1; timestamp <= REPLIES; timestamp++) {
     const reply = coldReply(timestamp, mode, retained);
-    if (publisher === undefined) {
-      void reply.content;
-    } else if (!publisher.record(SUBJECT, reply, false, undefined, "journal")) {
+    if (!publisher.record(SUBJECT, reply, false, undefined, "journal")) {
       throw new Error(`The publisher did not commit reply ${timestamp}`);
     }
-    if (mode === "raw") retained.push(reply);
+    if (timestamp === REPLIES && mode === "bytes") {
+      const extraRowBytes = new Uint8Array(CONTROL_BUFFER_BYTES);
+      extraRowBytes.fill(1);
+      retained.push(extraRowBytes);
+    }
   }
   return retained;
 }
 
 function checkRetainedValues(mode: HeapProbeMode, values: readonly RetainedValue[]): void {
-  const count = mode === "empty" || mode === "publisher" ? 0 : REPLIES;
-  const length = mode === "substring" ? SLICE_CHARS : REPLY_CHARS;
+  const count = mode === "baseline" || mode === "publisher" ? 0 : 1;
+  const length =
+    mode === "substring" ? SLICE_CHARS : mode === "bytes" ? CONTROL_BUFFER_BYTES : REPLY_CHARS;
   if (
     values.length !== count ||
-    values.some((value) => {
-      if (typeof value === "string") return value.length !== length;
-      if (value instanceof Uint8Array) return value.byteLength !== length;
-      return value.retainedBodyLength !== length;
-    })
+    values.some((value) => (typeof value === "string" ? value.length : value.byteLength) !== length)
   ) {
     throw new Error(`${mode} control expected ${count} retained values of length ${length}`);
   }
 }
 
 async function measureReplies(mode: HeapProbeMode): Promise<HeapMeasurement> {
-  const publisher =
-    mode === "empty"
-      ? undefined
-      : new AgentStreamPublisher({
-          now: () => 1_000,
-          publish: () => {},
-          transcriptSources: () => ({ kind: "none" }),
-        });
+  const publisher = new AgentStreamPublisher({
+    now: () => 1_000,
+    publish: () => {},
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  for (let cycle = 0; cycle < 3; cycle++) {
+    commitReplies(publisher, "publisher");
+    publisher.reset();
+  }
   await setImmediate();
   const before = collectedHeapBytes();
   const kept = commitReplies(publisher, mode);
@@ -144,14 +137,15 @@ async function measureReplies(mode: HeapProbeMode): Promise<HeapMeasurement> {
   const after = collectedHeapBytes();
   checkRetainedValues(mode, kept);
   if (
-    publisher !== undefined &&
     !Array.from(publisher.retainedRows()).some(
       ({ key, bytes }) => key === `m:a${REPLIES}` && bytes > 0
     )
   ) {
     throw new Error("Expected the newest committed reply to have a stored body");
   }
-  return { heapChange: after - before, retainedBytes: publisher?.retainedBytes ?? 0 };
+  const owners = publisher.retained();
+  const retainedBytes = owners.rows.bytes + owners.pictures.charge + owners.toolIds.bytes + owners.pageIndex.bytes;
+  return { heapChange: after - before, retainedBytes, owners };
 }
 
 if (import.meta.main) {
@@ -160,7 +154,7 @@ if (import.meta.main) {
     case "row":
       console.log(JSON.stringify(measureRowFixedBytes()));
       break;
-    case "empty":
+    case "baseline":
     case "publisher":
     case "raw":
     case "substring":

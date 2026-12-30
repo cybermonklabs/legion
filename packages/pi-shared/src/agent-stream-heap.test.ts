@@ -8,6 +8,7 @@ const PROBE = fileURLToPath(new URL("../test/agent-stream-heap-probe.ts", import
 
 function runProbe(mode: HeapProbeMode | "row"): string {
   const child = Bun.spawnSync([process.execPath, "--no-install", PROBE, mode], {
+    env: mode === "row" ? process.env : { ...process.env, BUN_JSC_useJIT: "false" },
     stderr: "pipe",
     stdout: "pipe",
   });
@@ -26,20 +27,20 @@ function measureReplies(mode: HeapProbeMode): HeapMeasurement {
 }
 
 test("T6 charges the heap kept after committing cold replies", () => {
-  const empty = Array.from({ length: 5 }, () => measureReplies("empty").heapChange);
-  const spread = Math.max(...empty) - Math.min(...empty);
+  const baseline = Array.from({ length: 5 }, () => measureReplies("baseline").heapChange);
+  const spread = Math.max(...baseline) - Math.min(...baseline);
   const controls = (["raw", "substring", "bytes"] as const).map((mode) => ({
     mode,
     ...measureReplies(mode),
   }));
-  const { heapChange, retainedBytes } = measureReplies("publisher");
+  const { heapChange, retainedBytes, owners } = measureReplies("publisher");
   if (spread > retainedBytes * 0.05) {
     throw new Error(
-      `instrument too noisy: empty-run spread ${spread} bytes, charged ${retainedBytes}`
+      `instrument too noisy: matched baseline spread ${spread} bytes, charged ${retainedBytes}`
     );
   }
   const threshold = retainedBytes + spread;
-  console.log("T6", { empty, controls, heapChange, retainedBytes, spread, threshold });
+  console.log("T6", { baseline, controls, heapChange, retainedBytes, owners, spread, threshold });
   for (const control of controls) {
     expect(control.retainedBytes, `${control.mode} control changed the charge`).toBe(retainedBytes);
     expect(
@@ -53,7 +54,7 @@ test("T6 charges the heap kept after committing cold replies", () => {
   );
   expect(
     heapChange,
-    `charged ${retainedBytes} bytes, empty-run spread ${spread} bytes`
+    `charged ${retainedBytes} bytes, matched baseline spread ${spread} bytes`
   ).toBeLessThanOrEqual(threshold);
 }, 30_000);
 
