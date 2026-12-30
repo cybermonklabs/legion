@@ -44,7 +44,7 @@ test("Overview counts each linked session once, only while it belongs to the sco
           members: () => selectionMembers(model.db, read),
         });
         const claims = claimsFor(sources, claimContext(read));
-        const summary = readActivitySummary(model.db, read, {
+        const { activity: summary } = readActivitySummary(model.db, read, {
           sources,
           claims,
           observedAt: read.observedAt,

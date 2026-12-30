@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { belongingPeriods } from "../../model/session-spans";
 import { type Bindings, experimentScopeSql, type SelectionRead } from "../../selection";
-import { issuesAtCut, type OverviewSources, tablesObserved } from "./claims";
+import { issueCountClaim, issuesAtCut, type OverviewSources, tablesObserved } from "./claims";
 import type { Claims } from "./figures";
 
 /**
@@ -39,14 +39,19 @@ export function readActivitySummary(
   read: SelectionRead,
   { sources, claims, observedAt }: { sources: OverviewSources; claims: Claims; observedAt: number }
 ) {
-  const issues = db
-    .query<{ count: number }, Bindings>(
-      `${issuesAtCut(read, sources.overview.state !== "missing")} SELECT count(*) AS count FROM work`
-    )
-    .get({ ...read.bindings, observedAt: tablesObserved(sources, observedAt) });
+  const recordedIssues =
+    db
+      .query<{ count: number }, Bindings>(
+        `${issuesAtCut(read, sources.overview.state !== "missing")} SELECT count(*) AS count FROM work`
+      )
+      .get({ ...read.bindings, observedAt: tablesObserved(sources, observedAt) })?.count ?? 0;
+  const issuesClaim = issueCountClaim(claims.issues, read.receipt.coverage, recordedIssues);
   return {
-    issues: issues?.count ?? 0,
-    linkedSessions:
-      claims.sessions.state === "unknown" ? null : (sources.sessionCount?.recorded ?? null),
+    activity: {
+      issues: issuesClaim.state === "unknown" ? null : recordedIssues,
+      linkedSessions:
+        claims.sessions.state === "unknown" ? null : (sources.sessionCount?.recorded ?? null),
+    },
+    issuesClaim,
   };
 }

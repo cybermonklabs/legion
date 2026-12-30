@@ -94,6 +94,12 @@ function targetKey(target: Target) {
   );
 }
 
+function targetLabel(target: Target) {
+  if (target.kind === "group") return target.group.key;
+  if (target.kind === "role") return words(target.role.role);
+  return sessionName(target.session);
+}
+
 interface RowData {
   id: string;
   target: Target;
@@ -298,12 +304,7 @@ function TimelineRows({
         }) => {
           const { group } = target;
           const issue = target.kind === "group" && group.kind === "issue" ? group.row : null;
-          const label =
-            target.kind === "group"
-              ? group.key
-              : target.kind === "role"
-                ? words(target.role.role)
-                : sessionName(target.session);
+          const label = targetLabel(target);
           const expanded =
             target.kind === "group"
               ? expandedGroup !== undefined &&
@@ -419,10 +420,15 @@ function TimelineRows({
                 </small>
               )}
               {sessions === 0 && membershipReason ? (
-                <small className="row-work-coverage row-session-coverage" title={membershipReason}>
-                  <span className="sr-only">Session count unknown. {membershipReason}</span>
-                  <span aria-hidden="true">Sessions unknown</span>
-                </small>
+                <button
+                  type="button"
+                  className="text-link row-session-coverage"
+                  aria-label={`Sessions unknown for ${targetLabel(target)}`}
+                  aria-description={membershipReason}
+                  onClick={(event) => open(target, "summary", event.currentTarget)}
+                >
+                  Sessions unknown
+                </button>
               ) : incomplete ? (
                 <small className="row-work-coverage" title={incomplete}>
                   <span className="sr-only">{incomplete}</span>
@@ -432,7 +438,7 @@ function TimelineRows({
                   </span>
                 </small>
               ) : sessions !== undefined ? (
-                <small>{countLabel(sessions, "session")}</small>
+                <small className="row-session-count">{countLabel(sessions, "session")}</small>
               ) : null}
             </div>
           );
@@ -461,9 +467,9 @@ function TimelineRows({
   const visible = table.getRowModel().rows;
   const firstRoles = roles.data?.pages[0];
   const issueHours = firstRoles?.issueHours;
-  const issueHoursMembershipReason = firstRoles
-    ? sessionMembershipGapReason(firstRoles.receipt)
-    : undefined;
+  const unverifiedIssueHoursReason =
+    (firstRoles && sessionMembershipGapReason(firstRoles.receipt)) ??
+    "Activity could not verify the work recorded for these sessions.";
   const roleTotal =
     roles.hasNextPage && !roles.isFetchNextPageError ? roles.data?.pages[0]?.total : undefined;
   const shownRoles = roleRows.length;
@@ -588,7 +594,8 @@ function TimelineRows({
             const lane = lanes[item.index];
             if (!lane) return null;
             if ("issueHours" in lane) {
-              const { own, subagents, sharedSessionMs } = lane.issueHours;
+              const { own, subagents, ownReason, subagentsReason, sharedSessionMs } =
+                lane.issueHours;
               return (
                 <div
                   key={lane.id}
@@ -603,15 +610,27 @@ function TimelineRows({
                       {own === null
                         ? "unknown"
                         : `${cellHours(own.activeMs)} in ${countLabel(own.sessions, "session")}`}
-                      . Their subagents:{" "}
+                      .
+                      {own === null && (
+                        <span className="work-coverage-note">
+                          {" "}
+                          {ownReason ?? unverifiedIssueHoursReason}
+                        </span>
+                      )}
+                    </p>
+                    <p>
+                      Their subagents:{" "}
                       {subagents === null
                         ? "unknown"
                         : `${cellHours(subagents.activeMs)} in ${countLabel(subagents.sessions, "session")}`}
                       .
+                      {subagents === null && (
+                        <span className="work-coverage-note">
+                          {" "}
+                          {subagentsReason ?? unverifiedIssueHoursReason}
+                        </span>
+                      )}
                     </p>
-                    {issueHoursMembershipReason && (own === null || subagents === null) && (
-                      <p className="work-coverage-note">{issueHoursMembershipReason}</p>
-                    )}
                     {sharedSessionMs > 0 && (
                       <p>
                         {cellHours(sharedSessionMs)} are in sessions that also belong to another
@@ -805,7 +824,12 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   const groupCount = experimentScope
     ? (first?.totals.experiments ?? 0)
     : (first?.totals.issues ?? 0);
-  const groupCountUnknown = groupCount === 0 && groupGap !== undefined;
+  const rootCoverageUnproved =
+    groupCount === 0 &&
+    groupGap === undefined &&
+    first?.receipt.scope.kind === "roots" &&
+    sessionMembershipGapReason(first.receipt) !== undefined;
+  const groupCountUnknown = groupCount === 0 && (groupGap !== undefined || rootCoverageUnproved);
   const sessionCountIncomplete = Boolean(groupGap || pendingMembers);
   const sessionReadGap = sessionCoverage.find(({ state }) => state === "unknown");
   const membershipReason =
@@ -874,6 +898,11 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                 ? `${words(groupNoun)} count unknown`
                 : countLabel(groupCount, groupNoun)}
               {!groupCountUnknown && groupGap && " recorded"}
+              {rootCoverageUnproved && (
+                <small className="work-coverage-note">
+                  {" · "}Activity could not verify which issues belong to this selection.
+                </small>
+              )}
               {readScope === "roots" && (
                 <small className="work-coverage-note">
                   {" · "}

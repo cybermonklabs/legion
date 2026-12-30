@@ -84,7 +84,7 @@ export function OverviewPage({
     <main
       className="overview"
       data-overview-ready=""
-      data-issue-count={activity.issues}
+      data-issue-count={activity.issues ?? "unknown"}
       data-session-count={activity.linkedSessions ?? "unknown"}
     >
       <div className="overview-intro">
@@ -113,7 +113,12 @@ export function OverviewPage({
                 Experiments have no issue records.
               </>
             ) : (
-              <Claimed figure="issues" claim={claims.issues} value={activity.issues}>
+              <Claimed
+                figure="issues"
+                claim={claims.issues}
+                value={activity.issues}
+                unknownLabel="Unknown issue count"
+              >
                 {(issues) => (
                   <>
                     {formatCount(issues)} issues at <Timestamp at={work.asOf} />

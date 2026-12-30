@@ -310,7 +310,8 @@ test("open work counts the issues of the shared scope, as the page header does",
       observedAt: iso(observedAt),
     });
     const { activity, work } = overviewSchema.parse(await response.json());
-    expect(work.counts?.total).toBe(activity.issues);
+    expect(activity.issues).not.toBeNull();
+    expect(work.counts?.total ?? null).toBe(activity.issues);
     expect(work.issues.rows.map(({ key }) => key)).toEqual(["TEST-1"]);
   }
 });

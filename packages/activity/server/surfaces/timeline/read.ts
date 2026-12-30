@@ -808,16 +808,23 @@ export class TimelineRead {
         (inheritedTie ? subagents : own).incomplete = true;
       }
     }
-    const membershipIncomplete = sessionMembershipGapReason(this.receipt) !== undefined;
+    const membershipReason = sessionMembershipGapReason(this.receipt);
+    const workReason = "Activity could not verify work hours for some sessions.";
+    const reasonFor = ({ activeMs, incomplete }: typeof own) => {
+      if (activeMs !== 0) return undefined;
+      if (!incomplete) return membershipReason;
+      return membershipReason === undefined ? workReason : `${membershipReason} ${workReason}`;
+    };
+    const ownReason = reasonFor(own);
+    const subagentsReason = reasonFor(subagents);
     const hours: IssueHours = {
-      own:
-        own.activeMs === 0 && (membershipIncomplete || own.incomplete)
-          ? null
-          : { activeMs: own.activeMs, sessions: own.sessions },
+      own: ownReason === undefined ? { activeMs: own.activeMs, sessions: own.sessions } : null,
       subagents:
-        subagents.activeMs === 0 && (membershipIncomplete || subagents.incomplete)
-          ? null
-          : { activeMs: subagents.activeMs, sessions: subagents.sessions },
+        subagentsReason === undefined
+          ? { activeMs: subagents.activeMs, sessions: subagents.sessions }
+          : null,
+      ...(ownReason !== undefined && { ownReason }),
+      ...(subagentsReason !== undefined && { subagentsReason }),
       sharedSessionMs,
     };
     return { work, hours: rows.length > 0 ? hours : undefined };

@@ -74,7 +74,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 
 | Figure | Unknown when | Partial when |
 |---|---|---|
-| Issue count | Never | The Overview's own data is not current, so an issue created after the cut can be counted |
+| Issue count | No issue is recorded in the selection and the `issue snapshots` receipt is incomplete | The receipt is incomplete and the count has recorded issues, or the Overview's own data is behind or still loading |
 | Session count | The read model has no session periods for the data it shows, or no sessions were found and the membership records could not be verified | The agent records of a host of the selection's sessions are not complete through the cutoff |
 | Hosts that can hide work | The read model has no session periods for the data it shows | A host's agent records are not complete through the cutoff: each such host shows its read time and the receipt's detail |
 | Merged pull requests | The pull request data is missing, or no merge was found and the Store could not verify the credit census | The credit census may be incomplete, the pull request data is older or still loading, or a linked pull request has an unknown state or kept rows from an older read |
@@ -84,7 +84,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Not merged and its holds | The pull request data is missing, or no open pull request was found and the Store could not verify the credit census | The credit census may be incomplete, the pull request or work data is older or still loading, or a linked pull request has an unknown state or kept rows from an older read |
 | Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
 | Checkpoint | The check-in data is missing: the comment history is not ready, and you can still set a checkpoint | The checkpoint is before the start of the kept comments |
-| Open-work counts and list | The work data is missing | The work data is older or still loading |
+| Open-work counts and list | The work data is missing, or no open issue is recorded and the `issue snapshots` receipt is incomplete | The work data is older or still loading |
 | Completion series | The work data is missing | The work data is older or still loading; it counts the same issues as the header and the open-work counts |
 | Forecast | The work data is missing, so no date shows | The work data is older: its time stands beside the forecast |
 | Should move, does not | The work data is missing, or the checkpoint reaches back before the oldest Dispatch issue event these records hold | The work data is older or still loading, or an issue of the selection has a record at the cut that carries no priority |
@@ -141,7 +141,12 @@ The event cutoff comes from the selected window.
 The check-in's `observedAt` is the receipt cutoff of its Dispatch records, which is earlier while those records are behind; `pullsObservedAt` is the cutoff at which the pull requests and their holds were read, and a hold's age runs to it.
 Send the request header `Activity-Build-Observation` with value `1` for `/api/overview/checkin` and its Done by issue continuation to include `production.observedAt` with positive placement.
 That time identifies the deployment read supplied with the row.
-Read each response's `claims`, keyed by figure in the shared coverage shape, before you read a figure or an empty section: a figure whose claim is unknown is null or empty.
+Read each response's `claims` before using a figure or an empty section.
+In `/api/overview`, `activity.issues` is null when `claims.issues.state` is `unknown`.
+A positive count with an incomplete `issue snapshots` receipt carries a partial claim.
+An incomplete snapshot receipt also makes an empty open list unknown.
+Then `work.claims.counts` gives the receipt's reason, and `work.counts` and `work.issues.total` are null.
+The full source receipt stays in `receipt.coverage` under `issue snapshots`.
 Read later pages from `/api/overview/checkin/page` and `/api/overview/work/page` with a section's `next` cursor and the same selection and cutoff.
 Read later pages of "Should move, does not" from `/api/overview/work/should-move/page` with `shouldMove.next` and the same `since`; on `/api/overview/work`, `since` sets the checkpoint that card reads staleness from.
 Continue a Not merged group with `section=notMerged` and its `reason`, and Done by issue with `section=doneByIssue`; a later page of either holds the rest of that list.

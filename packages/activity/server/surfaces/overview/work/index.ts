@@ -8,6 +8,7 @@ import type { SurfaceDependencies } from "../../../surface-modules";
 import {
   claimContext,
   claimsFor,
+  issueCountClaim,
   type OverviewSources,
   readOverviewSources,
   tablesObserved,
@@ -196,6 +197,11 @@ export function readWork(
   const claims = claimsFor(known, context);
   const tables = { db, read, observedAt: tablesObserved(known, observedAt), dispatchOrigin };
   const { issues, ...work } = readWorkFirst(tables, claims);
+  const countsClaim =
+    work.counts?.open === 0
+      ? issueCountClaim(claims.counts, read.receipt.coverage, work.counts.open)
+      : claims.counts;
+  const countsKnown = countsClaim.state !== "unknown";
   const checkpoint = checkpointOf(read, since);
   const { rows, last, beforeFirstEvent, ...card } = readShouldMove(
     tables,
@@ -210,10 +216,11 @@ export function readWork(
   });
   return {
     ...work,
+    counts: countsKnown ? work.counts : null,
     asOf: iso(read.to),
     observedAt: iso(observedAt),
     claims: {
-      counts: claims.counts,
+      counts: countsClaim,
       series: claims.series,
       forecast: claims.forecast,
       shouldMove,
@@ -222,7 +229,7 @@ export function readWork(
     issues: {
       rows: issues.rows,
       next: encodeCursor(read, observedAt, issues.last),
-      total: issues.total,
+      total: countsKnown ? issues.total : null,
     },
     shouldMove: {
       ...card,

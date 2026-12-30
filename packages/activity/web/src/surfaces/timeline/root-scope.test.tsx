@@ -26,6 +26,8 @@ const generation = "fixture-generation";
 const emptyRoot = "SAMPLE-4";
 const emptyScope: Scope = { kind: "roots", roots: [emptyRoot] };
 const recordedIssue = "SAMPLE-5";
+const emptyChild = "SAMPLE-6";
+const unmeasuredSession = "fixture-unmeasured";
 const measures = {
   timeByState: null,
   timeByPart: null,
@@ -116,12 +118,18 @@ async function scopeFixture(
     linksComplete = false,
     membershipsComplete = false,
     membershipsPartial = false,
+    omitMembershipReceipts = false,
+    includeEmptyChild = false,
+    includeUnmeasuredSubagent = false,
     recordedWork,
   }: {
     missingParent?: boolean;
     linksComplete?: boolean;
     membershipsComplete?: boolean;
     membershipsPartial?: boolean;
+    omitMembershipReceipts?: boolean;
+    includeEmptyChild?: boolean;
+    includeUnmeasuredSubagent?: boolean;
     recordedWork?: "own" | "subagent";
   } = {}
 ) {
@@ -137,6 +145,14 @@ async function scopeFixture(
         status: null,
         ancestors: missingParent ? null : [],
       };
+      if (includeEmptyChild)
+        yield {
+          key: emptyChild,
+          project: "SAMPLE",
+          title: "Test child issue",
+          status: null,
+          ancestors: [recordedIssue],
+        };
     },
     async *memberships() {
       if (!recordedWork) return;
@@ -150,6 +166,17 @@ async function scopeFixture(
         endedAt: to,
         evidence: recordedWork === "own" ? ["title"] : ["parent"],
       };
+      if (includeUnmeasuredSubagent)
+        yield {
+          issueKey: recordedIssue,
+          host: "fixture-host",
+          sessionId: unmeasuredSession,
+          title: null,
+          role: "worker",
+          startedAt: from,
+          endedAt: to,
+          evidence: ["parent"],
+        };
     },
     experimentHosts: { modern: "fixture-host", legacy: null },
     async *experiments() {},
@@ -157,9 +184,13 @@ async function scopeFixture(
     async *activity() {
       if (recordedWork)
         yield { host: "fixture-host", sessionId: "fixture-worker", at: from, count: 1 };
+      if (includeUnmeasuredSubagent)
+        yield { host: "fixture-host", sessionId: unmeasuredSession, at: from, count: 1 };
     },
     async *transcriptSpans() {
       if (recordedWork) yield { host: "fixture-host", sessionId: "fixture-worker", from, to };
+      if (includeUnmeasuredSubagent)
+        yield { host: "fixture-host", sessionId: unmeasuredSession, from, to };
     },
     async *intervalRevisions() {
       if (recordedWork)
@@ -208,7 +239,9 @@ async function scopeFixture(
           state: "complete",
           detail: null,
         });
-      return rows;
+      return omitMembershipReceipts
+        ? rows.filter(({ source }) => source !== "issue links" && source !== "memberships")
+        : rows;
     },
   };
   const model = openModel(":memory:", migrations);
@@ -374,6 +407,51 @@ test.each([
   }
 });
 
+test.each([
+  { root: emptyRoot, issues: [] },
+  { root: recordedIssue, issues: [recordedIssue] },
+])(
+  "a Timeline root without coverage receipts ($root) keeps only recorded counts",
+  async ({ root, issues }) => {
+    const scope: Scope = { kind: "roots", roots: [root] };
+    const query = timelineQuery(root);
+    const result = await scopePage(query, { omitMembershipReceipts: true });
+    expect(result.receipt.scope).toEqual(scope);
+    expect(result.issues.rows.map(({ key }) => key)).toEqual([...issues]);
+    expect(
+      result.receipt.coverage.filter(({ source }) =>
+        ["issue links", "memberships", "issue snapshots"].includes(source)
+      )
+    ).toEqual([]);
+    const fetchMock = mockTimelineFetch({ [query]: () => Response.json(result) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const chart = spyOn(minimapChunk, "load").mockRejectedValue(
+      new Error("No canvas in this DOM test.")
+    );
+    try {
+      const { container } = render(view(client, scope));
+      const screen = within(container);
+      if (issues.length === 0) {
+        const empty = await screen.findByTestId("timeline-empty");
+        const issueFigure = container.querySelector(".scope-summary > span:first-child");
+        expect(issueFigure?.textContent).toMatch(/\bissue count unknown\b/i);
+        expect(issueFigure?.querySelector(".work-coverage-note")?.textContent).toMatch(
+          /could not (?:verify|establish).+issues/i
+        );
+        expect(empty.textContent).not.toMatch(/\bno issues\b/i);
+      } else {
+        await screen.findByRole("button", { name: `Inspect ${issues[0]}` });
+        const issueFigure = container.querySelector(".scope-summary > span:first-child");
+        expect(issueFigure?.textContent).toMatch(/\b1 issue\b/i);
+      }
+    } finally {
+      client.clear();
+      chart.mockRestore();
+      fetchMock.mockRestore();
+    }
+  }
+);
+
 test("Timeline explains an empty experiment when its membership cannot establish a total", async () => {
   const experiment = "orchard-run";
   const scope: Scope = { kind: "experiments", ids: [experiment] };
@@ -499,11 +577,24 @@ test.each([
     membershipsComplete: true,
     source: "issue links",
   },
-])("labels an issue's empty session count with $name coverage", async (fixture) => {
+  {
+    name: "partial memberships alongside a populated issue",
+    linksComplete: true,
+    membershipsPartial: true,
+    recordedWork: "own",
+    includeEmptyChild: true,
+    source: "memberships",
+  },
+] as const)("labels an issue's empty session count with $name coverage", async (fixture) => {
+  const mixed = "includeEmptyChild" in fixture && fixture.includeEmptyChild;
+  const issue = mixed ? emptyChild : recordedIssue;
   const scope: Scope = { kind: "roots", roots: [recordedIssue] };
-  const query = timelineQuery(recordedIssue);
+  const query = mixed
+    ? timelineQuery(recordedIssue, { to: issueHoursEnd })
+    : timelineQuery(recordedIssue);
   const result = await scopePage(query, fixture);
-  expect(result.issues.rows).toMatchObject([{ key: recordedIssue, sessions: 0 }]);
+  expect(result.issues.rows.find(({ key }) => key === issue)?.sessions).toBe(0);
+  if (mixed) expect(result.issues.rows.find(({ key }) => key === recordedIssue)?.sessions).toBe(1);
   const gap = result.receipt.coverage.find(({ source }) => source === fixture.source);
   if (fixture.source) {
     expect(gap?.state).toBe(fixture.membershipsPartial ? "partial" : "unknown");
@@ -511,35 +602,46 @@ test.each([
   }
   const fetchMock = mockTimelineFetch({ [query]: () => Response.json(result) });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const chart = spyOn(minimapChunk, "load").mockRejectedValue(
+    new Error("No canvas in this DOM test.")
+  );
   try {
-    const { container } = render(view(client, scope));
+    const { container } = render(view(client, scope, result.receipt.window));
     const screen = within(container);
-    const inspect = await screen.findByRole("button", { name: `Inspect ${recordedIssue}` });
-    const row = inspect.closest(".activity-lane")?.querySelector(".row-effort")?.lastElementChild;
-    fireEvent.click(inspect);
-    const inspector = (await screen.findByText("Linked sessions")).closest("div");
-    expect(row).toBeDefined();
-    expect(inspector).not.toBeNull();
-    const counts = [
-      row?.textContent ?? "",
-      [...(inspector?.querySelectorAll("dd") ?? [])].map((fact) => fact.textContent).join(" "),
-    ];
+    const inspect = await screen.findByRole("button", { name: `Inspect ${issue}` });
+    const effort = inspect.closest(".activity-lane")?.querySelector<HTMLElement>(".row-effort");
+    if (!effort) throw new Error("The issue row has no effort cell.");
+    if (mixed) {
+      const populated = screen.getByRole("button", { name: `Inspect ${recordedIssue}` });
+      const populatedEffort = populated.closest(".activity-lane")?.querySelector(".row-effort");
+      expect(populatedEffort?.lastElementChild?.textContent).toMatch(/^1 session$/i);
+    }
     if (gap) {
+      const marker = within(effort).getByRole("button", { name: /\bunknown\b/i });
+      expect(marker.textContent).toMatch(/\bsessions?\b/i);
+      expect(marker.textContent).toMatch(/\bunknown\b/i);
+      expect(effort.textContent).not.toMatch(/\b0 sessions\b/i);
+      fireEvent.click(marker);
+    } else {
+      expect(effort.lastElementChild?.textContent).toMatch(/^0 sessions$/i);
+      fireEvent.click(inspect);
+    }
+    const inspector = (await screen.findByText("Linked sessions")).closest("div");
+    expect(inspector).not.toBeNull();
+    const count = inspector?.querySelector("dd")?.textContent;
+    if (gap) {
+      const reason = inspector?.querySelector(".work-coverage-note")?.textContent;
+      expect(count).toMatch(/\bunknown\b/i);
+      expect(reason?.trim()).toBeTruthy();
       const detail = gap.detail ?? expect.unreachable();
-      const reason = row?.getAttribute("title")?.trim();
-      expect(reason).toBeTruthy();
-      for (const count of counts) {
-        expect(count).toMatch(/\bunknown\b/i);
-        expect(count).toContain(reason ?? expect.unreachable());
-        expect(count).not.toContain(detail);
-        expect(count).not.toMatch(/\b0 sessions\b/i);
-      }
+      expect(reason).not.toContain(detail);
       expect(container.querySelector("#timeline-coverage")?.textContent).toContain(detail);
     } else {
-      for (const text of counts) expect(text).toMatch(/\b0 sessions\b/i);
+      expect(count).toMatch(/\b0 sessions\b/i);
     }
   } finally {
     client.clear();
+    chart.mockRestore();
     fetchMock.mockRestore();
   }
 });
@@ -556,6 +658,12 @@ test.each([
     recordedWork: "subagent",
     membershipsPartial: true,
   },
+  {
+    name: "complete memberships with missing subagent work",
+    recordedWork: "own",
+    membershipsPartial: false,
+    includeUnmeasuredSubagent: true,
+  },
 ] as const)("expanded issue hours qualify empty cohorts for $name", async (fixture) => {
   const query = timelineQuery(recordedIssue, { to: issueHoursEnd });
   const { page, issueRoles } = await scopeFixture(query, {
@@ -565,8 +673,9 @@ test.each([
   });
   if (!issueRoles) throw new Error("The fixture has no issue roles.");
   const emptyCohort = fixture.recordedWork === "own" ? "subagents" : "own";
+  const unmeasured = "includeUnmeasuredSubagent" in fixture && fixture.includeUnmeasuredSubagent;
   expect(issueRoles.response.issueHours?.[emptyCohort]).toEqual(
-    fixture.membershipsPartial ? null : { activeMs: 0, sessions: 0 }
+    fixture.membershipsPartial || unmeasured ? null : { activeMs: 0, sessions: 0 }
   );
   const fetchMock = mockTimelineFetch({
     [query]: () => Response.json(page),
@@ -582,6 +691,9 @@ test.each([
     fireEvent.click(await screen.findByRole("button", { name: `Expand ${recordedIssue}` }));
     const region = await screen.findByRole("region", { name: "Issue hours" });
     const hours = region.textContent ?? "";
+    const reasonField = emptyCohort === "own" ? "ownReason" : "subagentsReason";
+    const reportedReason = issueRoles.response.issueHours?.[reasonField];
+    const reason = region.querySelector(".work-coverage-note");
     if (fixture.membershipsPartial) {
       const gap = issueRoles.response.receipt.coverage.find(
         ({ source }) => source === "memberships"
@@ -589,10 +701,18 @@ test.each([
       expect(gap?.state).toBe("partial");
       expect(hours).not.toMatch(/\b0 sessions\b/);
       expect(hours).toMatch(/\bunknown\b/i);
-      expect(region.querySelector(".work-coverage-note")?.textContent?.trim()).toBeTruthy();
+      expect(reportedReason?.trim()).toBeTruthy();
+      expect(reason?.textContent?.trim()).toBe(reportedReason);
       expect(hours).not.toContain(gap?.detail ?? expect.unreachable());
+    } else if (unmeasured) {
+      expect(hours).toMatch(/\b2 h in 1 session\b/i);
+      expect(hours).toMatch(/\bunknown\b/i);
+      expect(reportedReason).toMatch(/\bwork\b/i);
+      expect(reason?.textContent?.trim()).toBe(reportedReason);
     } else {
       expect(hours).toMatch(/\b0 sessions\b/);
+      expect(reportedReason).toBeUndefined();
+      expect(reason).toBeNull();
     }
   } finally {
     client.clear();

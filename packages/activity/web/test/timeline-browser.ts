@@ -361,7 +361,16 @@ try {
   await changeScope();
   await browser("find", "label", "Root issue keys", "fill", "TEST-999");
   await click("Apply scope");
-  await text("No issues in this scope");
+  await find('[data-testid="timeline-empty"]');
+  const issueFigure = String(
+    await evaluate(`document.querySelector(".scope-summary > span:first-child")?.innerText`)
+  );
+  const emptyIssueList = String(
+    await evaluate(`document.querySelector('[data-testid="timeline-empty"]')?.innerText`)
+  );
+  assert.match(issueFigure, /\bissue count unknown\b/i);
+  assert.match(issueFigure, /\b(?:could not|cannot) (?:verify|establish).+\bissues\b/i);
+  assert.doesNotMatch(emptyIssueList, /\bno issues\b/i);
   assert.equal(await evaluate("document.documentElement.scrollWidth - innerWidth"), 0);
   await browser("back");
   await find('[data-testid="timeline-result"]');

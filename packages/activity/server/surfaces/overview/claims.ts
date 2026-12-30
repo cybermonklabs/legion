@@ -231,6 +231,24 @@ function through(sources: readonly SourceState[], to: number) {
   return new Date(Math.min(to, ...times)).toISOString();
 }
 
+export function issueCountClaim(
+  claim: Coverage,
+  coverage: readonly Coverage[],
+  recorded: number
+): Coverage {
+  const gap = coverage.find(
+    ({ source, state }) => source === "issue snapshots" && state !== "complete"
+  );
+  if (!gap) return claim;
+  const reason = gap.detail?.trim() || "Issue snapshots could not be verified.";
+  if (recorded === 0) return { ...claim, state: "unknown", through: null, detail: reason };
+  return {
+    ...claim,
+    state: "partial",
+    detail: claim.detail ? `${claim.detail} ${reason}` : reason,
+  };
+}
+
 /**
  * The claim of every Overview figure from its sources' states, by the claim table in the
  * Overview README. A source that is not current never gives `complete`.

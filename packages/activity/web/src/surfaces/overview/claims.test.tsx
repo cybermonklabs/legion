@@ -14,6 +14,7 @@ import { formatUtc } from "./present";
 const hour = 3_600_000;
 const iso = (at: number) => new Date(at).toISOString();
 type Page = { overview: Overview; checkin: Checkin; selection: Selection; since: string | null };
+const unreadableSnapshots = "Issue snapshots could not be read from the store.";
 
 const pages = await (async () => {
   const f = await overviewFixture(":memory:", { experimentSource: true });
@@ -48,6 +49,21 @@ const pages = await (async () => {
       restore();
     }
   };
+  const issueCountPage = (state: "complete" | "partial", root: string) =>
+    flipped(
+      () => {
+        const through = state === "complete" ? fixtureCut.to : null;
+        f.db.run(
+          `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+          VALUES ('issue snapshots', NULL, ?1, ?2, ?3, ?1)`,
+          [through, state, state === "partial" ? unreadableSnapshots : null]
+        );
+        return () => {
+          f.db.run("DELETE FROM coverage WHERE source = 'issue snapshots'");
+        };
+      },
+      { root }
+    );
   try {
     return {
       ready: await read(),
@@ -72,6 +88,9 @@ const pages = await (async () => {
       ),
       empty: await read({ root: "DEMO-6" }),
       emptyWithUnknownIssueLinks: await flipped(f.flip.issueLinksUnknown, { root: "DEMO-6" }),
+      noRecordedIssues: await issueCountPage("partial", "DEMO-99"),
+      someRecordedIssues: await issueCountPage("partial", "DEMO-1"),
+      provedNoIssues: await issueCountPage("complete", "DEMO-99"),
       hostBeforeWindow: await flipped(
         () => f.flip.hostThrough("beta", fixtureCut.to - 27 * hour),
         {},
@@ -790,6 +809,42 @@ test("a tree's Overview leaves its session count unknown when issue links are in
   expect(container.querySelector("[data-overview-ready]")?.getAttribute("data-session-count")).toBe(
     "unknown"
   );
+});
+
+test("Overview shows why the issue count is unknown when snapshots were unreadable", () => {
+  const container = show(pages.noRecordedIssues);
+  const issueCount = container.querySelector('[data-figure="issues"]');
+  expect(issueCount?.textContent).not.toMatch(/\b0 issues\b/i);
+  expect(issueCount?.textContent).toMatch(/unknown issue count/i);
+  expect(issueCount?.textContent).toContain(unreadableSnapshots);
+  expect(container.querySelector(".coverage-detail")?.textContent).toContain(unreadableSnapshots);
+  expect(container.querySelector("[data-overview-ready]")?.getAttribute("data-issue-count")).toBe(
+    "unknown"
+  );
+});
+
+test("Overview shows why the open list is unknown when snapshots were unreadable", () => {
+  const container = show(pages.noRecordedIssues);
+  const openWork = within(container).getByRole("region", { name: "Open work" });
+  expect(openWork.textContent).not.toMatch(/no open issues/i);
+  const openFigure = openWork.querySelector('[data-figure="counts"]');
+  expect(openFigure?.textContent).toContain(unreadableSnapshots);
+  expect(openFigure?.textContent).toMatch(/unknown/i);
+  expect(kpi(container, "Open work").textContent).not.toMatch(/\b0 open issues\b/i);
+});
+
+test("Overview renders the recorded issue count and open rows when some snapshots are unreadable", () => {
+  const container = show(pages.someRecordedIssues);
+  expect(container.querySelector('[data-figure="issues"]')?.textContent).toMatch(/\b5 issues\b/i);
+  const openWork = within(container).getByRole("region", { name: "Open work" });
+  expect(within(openWork).getByText("DEMO-2 · Example DEMO-2")).toBeTruthy();
+});
+
+test("Overview renders a proved zero and an empty open list when snapshots were read", () => {
+  const container = show(pages.provedNoIssues);
+  expect(container.querySelector('[data-figure="issues"]')?.textContent).toMatch(/\b0 issues\b/i);
+  const openWork = within(container).getByRole("region", { name: "Open work" });
+  expect(within(openWork).getAllByText("No open issues").length).toBeGreaterThan(0);
 });
 
 test("a host whose agent records stop between the checkpoint and the window start is listed with the hosts that can hide work since the checkpoint", () => {

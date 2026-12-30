@@ -746,6 +746,89 @@ test("the Overview API keeps counted sessions when the membership evidence is in
     }
   }));
 
+test("the Overview API refuses an empty issue count and open list when issue snapshots were unreadable", () =>
+  withFixture(async (f) => {
+    const reason = "Issue snapshots could not be read from the store.";
+    f.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, NULL, 'partial', ?, NULL)`,
+      [reason]
+    );
+    const empty = await read(f, { root: "DEMO-99" });
+    expect(empty.overview.receipt.coverage).toContainEqual({
+      source: "issue snapshots",
+      host: null,
+      through: null,
+      state: "partial",
+      detail: reason,
+    });
+    expect(empty.claims.issues).toMatchObject({ state: "unknown", through: null, detail: reason });
+    expect(empty.overview.activity.issues).toBeNull();
+    expect(empty.overview.work.claims.counts).toMatchObject({
+      state: "unknown",
+      through: null,
+      detail: reason,
+    });
+    expect(empty.overview.work.counts).toBeNull();
+    expect(empty.overview.work.issues).toEqual({ rows: [], next: null, total: null });
+    expect(empty.overview.work.history).toEqual({ basis: "scope-at-end", points: [] });
+    expect(empty.overview.work.forecast?.status).toBe("unavailable");
+  }));
+
+test("the Overview API keeps recorded issues and open rows when issue snapshots are incomplete", () =>
+  withFixture(async (f) => {
+    f.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, NULL, 'partial', 'Some issue snapshots could not be read.', NULL)`
+    );
+    const page = await read(f);
+    expect(page.overview.activity.issues).toBe(5);
+    expect(page.claims.issues.state).not.toBe("unknown");
+    expect(page.overview.work.counts?.open).toBe(3);
+    expect(page.overview.work.issues.rows.map(({ key }) => key)).toEqual([
+      "DEMO-2",
+      "DEMO-1",
+      "DEMO-6",
+    ]);
+  }));
+
+test("the Overview API qualifies an empty open list even when issue snapshots include a closed issue", () =>
+  withFixture(async (f) => {
+    const root = "DEMO-3";
+    const complete = await read(f, { root });
+    expect(complete.overview.activity.issues).toBe(1);
+    expect(complete.overview.work.counts?.done).toBe(1);
+    expect(complete.overview.work.issues.total).toBe(0);
+    const reason = "Issue snapshots could not be read from the store.";
+    f.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, NULL, 'partial', ?, NULL)`,
+      [reason]
+    );
+    const incomplete = await read(f, { root });
+    expect(incomplete.overview.activity.issues).toBe(1);
+    expect(incomplete.overview.work.claims.counts).toMatchObject({
+      state: "unknown",
+      detail: reason,
+    });
+    expect(incomplete.overview.work.issues).toEqual({ rows: [], next: null, total: null });
+  }));
+
+test("the Overview API keeps a proved zero and empty open list when issue snapshots were read", () =>
+  withFixture(async (f) => {
+    f.db.run(
+      `INSERT INTO coverage (source, host, through, state, detail, complete_through)
+        VALUES ('issue snapshots', NULL, ?1, 'complete', NULL, ?1)`,
+      [to]
+    );
+    const empty = await read(f, { root: "DEMO-99" });
+    expect(empty.overview.activity.issues).toBe(0);
+    expect(empty.claims.issues.state).toBe("complete");
+    expect(empty.overview.work.claims.counts.state).toBe("complete");
+    expect(empty.overview.work.counts?.open).toBe(0);
+    expect(empty.overview.work.issues).toEqual({ rows: [], next: null, total: 0 });
+  }));
+
 test("S7 a participating host with no transcript receipt: the session count and host receipts are partial, and the host is listed as not read", () =>
   withFixture(async (f) => {
     const restore = f.flip.hostMissing("beta");

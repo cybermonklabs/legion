@@ -279,7 +279,9 @@ const agentHours = z.strictObject({ activeMs: count, sessions: count }).nullable
 const issueHoursSchema = z
   .strictObject({
     own: agentHours,
+    ownReason: z.string().min(1).optional(),
     subagents: agentHours,
+    subagentsReason: z.string().min(1).optional(),
     sharedSessionMs: count,
   })
   .refine(
