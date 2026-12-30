@@ -30,8 +30,8 @@ const copyStepScrubRules = "scrub-rules"
 // triggers that the multiply pauses.
 //
 //go:embed copy_checkpoint.go copy_private_ids.go copy_private_paths.go copy_private_text.go copy_references.go
-//go:embed copy_rename.go copy_rules.go copy_scrub.go copy_version_forms.go copy_version_text.go
-//go:embed copy_vocabulary.go copy_workflow.go
+//go:embed copy_rename.go copy_rules.go copy_scrub.go copy_typed_json.go copy_version_forms.go
+//go:embed copy_version_text.go copy_vocabulary.go copy_workflow.go
 var copyScrubSources embed.FS
 
 var copyScrubRules = sync.OnceValues(digestScrubRules)

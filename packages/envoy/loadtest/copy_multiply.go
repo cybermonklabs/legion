@@ -1105,6 +1105,9 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		if _, err := tx.Exec(ctx, copySessionFunctionsSQL()); err != nil {
 			return fmt.Errorf("copy functions over sessions: %w", err)
 		}
+		if _, err := tx.Exec(ctx, copyJSONFunctionSQL); err != nil {
+			return fmt.Errorf("copy function over stored documents: %w", err)
+		}
 		return nil
 	})
 	return err
@@ -1393,6 +1396,9 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "", false
 	}
 	col := "t." + quoteIdent(c.Name)
+	if shape := copyJSONShapes[table][c.Name]; shape != nil {
+		return shape.replicaSQL(col, c.UDT), true
+	}
 	switch {
 	case table == "check_state_serials" && (c.Name == "basis_owed" || c.Name == "parent_verification_owed"):
 		return "case when " + col + " is not null then " + copyOwedToken + " end", true
