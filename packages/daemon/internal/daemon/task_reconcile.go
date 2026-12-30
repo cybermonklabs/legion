@@ -2517,7 +2517,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 		return err
 	}
 	_, err = plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), dispatch.TaskPlanWrite{
-		Generation: generation, Source: "default", Group: group, Tasks: tasks, ProductionCheckRole: new(w.productionCheckRole()),
+		Generation: generation, Source: "default", Group: string(config.PlanGroupOwner), Tasks: tasks, ProductionCheckRole: new(w.productionCheckRole()),
 		PlanAttempt: attempt, ArchitectSession: selected.architectSession,
 	})
 	return err
