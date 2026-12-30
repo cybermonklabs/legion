@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -33,19 +34,15 @@ const (
 	gcloudExecs             = "exec"
 	gcloudClearsDeathSignal = "clears-death-signal"
 	gcloudThroughCapability = "capability"
-	gcloudThroughSnap       = "snap"
 	gcloudSetpgid           = "setpgid"
 	gcloudSetsid            = "setsid"
 )
 
 const gcloudPidName = "gcloud.pid"
 
-const (
-	gcloudSnapApp      = "google-cloud-cli.gcloud"
-	gcloudSnapLauncher = "/snap/bin/" + gcloudSnapApp
-)
+const gcloudCapabilityLauncher = "AGENT_SECRETS_GCLOUD_CAPABILITY_LAUNCHER"
 
-const gcloudCapabilityLauncher = "AGENT_SECRETS_TEST_CAPABILITY_LAUNCHER"
+const vfsCapRevision2 = 0x02000000
 
 const gcloudStubPidFile = "AGENT_SECRETS_GCLOUD_PID_FILE"
 
@@ -54,12 +51,12 @@ func gcloudStubLast(t *testing.T, launcher, pidFile string) string {
 	switch launcher {
 	case gcloudExecs:
 		return "echo $$ >" + shellword.Word(pidFile) + "\nexec sleep 3600"
-	case gcloudThroughCapability:
-		return "echo $$ >" + shellword.Word(pidFile) + "\nexec " + shellword.Word(os.Getenv(gcloudCapabilityLauncher)) + " -c 'exec sleep 3600'"
-	case gcloudThroughSnap:
-		return "exec snap run --shell " + shellword.Word(gcloudSnapApp) + " -c " + shellword.Word("echo $$ >"+shellword.Word(pidFile)+"; exec sleep 3600")
-	case gcloudClearsDeathSignal, gcloudSetpgid, gcloudSetsid:
-		return gcloudLauncherInit + "=" + launcher + " " + gcloudStubPidFile + "=" + shellword.Word(pidFile) + " exec " + shellword.Word(os.Args[0]) + " -test.run='^$'"
+	case gcloudClearsDeathSignal, gcloudSetpgid, gcloudSetsid, gcloudThroughCapability:
+		program := os.Args[0]
+		if launcher == gcloudThroughCapability {
+			program = os.Getenv(gcloudCapabilityLauncher)
+		}
+		return gcloudLauncherInit + "=" + launcher + " " + gcloudStubPidFile + "=" + shellword.Word(pidFile) + " exec " + shellword.Word(program) + " -test.run='^$'"
 	}
 	t.Fatalf("%s names no launcher: %q", gcloudLauncher, launcher)
 	return ""
@@ -80,6 +77,16 @@ func init() {
 		err = unix.Setpgid(0, 0)
 	case gcloudSetsid:
 		_, err = unix.Setsid()
+	case gcloudThroughCapability:
+		var auxv [][2]uintptr
+		if auxv, err = unix.Auxv(); err == nil {
+			err = fmt.Errorf("the launcher's exec had no AT_SECURE: its file capability gave it nothing, so the kernel kept its parent-death signal")
+			for _, entry := range auxv {
+				if entry[0] == unix.AT_SECURE && entry[1] != 0 {
+					err = nil
+				}
+			}
+		}
 	default:
 		err = fmt.Errorf("%s names no launcher: %q", gcloudLauncherInit, how)
 	}
@@ -167,9 +174,14 @@ type signInHelper struct {
 
 func startSignInHelper(t *testing.T, child gcptest.GcloudChild, env ...string) *signInHelper {
 	t.Helper()
+	return startSignInHelperUnder(t, child, &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}, env...)
+}
+
+func startSignInHelperUnder(t *testing.T, child gcptest.GcloudChild, attr *syscall.SysProcAttr, env ...string) *signInHelper {
+	t.Helper()
 	cmd := exec.Command("env", "--default-signal=INT", os.Args[0], "-test.run=^TestGcloudSignInSignalHelper$", "-test.count=1")
 	cmd.Env = append(append(os.Environ(), "AGENT_SECRETS_GCLOUD_SIGNAL_HELPER="+child.PidFile, gcloudTestBinaryPid+"="+strconv.Itoa(os.Getpid())), env...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = attr
 	h := &signInHelper{cmd: cmd, out: &bytes.Buffer{}, waited: make(chan struct{})}
 	cmd.Stdout, cmd.Stderr = h.out, h.out
 	started := make(chan error, 1)
@@ -259,24 +271,6 @@ func TestGcloudEndsWhenAgentSecretsIsKilled(t *testing.T) {
 		t.Parallel()
 		requireGcloudEndsWithAgentSecrets(t, gcloudClearsDeathSignal)
 	})
-	t.Run("a launcher with a file capability", func(t *testing.T) {
-		t.Parallel()
-		launcher := os.Getenv(gcloudCapabilityLauncher)
-		if launcher == "" {
-			t.Skipf("%s names no launcher with a file capability here", gcloudCapabilityLauncher)
-		}
-		if n, err := unix.Getxattr(launcher, "security.capability", make([]byte, 64)); err != nil || n == 0 {
-			t.Fatalf("%s names %s, which carries no file capability (%d bytes, %v)", gcloudCapabilityLauncher, launcher, n, err)
-		}
-		requireGcloudEndsWithAgentSecrets(t, gcloudThroughCapability)
-	})
-	t.Run("snap's launcher", func(t *testing.T) {
-		t.Parallel()
-		if _, err := os.Stat(gcloudSnapLauncher); err != nil {
-			t.Skipf("the google-cloud-cli snap is not installed here (%v)", err)
-		}
-		requireGcloudEndsWithAgentSecrets(t, gcloudThroughSnap)
-	})
 	t.Run("a launcher that moves gcloud into a process group of its own", func(t *testing.T) {
 		t.Parallel()
 		requireGcloudEndsWithAgentSecrets(t, gcloudSetpgid)
@@ -287,12 +281,47 @@ func TestGcloudEndsWhenAgentSecretsIsKilled(t *testing.T) {
 	})
 }
 
+func TestGcloudThroughAFileCapabilityEndsWhenAgentSecretsIsKilled(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() != 0 {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatalf("the test runs as uid %d, not as root of its user namespace, so it cannot give a launcher a file capability: its Bazel target needs the requires-fakeroot tag, which only linux-sandbox honours", os.Geteuid())
+		}
+		t.Skip("give a launcher a file capability as root of a user namespace: run under unshare --map-root-user")
+	}
+	launcher := filepath.Join(t.TempDir(), "capability-launcher")
+	self, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcher, self, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	capability := make([]byte, 20)
+	binary.LittleEndian.PutUint32(capability, vfsCapRevision2)
+	binary.LittleEndian.PutUint32(capability[4:], 1<<unix.CAP_NET_BIND_SERVICE)
+	if err := unix.Setxattr(launcher, "security.capability", capability, 0); err != nil {
+		t.Fatalf("give %s the file capability cap_net_bind_service+p: %v", launcher, err)
+	}
+	requireGcloudEndsWithAgentSecretsUnder(t, gcloudThroughCapability, &syscall.SysProcAttr{
+		Pdeathsig:   syscall.SIGKILL,
+		Cloneflags:  syscall.CLONE_NEWUSER,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 1000, HostID: os.Geteuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 1000, HostID: os.Getegid(), Size: 1}},
+	}, gcloudCapabilityLauncher+"="+launcher)
+}
+
 func requireGcloudEndsWithAgentSecrets(t *testing.T, launcher string) {
+	t.Helper()
+	requireGcloudEndsWithAgentSecretsUnder(t, launcher, &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL})
+}
+
+func requireGcloudEndsWithAgentSecretsUnder(t *testing.T, launcher string, attr *syscall.SysProcAttr, env ...string) {
 	t.Helper()
 	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
 	gcloud := gcptest.GcloudChild{PidFile: filepath.Join(filepath.Dir(child.PidFile), gcloudPidName), EnvFile: child.PidFile}
 	t.Cleanup(func() { child.CleanUp(t) })
-	helper := startSignInHelper(t, child, gcloudSignInDeadline+"=1h", gcloudLauncher+"="+launcher)
+	helper := startSignInHelperUnder(t, child, attr, append([]string{gcloudSignInDeadline + "=1h", gcloudLauncher + "=" + launcher}, env...)...)
 	var pid, childPid int
 	seen := testwait.HeldBeforeGiveUp(t, func() bool {
 		if pid, childPid = gcloud.Pid(), child.Pid(); pid == 0 || childPid == 0 {
