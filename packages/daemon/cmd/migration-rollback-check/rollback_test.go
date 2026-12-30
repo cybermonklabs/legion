@@ -190,6 +190,38 @@ func TestPlainIndexesCarryPreviousTableChecksIntoReplay(t *testing.T) {
 	}
 }
 
+func TestIndexesRespectTemporaryTablesCreatedEarlierInTheMigration(t *testing.T) {
+	t.Parallel()
+	const create = "create temp table project_pauses (reason text) on commit drop;"
+	const unqualified = "create index rollback_probe on project_pauses using brin (reason);"
+	const qualified = "create index rollback_probe on public.project_pauses using brin (reason);"
+	for _, tc := range []struct {
+		name string
+		sql  string
+		want []indexCheck
+	}{
+		{"unqualified temporary table", create + "\n" + unqualified, []indexCheck{
+			{SQL: unqualified, Table: "project_pauses", Name: "rollback_probe", Method: "brin", Columns: []string{"reason"}, EarlierTempTable: true},
+		}},
+		{"qualified permanent table", create + "\n" + qualified, []indexCheck{
+			{SQL: qualified, Schema: "public", Table: "project_pauses", Name: "rollback_probe", Method: "brin", Columns: []string{"reason"}},
+		}},
+		{"temporary table created afterward", unqualified + "\n" + create, []indexCheck{
+			{SQL: unqualified, Table: "project_pauses", Name: "rollback_probe", Method: "brin", Columns: []string{"reason"}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := classifyMigration(tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(result.indexes, tc.want) {
+				t.Fatalf("catalog checks = %+v, want %+v", result.indexes, tc.want)
+			}
+		})
+	}
+}
+
 func TestComparePublishedReplayRuns(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"

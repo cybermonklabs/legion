@@ -36,13 +36,14 @@ type columnChange struct {
 }
 
 type indexCheck struct {
-	Migration string
-	SQL       string
-	Schema    string
-	Table     string
-	Name      string
-	Method    string
-	Columns   []string
+	Migration        string
+	SQL              string
+	Schema           string
+	Table            string
+	Name             string
+	Method           string
+	Columns          []string
+	EarlierTempTable bool
 }
 
 func (index indexCheck) table() column {
@@ -93,8 +94,16 @@ func classifyMigration(sql string) (migration, error) {
 	}
 	var result migration
 	var problems []error
+	temporaryTables := make(map[string]bool)
 	for _, statement := range parsed.GetStmts() {
-		part, refusal := classifyStatement(statement.GetStmt())
+		stmt := statement.GetStmt()
+		if table := stmt.GetCreateStmt().GetRelation(); table != nil {
+			schema := table.GetSchemaname()
+			if schema == "pg_temp" || (schema == "" && table.GetRelpersistence() == "t") {
+				temporaryTables[table.GetRelname()] = true
+			}
+		}
+		part, refusal := classifyStatement(stmt)
 		result.changes = append(result.changes, part.changes...)
 		if refusal == nil && len(part.indexes) == 0 {
 			continue
@@ -113,6 +122,7 @@ func classifyMigration(sql string) (migration, error) {
 		}
 		for _, index := range part.indexes {
 			index.SQL = text
+			index.EarlierTempTable = index.Schema == "" && temporaryTables[index.Table]
 			result.indexes = append(result.indexes, index)
 		}
 	}

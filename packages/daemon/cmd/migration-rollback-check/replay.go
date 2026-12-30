@@ -73,7 +73,8 @@ func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
 	if len(indexes) == 0 {
 		return nil
 	}
-	return pool.Read(pg.InClass(ctx, pg.ClassBoot), pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+	ctx = pg.InClass(ctx, pg.ClassBoot)
+	check := func(ctx context.Context, tx pg.Tx) error {
 		var blockSize int64
 		if err := tx.QueryRow(ctx, pg.Read("select pg_catalog.current_setting('block_size')::bigint")).Scan(&blockSize); err != nil {
 			return fmt.Errorf("read PostgreSQL block size for rollback replay: %w", err)
@@ -89,12 +90,31 @@ func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
 			}
 		}
 		return errors.Join(problems...)
+	}
+	if !slices.ContainsFunc(indexes, func(index indexCheck) bool { return index.EarlierTempTable }) {
+		return pool.Read(ctx, pg.RepeatableRead, check)
+	}
+	return pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		// PostgreSQL includes the temporary schema in current_schemas only after it exists.
+		// Drop the probe before resolving names so it cannot shadow an indexed table.
+		if _, err := tx.Exec(ctx, pg.Write(`
+			create temporary table rollback_index_path_probe () on commit drop;
+			drop table pg_temp.rollback_index_path_probe;
+		`)); err != nil {
+			return fmt.Errorf("read temporary schema order for rollback replay: %w", err)
+		}
+		return check(ctx, tx)
 	})
 }
 
 func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int64) error {
 	rows, err := tx.Query(ctx, pg.Read(`
-		select target.oid is not null, key.name,
+		select target.oid is not null and not coalesce(
+			$4::boolean and
+			pg_catalog.array_position(pg_catalog.current_schemas(true), temp_ns.nspname) <
+			pg_catalog.array_position(pg_catalog.current_schemas(true), target_ns.nspname),
+			false
+		), key.name,
 		       coalesce(pg_catalog.format_type(a.atttypid, a.atttypmod), 'absent'),
 		       case
 		         when a.attlen > 0 then a.attlen::bigint
@@ -109,10 +129,13 @@ func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int
 				else pg_catalog.format('%I.%I', $1::text, $2::text)
 				end) as oid
 		) target
+		left join pg_catalog.pg_class c on c.oid = target.oid
+		left join pg_catalog.pg_namespace target_ns on target_ns.oid = c.relnamespace
+		left join pg_catalog.pg_namespace temp_ns on temp_ns.oid = pg_catalog.pg_my_temp_schema()
 		left join pg_catalog.pg_attribute a
 		     on a.attrelid = target.oid and a.attname = key.name
 		    and a.attnum > 0 and not a.attisdropped
-	`, index.Schema, index.Table, index.Columns))
+	`, index.Schema, index.Table, index.Columns, index.EarlierTempTable))
 	if err != nil {
 		return index.refusal(fmt.Sprintf("could not read column bounds in the previous release: %v", err))
 	}

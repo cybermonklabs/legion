@@ -112,17 +112,19 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	if len(targets) > 0 {
 		problems = append(problems, checkReferences(previous, loaded, targets))
 	}
-	if replay && len(loaded) > 0 {
-		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		problems = append(problems, replayMigrations(out, previous, release, candidate, len(loaded), indexes))
-	} else {
-		for _, index := range indexes {
-			if index.Method != "btree" {
-				problems = append(problems, index.refusal("requires PostgreSQL replay to check the previous schema"))
-				continue
-			}
-			problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
+	if replay {
+		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
+			return err
 		}
+		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
+		return replayMigrations(out, previous, release, candidate, len(loaded), indexes)
+	}
+	for _, index := range indexes {
+		if index.Method != "btree" {
+			problems = append(problems, index.refusal("requires PostgreSQL replay to check the previous schema"))
+			continue
+		}
+		problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
 	}
 	return errors.Join(problems...)
 }
