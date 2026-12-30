@@ -1008,6 +1008,7 @@ function indexedBodies(
         const content =
           isObject(saved) && typeof saved["content"] === "string" ? saved["content"] : undefined
         return {
+          eventKind: "compaction",
           role: "event",
           id: message.id,
           origin: message.origin,

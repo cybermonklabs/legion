@@ -400,7 +400,7 @@ export function readClaudeTranscriptEvent(
   time: number | undefined,
   child = false,
 ): AgentStreamEvent | undefined {
-  const base = { role: "event", id, timestamp: time } as const
+  const base = { role: "event", id, timestamp: time, eventKind: "notice" } as const
 
   if (row["type"] === "user") {
     const message = fields(row["message"])
@@ -757,7 +757,13 @@ export function followClaudeTranscriptEvents({
             if (position === undefined || compaction?.event.id === id) return
             finishCompaction()
             compaction = {
-              event: { id, origin: "Claude Code compaction", role: "event", timestamp: time },
+              event: {
+                eventKind: "compaction",
+                id,
+                origin: "Claude Code compaction",
+                role: "event",
+                timestamp: time,
+              },
               position,
             }
             return
