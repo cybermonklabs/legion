@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -18,7 +19,7 @@ type searchPipelineInputs struct {
 	KeepWarmIdentity    string        `json:",omitempty"`
 }
 
-func searchPipelineInputsOf(deps Deps) searchPipelineInputs {
+func searchPipelineInputsOf(deps core.Deps) searchPipelineInputs {
 	inputs := searchPipelineInputs{BuildCommit: deps.BuildCommit, EmbeddedTextVersion: refs.EmbeddedTextVersion}
 	if deps.Embedder != nil {
 		inputs.EmbedderIdentity = deps.Embedder.Identity()
