@@ -438,7 +438,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	if req.Kind == agentwire.StepPerson || req.Kind == agentwire.StepReview {
 		return agentwire.StepAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "only the server records plan reviews")
 	}
-	if body, ok := goingWithoutServerNames(req.Body); ok {
+	if body, ok := goingWithoutServerNames(req.Body); ok && body == nil {
 		req.Body = body
 	}
 	var whole *string
