@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 go_library(
     name = "dispatch-seed_lib",
     srcs = [
+        "answered_questions.go",
         "embeddings.go",
         "ids.go",
         "inbox_reader.go",
@@ -72,6 +73,7 @@ go_test(
     name = "dispatch-seed_test",
     size = "small",
     srcs = [
+        "answered_questions_test.go",
         "ask_nodes_test.go",
         "ask_rebuild_test.go",
         "decision_step_tick_test.go",

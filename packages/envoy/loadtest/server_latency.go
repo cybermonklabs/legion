@@ -42,6 +42,7 @@ type requestLine struct {
 	dbWaitMs  int64
 	hasDBWait bool
 	agent     string
+	path      string
 }
 
 func isRequestLine(line string) bool {
@@ -106,7 +107,7 @@ type requestLineField struct {
 
 var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
 	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true},
-	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}}
+	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}, {key: "path", optional: true}}
 
 func eachRequestLineField(line string, fn func(key, value string, quoted bool) error) error {
 	if !isJSONLine(line) {
@@ -162,6 +163,8 @@ func parseRequestLine(line string) (requestLine, error) {
 			r.hasDBWait = err == nil
 		case "user_agent":
 			r.agent = value
+		case "path":
+			r.path = value
 		}
 		if err != nil {
 			if key == "time" {

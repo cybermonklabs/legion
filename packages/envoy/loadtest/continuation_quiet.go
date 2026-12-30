@@ -44,13 +44,14 @@ func quotedStatements(statements []string) string {
 }
 
 type quietGate struct {
-	read   func(ctx context.Context) ([]string, error)
-	now    func() time.Time
-	sleep  func(ctx context.Context, d time.Duration) bool
-	out    io.Writer
-	bound  time.Duration
-	waited time.Duration
-	waits  []quietWait
+	command string
+	read    func(ctx context.Context) ([]string, error)
+	now     func() time.Time
+	sleep   func(ctx context.Context, d time.Duration) bool
+	out     io.Writer
+	bound   time.Duration
+	waited  time.Duration
+	waits   []quietWait
 }
 
 func (g *quietGate) wait(ctx context.Context, phase string) (time.Time, error) {
@@ -80,14 +81,14 @@ func (g *quietGate) wait(ctx context.Context, phase string) (time.Time, error) {
 		if quiet == window {
 			w.Quiet = true
 			g.record(w, took)
-			fmt.Fprintf(g.out, "continuation-cost: before %s: the database is quiet: %d reads in a row saw no other backend active, after %s and %d reads; the last active statements it saw: %s\n",
-				phase, window, seconds(took), w.Reads, w.lastSeen())
+			fmt.Fprintf(g.out, "%s: before %s: the database is quiet: %d reads in a row saw no other backend active, after %s and %d reads; the last active statements it saw: %s\n",
+				g.command, phase, window, seconds(took), w.Reads, w.lastSeen())
 			return at, nil
 		}
 		if w.Reads == 1 || !at.Before(said.Add(quietSayEvery)) {
 			said = at
-			fmt.Fprintf(g.out, "continuation-cost: before %s: waiting until %d reads in a row, %s apart, see no other backend of the database active: %s waited of the run's %s, %d quiet reads in a row; active now: %s\n",
-				phase, window, quietEvery, seconds(g.waited+took), seconds(g.bound), quiet, quotedStatements(active))
+			fmt.Fprintf(g.out, "%s: before %s: waiting until %d reads in a row, %s apart, see no other backend of the database active: %s waited of the run's %s, %d quiet reads in a row; active now: %s\n",
+				g.command, phase, window, quietEvery, seconds(g.waited+took), seconds(g.bound), quiet, quotedStatements(active))
 		}
 		if g.waited+took >= g.bound {
 			g.record(w, took)

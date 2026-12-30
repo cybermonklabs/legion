@@ -148,6 +148,10 @@ same step before and after its change, and compares the two rows.
 | `testdata/continuation/` | What the continued lists' readers read, as the real systems wrote it: the pages and access lines that `TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_CONTINUATION_CAPTURE_DIR`; and the PostgreSQL counters and WAL bytes `capture-counters.sql` writes, `table-counters.tsv` and `pg-stat-wal.tsv` (The continuation cost run in a Job, below) |
 | `testdata/heaponly/` | Two made-up `heap-only.json` in `heap_only_summary`'s shape, a base run and a head run, over which `heaponly_test.go` runs `job/issue-list-run.sh heap-only-judge` (The issue list's checks in a Job, below) |
 | `testdata/rosterfront/sessions.json` | The stack's own listener's answer to `GET /v1/sessions?include=unresponsive` with three sessions, which `loadgen roster-front` clones its synthetic sessions from (The roster front, below) |
+| `ask_comparison.go`, `ask_comparison_db.go`, `ask_comparison_report.go` | `loadgen ask-comparison`: what comparing a new question with the answered ones costs, in blocks of questions to one Dispatch at a time, and the report that puts the blocks together and judges them (The comparison of a new question, below) |
+| `stubmodel.go` | `loadgen stub-model`: a stand-in for the model that compares a new question with the answered ones, which gives a list of verdicts, each after its own time |
+| `job/ask-comparison-run.sh`, `job/ask-comparison-job.yaml` | The three runs of `loadgen ask-comparison` and the two databases they need, in a Kubernetes Job, and its manifest (The comparison of a new question, below) |
+| `job/ask-comparison-run.test.sh` | That script's restarts, its databases, its negative control and its refusals, tested with a stack and a bucket that are stand-ins |
 | `job/lists-run.sh`, `job/lists-job.yaml` | One run of INFRA-7293's read limits in a Kubernetes Job, and its manifest (The lists run in a Job, below) |
 | `job/lists-run.test.sh` | The lists runner's quiet-box gate, route verdicts and log collection, tested with fake tools and a listener that writes its final line when stopped. |
 | `job/issue-list-run.sh`, `job/issue-list-job.yaml` | Every heavy check of INFRA-7548's issue list in a Kubernetes Job, one mode a run (`load`, `heap-only`, `v2-explain`, `v2-tenfold`, `v1-tenfold`, `check-stream`, `lint-counts`, `scale-tests`), the render of that Job, the submitter's `heap-only-judge` of c-heap-only's four runs, and its manifest (The issue list's checks in a Job, below) |
@@ -5366,6 +5370,67 @@ KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/li
 
 Create only after the dry run prints `kueue.x-k8s.io/multikueue`, and follow the Job as the
 deployment's heavy-work page says.
+
+## The comparison of a new question
+
+`dispatch ask` can compare a new question with the answered ones before it creates it.
+`loadgen ask-comparison` measures what that costs the person who asks, between any two builds of Dispatch.
+
+`ask-comparison block` asks questions of one Dispatch at a steady rate and writes their times to a file.
+At the `head` it starts a comparison, reads it every 500 ms for at most 15 seconds, and then creates the question; at the `base` and the `control` it sends the same creates alone.
+Each question goes to an open issue of its own in the largest project.
+Before it asks, it waits until the database is quiet, and it refuses a database where an answered question has no vector of the embedder in use or where a server would find vectors to make.
+The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own.
+The time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`.
+
+`ask-comparison report` puts the blocks of each side together.
+`-need` names what must hold for the run to have shown anything, and `-judge` holds the head to its bounds.
+Both commands exit 1 when the measurement failed, among other reasons because the driver did not keep its rate, and `report -judge` exits 3 when a time or a share is outside its bound.
+`ask-comparison ready` makes the check of the database alone.
+
+`loadgen stub-model` stands in for the model, and `loadgen stub-embed -query-delays <file> -delay-documents` for the embedder.
+Each line of the model's file is a verdict: the microseconds it takes, a space, and `yes` or `no` for whether it names an earlier question.
+
+### Its runs in a Job
+
+`job/ask-comparison-run.sh` takes the run as its argument:
+
+| Argument | What it measures |
+| --- | --- |
+| `database today`, `database tenfold` | Nothing: it makes that database and keeps it. A run makes the one it needs if it is not kept yet. |
+| `1` | 20 questions each at the head, the merge base and the negative control, on today's number of answered questions |
+| `2` | 200 questions each at the head and the merge base, at 180 a minute, on ten times that number |
+| `3` | 5,000 questions a side at 180 a minute on each database, then 1,000 at the head at 18 a minute on today's, each judged. It begins with 200 at the negative control, and stops if those are not slow. |
+
+It reads these variables:
+
+| Variable | What it holds |
+| --- | --- |
+| `ASK_LOAD_COMMIT` | The commit whose driver, seed and script run |
+| `ASK_HEAD_COMMIT`, `ASK_BASE_COMMIT` | The two builds of Dispatch that are compared. The seed's migrations must be the merge base's. |
+| `ASK_RUN` | The run's name |
+| `ASK_BUCKET` | `gs://<bucket>/<path>` that the results and the databases go under |
+| `ASK_EMBED_DELAYS`, `ASK_VERDICTS` | `gs://` files of the times for `stub-embed` and the verdicts for `stub-model` |
+| `ASK_REPO`, `ASK_WORK` | The repository to clone and the directory to work in, `/scratch` by default |
+
+The machine must give the job 20 CPUs: the script takes 16 for Dispatch and PostgreSQL and leaves 4 for the driver and the stand-ins, and stops if the counts it derives are others.
+
+`job/ask-comparison-job.yaml` is the Job.
+Its header names the placeholders to fill, each by its name alone, as the lists' Job shows above; every commit it names must be pushed.
+
+The negative control is the head with `job/ask-comparison-negative-control.patch`, which makes a create wait for its comparison.
+The script commits it on the head in a second worktree, and stops before it builds or seeds anything when the patch is missing or does not apply.
+
+Each database is kept twice under `$ASK_BUCKET/databases/<name>-<merge base>/`: `before.tar` from before a server started on it, and `after.tar` from after the merge base's first start, once the database was quiet.
+Every part of a run starts from a fresh `after.tar`.
+
+The script saves each block under `$ASK_BUCKET/$ASK_RUN/<part>/` as soon as it ends, so a start with the same name goes on after the last pair of blocks that is whole, or after the last block of the head where the merge base is not measured.
+The blocks belong to the name and to its commits: another name reuses nothing, and the same name with another commit is refused.
+A block that failed is kept under `failed/`, and the report counts those.
+It exits 0 when every part passed, 1 when a measurement failed, 3 when a part is outside its bounds, and 4 when it could not measure, for example because the node stayed busy.
+The Job starts it again after 4 or a lost node, and never after 1 or 3.
+
+From `packages/envoy`, run `bash loadtest/job/ask-comparison-run.test.sh` to test the script without a cluster.
 
 ## The issue list's checks in a Job
 

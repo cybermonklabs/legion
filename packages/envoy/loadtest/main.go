@@ -49,6 +49,11 @@ commands:
                    against a Dispatch on loopback, and what the server's own executions read of the
                    continuation tables; writes summary.json and report.md as each phase ends and
                    judges the run; exit 1 on a failed verdict
+  ask-comparison   what comparing a new question with the answered ones costs: block asks questions of
+                   one Dispatch on loopback at a steady rate, comparing each first at the head, and
+                   writes their times; report puts the blocks of each build together and with -judge
+                   exits 3 outside a bound; ready checks the database alone; exit 1 when the
+                   measurement failed
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   refs-census      measure ordinary and largest inbound references through Dispatch's API
@@ -70,6 +75,8 @@ commands:
   stub-embed       serve Azure's embeddings route over https with a certificate it generates
                    (-cert-out, for Dispatch's SSL_CERT_FILE): deterministic 1536-float vectors,
                    so a deployment with no Azure still embeds what the seed writes
+  stub-model       serve Anthropic's messages route over http for the model that compares a new
+                   question with the answered ones: a list of verdicts, each after its own time
   oidc-mint        generate a P-256 key and one ES256 token of it per -sub, each written to its own
                    file, for a cluster copy's own token issuer (cluster.sh up); prints the key's
                    public half as JSON
@@ -166,6 +173,8 @@ func main() {
 		err = runIssueListTotals(os.Args[2:])
 	case "continuation-cost":
 		err = runContinuationCost(os.Args[2:])
+	case "ask-comparison":
+		os.Exit(runAskComparison(os.Args[2:], os.Stdout, os.Stderr))
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
@@ -192,6 +201,8 @@ func main() {
 		err = runSeedFinish(os.Args[2:])
 	case "stub-embed":
 		err = runStubEmbed(os.Args[2:])
+	case "stub-model":
+		err = runStubModel(os.Args[2:])
 	case "oidc-mint":
 		err = runOIDCMint(os.Args[2:])
 	case "cgroup-merge":

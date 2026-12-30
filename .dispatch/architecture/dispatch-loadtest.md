@@ -18,6 +18,7 @@ depends_on:
   dispatch-pmdoc: build
   dispatch-projects: build
   dispatch-refs: build
+  dispatch-store: build
   dispatch-text: build
   dispatch-usecases: build
   dispatch-versions: build

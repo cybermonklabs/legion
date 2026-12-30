@@ -12,8 +12,15 @@ The seed's Legion counts follow production's for each issue that Legion worked, 
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate] \
+  [--answered-questions <n> --answered-in-largest <n>] [--embedder-identity <identity>]
 ```
+
+`--answered-questions` and `--answered-in-largest` set how many answered questions the default profile holds, in all and in its largest project.
+The seed adds the questions that its scale lacks, and refuses a number below what that scale answers by itself.
+`--embedder-identity` gives every row of `embeddings` a vector and marks it as that embedder's, such as `azure:<endpoint host>/<deployment>`.
+Without it, about half of the rows have a vector, all under a name that no embedder has.
+With it, the seed also pauses the fill of the meaning vectors, which would otherwise run beside the measurement.
 
 One full run of the default profile at `--scale 1` took about 80 minutes and left a database of about 14 GB, so size the disk before you start.
 No full run of the larger `expert-press` profile was measured, so allow more time and disk for it.
@@ -23,6 +30,7 @@ The seed disables `statement_timeout` on its connections because it loads a data
 After the seed, run `envoy-dispatch migrate`, or start a server with the migrate step off, before timing requests through a server.
 The seed settles only part of the indexing that its writes leave owed, and a server that rewrites the other rows during a run would make the two sides of a comparison read different data.
 A serving process with the `worker` role still runs passes over the seeded rows, among them the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index and the recount of the coverage counts, so let them finish before timing too, and run it without a working embedder, which would drop the seeded vectors.
+A server may run with an embedder on a database seeded with `--embedder-identity`, if that identity is the embedder's own: it then keeps the vectors and finds none to make.
 Keep the seed's block asks out of issue specs, so that the decisions step finds nothing to restore and a `worker` process's `/healthz` answers `decisions_step_owed` 0 once the step has counted.
 An ask needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event beside its row, or most reads of it fail.
 The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.

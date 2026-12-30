@@ -830,7 +830,8 @@ func runContinuationCost(args []string) error {
 	cost := &continuationCost{
 		client: newContinuationClient(baseURL, token), db: db, sleep: time.Sleep, out: *out, log: *logPath, pgLogDir: *pgLogDir, project: *project, titleWord: *titleWord,
 		gate: &quietGate{
-			read: db.active, now: time.Now, out: os.Stdout, bound: *quietWait,
+			command: "continuation-cost",
+			read:    db.active, now: time.Now, out: os.Stdout, bound: *quietWait,
 			sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
 		},
 		summary: continuationCostSummary{Started: time.Now().UTC(), BaseURL: baseURL, Caller: *caller, Node: *node, ExpectTotal: *expectTotal,
