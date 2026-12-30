@@ -1666,6 +1666,8 @@ If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it d
 After that, upgrade, or start the auto-deployer's service again, which does it for you.
 Give `legion-envoy-v51.1.1` only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
+That release, like every later one before this version, also gives the asks and followers of older releases their nodes before it serves.
+This version no longer does.
 A failed query does not confirm completion: before `legion-envoy-v51.1.1`, some of the tables may not exist yet.
 A release before `legion-envoy-v51.5.9` still reads the tables after its fills have finished, so its searches can fail once this version's migrations have dropped them.
 Stop that release before this version's migrations run, or roll out `legion-envoy-v51.5.9` in between: it reads none of the tables and keeps them.
@@ -1805,7 +1807,25 @@ What most of the release passes leave, and how some of them fail:
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
-  and this build: the stamped commit, or the executable's hash in a build that was not stamped.
+  and this build. The build is the name the build claims for itself: the stamped commit; in a build
+  that was not stamped, its Go build ID, when the first note of the executable's ELF
+  `.note.go.buildid` section and the first Go build ID note behind its `PT_NOTE` program headers
+  (the note `go tool buildid` reads) hold the same ID, that ID has the four 20-character chunks a
+  default `go build` or Bazel link derives from the linked bytes, and it is not rules_go's all-zero
+  placeholder; and otherwise the executable's SHA-256. The reader walks the `PT_NOTE` headers
+  with the arithmetic of `go tool buildid` over the same first 32 KiB of the file, and it keeps the
+  SHA-256 wherever that tool would panic, fail or never advance. So when an unstamped build is
+  named by a build ID, `go tool buildid` prints that ID for the same file. The rule holds in that
+  direction only: the reader is not a copy of the tool, and more files keep the SHA-256 than
+  `go tool buildid` leaves without an ID. An executable keeps its SHA-256 when it is not ELF,
+  keeps its build ID elsewhere, holds the ID in only one of those two notes or two different IDs
+  in them, holds that placeholder, was linked with `-buildid=redacted`, has a `PT_NOTE` program
+  header with more than 4,096 bytes of notes that the walk reaches before the Go note, holds a
+  note that makes `go tool buildid` panic, or keeps its program header table past the first
+  32 KiB of the file.
+  Two builds stamped with one commit share their receipts, and so do two unstamped builds that are
+  each named by one build ID: two links with one hand-set `-buildid` of that shape, and a binary
+  and its `strip`ped copy, which keep one build ID.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
   whether the earlier version has written more asks since; the serving server's decisions loop
   takes those asks once its gate opens. An image rollback leaves the receipts in place, and the
@@ -1879,16 +1899,16 @@ Migration `20261224031500_role_statement_timeout` gives the server's database ro
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
 A release that carries it sets the timeout again.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
+Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
-server is registered. Three run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
+server is registered. Two run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens` and `fill-review-content-hashes`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. What a repair committed
-stays written (tokens, ask wordings, review hashes in batches of 500), so a
+stays written (tokens, review hashes in batches of 500), so a
 server that takes over after another dies starts from what is left.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,

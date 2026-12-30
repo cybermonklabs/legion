@@ -146,6 +146,7 @@ func (m *sessionRelays) retryHeldAnswers() {
 		for _, held := range answers {
 			if held.frame != nil {
 				again := *held.frame
+				held.frame = nil
 				m.answerAgainLocked(&again)
 			}
 		}
