@@ -225,15 +225,9 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 		ahead:         ahead,
 		answered:      make(chan struct{}),
 	}
-	if s.Detached.Begin(1) {
-		if s.GoReadWorker(func() {
-			defer s.Detached.Done()
-			s.fetchRouteRoster(s.Lifetime, fetch, now)
-		}) {
-			s.Rosters.fetch = fetch
-			return fetch
-		}
-		s.Detached.Done()
+	if s.GoReadWorker(func() { s.fetchRouteRoster(s.Lifetime, fetch, now) }) {
+		s.Rosters.fetch = fetch
+		return fetch
 	}
 	fetch.answer = RouteRoster{Reason: model.RouteReasonUnreachable, Err: ErrShuttingDown}
 	fetch.roster = fetch.answer

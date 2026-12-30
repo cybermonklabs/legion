@@ -27,7 +27,7 @@ func AwaitParked(t *testing.T, what string, id uint64, state, in string, refuted
 		if reason := refuted(); reason != "" {
 			t.Fatal(reason)
 		}
-		trace := GoroutineTrace(id)
+		trace, _ := goroutinetest.Trace(id)
 		return trace, strings.HasPrefix(trace, parked) && strings.Contains(trace, in+"(")
 	})
 }
@@ -52,16 +52,6 @@ func WaitParkedIn(t *testing.T, what string, wait func(), in, still string) <-ch
 		}
 	})
 	return waited
-}
-
-func GoroutineTrace(id uint64) string {
-	header := fmt.Sprintf("goroutine %d [", id)
-	for _, trace := range goroutinetest.Traces() {
-		if strings.HasPrefix(trace, header) {
-			return trace
-		}
-	}
-	return ""
 }
 
 func GoroutinesStartedBy(parent uint64) []string {

@@ -32,7 +32,7 @@ import (
 const (
 	searchMinLimit = 1
 
-	searchMaxLimit = 50
+	searchMaxLimit = core.SearchMaxLimit
 
 	searchAuthorMax = 320
 )

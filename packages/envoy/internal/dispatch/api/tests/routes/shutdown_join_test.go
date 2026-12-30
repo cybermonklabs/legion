@@ -37,7 +37,7 @@ const joinTestFrame = 10 * time.Millisecond
 
 var joinedKinds = []string{
 	"sockets", "listeners", "detached", "subscriptions", "agent_subscriptions", "socket_handlers", "interrupts",
-	"hub", "relay", "fetches", "test_hooks", "workers", "horizon",
+	"hub", "relay", "fetches", "test_hooks", "workers", "horizon", "socket_access",
 }
 
 var passableKinds = []string{"agent_subscriptions", "interrupts"}
@@ -98,6 +98,7 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 		{"hub", &served.DeliveryHub.Running},
 		{"relay", &served.EventRelay.Running},
 		{"horizon", &served.HorizonObserver},
+		{"socket_access", &served.SocketAccessRefresh},
 		{"test_hooks", &served.Hooks.Fanout.Running},
 	} {
 		release := hold(member.kind)
@@ -205,7 +206,7 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 	synctest.Wait()
 	want := map[string]int{
 		"listeners": 1, "detached": 2, "sockets": 1, "socket_handlers": 1, "subscriptions": 1, "agent_subscriptions": 1,
-		"interrupts": 1, "hub": 1, "relay": 1, "fetches": 1, "workers": 1, "horizon": 1, "test_hooks": 1,
+		"interrupts": 1, "hub": 1, "relay": 1, "fetches": 1, "workers": 1, "horizon": 1, "socket_access": 1, "test_hooks": 1,
 	}
 	if got := api.ServerBackgroundForTest(served).Running(); !maps.Equal(got, want) {
 		t.Fatalf("once admission stopped the server counts %v, want one held goroutine of every kind, the handler of the socket still before "+

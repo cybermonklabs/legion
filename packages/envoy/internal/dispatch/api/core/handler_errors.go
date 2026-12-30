@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -95,30 +96,11 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	if original.ArtifactID == "" {
 		return &filtered
 	}
-	pool := s.Deps.Store.Pool
-	project, _, err := graphstore.ScopeOf(ctx, pool, nil, &original.ArtifactID)
+	names, err := s.participantsSeen(ctx, viewer, original)
 	if err != nil {
-		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
+		slog.Warn("dispatch: read whom a concurrent edit refusal may name", "error", err)
 		return &filtered
 	}
-	if project == "" || !viewer.Reads(project) {
-		return &filtered
-	}
-	candidates := make([]string, 0, len(original.Participants))
-	for _, participant := range original.Participants {
-		if login, ok := ActorPerson(participant); ok {
-			candidates = append(candidates, login)
-		}
-	}
-	if len(candidates) == 0 {
-		return &filtered
-	}
-	names, err := ProjectNamedPeople(ctx, pool, viewer, project, candidates)
-	if err != nil {
-		slog.Warn("dispatch: read visible participants of a concurrent edit refusal", "error", err)
-		return &filtered
-	}
-	slices.Sort(names)
 	for _, participant := range original.Participants {
 		if login, ok := ActorPerson(participant); ok {
 			if _, visible := slices.BinarySearch(names, login); visible {
@@ -127,6 +109,33 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		}
 	}
 	return &filtered
+}
+
+func (s *Server) participantsSeen(ctx context.Context, viewer model.Viewer, lost *docs.ErrEditLost) ([]string, error) {
+	defer AuthTimeOf(ctx).Span()()
+	pool := s.Deps.Store.Pool
+	project, _, err := graphstore.ScopeOf(ctx, pool, nil, &lost.ArtifactID)
+	if err != nil {
+		return nil, fmt.Errorf("read the project of its document: %w", err)
+	}
+	if project == "" || !viewer.Reads(project) {
+		return nil, nil
+	}
+	candidates := make([]string, 0, len(lost.Participants))
+	for _, participant := range lost.Participants {
+		if login, ok := ActorPerson(participant); ok {
+			candidates = append(candidates, login)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	names, err := ProjectNamedPeople(ctx, pool, viewer, project, candidates)
+	if err != nil {
+		return nil, fmt.Errorf("read its visible participants: %w", err)
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
@@ -310,10 +319,19 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
+	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) && !errors.Is(err, docs.ErrServiceUnavailable) {
+		err = fmt.Errorf("%w: %w", docs.ErrSchemaChangedDuringRead, err)
+	}
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		WriteError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
+		message := docs.ErrServiceUnavailable.Error()
+		for _, changed := range []error{docs.ErrSchemaChangedDuringWrite, docs.ErrSchemaChangedDuringRead} {
+			if errors.Is(err, changed) {
+				message = changed.Error()
+			}
+		}
+		WriteError(w, r, documentCode, message)
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		WriteError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
@@ -519,6 +537,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		WriteError(w, r, apicode.NotFound, "not found")
+		return
+	}
+	if writeSignInUnavailable(w, r, err) {
 		return
 	}
 	WriteError(w, r, apicode.InternalError, "internal server error")

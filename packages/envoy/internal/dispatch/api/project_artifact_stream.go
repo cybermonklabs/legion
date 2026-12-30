@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -263,10 +262,7 @@ func (stream *projectArtifactStream) Write(body []byte) (int, error) {
 		return 0, err
 	}
 	if !stream.began {
-		httpanswer.DeclareUntil(stream.w, stream.deadline)
-		stream.line.Deadline(stream.deadline)
-		stream.w.Header().Set("Content-Type", "application/json")
-		stream.w.WriteHeader(http.StatusOK)
+		beginListingStream(stream.w, stream.line, stream.deadline)
 		stream.began = true
 	}
 	written, err := stream.w.Write(body)

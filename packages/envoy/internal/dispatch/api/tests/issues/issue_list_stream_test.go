@@ -1213,8 +1213,8 @@ func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
 			}
 			hold, _ := horizontest.Field(line, "stream_hold_ms")
 			ms, err := strconv.ParseInt(hold, 10, 64)
-			if err != nil || ms <= 0 || ms > (bound+time.Second).Milliseconds() {
-				t.Errorf("list request held its connection for %q ms, want a hold within one second of the %s bound: %s", hold, bound, line)
+			if err != nil || ms < (2*listingAnswerWhole).Milliseconds() || ms > (bound+time.Second).Milliseconds() {
+				t.Errorf("list request held its connection for %q ms, want at least twice the %s bound of a whole answer and at most one second past its own %s bound: %s", hold, listingAnswerWhole, bound, line)
 			}
 		})
 	}

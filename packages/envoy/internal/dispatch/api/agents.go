@@ -214,6 +214,7 @@ func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Sessio
 	if len(projects) == 0 {
 		return sessions, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, `select named.key from unnest($1::text[]) named(key) where not `+
 		access.RoleProjectClause("named.key", "$2"), projects, access.VisibilityArgument(viewer))
 	if err != nil {
@@ -257,11 +258,18 @@ func (s *server) agentRosterVisibility(ctx context.Context, w http.ResponseWrite
 	}
 	result := rosterVisibility{seen: seen}
 	canOwn := viewer.Person != "" && viewer.Session == "" && !access.SeesEveryRow(viewer) && len(seen) < len(ids)
-	if s.Deps.PodView == nil || !canOwn && (!withPods || len(seen) == 0) {
+	answersWithPods := withPods && len(seen) > 0
+	if s.Deps.PodView == nil || !canOwn && !answersWithPods {
 		return result, nil
 	}
 	httpanswer.DeclareReadBound(w, podViewReadBound)
+	var timed *core.AuthTime
+	if !answersWithPods {
+		timed = core.AuthTimeOf(ctx)
+	}
+	stop := timed.Span()
 	result.bindings, result.bindingErr = s.Deps.PodView.Bindings(ctx)
+	stop()
 	if result.bindingErr != nil {
 		if !errors.Is(result.bindingErr, podview.ErrNoLocations) {
 			s.Log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings", "error", result.bindingErr)
@@ -284,6 +292,7 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 		}
 		return seen, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
@@ -310,6 +319,7 @@ const ownedPodSessionsStatement = `select listed.id
 		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3)`
 
 func (s *server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, ids []string, visibility rosterVisibility) error {
+	defer core.AuthTimeOf(ctx).Span()()
 	var candidates, owners []string
 	for _, id := range ids {
 		if binding, ok := visibility.bindings[id]; ok && !visibility.seen[id] {

@@ -115,7 +115,7 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		EmbedderIdentity:   state.embedderIdentity(),
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
-	}, state.release.DashboardAssets, state.gate)
+	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
 }
 
 func (state *startupState) embedderIdentity() string {
@@ -335,7 +335,6 @@ func (state *startupState) serve() {
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
 	})
-	deferredIndexesDone := state.startDeferredIndexMigrations()
 	state.upkeepStopped = runner.startTrackedJob(jobSearchUpkeep, func() {
 		select {
 		case <-ctx.Done():
@@ -350,7 +349,7 @@ func (state *startupState) serve() {
 		state.serveErr = startServing(ctx, cancel, state.server, state.listener)
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), state.beginStop,
-		state.planShutdown(&repairWorkers, deferredIndexesDone, deregisterAfterDrain(registration)))
+		state.planShutdown(&repairWorkers, deregisterAfterDrain(registration)))
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
@@ -359,7 +358,7 @@ func (state *startupState) serve() {
 	}
 }
 
-func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deferredIndexesDone <-chan struct{}, deregister func()) shutdownPlan {
+func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregister func()) shutdownPlan {
 	background := state.background
 	return shutdownPlan{
 		server: state.server, documents: state.documentService, pool: state.database.Pool,
@@ -376,7 +375,6 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deferredI
 			{"search_upkeep", func() { waitForJob(state.upkeepStopped) }},
 			{"embedding_queue", func() { waitForJob(state.embeddingStopped) }},
 			{"push_sender", state.waitPush},
-			{"deferred_indexes", func() { waitForJob(deferredIndexesDone) }},
 		},
 		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
 		deregister: deregister, outboxStopped: state.outboxStopped, httpDrain: cmp.Or(state.boot.HTTPDrain, httpDrainBeforeDocuments),
@@ -428,22 +426,7 @@ func (state *startupState) listen() (net.Listener, error) {
 
 const announcerStartLine = "dispatch: starting the build announcer"
 
-const deferredIndexBuildLine = "dispatch: applying the deferred index migrations"
-
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
-}
-
-func (state *startupState) startDeferredIndexMigrations() <-chan struct{} {
-	if state.boot.MigrateStep {
-		return nil
-	}
-	return state.runner.startTrackedJob(jobDeferredIndexMigrations, func() {
-		slog.Info(deferredIndexBuildLine)
-		if err := state.database.MigrateDeferredIndexes(state.ctx); err != nil && state.ctx.Err() == nil {
-			slog.Error("dispatch: apply deferred index migrations", "error", err)
-		}
-		logDeferredIndexBuildDone()
-	})
 }

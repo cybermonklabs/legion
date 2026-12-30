@@ -184,6 +184,13 @@ func (stream *issueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+func beginListingStream(w http.ResponseWriter, line accesslog.Stream, deadline time.Time) {
+	httpanswer.DeclareUntil(w, deadline)
+	line.Deadline(deadline)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+}
+
 func (stream *issueStream) write(ctx context.Context, issues []displaymodel.IssueSummary, last bool) error {
 	out := &stream.encoder
 	out.out = out.out[:0]
@@ -210,10 +217,7 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 		return err
 	}
 	if !stream.began {
-		httpanswer.DeclareUntil(stream.w, stream.deadline)
-		stream.line.Deadline(stream.deadline)
-		stream.w.Header().Set("Content-Type", "application/json")
-		stream.w.WriteHeader(http.StatusOK)
+		beginListingStream(stream.w, stream.line, stream.deadline)
 		stream.began = true
 	}
 	written, err := stream.w.Write(out.out)

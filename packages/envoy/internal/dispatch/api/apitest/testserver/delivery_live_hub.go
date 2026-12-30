@@ -319,8 +319,12 @@ func (r *HubRig) IntakeOwes() string {
 		return "a catch-up of the change log"
 	case len(core.HubGenerationConnectedForTest(generation)) > 0:
 		return "the catch-up a connected listener is owed"
+	case len(core.HubGenerationWakeFreshnessForTest(generation)) > 0:
+		return "a read of the freshness row"
 	case r.Count(0, seeded) == 0:
 		return "the relay's feed, whose apply marks every view dirty"
+	case len(api.ServerAccessWakeForTest(api.DeliveryHubServerForTest(r.Hub))) > 0, r.Count(0, NoteIs("access check begin")) > r.Count(0, NoteIs("access checked")):
+		return "the check of the Legion views' subscribers that an access change woke"
 	}
 	return ""
 }
@@ -555,8 +559,11 @@ func LivePipelineView(at *time.Time) core.DeliveryLiveView {
 
 func SubscribeFrame(sub string, view core.DeliveryLiveView) core.DeliverySubscriptionForTest {
 	frame := core.DeliverySubscriptionForTest{Sub: sub, View: view}
-	if view.Kind == core.LegionBoardViewForTest && view.Project != nil {
+	switch {
+	case view.Kind == core.LegionBoardViewForTest && view.Project != nil:
 		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
+	case view.Kind == core.LegionIssueViewForTest:
+		frame.Caller = model.BrowserActor("alice")
 	}
 	return frame
 }

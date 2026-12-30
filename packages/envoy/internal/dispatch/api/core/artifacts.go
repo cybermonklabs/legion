@@ -20,7 +20,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -782,12 +781,13 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	eventType := "artifact.version"
-	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges)
+	written := OwnerForArtifact(artifact).Event("", actor, nil)
 	if created {
-		eventType = "artifact.created"
 		artifact.Versions = []model.Version{version}
-		payload = docs.ArtifactCreatedEventPayload(artifact, documentChanges)
+		written = model.ArtifactCreated.New(written, actor, docs.ArtifactCreatedEventPayload(artifact, documentChanges))
+	} else {
+		written = model.ArtifactVersion.New(written, actor,
+			docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges))
 	}
 	var published []*model.Event
 	blockCause := graphstore.NoEvent
@@ -796,7 +796,7 @@ func (s *Server) storeArtifact(
 		if kind == "doc" {
 			stampKind = "artifact"
 		}
-		event, err := s.QueueStampedEvent(ledger, OwnerForArtifact(artifact).Event(eventType, actor, payload), stampKind, artifact.ID)
+		event, err := s.QueueStampedEvent(ledger, written, stampKind, artifact.ID)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -1799,9 +1799,8 @@ func (s *Server) CommitArtifactVersionEvent(
 	written docs.VersionResult,
 	diff *string,
 ) (*model.Event, error) {
-	event, err := s.QueueStampedEvent(ledger, eventOwner.Event(
-		"artifact.version",
-		actor,
+	event, err := s.QueueStampedEvent(ledger, model.ArtifactVersion.New(
+		eventOwner.Event("", actor, nil), actor,
 		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {
@@ -2014,14 +2013,15 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
 	release := func() {}
-	if input.Precondition != nil {
-		acquired, err := s.Deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
+	if len(input.Ops) != 0 || input.Precondition != nil {
+		loaded, acquired, err := s.Deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, input.Precondition != nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		release = sync.OnceFunc(acquired)
+		release = acquired
 		defer release()
+		r = r.WithContext(loaded)
 	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {

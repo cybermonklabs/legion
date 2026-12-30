@@ -118,7 +118,7 @@ func TestSearchHedgeCallbackOwnerJoinsAcrossMeaningCompletionAndCancellation(t *
 				case <-returned:
 					return "the search owner returned while its hedge callback was held"
 				default:
-					trace := apitest.GoroutineTrace(id)
+					trace, _ := goroutinetest.Trace(id)
 					if strings.Contains(trace, "[sync.Mutex.Lock") && strings.Contains(trace, "runHedgedMeaningSearch") {
 						return "the search owner relied on startKeyword's Once lock instead of joining its hedge duty.Work"
 					}

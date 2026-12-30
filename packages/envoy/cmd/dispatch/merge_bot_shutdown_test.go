@@ -98,7 +98,7 @@ func TestShutdownWaitsForTheMergeBotsHeldTellBeforeItClosesThePool(t *testing.T)
 	go func() {
 		defer close(done)
 		ids <- goroutinetest.ID()
-		shutdown(clock.Real(), state.planShutdown(new(sync.WaitGroup), nil, func() {}), exitDeadline)
+		shutdown(clock.Real(), state.planShutdown(new(sync.WaitGroup), func() {}), exitDeadline)
 	}()
 	t.Cleanup(func() {
 		releaseTeller()

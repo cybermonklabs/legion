@@ -191,14 +191,12 @@ func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	}
 	switch event.Type {
 	case "issue.created", "issue.updated", "issue.closed":
-		var issue issueEventP0
-		payload, _ := event.Payload.(json.RawMessage)
-		key := issueKey
-		if err := json.Unmarshal(payload, &issue); err == nil && issue.Key != "" {
-			key = issue.Key
+		stored, _ := event.Payload.(json.RawMessage)
+		key, after, decided := issueEventP0(event.Type, stored)
+		if key == "" {
+			key = issueKey
 		}
 		_, before := g.p0[key]
-		after, decided := issue.openP0()
 		if !decided {
 			after = before
 		}
@@ -216,6 +214,13 @@ func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 		h.dirtyIssueLocked(g, issueKey, p0, now)
 	case "architecture.synced":
 		h.dirtyAllLocked(g, now, deliveryMarkEvent)
+	case "project.access_changed":
+		var access model.ProjectAccessEventPayload
+		payload, _ := event.Payload.(json.RawMessage)
+		if err := json.Unmarshal(payload, &access); err == nil && access.Change == model.AccessVisibilityChanged {
+			h.dirtyLegionProjectLocked(g, access.Project, now, deliveryMarkEvent)
+			h.dirtyBoardsShowingLocked(g, access.Project, now)
+		}
 	}
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {
 		origin := event.Actor.Origin
@@ -237,27 +242,24 @@ func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	}
 }
 
-type issueEventP0 struct {
-	Key              string          `json:"key"`
-	Status           string          `json:"status"`
-	Priority         *int            `json:"priority"`
-	ResolvedPriority json.RawMessage `json:"resolved_priority"`
-}
-
-func (issue issueEventP0) openP0() (p0, decided bool) {
+func issueEventP0(eventType string, stored json.RawMessage) (key string, p0, decided bool) {
+	payload, err := model.DecodeEventPayload(eventType, stored)
+	if err != nil {
+		return "", false, false
+	}
+	issue, ok := model.DecodedEventPayload(model.Event{Payload: payload}).(model.IssueEventPayload)
+	if !ok {
+		return "", false, false
+	}
 	switch {
 	case issue.Status == "done":
-		return false, true
-	case issue.ResolvedPriority != nil:
-		var resolved *int
-		if err := json.Unmarshal(issue.ResolvedPriority, &resolved); err != nil {
-			return false, false
-		}
-		return isPriorityZero(resolved), true
+		return issue.Key, false, true
+	case !issue.NoResolvedPriority:
+		return issue.Key, isPriorityZero(issue.ResolvedPriority), true
 	case issue.Priority != nil:
-		return *issue.Priority == 0, true
+		return issue.Key, *issue.Priority == 0, true
 	default:
-		return false, false
+		return issue.Key, false, false
 	}
 }
 
@@ -289,6 +291,14 @@ func (h *DeliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, no
 	}
 }
 
+func (h *DeliveryHub) dirtyBoardsShowingLocked(g *hubGeneration, project string, now time.Time) {
+	for _, view := range g.views {
+		if view.spec.kind == LegionBoardView && view.spec.project != project && (view.reading || view.showsProject(project)) {
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+		}
+	}
+}
+
 func (h *DeliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
 	for key, p0 := range view.heardIssues {
 		if view.showsIssue(key, p0) {
@@ -309,6 +319,15 @@ func (view *deliveryView) showsIssue(key string, p0 bool) bool {
 	_, named := view.issues[key]
 	_, ancestor := view.ancestors[key]
 	return named || ancestor || (p0 && view.spec.classes().unownedP0)
+}
+
+func (view *deliveryView) showsProject(project string) bool {
+	for key := range view.issues {
+		if LegionProjectOf(key) == project {
+			return true
+		}
+	}
+	return false
 }
 
 func (view *deliveryView) showsSessionRetitled(session, title string) bool {
