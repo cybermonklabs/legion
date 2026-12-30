@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -197,7 +198,7 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	// The replay follows the events_start out of what the subscription read before sending it,
 	// with no wait on the horizon between them (feedEvents).
 	replayed := readFrame(t, conn, "the change committed while the page loaded")
-	var frame api.LiveEventFrame
+	var frame core.LiveEventFrame
 	if err := json.Unmarshal(replayed.Data, &frame); err != nil || replayed.Type != "event" {
 		t.Fatalf("second frame = %s (%v), want an event", replayed.Data, err)
 	}
@@ -258,7 +259,7 @@ func TestAnEventsSubscriptionFromAWhoamiHeadReadUnderAnOpenWriteIsSentItsEventOn
 	conn := subscribeFromHead(t, handler, head)
 	for _, want := range []int64{low, high, newestEventID(t, database)} {
 		data := readFrame(t, conn, fmt.Sprintf("event %d", want)).Data
-		var frame api.LiveEventFrame
+		var frame core.LiveEventFrame
 		if err := json.Unmarshal(data, &frame); err != nil || frame.Type != "event" || frame.ID != strconv.FormatInt(want, 10) {
 			t.Fatalf("a subscription from event_head %s, read while event %d was open below the committed %d, was sent %s (%v), want event %d next", head, low, high, data, err, want)
 		}
