@@ -632,6 +632,10 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 }
 
 func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, cause Cause, dbNow time.Time) (bool, error) {
-	o := DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, Cause: cause, RunAgain: []string{BuildServiceWork}})
+	prior, err := b.priorUnknown(ctx, s)
+	if err != nil {
+		return false, err
+	}
+	o := DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, Cause: cause, RunAgain: []string{BuildServiceWork}, PriorUnknown: prior})
 	return b.applyGroupOutcome(ctx, s, push, o)
 }

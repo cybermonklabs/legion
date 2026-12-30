@@ -61,6 +61,12 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 		}
 	}
 	out.Members = eligible
+	for _, unit := range StagingUnits(out.Members) {
+		if runsAlone(unit, holds) {
+			out.Members = unit
+			break
+		}
+	}
 	if len(out.Members) == 0 && len(kept) > 0 {
 		out.CoolingDown = len(eligibleAfterStagingHolds(kept, group.BaseSHA, holds, false)) > 0
 	}

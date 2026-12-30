@@ -531,6 +531,11 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			result.RunAgain = append(result.RunAgain, failure.Name)
 		}
 	}
+	if !result.Passed {
+		if result.PriorUnknown, err = b.priorUnknown(ctx, s); err != nil {
+			return false, err
+		}
+	}
 	o := DecideGroupOutcome(s, result)
 	if !result.Passed {
 		if _, err := b.Store.RecordRunCause(ctx, o.Record); err != nil {

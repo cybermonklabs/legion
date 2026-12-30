@@ -1,6 +1,9 @@
 package mergebot
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 type StagingHoldReader interface {
 	StagingHold(context.Context, string, []Member) (StagingHold, error)
@@ -16,8 +19,16 @@ type StagingMemberHold struct {
 	Cooldown StagingCooldown
 }
 
-func (h StagingMemberHold) blocks(base string, cooldowns bool) bool {
-	return h.History.Holds(base) || (cooldowns && h.Cooldown.Active)
+func (h StagingMemberHold) blocks(_ string, cooldowns bool) bool {
+	return cooldowns && h.Cooldown.Active
+}
+
+// runsAlone reports whether unit ended with no known cause at these heads, so that its next run
+// is alone on the current main.
+func runsAlone(unit []Member, holds []StagingMemberHold) bool {
+	return slices.ContainsFunc(holds, func(h StagingMemberHold) bool {
+		return h.History.Count > 0 && sameStagingMembers(h.Members, unit)
+	})
 }
 
 func StagingUnits(members []Member) [][]Member {

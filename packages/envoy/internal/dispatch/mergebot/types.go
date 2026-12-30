@@ -366,10 +366,6 @@ type StagingHold struct {
 	Count   int
 }
 
-func (h StagingHold) Holds(base string) bool {
-	return h.Count >= 3 || (h.Count > 0 && h.BaseSHA == base)
-}
-
 // StagingCooldown is a retry deadline and its database-time eligibility result.
 type StagingCooldown struct {
 	Until  time.Time

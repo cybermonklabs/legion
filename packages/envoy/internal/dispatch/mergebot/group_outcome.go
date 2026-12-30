@@ -96,3 +96,12 @@ func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, push StagingPush
 	}
 	return b.endStaging(ctx, s, push.N, push.Run, o.Verdict, o.Left, o.Halves)
 }
+
+// priorUnknown counts the earlier ends of s's one unit, at its heads, with no known cause.
+func (b *Bot) priorUnknown(ctx context.Context, s Staging) (int, error) {
+	if len(StagingUnits(s.Members)) != 1 {
+		return 0, nil
+	}
+	h, err := b.Stagings.StagingUnitHold(ctx, s.Repo, s.Members)
+	return h.Count, err
+}
