@@ -1,7 +1,6 @@
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import type { ImageContent } from "@legion/pi-shared/pi-types";
 
-const PICTURE_HANDOFF_MS = 30_000;
 const PENDING_PICTURE_BYTES = 16 * 1024 * 1024;
 
 export interface TypedPictureTurn {
@@ -9,6 +8,7 @@ export interface TypedPictureTurn {
   readonly sessionID: string;
   readonly addresses: readonly string[];
   readonly images: readonly ImageContent[];
+  readonly closed?: AbortSignal;
 }
 
 interface Admission {
@@ -16,8 +16,7 @@ interface Admission {
     readonly body: string;
     readonly images: readonly ImageContent[];
     readonly bytes: number;
-    readonly expiresAt: number;
-    readonly timer: ReturnType<typeof setTimeout>;
+    readonly untrack: () => void;
   };
   readonly sessionID: string;
   readonly addresses: readonly string[];
@@ -25,41 +24,30 @@ interface Admission {
 
 export class TypedPictures {
   readonly #admissions = new Map<string, Admission>();
-  readonly #onExpired?: (messageId: string, sessionID: string) => void;
   #pendingBytes = 0;
-
-  constructor(onExpired?: (messageId: string, sessionID: string) => void) {
-    this.#onExpired = onExpired;
-  }
 
   admit(messageId: string, turn: TypedPictureTurn): boolean {
     this.withdraw(messageId);
-    const { addresses, body, images, sessionID } = turn;
+    const { addresses, body, images, sessionID, closed } = turn;
     const bytes = images.reduce((sum, image) => sum + image.data.length, Buffer.byteLength(body));
-    if (this.#pendingBytes + bytes > PENDING_PICTURE_BYTES) return false;
+    if (closed?.aborted || this.#pendingBytes + bytes > PENDING_PICTURE_BYTES) return false;
 
-    const expiresAt = performance.now() + PICTURE_HANDOFF_MS;
-    const timer = setTimeout(() => this.#expire(messageId, sessionID), PICTURE_HANDOFF_MS);
-    timer.unref?.();
+    const withdraw = () => this.withdraw(messageId);
+    const untrack = () => closed?.removeEventListener("abort", withdraw);
+    closed?.addEventListener("abort", withdraw, { once: true });
     this.#pendingBytes += bytes;
     this.#admissions.set(messageId, {
       addresses,
       sessionID,
-      pending: { body, images, bytes, expiresAt, timer },
+      pending: { body, images, bytes, untrack },
     });
     return true;
   }
 
   handOver(text: string): readonly ImageContent[] | undefined {
-    const now = performance.now();
-    for (const [messageId, admission] of this.#admissions) {
+    for (const admission of this.#admissions.values()) {
       const { pending } = admission;
-      if (pending === undefined) continue;
-      if (pending.expiresAt <= now) {
-        this.#expire(messageId, admission.sessionID);
-        continue;
-      }
-      if (pending.body !== text) continue;
+      if (pending === undefined || pending.body !== text) continue;
       this.#release(admission);
       return pending.images;
     }
@@ -92,15 +80,10 @@ export class TypedPictures {
     }
   }
 
-  #expire(messageId: string, sessionID: string): void {
-    this.withdraw(messageId);
-    this.#onExpired?.(messageId, sessionID);
-  }
-
   #release(admission: Admission): void {
     const { pending } = admission;
     if (pending === undefined) return;
-    clearTimeout(pending.timer);
+    pending.untrack();
     this.#pendingBytes -= pending.bytes;
     delete admission.pending;
   }

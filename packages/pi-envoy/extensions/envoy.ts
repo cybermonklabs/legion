@@ -2121,12 +2121,7 @@ function installDispatchReply(
     }
   };
 
-  const typedPictures = new TypedPictures((messageID, sessionID) =>
-    logger.warn("envoy: the typed turn did not take its pictures before the handoff deadline", {
-      messageID,
-      sessionID,
-    })
-  );
+  const typedPictures = new TypedPictures();
   later.typedPictures = typedPictures;
   pi.on("input", async (event, context) => {
     later.cardWake.noteIfIdle(context);
@@ -2816,22 +2811,37 @@ function installPersonTurns(
         ? []
         : content.filter((block): block is ImageContent => block.type === "image");
     const noted = vars.sessionID;
+    let pictureRefusal: string | undefined;
     if (
       images.length > 0 &&
       !typedPictures.admit(turn.messageId, {
         addresses: pictureAddresses,
         body: turn.body,
+        closed:
+          input === undefined
+            ? owner.closing.signal
+            : AbortSignal.any([owner.closing.signal, input.cancellation.signal]),
         images,
         sessionID: noted,
       })
     ) {
+      pictureRefusal =
+        "Oh My Pi refused it because its picture queue was full. Send it again after the earlier inputs finish.";
       logger.warn("envoy: the typed turn's pictures exceed the pending picture budget", {
         messageID: turn.messageId,
         sessionID: noted,
       });
+      unwritten.sendNotice(
+        envoyNoticeText({
+          notice: "a Dispatch message was refused",
+          message_id: turn.messageId,
+          detail: pictureRefusal,
+        })
+      );
+    } else {
+      noteTypedUserTurn(noted, turn.messageId);
+      notedSessionIDs.add(noted);
     }
-    noteTypedUserTurn(noted, turn.messageId);
-    notedSessionIDs.add(noted);
     const send = async () =>
       sendUserInput(turn.body, {
         ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
@@ -2839,20 +2849,21 @@ function installPersonTurns(
       });
     const command = slashCommandFrom(turn.body) !== undefined;
     void underWay(replySessionID, async () => {
-      const result: TypedInputOutcome = await send().catch((error: unknown) => ({
-        error: messageFor(error),
-      }));
+      const result: TypedInputOutcome =
+        pictureRefusal === undefined
+          ? await send().catch((error: unknown) => ({ error: messageFor(error) }))
+          : { error: pictureRefusal };
       if (input?.cancellation.signal.aborted) return;
       const handled = "handled" in result ? result.handled : undefined;
       const submitted = handled === "prompt" || handled === "skill";
       if (submitted) {
-        typedPictures.inputPassed(turn.messageId);
+        if (!owner.closing.signal.aborted) typedPictures.inputPassed(turn.messageId);
         unwritten.turnSubmitted(turn.messageId);
         logger.info("envoy: typed input submitted", {
           messageID: turn.messageId,
           sessionID: replySessionID,
         });
-      } else {
+      } else if (pictureRefusal === undefined && !owner.closing.signal.aborted) {
         dropInjectedUserTurn(noted, turn.messageId);
         typedPictures.withdraw(turn.messageId);
       }
