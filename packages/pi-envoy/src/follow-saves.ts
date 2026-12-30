@@ -1,4 +1,4 @@
-export const FOLLOW_SAVE_WAIT_MS = 3_000;
+export const FOLLOW_SAVE_WAIT_MS = 600_000;
 
 export const FOLLOW_NOT_SAVED =
   "Not saved yet: this change counts now, and a restart before the session's records answer can undo it.";
