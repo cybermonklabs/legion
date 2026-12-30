@@ -15,7 +15,7 @@ import (
 const (
 	claimAsk      = "numbers"
 	claimOther    = "other"
-	claimSure     = 0.75
+	claimSure     = 0.55
 	claimsAsked   = 32
 	passagesHeld  = 12
 	passageChars  = 600
