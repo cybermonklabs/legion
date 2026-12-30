@@ -56,7 +56,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   A wait for a missing answer is in neither bound: both end later by its length (`model.DeliveryIntent.Waited`).
   An answer is missing where the listener answers a 503 coded `authorization_answer_missing`, for which it stored nothing because nobody could say whether the session may have the post.
   The relay then tries the intent again on its back-off for as long as that lasts, and the later deliveries to the same addressee wait with it.
-  They pass it where the answer is missing for this post alone (`delivery_intents.unanswered_since`, `retry_from` and `undecided`, migration `20261230120000_delivery_intents_unanswered`).
+  They pass it where the answer is missing for this post alone (`delivery_intents.unanswered_since`, `retry_from` and `undecided`, migration `20261230203000_delivery_intents_unanswered`).
   Without such a wait, neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
   A try that gets this answer stored nothing, so only a post with an earlier try that may have been stored can arrive twice after a long wait.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
