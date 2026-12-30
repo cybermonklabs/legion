@@ -73,8 +73,10 @@ type ScanEntry struct {
 	Deleted  bool
 }
 
-// Scan visits [frontier,bound) through one named, ephemeral, unfiltered, headers-only pull
-// consumer. next is the exclusive end whose callbacks all succeeded, including on an error.
+// Scan visits [frontier,bound) through a named, ephemeral, unfiltered, headers-only pull consumer.
+// A consumer that goes silent is replaced by a new one after the last entry visited, and the scan
+// ends only where the stream's leader holds nothing more below bound. next is the exclusive end
+// whose callbacks all succeeded, including on an error.
 func (b *Bucket) Scan(ctx context.Context, frontier, bound uint64, visit func(ScanEntry) error) (next uint64, err error) {
 	if visit == nil || frontier > bound || bound == 0 {
 		return frontier, errors.New("jsstore: invalid scan range or nil visitor")
@@ -94,13 +96,40 @@ func (b *Bucket) Scan(ctx context.Context, frontier, bound uint64, visit func(Sc
 	if bound-1 > page.State.LastSeq {
 		return frontier, fmt.Errorf("jsstore: scan bound %d exceeds stream tail %d", bound, page.State.LastSeq)
 	}
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return frontier, err
+	next = frontier
+	for {
+		var name string
+		if name, err = b.createScan(ctx, next); err != nil {
+			return next, err
+		}
+		next, err = b.scanConsumer(ctx, name, next, bound, visit)
+		if errors.Is(err, errSilent) {
+			continue
+		}
+		if deleteErr := b.deleteScan(ctx, name); err == nil {
+			err = deleteErr
+		}
+		return next, err
 	}
-	name := "role_markers_" + hex.EncodeToString(id[:])
+}
+
+func (b *Bucket) createScan(ctx context.Context, start uint64) (string, error) {
+	for {
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return "", err
+		}
+		name := "role_markers_" + hex.EncodeToString(id[:])
+		err := b.createScanAs(ctx, name, start)
+		if !errors.Is(err, errSilent) {
+			return name, err
+		}
+	}
+}
+
+func (b *Bucket) createScanAs(ctx context.Context, name string, start uint64) error {
 	config := jetstream.ConsumerConfig{
-		Name: name, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: max(frontier, 1),
+		Name: name, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: max(start, 1),
 		AckPolicy: jetstream.AckNonePolicy, ReplayPolicy: jetstream.ReplayInstantPolicy,
 		HeadersOnly: true, InactiveThreshold: 30 * time.Second, MemoryStorage: true, Replicas: 1,
 	}
@@ -109,28 +138,28 @@ func (b *Bucket) Scan(ctx context.Context, frontier, bound uint64, visit func(Sc
 		Config jetstream.ConsumerConfig `json:"config"`
 	}{b.stream, config})
 	if err != nil {
-		return frontier, err
+		return err
 	}
-	created, err := b.connection.request(ctx, &nats.Msg{Subject: "$JS.API.CONSUMER.CREATE." + b.stream + "." + name, Data: body})
+	created, err := b.connection.try(ctx, &nats.Msg{Subject: "$JS.API.CONSUMER.CREATE." + b.stream + "." + name, Data: body})
 	if err != nil {
-		return frontier, err
+		return err
 	}
-	if _, err := consumerAnswer(created, b.stream, name); err != nil {
-		return frontier, err
+	_, err = consumerAnswer(created, b.stream, name)
+	return err
+}
+
+func (b *Bucket) deleteScan(ctx context.Context, name string) error {
+	if ctx.Err() != nil {
+		return nil
 	}
-	defer func() {
-		if ctx.Err() != nil {
-			return
-		}
-		answer, deleteErr := b.connection.request(ctx, &nats.Msg{Subject: "$JS.API.CONSUMER.DELETE." + b.stream + "." + name})
-		if deleteErr == nil {
-			deleteErr = successAnswer(answer)
-		}
-		if err == nil && deleteErr != nil {
-			err = deleteErr
-		}
-	}()
-	return b.scanConsumer(ctx, name, frontier, bound, visit)
+	answer, err := b.connection.try(ctx, &nats.Msg{Subject: "$JS.API.CONSUMER.DELETE." + b.stream + "." + name})
+	if errors.Is(err, errSilent) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return successAnswer(answer)
 }
 
 func (b *Bucket) scanConsumer(ctx context.Context, name string, frontier, bound uint64, visit func(ScanEntry) error) (uint64, error) {
@@ -150,7 +179,7 @@ func (b *Bucket) scanConsumer(ctx context.Context, name string, frontier, bound 
 			return next, err
 		}
 		for range 256 {
-			msg, err := replies.NextMsgWithContext(ctx)
+			msg, err := b.connection.next(ctx, replies)
 			if err != nil {
 				return next, err
 			}
@@ -158,7 +187,7 @@ func (b *Bucket) scanConsumer(ctx context.Context, name string, frontier, bound 
 				if status != "404" && status != "408" {
 					return next, fmt.Errorf("jsstore: marker scan answered %s %s", status, msg.Header.Get("Description"))
 				}
-				answer, err := b.connection.request(ctx, &nats.Msg{Subject: "$JS.API.CONSUMER.INFO." + b.stream + "." + name})
+				answer, err := b.connection.try(ctx, &nats.Msg{Subject: "$JS.API.CONSUMER.INFO." + b.stream + "." + name})
 				if err != nil {
 					return next, err
 				}
@@ -168,6 +197,13 @@ func (b *Bucket) scanConsumer(ctx context.Context, name string, frontier, bound 
 				}
 				if info.Delivered.Consumer != delivered || info.NumPending != 0 {
 					return next, errors.New("jsstore: marker scan ended with missing deliveries or pending messages")
+				}
+				later, err := b.connection.nextStored(ctx, b.stream, b.subject(">"), max(next, 1))
+				if err != nil && !errors.Is(err, rolelease.ErrNotFound) {
+					return next, err
+				}
+				if err == nil && later.Sequence < bound {
+					return next, fmt.Errorf("jsstore: marker scan ended before the stored message at %d", later.Sequence)
 				}
 				return bound, nil
 			}
