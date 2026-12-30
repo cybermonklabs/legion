@@ -328,11 +328,17 @@ func (read issueWriteRead) ordinaryClose() bool {
 	return read.closes && read.fold == nil
 }
 
+func (read issueWriteRead) writesGraph(input UpdateIssueInput) bool {
+	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided || input.RefuseOpenForeignChildren
+}
+
+func (read issueWriteRead) setsTreeFields(input UpdateIssueInput) bool {
+	return input.Advances != nil || read.componentsProvided || read.repoProvided
+}
+
 func (read issueWriteRead) mayLockTrees(input UpdateIssueInput) bool {
-	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided ||
-		read.componentsProvided || read.repoProvided || input.Advances != nil ||
-		input.Status != nil || input.CheckAdmission || input.RefuseOpenForeignChildren ||
-		input.Labels != nil && !carriesLegion(read.labels)
+	return read.writesGraph(input) || read.setsTreeFields(input) || input.CheckAdmission ||
+		input.Status != nil || input.Labels != nil && !carriesLegion(read.labels)
 }
 
 // ReadIssueWrite reads and checks the fields of one issue write before the write takes a lock.
@@ -651,8 +657,7 @@ func (s *Server) PrepareIssueWrite(
 	// label removal need not open or close its issue, so it takes it as a planned stop; without
 	// it a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
-	changesGraph := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || mayStop ||
+	changesGraph := read.writesGraph(input) || mayStop ||
 		input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
 	var provenSessions bool

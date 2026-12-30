@@ -56,7 +56,7 @@ func StatusChangeTrees(ctx context.Context, q Queryer, steps []StatusChangeStep)
 }
 
 func issueTreesOf(key string, read issueWriteRead, input UpdateIssueInput, changesGraph bool) (treelocks.Write, bool) {
-	if !changesGraph && input.Advances == nil && !read.componentsProvided && !read.repoProvided {
+	if !changesGraph && !read.setsTreeFields(input) {
 		return treelocks.Write{Shared: []string{key}}, input.CheckAdmission
 	}
 	write := treelocks.Write{Exclusive: []string{key}, TreesAlone: !changesGraph && !input.CheckAdmission}
