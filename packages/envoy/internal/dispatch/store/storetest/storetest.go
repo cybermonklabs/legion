@@ -332,13 +332,6 @@ func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, 
 	return runTemplateSteps(ctx, database)
 }
 
-// openMigrated, where a test file of this package sets it in its init, is called on the build of
-// Open's template that this process makes (migrateWithThisTree), once this tree's runner has
-// migrated the empty database and before templateSteps change it: the database then holds what
-// a Migrate of an empty database leaves. It reads the database and keeps what it reads for its
-// test; it changes nothing, and it reports no error to the build, which every test of the binary
-// copies, so its test fails with the error instead. It is not called where this process finds
-// Open's template on the server, made by another.
 var openMigrated func(ctx context.Context, database *store.Store)
 
 // runTemplateSteps runs each of templateSteps on database, in order.

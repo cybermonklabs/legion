@@ -40,9 +40,6 @@ func readRoleUnreadOn(ctx context.Context, q store.Queryer) ([]string, error) {
 	return unread, nil
 }
 
-// coldCensus is what readRoleUnreadOn read on the build of Open's template that this process
-// made, once this tree's runner had migrated that empty database and before templateSteps revoked
-// the read role's grants (openMigrated): the census of a database the runner migrated from empty.
 var coldCensus struct {
 	sync.Mutex
 	taken  bool
@@ -53,23 +50,21 @@ var coldCensus struct {
 func init() { openMigrated = takeColdCensus }
 
 func takeColdCensus(ctx context.Context, database *store.Store) {
-	unread, err := readRoleUnreadOn(ctx, database.Pool)
 	coldCensus.Lock()
 	defer coldCensus.Unlock()
-	coldCensus.taken, coldCensus.unread, coldCensus.err = true, unread, err
+	if coldCensus.taken && coldCensus.err == nil {
+		return
+	}
+	coldCensus.unread, coldCensus.err = readRoleUnreadOn(ctx, database.Pool)
+	coldCensus.taken = true
 }
 
-// coldUnread is the census of a database this tree's runner migrated from empty with the read
-// role's grants kept. Where this process made Open's template, whose build is that Migrate of an
-// empty database, it is the census read on that build before templateSteps (coldCensus), and no
-// second database is migrated for it. Where this process found Open's template made by another,
-// it reads a database migrated here (OpenWithReadRole).
 func coldUnread(t *testing.T) []string {
 	t.Helper()
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
 	if _, err := makeOpen(end, bounded); err != nil {
-		t.Fatalf("prepare Open's template: %v", err)
+		t.Logf("Open's template was not made (%v); the cold census does not depend on it", err)
 	}
 	coldCensus.Lock()
 	taken, unread, err := coldCensus.taken, coldCensus.unread, coldCensus.err
@@ -81,7 +76,7 @@ func coldUnread(t *testing.T) []string {
 		t.Log("the cold census is the one read on the build of Open's template that this process made, once migrated")
 		return unread
 	}
-	t.Log("another process made Open's template, so the cold census is read on an empty database migrated here")
+	t.Log("no build of Open's template in this process read the census, so it is read on an empty database migrated here")
 	return readRoleUnread(t, OpenWithReadRole(t))
 }
 
