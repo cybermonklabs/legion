@@ -1,7 +1,7 @@
 #!/bin/bash
 # same.sh: programs give the same with the page as without it
 D=$1; bad=0
-try() { a=$("$@" 2>&1); x=$?; b=$(timeout 60 ./trial -m page -o same.table -- "$@" 2>&1); y=$?; s=$(grep -c '^stopped' same.table); if [ "$a" = "$b" ] && [ $x = $y ]; then echo "same ($x, $(echo "$a" | wc -l) lines): $*" | cut -c1-110; else echo "OTHER ($x, $y): $*"; diff <(echo "$a") <(echo "$b") | head -n 6; bad=1; fi; }
+try() { a=$("$@" 2>&1); x=$?; b=$(timeout 60 ./trial -m page $EXTRA -o same.table -- "$@" 2>&1); y=$?; s=$(grep -c '^stopped' same.table); if [ "$a" = "$b" ] && [ $x = $y ]; then echo "same ($x, $(echo "$a" | wc -l) lines): $*" | cut -c1-110; else echo "OTHER ($x, $y): $*"; diff <(echo "$a") <(echo "$b") | head -n 6; bad=1; fi; }
 try ls -lR $D/observer/src
 try find $D -name '*.rs' -newer $D/engine/Cargo.toml
 try /usr/bin/git -C $D log --oneline -n 5 --stat -- observer/src

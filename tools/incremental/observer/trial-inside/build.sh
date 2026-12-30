@@ -8,5 +8,5 @@ ld -static -nostdlib -T page.ld $out/head.o $out/page.o -o $out/page.elf
 objcopy -O binary $out/page.elf $out/page.bin
 [ $(stat -c %s $out/page.bin) -le 16384 ]
 [ -f trial.c ] && gcc -O2 -Wall -pthread trial.c -o $out/trial
-for one in price raw starts; do [ ! -f $one.c ] || gcc -O2 -Wall $one.c -o $out/$one; done
+for one in price raw starts low turns times order; do [ ! -f $one.c ] || gcc -O2 -Wall -pthread $one.c -o $out/$one; done
 ls -la $out/page.bin

@@ -30,7 +30,7 @@ struct note { u32 len; u8 kind, done; u16 pad; u32 prog, chunk, tid; int res; u1
 struct ring { _Atomic u64 head; u64 pad[7]; };
 struct shared {
   _Atomic u64 writes, epoch; u64 pad[6];  // epoch: with each new one the table of what is known begins empty
-  char own[256]; u32 ownlen, usememo; u64 pad2[7];
+  char own[256]; u32 ownlen, usememo; _Atomic u64 strict, names_moved; u64 pad2[5]; // strict: the repairs for the courses in which a changed file is kept
   struct ring ring[RINGS];
   _Atomic u64 full;
   struct slot slot[256][4];

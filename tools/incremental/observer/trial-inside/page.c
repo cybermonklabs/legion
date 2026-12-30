@@ -94,6 +94,16 @@ static int note(int kind, u32 mode, const char *at, u32 atlen, const char *path,
   return 1;
 }
 
+/// The whole name of the directory that a relative path starts at.
+static long name_at(long dir, char *at, u64 room) {
+  if (dir == AT_FDCWD) return PASS(__NR_getcwd, at, room, 0, 0) - 1;
+  char name[32] = "/proc/self/fd/"; int k = 14, v = dir, digits = 1;
+  for (int x = v; x > 9; x /= 10) digits++;
+  for (int i = digits; i--; v /= 10) name[k + i] = '0' + v % 10;
+  name[k + digits] = 0;
+  return PASS(__NR_readlink, name, at, room, 0);
+}
+
 long core(regs *r) {
   long nr = r->rax, dir = AT_FDCWD, res;
   u64 a = r->rdi, b = r->rsi, c = r->rdx, d = r->r10;
@@ -133,6 +143,7 @@ long core(regs *r) {
     res = PASS(nr, a, b, c, d);
     PASS(__NR_fstat, a, &t, 0, 0);
     of_stat(st, &t);
+    if (S->strict && res >= 0) mode = (u32)hash(res, (const char *)b, res) << 1; // the answer itself: a state can stay the same where the names don't
     if (res < 0 || s.st_mtime_nsec != t.st_mtime_nsec || s.st_ctime_nsec != t.st_ctime_nsec) mode = 1; // it changed under the look
     char name[32] = "/proc/self/fd/"; int k = 14, v = a, digits = 1;
     for (int x = v; x > 9; x /= 10) digits++;
@@ -142,21 +153,17 @@ long core(regs *r) {
     if (n > 0) atlen = n;
     path = at; pathlen = 0;
   } else {
+    char was[512]; long waslen = 0;
+    int is_relative = S->strict && kind != K_CWD && path && (u64)path > 4096 && path[0] && path[0] != '/';
+    if (is_relative) waslen = name_at(dir, was, sizeof was);
     res = PASS(nr, a, b, c, d);
     if (res == -14) goto end;
     if (kind == K_CWD) { path = (const char *)a; pathlen = res > 0 ? res : 0; goto told; }
     if (!path[0]) { __atomic_fetch_add(&chunk->hits[K_SELF], 1, RELAXED); goto end; } // fstat by another name, or a name that is none: neither asks for anything outside
     pathlen = length(path);
     if (path[0] != '/') {
-      long n;
-      if (dir == AT_FDCWD) n = PASS(__NR_getcwd, at, sizeof at, 0, 0) - 1;
-      else {
-        char name[32] = "/proc/self/fd/"; int k = 14, v = dir, digits = 1;
-        for (int x = v; x > 9; x /= 10) digits++;
-        for (int i = digits; i--; v /= 10) name[k + i] = '0' + v % 10;
-        name[k + digits] = 0;
-        n = PASS(__NR_readlink, name, at, sizeof at, 0);
-      }
+      long n = name_at(dir, at, sizeof at);
+      if (is_relative && (n != waslen || (n > 0 && n < (long)sizeof at && !same(at, was, n)))) __atomic_fetch_add(&S->names_moved, 1, RELAXED); // the record would not be complete
       if (n <= 0 || n >= (long)sizeof at - 1) { __atomic_store_n(&slot->busy, 0, __ATOMIC_RELEASE); goto plain; }
       atlen = n;
     }
