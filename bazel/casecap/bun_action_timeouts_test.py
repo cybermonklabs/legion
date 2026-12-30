@@ -23,7 +23,7 @@ from casecap.bun_action_timeouts import (
 from casecap.bun_action_timeouts import main as action_main
 from casecap.bun_timeouts import tracked_files
 from casecap.capture_bun_registrations_test import write_build_events
-from casecap.registrations import compare_target, source_positions, valid_receipt
+from casecap.registrations import UnresolvedCallbacks, compare_target, source_positions, valid_receipt
 
 
 _DEPLOYS_PATH = "packages/activity/server/surfaces/overview/deploys.test.ts"
@@ -1457,6 +1457,107 @@ class BunActionTimeoutTest(TestCase):
         self.assertFalse(enforced_package("packages/activity-web", enforced))
         self.assertFalse(enforced_package("packages", enforced))
         self.assertFalse(enforced_package("packages/other", enforced))
+
+    def skip_if_findings(self, *cases, entry="pkg/phase.test.ts"):
+        """Compare one action per case, given as `sources` and receipt `rows` (title, site, budget) per side, with
+        one scan for every case. No callback here reaches an import, so every changed path is an input of every row."""
+        target, args = "//pkg:test", ["./phase.test.ts"]
+        launches = {target: (("pkg", args), ())}
+
+        def receipt(side_rows):
+            seen, records = {}, []
+            for name, site, limit in side_rows:
+                seen[name] = seen.get(name, 0) + 1
+                records.append({"entry": entry, "site": list(site), "kind": "row", "name": name, "suite": [],
+                                "occurrence": seen[name], "caller": None, "preload": False,
+                                "default": 5000, "operand": limit, "timeout": limit})
+            return {target: {"format": 2, "target": target, "bun": "1.4.4", "directory": "pkg",
+                             "arguments": args, "entries": [entry], "scopes": [],
+                             "defaults": [{"entry": entry, "worker": False, "setters": []}], "rows": records}}
+
+        prepared, inputs = [], {}
+        for number, (sources, rows) in enumerate(cases):
+            prior, head = receipt(rows[0]), receipt(rows[1])
+            case_inputs, before_ids, after_ids = syntax_inputs(set(sources[0]), sources[0], sources[1],
+                                                               positions=source_positions(prior, head))
+            inputs.update({f"{number}:{key}": value for key, value in case_inputs.items()})
+            prepared.append((sources, (prior, head), before_ids, after_ids))
+        scanned = self.parse(inputs)
+        results = []
+        for number, (sources, receipts, before_ids, after_ids) in enumerate(prepared):
+            graph = phase_fixture_graph(target, entry, args)
+            graph.dependencies[target].extend(f"//pkg:{Path(path).name}" for path in sources[0] if path != entry)
+            changed = {path for path in sources[0].keys() | sources[1].keys()
+                       if sources[0].get(path) != sources[1].get(path)}
+            own = {key.removeprefix(f"{number}:"): value for key, value in scanned.items()
+                   if key.startswith(f"{number}:")}
+            results.append(list(runtime_findings(receipts, (before_ids, launches), (after_ids, launches), own,
+                                                 graphs=(graph, graph), changed_paths=changed)))
+        return results
+
+    def test_inline_skip_if_with_a_literal_callback_is_a_direct_literal_registration(self):
+        entry = "pkg/phase.test.ts"
+        # Each shape maps to its case and to the one finding it must give, or None for no finding.
+        shapes = {}
+        for api in ("test", "it"):
+            imports = f'import {{ {api} }} from "bun:test";\nconst hasStore = false;\n'
+            # Bun reports an inline skipIf at the closing parenthesis of `skipIf(...)`.
+            column = len(f"{api}.skipIf(!hasStore)")
+            before = (imports + f'{api}.skipIf(!hasStore)("A", async () => {{ void "slow"; }}, 20000);\n'
+                      f'{api}.skipIf(!hasStore)("B", async () => {{ void "fast"; }}, 5000);\n')
+            edited = before.replace('void "slow";', 'void "slow"; void "cleanup";')
+            sites = [("A", (entry, 3, column), 20000), ("B", (entry, 4, column), 5000)]
+            shapes[api, "a callback edit keeps its site"] = (({entry: before}, {entry: edited}), (sites, sites)), None
+            if api == "test":
+                raised = edited.replace('"fast"; }, 5000)', '"fast"; }, 20000)')
+                shapes[api, "each site keeps its own budget"] = (
+                    (({entry: before}, {entry: raised}), (sites, [sites[0], ("B", (entry, 4, column), 20000)])),
+                    f"{entry}:4:{column}: //pkg:test: Bun case 'B' timeout rose from 5000 ms to 20000 ms")
+
+        # A changed condition under one title with unequal budgets: what each callback runs is the same.
+        imports = 'import { test } from "bun:test";\nconst hasStore = false;\n'
+        same = (imports + 'test.skipIf(!hasStore)("same", async () => { void "slow"; }, 5000);\n'
+                'test.skipIf(!hasStore)("same", async () => { void "fast"; }, 20000);\n')
+        condition = same.replace("test.skipIf(!hasStore)", "test.skipIf(hasStore === false)", 1)
+        shapes["test", "the condition is not part of the callback"] = (({entry: same}, {entry: condition}), (
+            [("same", (entry, 3, 22), 5000), ("same", (entry, 4, 22), 20000)],
+            [("same", (entry, 3, 31), 5000), ("same", (entry, 4, 22), 20000)])), None
+
+        results = self.skip_if_findings(*(case for case, _ in shapes.values()))
+        for ((api, shape), (_, expected)), findings in zip(shapes.items(), results, strict=True):
+            with self.subTest(api=api, shape=shape):
+                if expected is None:
+                    self.assertEqual(findings, [])
+                else:
+                    self.assertIn(expected, findings)
+                    self.assertFalse([item for item in findings if item.startswith("UNKNOWN:")], findings)
+
+    def test_skip_if_registrations_that_are_not_inline_literals_stay_unresolved(self):
+        entry, support = "pkg/phase.test.ts", "pkg/support.ts"
+        imports = 'import { test } from "bun:test";\nconst hasStore = false;\n'
+        literal = imports + 'test.skipIf(!hasStore)("A", async () => { void "slow"; }, 20000);\n'
+        relay = 'import "./support";\n'
+        shapes = {
+            "a stored skipIf alias": ({entry: imports + 'const storeTest = test.skipIf(!hasStore);\n'
+                                       'storeTest("A", async () => { void "slow"; }, 20000);\n'}, (entry, 4, 1)),
+            "an identifier callback": ({entry: imports + 'test.skipIf(!hasStore)("A", run, 20000);\n'
+                                        'function run() { void "slow"; }\n'}, (entry, 3, 22)),
+            "a helper call callback": ({entry: imports + 'test.skipIf(!hasStore)("A", body("slow"), 20000);\n'
+                                        'function body(label: string) { return async () => { void label; }; }\n'},
+                                       (entry, 3, 22)),
+            "an inline literal in an imported module": ({entry: relay, support: literal}, (support, 3, 22)),
+        }
+        cases = []
+        for before, site in shapes.values():
+            after = {path: text.replace('"slow"', '"fast"') for path, text in before.items()}
+            rows = [("A", site, 20000)]
+            cases.append(((before, after), (rows, rows)))
+        for shape, findings in zip(shapes, self.skip_if_findings(*cases), strict=True):
+            with self.subTest(shape=shape):
+                self.assertEqual(len(findings), 1, findings)
+                self.assertIsInstance(findings[0], UnresolvedCallbacks)
+                self.assertIn(f"UNKNOWN: //pkg:test: indistinguishable Bun callbacks in {entry}", findings[0])
+
 
 if __name__ == "__main__":
     main()

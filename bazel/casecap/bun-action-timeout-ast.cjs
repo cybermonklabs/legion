@@ -691,6 +691,22 @@ function scan(file, text, positions = []) {
     return !node.questionDotToken && imported?.[0] === "bun:test" && imported[1] === api;
   }
 
+  // `test.skipIf(<condition>)(...)` written on the bun:test import itself. The condition decides
+  // only whether the case runs, never which callback or timeout it takes. Bun reports the closing
+  // parenthesis of `skipIf(...)` as the registration site. A stored `skipIf` alias is no such call.
+  function inlineSkipIf(node, api) {
+    const factory = node.expression;
+    if (node.questionDotToken || !ts.isCallExpression(factory) || factory.questionDotToken ||
+        factory.arguments.length !== 1 || ts.isSpreadElement(factory.arguments[0])) return null;
+    const member = factory.expression;
+    if (!ts.isPropertyAccessExpression(member) || member.questionDotToken || member.name.text !== "skipIf") return null;
+    const imported = namedImport(member.expression);
+    if (imported?.[0] !== "bun:test" || !["test", "it"].includes(imported[1]) || api !== `${imported[1]}.skipIf`)
+      return null;
+    const { line, character } = source.getLineAndCharacterOfPosition(factory.end - 1);
+    return [line + 1, character + 1];
+  }
+
   function lexicalPath(node) {
     const path = [];
     while (node !== source) {
@@ -868,8 +884,9 @@ function scan(file, text, positions = []) {
       : null;
     const phaseCalls = phaseExecution(phase.count, statementExecution(node, directScope));
     const callback = kind === "hook" ? title : node.arguments[callbackSlot];
+    const skipIfSite = kind === "row" ? inlineSkipIf(node, api) : null;
     const directLiteral = (kind === "hook" || kind === "row") && phase.literalScopes && phaseCalls === 1 &&
-      !computedName && !spread && directBunCall(node, api) && inlineFunction(callback);
+      !computedName && !spread && (directBunCall(node, api) || skipIfSite !== null) && inlineFunction(callback);
     const path = directLiteral ? lexicalPath(node) : null;
     const literalCallback = path === null ? null : [kind === "hook" ? root : label, callback.getText(source), path];
     const importedDispatch = literalCallback === null ? null : dispatch.analyze(callback);
@@ -906,8 +923,8 @@ function scan(file, text, positions = []) {
       resolved,
       preloadMode: kind === "default" ? preloadMode(node, directScope, phase) : null,
       map: kind === "hook" ? hookMap(operand) : null,
-      line: lineOf(node),
-      column: source.getLineAndCharacterOfPosition(node.getStart(source)).character + 1,
+      line: skipIfSite?.[0] ?? lineOf(node),
+      column: skipIfSite?.[1] ?? source.getLineAndCharacterOfPosition(node.getStart(source)).character + 1,
     });
     node.arguments.forEach((arg) => within(arg));
   }
