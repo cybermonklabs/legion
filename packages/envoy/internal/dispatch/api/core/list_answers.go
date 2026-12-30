@@ -31,13 +31,18 @@ type ListAnswerKey struct {
 	Etag  string `json:"-" dispatch:"private"`
 	Sight string `json:"-" dispatch:"private"`
 	gzip  bool
+	// generation is the cache's generation when the read made the key (Server.ListAnswerKeyFor),
+	// before it read the rows of its answer. Forget moves the generation on, so the answer of a read
+	// begun before it is not kept (keep), and no key made after it names an answer kept before it.
+	generation uint64
 }
 
 type ListAnswerBytes []byte
 
 type ListAnswerCache struct {
 	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
-	writes atomic.Uint64
+	writes     atomic.Uint64
+	generation atomic.Uint64
 }
 
 func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
@@ -53,12 +58,25 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 	return true
 }
 
+// keep keeps body under key unless Forget ran after the read made key. An answer that Forget
+// passes between this check and the put is kept under the generation before, which no key made
+// after Forget names, so it answers no read and the LRU drops it in time.
 func (c *ListAnswerCache) keep(key ListAnswerKey, body ListAnswerBytes) {
-	if c == nil {
+	if c == nil || key.generation != c.generation.Load() {
 		return
 	}
 	key.owner = strings.Clone(key.owner)
 	c.PutSize(key, body, listAnswerEntrySize(key, body))
+}
+
+// Forget drops every kept answer, and the answers of the reads begun before it (keep): after a
+// test restore, a key can come again with other rows behind it (the forget test hook).
+func (c *ListAnswerCache) Forget() {
+	if c == nil {
+		return
+	}
+	c.generation.Add(1)
+	c.DeleteFunc(func(ListAnswerKey) bool { return true })
 }
 
 func listAnswerEntrySize(key ListAnswerKey, body ListAnswerBytes) int64 {
@@ -135,14 +153,21 @@ func gzipListAnswer(encoded ListAnswerBytes) (ListAnswerBytes, error) {
 	return compressed.Bytes(), nil
 }
 
-func ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey {
-	return ListAnswerKey{
+// ListAnswerKeyFor is the key a list read keeps its answer under. Each read makes it before it
+// reads the rows of its answer, so the key names the cache's generation (ListAnswerCache.Forget)
+// from before those reads.
+func (s *Server) ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey {
+	key := ListAnswerKey{
 		route: route,
 		owner: owner,
 		Etag:  etag,
 		Sight: listAnswerSight(r.Context()),
 		gzip:  AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
+	if s.ListAnswers != nil {
+		key.generation = s.ListAnswers.generation.Load()
+	}
+	return key
 }
 
 func listAnswerSight(ctx context.Context) string {

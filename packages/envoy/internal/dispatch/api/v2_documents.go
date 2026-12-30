@@ -393,7 +393,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	kept := core.ListAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
+	kept := s.ListAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
 	if s.ListAnswers.Answer(w, kept) {
 		return
 	}

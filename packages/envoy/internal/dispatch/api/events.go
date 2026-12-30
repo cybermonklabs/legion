@@ -64,7 +64,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		kept = core.ListAnswerKeyFor(r, eventFeedRoute, key, "")
+		kept = s.ListAnswerKeyFor(r, eventFeedRoute, key, "")
 		kept.Etag = s.eventFeedETag(who, basis, options, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
 			return

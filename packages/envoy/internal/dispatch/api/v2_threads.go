@@ -470,7 +470,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	kept := core.ListAnswerKeyFor(r, commentListV2Route, key, etag)
+	kept := s.ListAnswerKeyFor(r, commentListV2Route, key, etag)
 	if s.ListAnswers.Answer(w, kept) {
 		return
 	}

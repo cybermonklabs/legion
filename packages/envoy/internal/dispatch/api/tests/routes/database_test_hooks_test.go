@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -286,3 +287,40 @@ func TestForgetFailsWhereTheDocumentServiceCannotForget(t *testing.T) {
 
 // documentsThatCannotForget is a document service whose method set is docs.API alone.
 type documentsThatCannotForget struct{ docs.API }
+
+// A list answer that a read began to build before the forget hook is not kept after it: after a
+// restore the same key can come again, and the kept bytes would hold the rows from before the
+// restore. The hook runs while the activity feed reads its events, after the read made its key and
+// before it keeps its answer. The read after the hook builds its answer again, and that answer is
+// kept: the read after it is answered from it.
+func TestForgetDropsAListAnswerBegunBeforeIt(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: gate})
+	key, _, feed := apitest.ListTargets(t, handler, "FGTB", 2)
+	readAgain := func() uint64 {
+		answered := core.ListAnswerCacheAnsweredForTest(served.ListAnswers)
+		testserver.ListRead(t, handler, feed, apitest.ListReadOptions{Trees: true})
+		return core.ListAnswerCacheAnsweredForTest(served.ListAnswers) - answered
+	}
+	forgot := false
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return !strings.HasPrefix(query.SQL, "select i.last_seq") && strings.Contains(query.SQL, "from events e") &&
+			slices.Contains(query.Args, any(key))
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		if status, body := core.ServerRunTestHookForTest(served.Server, ctx, core.TestHookCall{Hook: core.HookForgetDatabase}); status != http.StatusOK {
+			t.Errorf("the forget hook answered %d %s, want 200", status, body)
+		}
+		forgot = true
+	})
+	testserver.ListRead(t, handler, feed, apitest.ListReadOptions{Trees: true})
+	if !forgot {
+		t.Fatalf("the read of %s ran no statement on its events, so the hook did not run inside it", feed)
+	}
+	if written := readAgain(); written != 0 {
+		t.Errorf("after the hook, a read of %s wrote %d answers that a read begun before the hook kept, want 0", feed, written)
+	}
+	if written := readAgain(); written != 1 {
+		t.Errorf("control: a second read of %s after the hook wrote %d kept answers, want 1", feed, written)
+	}
+}

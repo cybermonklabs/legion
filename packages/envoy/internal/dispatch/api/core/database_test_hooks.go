@@ -22,9 +22,7 @@ func (s *Server) forgetDatabaseReads() error {
 		return fmt.Errorf("the document service %T has no ForgetColdReads, so its renderings cannot be forgotten", s.Deps.Docs)
 	}
 	s.Deps.IdentityCache.ForgetAll()
-	if s.ListAnswers != nil {
-		s.ListAnswers.DeleteFunc(func(ListAnswerKey) bool { return true })
-	}
+	s.ListAnswers.Forget()
 	if lists := s.CommentLists; lists != nil {
 		lists.mu.Lock()
 		lists.Items = map[CommentListKey]*list.Element{}
