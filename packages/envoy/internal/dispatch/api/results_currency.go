@@ -1,12 +1,13 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func answerCompatibilityCurrency(checks []displaymodel.CheckBlock, at string) {
-	if at != noCommitNamed {
+	if at != core.NoCommitNamed {
 		return
 	}
 	for index := range checks {
@@ -27,7 +28,7 @@ func compatibilityCurrency(result displaymodel.CheckResult) string {
 		switch {
 		case *result.CheckWordsMoved:
 			return model.CurrencyOlder
-		case standingCommit(result) == model.CommitAtBasis:
+		case core.StandingCommit(result) == model.CommitAtBasis:
 			return model.CurrencyCurrent
 		}
 	}
