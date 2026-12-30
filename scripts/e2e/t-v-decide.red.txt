@@ -34,6 +34,7 @@ go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteCo
 go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteTakesTheKnownForkFactAsTheResultsRouteDoes$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteAnswersAFailedDecisionToAHiddenCallerWithNoDetail$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go packages/envoy/internal/dispatch/api/tests/checks/gate_results_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteDecidesAMergedPullRequestAtItsHead$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
+go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteDecidesForTheStoredOwnerWhateverTheMergeBotsClaim$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
 go packages/envoy/internal/dispatch/api/tests/checks ^TestTheVerificationRouteRefusesANumberThePullRequestRowsCannotHold$ packages/envoy/internal/dispatch/api/tests/checks/verification_route_test.go
 go packages/envoy/cmd/dispatch ^TestTheVerificationSettingIsOffUnlessOn$ packages/envoy/cmd/dispatch/settings_merge_window_test.go

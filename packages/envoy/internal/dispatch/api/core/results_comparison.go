@@ -49,6 +49,7 @@ type ComparisonReader struct {
 	docs              map[string]checkapply.Doc
 	applying          map[applyKey][]string
 	gateHeads         *GateOpenHeads
+	atHead            bool
 	headGeneration    uint64
 	linkedBases       map[[3]string]comparison
 	linkedMerges      map[string]linkedMergesAnswer

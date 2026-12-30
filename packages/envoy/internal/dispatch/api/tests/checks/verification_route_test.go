@@ -312,21 +312,67 @@ func TestTheVerificationRouteDecidesAMergedPullRequestAtItsHead(t *testing.T) {
 	}
 }
 
+// TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge merges #70 at its head
+// beside #71, another merged pull request of the issue whose time of merge Dispatch does not hold.
+// The decision reads #70 at its own head and asks no order of the issue's merges: k1's pass and c1's
+// CI run at the head both still count.
+func TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck+"\n"+gateBranchCICheck)
+	r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
+	r.Pass(t, "k1", apitest.HeadCommit)
+	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
+	want := []string{
+		"c1 at " + apitest.HeadCommit + " by ci job go-checks",
+		"k1 at " + apitest.HeadCommit + " by session ses-implementer (implementer)",
+	}
+	decided := func(when string) {
+		t.Helper()
+		answer := readVerification(t, r.handler, "alice", r.repo, 70)
+		got := answer.counted("check")
+		slices.Sort(got)
+		missing := slices.ContainsFunc(answer.Missing, func(m verificationMissing) bool { return m.Kind == "check" })
+		if !slices.Equal(got, want) || missing {
+			t.Fatalf("%s: %+v; want checks %q counted and no check missing", when, answer, want)
+		}
+	}
+	decided("#70 open")
+	merged := time.Now().Add(-time.Minute)
+	r.Head(t, 70, gateBranch, apitest.HeadCommit, &merged)
+	r.Head(t, 71, gateBranch, apitest.NewHeadCommit, &merged)
+	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(),
+		`update pull_request_heads set merged_at = null, attribution_rule = $2 where repo = $1 and number = 71`,
+		r.repo, delivery.AttributionRuleVersion); err != nil {
+		t.Fatalf("leave #71 merged at no time Dispatch holds: %v", err)
+	}
+	decided("#70 merged beside #71, merged at no time Dispatch holds")
+}
+
 // TestTheVerificationRouteDecidesForTheStoredOwnerWhateverTheMergeBotsClaim gives #70, whose
-// stored head row names the rig's issue, a merge bot claim whose body names another issue. The
-// decision is the rig's issue's, with k1's pass at the head counted, as the claim filters only the
-// merge gate's read.
+// stored head row names the rig's issue and which no issue links, a merge bot claim whose body names
+// another issue, so that the merge bot's claim resolver names the other issue. The decision is the
+// rig's issue's, with k1's pass at the head counted, as the claim filters only the merge gate's read.
 func TestTheVerificationRouteDecidesForTheStoredOwnerWhateverTheMergeBotsClaim(t *testing.T) {
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
 	other := testserver.IssueInRepository(t, r.handler, "OTHER", r.repo, "The issue a pull request's body names")
-	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `
+	r.Pass(t, "k1", apitest.HeadCommit)
+	pool := api.ServerDepsForTest(r.served).Store.Pool
+	if _, err := pool.Exec(t.Context(), `delete from issue_external_links where issue_key = $1 and url = $2`,
+		r.issue, "https://github.com/"+r.repo+"/pull/70"); err != nil {
+		t.Fatalf("unlink #70 from %s: %v", r.issue, err)
+	}
+	if _, err := pool.Exec(t.Context(), `
 		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
 		select repo, number, head_sha, event_at, $2, true
 		from pull_request_heads where repo = $1 and number = 70`, r.repo, other.Key); err != nil {
 		t.Fatal(err)
 	}
-	r.Pass(t, "k1", apitest.HeadCommit)
+	var claimed string
+	if err := pool.QueryRow(t.Context(), `
+		select coalesce(merge_bot_claimed_issue(h), '') from pull_request_heads h where repo = $1 and number = 70`, r.repo).Scan(&claimed); err != nil || claimed != other.Key {
+		t.Fatalf("the merge bot's claim resolver names %q for #70 (%v); want %s, so that the merge gate's claim filter leaves #70 out of %s", claimed, err, other.Key, r.issue)
+	}
 	answer := readVerification(t, r.handler, "alice", r.repo, 70)
 	want := []string{"k1 at " + apitest.HeadCommit + " by session ses-implementer (implementer)"}
 	if answer.Issue == nil || *answer.Issue != r.issue || !slices.Equal(answer.counted("check"), want) {
