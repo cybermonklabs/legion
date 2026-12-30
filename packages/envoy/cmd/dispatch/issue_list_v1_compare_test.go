@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,12 +48,8 @@ type v1CompareRead struct {
 }
 
 func (c v1CompareCase) reads() []v1CompareRead {
-	return c.readsAt("", v1CompareCut)
-}
-
-func (c v1CompareCase) readsAt(cuts ...string) []v1CompareRead {
 	var reads []v1CompareRead
-	for _, cut := range cuts {
+	for _, cut := range []string{"", v1CompareCut} {
 		query, when := c.query, "at the present"
 		if cut != "" {
 			query = strings.TrimPrefix(query+"&as_of="+url.QueryEscape(cut), "&")
@@ -91,11 +86,6 @@ func v1Query(pairs ...string) string {
 	return strings.Join(parts, "&")
 }
 
-type v1Fixture struct {
-	corpus        issuelistseed.Corpus
-	priorityAfter string
-}
-
 func v1SessionRoutes(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -119,25 +109,20 @@ func v1SessionRoutes(t *testing.T, database *store.Store) []string {
 	return sessions
 }
 
-func v1CompareMatrix(f v1Fixture) []v1CompareCase {
-	c := f.corpus
+func v1CompareMatrix(corpus issuelistseed.Corpus, after string) []v1CompareCase {
+	first, second := corpus.Priorities[0].ID, corpus.Priorities[1].ID
 	var cases []v1CompareCase
 	add := func(name, query string) { cases = append(cases, v1CompareCase{name: name, query: query}) }
-	const noPriority = "00000000-0000-4000-8000-000000000000"
-	priorities := []string{noPriority, noPriority}
-	for index := range min(len(c.Priorities), 2) {
-		priorities[index] = c.Priorities[index].ID
-	}
-	add("priority page: the first two issues", v1Query("advances", priorities[0], "limit", "2"))
-	add("priority page: after the first two issues", v1Query("advances", priorities[0], "limit", "2", "after", f.priorityAfter))
-	add("priority page: after alone uses the default limit", v1Query("advances", priorities[0], "after", f.priorityAfter))
-	add("priority page: open after the first two issues", v1Query("advances", priorities[0], "open", "true", "limit", "2", "after", f.priorityAfter))
-	add("after refused without a priority", v1Query("after", f.priorityAfter))
-	add("after refused beside project", v1Query("advances", priorities[0], "project", c.LargestProject, "after", f.priorityAfter))
-	add("after refused beside two priorities", v1Query("advances", priorities[0], "advances", priorities[1], "after", f.priorityAfter))
-	add("after refused beside an offset", v1Query("advances", priorities[0], "offset", "1", "after", f.priorityAfter))
-	add("after refused when malformed", v1Query("advances", priorities[0], "after", "not-a-cursor"))
-	add("after refused when repeated", v1Query("advances", priorities[0], "after", f.priorityAfter, "after", f.priorityAfter))
+	add("priority page: the first two issues", v1Query("advances", first, "limit", "2"))
+	add("priority page: after the first two issues", v1Query("advances", first, "limit", "2", "after", after))
+	add("priority page: after alone uses the default limit", v1Query("advances", first, "after", after))
+	add("priority page: open after the first two issues", v1Query("advances", first, "open", "true", "limit", "2", "after", after))
+	add("after refused without a priority", v1Query("after", after))
+	add("after refused beside project", v1Query("advances", first, "project", corpus.LargestProject, "after", after))
+	add("after refused beside two priorities", v1Query("advances", first, "advances", second, "after", after))
+	add("after refused beside an offset", v1Query("advances", first, "offset", "1", "after", after))
+	add("after refused when malformed", v1Query("advances", first, "after", "not-a-cursor"))
+	add("after refused when repeated", v1Query("advances", first, "after", after, "after", after))
 	return cases
 }
 
@@ -200,16 +185,12 @@ type v1Answer struct {
 	header  http.Header
 	body    []byte
 	gzipped bool
-	agent   string
 	cut     error
 }
-
-var v1GoneTakeable = regexp.MustCompile(`"holder_state":"gone","last_seen":null,"takeable_at":"([^"]+)"`)
 
 type v1Reader struct {
 	client *http.Client
 	login  string
-	agents atomic.Int64
 }
 
 func newV1Reader(t *testing.T, login string) *v1Reader {
@@ -220,7 +201,6 @@ func newV1Reader(t *testing.T, login string) *v1Reader {
 
 func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1Answer {
 	t.Helper()
-	answer := v1Answer{agent: "v1-compare/" + strconv.FormatInt(r.agents.Add(1), 10)}
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url(read.path), nil)
 	if err != nil {
 		t.Fatalf("%s: %v", read.name, err)
@@ -230,7 +210,6 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 		login = read.login
 	}
 	request.Header.Set("X-Dispatch-User", login)
-	request.Header.Set("User-Agent", answer.agent)
 	request.Header.Set("Accept-Encoding", "identity")
 	if read.gzip {
 		request.Header.Set("Accept-Encoding", "gzip")
@@ -246,9 +225,8 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 		t.Fatalf("%s: GET %s as %s: %v", read.name, read.path, login, err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	answer.status, answer.header = response.StatusCode, response.Header
+	answer := v1Answer{status: response.StatusCode, header: response.Header, gzipped: response.Header.Get("Content-Encoding") == "gzip"}
 	answer.body, answer.cut = io.ReadAll(response.Body)
-	answer.gzipped = response.Header.Get("Content-Encoding") == "gzip"
 	if !answer.gzipped {
 		return answer
 	}
@@ -310,7 +288,6 @@ type v1Tally struct {
 	expected, read, identical int
 	identicalBodies           int
 	gzippedHead, gzippedBase  int
-	goneHead, goneBase        int
 	differences               []string
 }
 
@@ -327,8 +304,6 @@ func (tally *v1Tally) add(c v1Comparison) {
 	if c.base.gzipped {
 		tally.gzippedBase++
 	}
-	tally.goneHead += len(v1GoneTakeable.FindAllIndex(c.head.body, -1))
-	tally.goneBase += len(v1GoneTakeable.FindAllIndex(c.base.body, -1))
 	if difference := c.difference(); difference == "" {
 		tally.identical++
 	} else {
@@ -338,8 +313,8 @@ func (tally *v1Tally) add(c v1Comparison) {
 
 func (tally *v1Tally) report(t *testing.T, what string) {
 	t.Helper()
-	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d raw-identical decoded bodies, %d matching status/header/body comparisons (%d of the head's answers and %d of the base's came in gzip; %d head and %d base gone-holder timestamps observed)",
-		what, tally.expected, tally.read, tally.identicalBodies, tally.identical, tally.gzippedHead, tally.gzippedBase, tally.goneHead, tally.goneBase)
+	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d raw-identical decoded bodies, %d matching status/header/body comparisons (%d of the head's answers and %d of the base's came in gzip)",
+		what, tally.expected, tally.read, tally.identicalBodies, tally.identical, tally.gzippedHead, tally.gzippedBase)
 	if len(tally.differences) == 0 {
 		return
 	}
@@ -356,12 +331,7 @@ type v1Pair struct {
 
 func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster, login string) *v1Pair {
 	t.Helper()
-	return startV1PairWithHead(t, databaseURL, "", baseServer, roster, login)
-}
-
-func startV1PairWithHead(t *testing.T, databaseURL, headServer, baseServer string, roster *v1Roster, login string) *v1Pair {
-	t.Helper()
-	options := dispatchOptions{Binary: headServer, SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}}
+	options := dispatchOptions{SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}}
 	pair := &v1Pair{head: startDispatchProcessWith(t, databaseURL, options), reader: newV1Reader(t, login)}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -380,14 +350,9 @@ func startV1PairWithHead(t *testing.T, databaseURL, headServer, baseServer strin
 	return pair
 }
 
-func (pair *v1Pair) compare(t *testing.T, read v1CompareRead, between func(head v1Answer)) v1Comparison {
+func (pair *v1Pair) compare(t *testing.T, read v1CompareRead) v1Comparison {
 	t.Helper()
-	c := v1Comparison{read: read, head: pair.reader.read(t, pair.head, read)}
-	if between != nil {
-		between(c.head)
-	}
-	c.base = pair.reader.read(t, pair.base, read)
-	return c
+	return v1Comparison{read: read, head: pair.reader.read(t, pair.head, read), base: pair.reader.read(t, pair.base, read)}
 }
 
 func seedV1(t *testing.T, database *store.Store, what string, write func(ctx context.Context, tx pgx.Tx) error) {
@@ -403,14 +368,12 @@ func seedV1(t *testing.T, database *store.Store, what string, write func(ctx con
 	}
 }
 
-func execV1(t *testing.T, database *store.Store, what, statement string, arguments ...any) (rows int64) {
+func execV1(t *testing.T, database *store.Store, what, statement string, arguments ...any) {
 	t.Helper()
 	seedV1(t, database, what, func(ctx context.Context, tx pgx.Tx) error {
-		written, err := tx.Exec(ctx, statement, arguments...)
-		rows = written.RowsAffected()
+		_, err := tx.Exec(ctx, statement, arguments...)
 		return err
 	})
-	return rows
 }
 
 func writeV1Priority(t *testing.T, database *store.Store, id string, advancedBy ...string) {
@@ -451,6 +414,9 @@ func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, 
 	})
 }
 
+// TestTheV1CompareMatrixResumesAStoredPriorityPage reads the matrix's after rows from one built
+// server: the page after the cursor holds the rows after the first two, and each refusal, and
+// every after at a cut, answers 400 INVALID_QUERY.
 func TestTheV1CompareMatrixResumesAStoredPriorityPage(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -473,10 +439,7 @@ func TestTheV1CompareMatrixResumesAStoredPriorityPage(t *testing.T) {
 	if err := json.Unmarshal(firstFour.body, &first); err != nil || len(first.Issues) != 4 {
 		t.Fatalf("the first four priority issues: status=%d body=%.300s err=%v", firstFour.status, firstFour.body, err)
 	}
-	for _, row := range v1CompareMatrix(v1Fixture{corpus: corpus, priorityAfter: after}) {
-		if !strings.HasPrefix(row.name, "priority page:") && !strings.HasPrefix(row.name, "after refused") {
-			continue
-		}
+	for _, row := range v1CompareMatrix(corpus, after) {
 		for _, read := range row.reads() {
 			t.Run(read.name, func(t *testing.T) {
 				answer := reader.read(t, process, read)

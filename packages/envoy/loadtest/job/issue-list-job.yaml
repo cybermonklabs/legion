@@ -134,10 +134,11 @@ spec:
         # The mode's (the render's table): build-nosandbox, on demand and without gVisor, whose
         # machines with local SSD come first, for load, v2-tenfold and v1-tenfold, whose scratch the render puts
         # on that SSD; the on-demand class default for heap-only and v2-explain; each of these
-        # cannot resume and one rerun from scratch would cost the whole run. The Spot class spot for
-        # check-stream, lint-counts and scale-tests: each is cheap to rerun, one pod of it ends inside
-        # the 4 hours the Spot class's use rule gives a pod that cannot resume, and its deadline
-        # holds one full rerun after a reclaim (references/sizing.md, "Which class").
+        # cannot resume and one rerun from scratch would cost the whole run. Spot for the rest,
+        # build-nosandbox-spot, without gVisor, for check-stream and spot for lint-counts and
+        # scale-tests: each is cheap to rerun, one pod of it ends inside the 4 hours the Spot class's
+        # use rule gives a pod that cannot resume, and its deadline holds one full rerun after a
+        # reclaim (references/sizing.md, "Which class").
         cloud.google.com/compute-class: ${ISSUE_LIST_CLASS}
       volumes:
         - name: scratch

@@ -5679,12 +5679,6 @@ mode, which the script's header describes in full:
   `defaultIssueStreamBlockCap` in each next one) is read from the
   head's own runs. Its report names the fixed block the plan's rule takes, the smallest whose
   `db_ms` is within 5% of the largest block's.
-
-- `TestTheSharedV1ReadsAnswerTheBaseBytes` uses an ordinary local head build, writes and a real-time cut;
-  its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build with `-tags testhooks`.
-
-- `ISSUE_LIST_CAPTURE_DIR` has `TestTheV2IssueFiltersAnswerOnABuiltServer` record its `changed_after` pages for the client's `testdata/changedafter` fixtures.
-
 - `lint-counts`, c-quality's counts: golangci-lint at the quality adapter's pin, with the base's
   `.golangci.yml`, over `./internal/dispatch/...` and `./cmd/dispatch/...` at the base and at the
   head, each count by linter, and each head finding that the base has fewer of; with
@@ -5755,6 +5749,9 @@ mode, which the script's header describes in full:
   one more update of `issues` per write fails (1), one more update of `issues` that is not heap-only per create fails (2),
   two writes of `issue_last_event` per event fail (3), and a third added index of `issues` fails (c),
   as does a head without an index of the base.
+
+No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`), which uses an ordinary local head build, writes and a real-time cut;
+its only proof input is `DISPATCH_BASE_SERVER`, naming an ordinary base build with `-tags testhooks`.
 
 Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
