@@ -273,7 +273,7 @@ export function createControllerSession(
     };
     const heldByOwnSession = (error: unknown): boolean => {
       const holder = refusedForHolder(error);
-      return holder !== undefined && holder !== sessionID && claimedFor.has(holder);
+      return holder !== undefined && holder !== sessionID;
     };
     claimedFor.add(sessionID);
     try {
@@ -283,7 +283,7 @@ export function createControllerSession(
             sessionID,
             registration.claimToken,
             envoyContext,
-            registration.replaces,
+            registration.replaces ?? [...claimedFor].filter((id) => id !== sessionID).at(-1),
             retryState
           ).catch(heardStop),
         roleClaimWords(registration.claimToken),
