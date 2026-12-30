@@ -141,6 +141,7 @@ go_test(
         "room_fault_test_hooks_test.go",
         "room_signals_hooks_test.go",
         "room_signals_test.go",
+        "room_state_keys_test.go",
         "room_state_test.go",
         "safe_delete_room_head_test.go",
         "safe_delete_test_hooks_test.go",

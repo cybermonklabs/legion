@@ -46,7 +46,7 @@ var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 var DrainSearchItemsQueueForTest = drainSearchItemsQueue
 
-var MeaningVectorsPacingPauseForTest = MeaningVectorsPacing.pause
+var FillPacingPauseForTest = FillPacing.pause
 
 var MisnamedAbsentForTest = misnamedAbsent
 
@@ -59,6 +59,8 @@ var RunBM25CountsFillOnForTest = runBM25CountsFillOn
 var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 
 var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn
+
+var RunKeyFillOnForTest = runKeyFillOn
 
 var RunSearchIndexBuildOnForTest = runSearchIndexBuildOn
 

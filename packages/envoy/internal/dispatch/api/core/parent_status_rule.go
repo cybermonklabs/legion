@@ -63,10 +63,13 @@ type IssueWriter struct {
 
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
 	writer, noted, err := s.ResolveRequestWriter(r, supplied)
-	if err == nil {
-		NoteActorSession(r, noted, supplied)
+	if err != nil {
+		return IssueWriter{}, err
 	}
-	return writer, err
+	if err := s.writeAsSession(r, writer.Caller, noted, supplied); err != nil {
+		return IssueWriter{}, err
+	}
+	return writer, nil
 }
 
 func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, string, error) {

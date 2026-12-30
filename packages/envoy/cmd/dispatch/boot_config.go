@@ -182,7 +182,7 @@ type bootConfig struct {
 	SearchHedgeAfter          time.Duration
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool
-	MeaningVectorsFillPacing  api.MeaningVectorsPacing
+	MeaningVectorsFillPacing  api.FillPacing
 	SearchCoverageWindow      embedqueue.CoverageWindow
 	Embedder                  embedderConfig
 	Decision                  decisionConfig
