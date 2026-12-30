@@ -508,7 +508,7 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     expect(run.given).toEqual(["a"]);
   });
 
-  test("a word on a copy that both places have passed asks for nothing, since the service has ended it", () => {
+  test("a word on a forgotten copy that both places have passed holds the place until one read from the start", () => {
     const run = new MailboxRun();
     run.reads([copy(1, "a")], 1);
     run.handles("a");
@@ -517,8 +517,13 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     run.beats(2);
     run.reads([copy(2, "b")], 2);
     expect(run.hears(copy(1, "a"))).toBe("read");
-    expect(run.isReadDue()).toBe(false);
     run.handles("b");
+    expect(run.sends()).toBeUndefined();
+    const read = run.asks();
+    expect(read.after).toEqual(new Map());
+    run.isAnswered(read, [copy(2, "b")], 2);
+    expect(run.isReadDue()).toBe(false);
+    expect(run.given).toEqual(["a", "b"]);
     expect(run.sends()?.place).toBe(2n);
   });
 

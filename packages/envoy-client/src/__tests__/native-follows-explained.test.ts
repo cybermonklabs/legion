@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   answer,
   asStored,
   changed,
   follow,
   hostList,
+  knownMail,
   list,
   nextList,
   remembered,
@@ -16,7 +17,7 @@ import {
   unfollow,
   wholeListAfterMark,
 } from "../../test/native/follows-bench";
-import { change, type Follows, isHostAsked, reconnect, signIn } from "../native/follows";
+import { change, type Follows, heartbeat, isHostAsked, reconnect, signIn } from "../native/follows";
 
 const elsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" }) as const;
 const words = ({ news }: Follows) =>
@@ -151,17 +152,49 @@ test("FO12: a topic that an own try without an answer brought is not told, and i
   expect(nextList(saved(state), 0)?.remove).toEqual(["T"]);
 });
 
-test("FO6: a topic that the host was told is on again, and that is gone, is told, though a follow of it waits without an answer", () => {
-  const sent = send(change(follows(["T"], 20), [follow("x", "X")]));
-  const lower = takeAnswer(sent.state, sent.call, changed(list(15)), 0, () => 0);
-  const restored = wholeListAfterMark(lower, [follow("t", "T")]);
-  expect(words(restored)).toEqual([[[], [elsewhere("T")], []]]);
-  const tried = reconnect(send(saved(restored)).state);
-  const on = saved(answer(tried, changed(list(16, ["T"]))));
-  expect(on.savedList?.topics).toEqual(["T"]);
-  const gone = answer(on, changed(list(17)));
-  expect(words(gone)).toEqual([[[elsewhere("T")], [], []]]);
-  expect(nextList(saved(gone), 0)?.add).toContain("T");
+describe("FO6: a marked follow of T waits, and the host has heard that T is on again", () => {
+  const restored = (): Follows => {
+    const sent = send(change(follows(["T"], 20), [follow("x", "X")]));
+    const lower = takeAnswer(sent.state, sent.call, changed(list(15)), 0, () => 0);
+    const state = wholeListAfterMark(lower, [again]);
+    expect(words(state)).toEqual([[[], [elsewhere("T")], []]]);
+    return reconnect(send(saved(state)).state);
+  };
+
+  for (const isSaved of [true, false])
+    test(`a list with T and then one without it tells that T is gone, the first one saved: ${isSaved}`, () => {
+      const on = answer(restored(), changed(list(16, ["T"])));
+      const gone = answer(isSaved ? saved(on) : on, changed(list(17)));
+      expect(words(gone).at(-1)).toEqual([[elsewhere("T")], [], []]);
+      expect(nextList(saved(gone), 0)?.add).toContain("T");
+    });
+
+  test("a program that stops between the two hears it by the comparison with the saved list", () => {
+    const on = saved(answer(restored(), changed(list(16, ["T"]))));
+    const gone = answer(restarted(on), changed(list(17)));
+    expect(words(gone)).toEqual([[[elsewhere("T")], [], []]]);
+  });
+
+  test("nothing is told where no list has had T since", () => {
+    const next = answer(restored(), changed(list(16)));
+    expect(next.news.flatMap(({ news }) => news.takenOff)).toEqual([]);
+    expect(nextList(saved(next), 0)?.add).toContain("T");
+  });
+});
+
+test("FO6: a topic that another program ended keeps the mark of its follow, so a removal by the service ends the follow", () => {
+  const wished = change(follows(), [again]);
+  const off = saved(answer(wished, changed(list(12))));
+  expect([...off.changes.values()]).toMatchObject([{ id: "f", wasFollowed: true }]);
+  const reason = "not_allowed";
+  const mail = knownMail({
+    log_id: "l1",
+    list_seq: 13n,
+    taken_off: new Map([[reason, ["T"]]]),
+  });
+  const removed = heartbeat(off, off, mail);
+  expect(words(removed)).toEqual([[[{ topic: "T", reason }], [], ["f"]]]);
+  expect(nextList(saved(removed), 0)?.add).toEqual([]);
 });
 
 test.each([

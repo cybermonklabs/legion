@@ -34,10 +34,6 @@ export class PlaceJudge {
     return at === "known" ? seq : undefined;
   }
 
-  answeredAt(store: string): bigint | undefined {
-    return store === this.#store ? this.answered : undefined;
-  }
-
   follows(store: string | undefined): void {
     this.#store = store ?? "";
     const place = this.#of(this.#store);

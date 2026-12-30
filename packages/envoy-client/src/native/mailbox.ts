@@ -279,10 +279,9 @@ function hear(
 }
 
 function drop(state: Mailbox, store: string, copies: Parameters<typeof hear>[2]): Mailbox {
-  const answered = state.store === store ? (state.answered?.seq ?? -1n) : -1n;
   const isAway = state.store !== undefined && state.store !== store;
   const words = copies
-    .filter(({ message_id: id, seq }) => seq > answered && !isComplete(state, id))
+    .filter(({ message_id: id }) => !isComplete(state, id))
     .map(({ message_id: id, seq }) => ({
       id,
       store,

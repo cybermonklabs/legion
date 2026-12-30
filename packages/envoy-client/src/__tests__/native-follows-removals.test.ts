@@ -451,6 +451,14 @@ describe("rule 10: a removal is told once", () => {
       expect(saved(back).savedList?.topics).toEqual(word.topics);
     });
 
+  test("an older stored list that names it again after a heartbeat without a list tells it once more", () => {
+    const { state, call } = send(change(following(), [follow("x", "X")]));
+    const quiet = beat(saved(tell(state, 12)), 12, { list_seq: null });
+    const next = takeAnswer(quiet, call, stored(without(11, ["X"])), 0, () => 0);
+    expect(words(next)).toEqual([OFF]);
+    expect(saved(next).savedList?.topics).toEqual(["X"]);
+  });
+
   test("a list that names the removal once more does not bring the topic back, whenever its try went out", () => {
     const { state, call } = send(change(tell(following(), 12), [follow("x", "X")]));
     const next = takeAnswer(state, call, stored(without(3, ["X"])), 0, () => 0);

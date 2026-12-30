@@ -145,11 +145,11 @@ export class MailboxIdentities {
     return message;
   }
 
-  misses(store: string, copies: readonly SessionCopyId[], moment: number, answered = -1n): void {
+  misses(store: string, copies: readonly SessionCopyId[], moment: number): void {
     for (const { message_id: id, seq } of copies) {
       const message = this.#messages.get(id);
       const isKept = message?.at === "finished" && !message.canBeForgotten;
-      if (seq <= answered || isKept) continue;
+      if (isKept) continue;
       const isAway = this.#store !== store;
       this.#unseen.hears({ store, id, seq, moment, isSure: message?.at !== "finished", isAway });
     }

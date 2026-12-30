@@ -292,7 +292,7 @@ export class MailboxJudge {
   }
 
   #misses(store: string, copies: SessionMailPage["copies"]): void {
-    this.#known.misses(store, copies, this.#turns.asked, this.#places.answeredAt(store));
+    this.#known.misses(store, copies, this.#turns.asked);
   }
 
   #restarts(): void {

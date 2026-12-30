@@ -199,19 +199,17 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     defer(turn, attempt, paceOf(turn, attempt));
     return;
   }
+  const { lanes, mailbox } = turn.state;
+  const next =
+    attempt.kind === "mail" && attempt.read.moment <= mailbox.readsFrom
+      ? readAtOnce(lanes.mail, turn.now)
+      : undefined;
   if (refusal.code === "no_list" && attempt.kind === "mail") {
-    const { lanes, mailbox } = turn.state;
-    const isOutdated = attempt.read.moment <= mailbox.readsFrom;
     update(turn, {
       follows: signIn(turn.state.follows, "start"),
       mailbox: outdateReads(mailbox),
     });
-    defer(
-      turn,
-      attempt,
-      (isOutdated ? readAtOnce(lanes.mail, turn.now) : undefined) ??
-        refusedAgain(lanes.mail, attempt.call, turn.now, turn.random)
-    );
+    defer(turn, attempt, next ?? refusedAgain(lanes.mail, attempt.call, turn.now, turn.random));
     return;
   }
   if (attempt.kind === "end" && isWait) {
@@ -228,6 +226,10 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
   }
   if (isRepeated(turn, attempt)) {
     defer(turn, attempt, paceOf(turn, attempt));
+    return;
+  }
+  if (next !== undefined) {
+    defer(turn, attempt, next);
     return;
   }
   const verb = attempt.kind === "end" ? "list" : attempt.kind;
