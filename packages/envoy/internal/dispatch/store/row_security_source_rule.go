@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -138,14 +139,31 @@ func sourceRuleKeyCheck(table RowSecurityTable) string {
 		" and target_owner_required is not null and target_parties is not null and source_rule_required is not null and words_unread is not null"
 }
 
-func sourceRuleFill(name string) string { return name + "_source_rule" }
+// sourceRuleFill names the step of the key fill that gives name its source rule. An earlier release fills the other keys of
+// a table that takes the rule for some of its rows alone, so those rows get it in a step of its own.
+func (l RowSecurityList) sourceRuleFill(name string) string {
+	if l[name].SourceRuleFor == "" {
+		return name
+	}
+	return name + "_source_rule"
+}
+
+func (l RowSecurityList) copiedRuleFills() []keyFill {
+	var fills []keyFill
+	for _, name := range slices.Sorted(maps.Keys(l)) {
+		if l[name].installed() && l[name].SourceRuleFor != "" {
+			fills = append(fills, keyFill{table: name, progress: l.sourceRuleFill(name)})
+		}
+	}
+	return fills
+}
 
 func (l RowSecurityList) leftToFill(name string) string {
 	if !l[name].SourceRule || !slices.ContainsFunc(l[name].edges(), func(edge RowSecurityParent) bool { return l[edge.Table].LeavesUnfilled }) {
 		return ""
 	}
 	return "tg_op = 'UPDATE' and (" + l.unfilledRow(name, "old") + ") and current_setting('" + keyFillTable + "', true) is distinct from '" + name +
-		"' and not exists (select from public.key_fills fill where fill.table_name = '" + sourceRuleFill(name) + "' and fill.done_at is not null)"
+		"' and not exists (select from public.key_fills fill where fill.table_name = '" + l.sourceRuleFill(name) + "' and fill.done_at is not null)"
 }
 
 func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) string {
@@ -153,7 +171,7 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 	for _, step := range steps {
 		if !step.above && l[parent].SourceRule && l[step.table].SourceRuleFor != "" {
 			fmt.Fprintf(&waiting, " and not (fill.table_name = '%s' and fill.done_at is not null and not exists (select from public.key_fills own where own.table_name = '%s' and own.started_at is not null))",
-				step.table, sourceRuleFill(step.table))
+				step.table, l.sourceRuleFill(step.table))
 		}
 	}
 	return waiting.String()

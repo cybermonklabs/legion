@@ -66,7 +66,7 @@ func keyFillSourceRows() []keyFillClone {
 		{relation: "search_text_versions", row: map[string]string{"kind": `'issue'`, "id": `'KEYCASE-1'`, "issue_key": `'KEYCASE-1'`, "project_key": `'SEEDA'`, "event_seq": `2000000 + n`}},
 	}
 	sources = append(sources,
-		keyFillClone{relation: "pull_request_items", row: map[string]string{"repo": keyFillRepository, "number": `n`}},
+		keyFillClone{relation: "pull_request_items", rows: keyFillLargeScale, row: map[string]string{"repo": keyFillRepository, "number": `n`}},
 		keyFillClone{relation: "pull_request_item_heads", row: map[string]string{"repo": keyFillRepository, "number": `n`, "head_sha": keyFillCommit("n"), "head_ref": `''`, "read_via": `''`}})
 	for _, relation := range []string{"asks", "comments", "messages", "check_results", "definitions", "going_requests"} {
 		row := map[string]string{"id": keyFillSource(relation, "n")}
@@ -184,6 +184,30 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "core_outage_items":
 		fixture.row = map[string]string{"ended": `true`}
 
+	case "pull_request_heads_item_claims":
+		fixture.row = map[string]string{"repo": `'fill/claims'`, "number": `n`, "head_sha": keyFillCommit("n"), "item_claim_issue_keys": `null`, "item_claims_unread": `null`, "item_own_claimed": `null`, "item_words_unread": `null`}
+		fixture.dearest = map[string]string{"commit_keys": fmt.Sprintf(`(select jsonb_agg('FILL-' || place) from generate_series(1, %d) place)`, scale)}
+		fixture.sources = scale
+		fixture.keyed, fixture.scaled = true, true
+	case "delivery_pull_requests_item_claims":
+		fixture.row = map[string]string{"repo": `'fill/delivered'`, "number": `n`, "item_claim_issue_keys": `null`, "item_claims_unread": `null`, "item_own_claimed": `null`, "item_words_unread": `null`}
+		for _, column := range []string{"attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys", "attribution_commit_keys"} {
+			fixture.row[column] = `'[]'::jsonb`
+		}
+		fixture.dearest = map[string]string{"attribution_commit_keys": fmt.Sprintf(`(select jsonb_agg('FILL-' || place) from generate_series(1, %d) place)`, scale)}
+		fixture.sources = scale
+		fixture.keyed, fixture.scaled = true, true
+	case "events_source_rule":
+		fixture.row = maps.Clone(event)
+		fixture.row["type"] = `'issue.pull_request_closed'`
+		fixture.row["payload"] = `jsonb_build_object('repo', ` + keyFillRepository + `, 'number', n)`
+		fixture.row["target_project_keys"], fixture.row["source_rule_required"], fixture.row["words_unread"] = `'{}'::text[]`, `null`, `null`
+		fixture.dearest = map[string]string{
+			"type":    `'merge_window.stack_lending_changed'`,
+			"payload": fmt.Sprintf(`jsonb_build_object('repo', %s, 'lending', (select jsonb_agg(jsonb_build_object('lower', place, 'lender', 1)) from generate_series(1, %d) place))`, keyFillRepository, scale),
+		}
+		fixture.sources = scale + 1
+		fixture.keyed, fixture.scaled = true, true
 	case "priority_members", "issue_resolved":
 		fixture.row = map[string]string{"issue_key": keyFillIssue}
 	case "graph_nodes":

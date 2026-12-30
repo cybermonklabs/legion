@@ -211,7 +211,7 @@ func TestANewItemLeavesRowsWithoutKeysToAFillToCome(t *testing.T) {
 	}{
 		{"a row without keys, before its table's fill", unfill + `; delete from key_fills where table_name = 'ci_workflow_runs'`, false},
 		{"a row without keys, once its table's fill has started", unfill + `; insert into key_fills (table_name, started_at) values ('ci_workflow_runs', now()) on conflict (table_name) do update set started_at = now()`, false},
-		{"a row without keys, once its table's fills have ended", unfill + `; insert into key_fills (table_name, started_at, done_at) values ('ci_workflow_runs', now(), now()), ('ci_workflow_runs_source_rule', now(), now()) on conflict (table_name) do update set started_at = now(), done_at = now()`, true},
+		{"a row without keys, once its table's fills have ended", unfill + `; insert into key_fills (table_name, started_at, done_at) values ('ci_workflow_runs', now(), now()) on conflict (table_name) do update set started_at = now(), done_at = now()`, true},
 		{"a row with keys, before its table's fill", `delete from key_fills where table_name = 'ci_workflow_runs'`, true},
 	} {
 		inRolledBack(t, database, func(tx pgx.Tx) {

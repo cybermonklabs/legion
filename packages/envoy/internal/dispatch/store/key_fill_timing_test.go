@@ -684,6 +684,10 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("events", errorReceipts[fill.over].of("t", "p"))
 	case "definitions_answer_author":
 		source("agent_sessions", `p.id = t.writer and p.placed_by_broker`)
+	case "pull_request_heads_item_claims":
+		source("issues", `p.key = any(t.commit_keys)`)
+	case "delivery_pull_requests_item_claims":
+		source("issues", `p.key = any(t.attribution_commit_keys)`)
 	case "search_records":
 		source("agent_sessions", `t.caller_kind = 'session' and p.id = t.caller_id`)
 	case "search_opened_hits":
@@ -730,6 +734,9 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 	case "definitions_answer_author":
 		statement = `select count(*) from public.definitions t join public.agent_sessions p on p.id = t.writer and p.placed_by_broker
 			where t.agent_answer is not null and p.project_key is not null and not t.copied_project_keys @> array[p.project_key]`
+	case "pull_request_heads_item_claims", "delivery_pull_requests_item_claims":
+		statement = `select count(*) from public.` + fill.table + ` t where not exists (select from public.pull_request_items i
+			where i.repo = ` + ItemRepositorySQL("t.repo") + ` and i.number = t.number and i.item_claim_issue_keys = t.item_claim_issue_keys)`
 	case "pull_request_items", "pull_request_item_heads":
 		statement = `select count(*) from public.` + fill.table + ` where target_project_keys is null`
 	default:

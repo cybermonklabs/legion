@@ -60,6 +60,7 @@ type keyFillGuard struct {
 	fed              map[string][]string
 	judged           map[string]map[string]string
 	lock             string
+	settles          bool
 	before           map[string]countedRows
 	changed, strayed int64
 }
@@ -72,12 +73,35 @@ func (l RowSecurityList) guardKeyFill(table string, compares bool, writes ...str
 			guard.judged[name] = l[name].JudgedTriggers
 		}
 	}
-	names := slices.Sorted(maps.Keys(guard.fed))
+	guard.lock = lockFedTables(guard.fed)
+	return guard
+}
+
+func lockFedTables(fed map[string][]string) string {
+	names := slices.Sorted(maps.Keys(fed))
 	for index, name := range names {
 		names[index] = pgx.Identifier{"public", name}.Sanitize()
 	}
-	guard.lock = "lock table " + strings.Join(names, ", ") + " in row exclusive mode"
-	return guard
+	return "lock table " + strings.Join(names, ", ") + " in row exclusive mode"
+}
+
+var settledClaimTables = slices.Concat(pullRequestClaimRoots, itemClaimTables, []string{"pull_request_item_claim_marks"})
+
+// allowItemClaims lets a step settle which items claim a pull request. That makes the pull request's item and its heads,
+// which pass their first keys on, and it writes the claims beside them.
+func (guard *keyFillGuard) allowItemClaims(l RowSecurityList) {
+	guard.settles = true
+	for _, name := range itemClaimTables {
+		for table, columns := range l.fedBy(name) {
+			if _, found := guard.fed[table]; !found {
+				guard.fed[table] = columns
+			}
+		}
+	}
+	for _, name := range itemClaimTables {
+		delete(guard.fed, name)
+	}
+	guard.lock = lockFedTables(guard.fed)
 }
 
 var sessionPlacesGuard = sync.OnceValue(func() keyFillGuard { return *RowSecurityClasses.guardKeyFill("agent_sessions", false) })
@@ -195,6 +219,9 @@ func (guard *keyFillGuard) end(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (guard *keyFillGuard) refuses(name string, rows countedRows) string {
+	if guard.settles && slices.Contains(settledClaimTables, name) {
+		return ""
+	}
 	_, fed := guard.fed[name]
 	written, given := rows.Updated, rows.Passed
 	switch name {

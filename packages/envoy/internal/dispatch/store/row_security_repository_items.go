@@ -123,6 +123,28 @@ func RowSecurityRepositoryItemMigrations(columns, columnsDown map[string]string,
 	return append(added, stampMigrations(repositoryItemClaims, repositoryItemTriggers, repositoryItemTriggersHeader, claims+keys, keysDown+claimsDown)...), nil
 }
 
+// itemClaimFills settle the pull requests that were stored before the tables of the items. Each takes the locks of
+// every value that its pull requests name before it settles the first of them, as any other writer of several does.
+func itemClaimFills() []keyFill {
+	fills := make([]keyFill, len(pullRequestClaimRoots))
+	for index, root := range pullRequestClaimRoots {
+		fills[index] = keyFill{table: root, progress: root + "_item_claims", settles: true, statement: `
+	with items as materialized (
+		select distinct ` + ItemRepositorySQL("t.repo") + ` as repo, t.number from public.` + root + ` t
+		where t.ctid >= $1::tid and t.ctid < $2::tid and t.repo <> '' and t.number > 0
+			and (t.item_claim_issue_keys is null or t.item_claims_unread is null or t.item_own_claimed is null or t.item_words_unread is null)
+		order by 1, 2
+	), named as materialized (
+		select public.lock_unfound_item_sources(array_agg(items.repo), array_agg(items.number::bigint)) from items
+	), settled as materialized (
+		select public.fill_pull_request_item_claims(items.repo, items.number) from named cross join items
+	)
+	select count(*), 0, 0 from settled
+`}
+	}
+	return fills
+}
+
 func stampedRelations(classes RowSecurityList) []string {
 	var names []string
 	for name, table := range classes {

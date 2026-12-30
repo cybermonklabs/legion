@@ -307,12 +307,26 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, []string{"handoffs", "comments"})
 }
 
-var oneRowAtMost = map[string]string{
+var fewRows = map[string]string{
 	"artifact_versions to artifacts":          "a version belongs to one document",
 	"messages to broadcasts":                  "a message belongs to one broadcast",
+	"workflow_tuples to workflow_nodes":       "a tuple names one node",
 	"going_request_posts to going_requests":   "a post belongs to one request",
 	"going_request_sources to going_requests": "a source belongs to one request",
 	"request_key_steps to request_keys":       "a step belongs to one keyed request",
+
+	"agent_sessions to graph_tuples": "a session with more than 200 of them leaves them to its mark",
+
+	"ci_workflow_runs to merge_bot_run_causes":      "a run has one cause for each attempt",
+	"ci_workflow_runs to merge_bot_staging_cancels": "a run belongs to one push of a staging branch",
+	"ci_workflow_runs to merge_bot_staging_pushes":  "a run belongs to one push of a staging branch",
+	"delivery_runs to merge_bot_run_causes":         "a run has one cause for each attempt",
+	"delivery_runs to merge_bot_staging_cancels":    "a run belongs to one push of a staging branch",
+	"delivery_runs to merge_bot_staging_pushes":     "a run belongs to one push of a staging branch",
+
+	"branch_commits to merge_window_merge_groups":            "a merge queue builds its first group on a commit, and each later one on the group in front",
+	"merge_window_merge_groups to merge_window_merge_groups": "a merge queue builds one group on another, and again after a group leaves",
+	"merge_window_merge_groups to merge_bot_run_causes":      "a group has the causes of its own runs",
 }
 
 // A row that the fill writes stamps every row that takes keys from it in the same transaction, unless the fill of their
@@ -337,19 +351,24 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 		_, follows := classes.ownSources(parent)
 		for _, step := range classes.propagationSteps(parent, installed) {
 			link := parent + " to " + step.table
-			reason := oneRowAtMost[link]
+			reason := fewRows[link]
 			switch {
+			case link == "agent_sessions to graph_tuples":
+				used[link] = strings.Contains(propagation, "tuple_count > 200")
+				if !used[link] {
+					reason = ""
+				}
+			case reason != "":
+				used[link] = true
 			case step.table == parent && len(follows) != 0:
 				reason = "the fill carries them itself, page by page"
 				if !strings.Contains(propagation, "current_setting('"+keyFillTable+"', true) is distinct from '"+parent+"'") {
 					reason = ""
 				}
-			case reason != "":
-				used[link] = true
 			case !step.above && place[step.table] > place[parent]:
 				reason = "their own fill begins later"
 			}
-			if step.inserted != "" && parent == "agent_sessions" && !strings.Contains(propagation, classes.withoutUnfilled(step, step.inserted)) {
+			if step.inserted != "" && parent == "agent_sessions" && step.table != "graph_tuples" && !strings.Contains(propagation, classes.withoutUnfilled(step, step.inserted)) {
 				reason = ""
 			}
 			if reason == "" {
@@ -359,7 +378,7 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 			t.Logf("%s: %s", link, reason)
 		}
 	}
-	for link := range oneRowAtMost {
+	for link := range fewRows {
 		if !used[link] {
 			t.Errorf("%s: no such link needs its reason", link)
 		}
