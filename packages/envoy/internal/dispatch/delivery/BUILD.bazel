@@ -338,6 +338,7 @@ go_test(
         "take_deadline_bound_test.go",
         "takeover_denied_test.go",
         "takeover_fallback_test.go",
+        "takeover_replay_cost_test.go",
         "takeover_start_test.go",
         "task_pull_evidence_test.go",
         "tester_continuation_failures_test.go",
