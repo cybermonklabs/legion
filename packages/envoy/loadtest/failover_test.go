@@ -622,6 +622,7 @@ func TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered(t *testin
 	const route = "GET /api/v1/search"
 	const claim = "POST /api/v1/issues/{key}/claim"
 	const ask = "POST /api/v1/issues/{key}/asks"
+	const topUp = " (top-up)"
 	oftenSent := hourOffering(nil)
 	for i := range oftenSent {
 		oftenSent[i].Offered, oftenSent[i].Sent = 45_587, 45_587
@@ -656,6 +657,12 @@ func TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered(t *testin
 			verdict: failoverPassed, report: []string{"`" + ask + "`: 0 of 250, not judged", "990 of 1249 requests sent, and 0 of 250 of the writes among them"}},
 		"a route of under 1,000 requests that sent none": {server: well, route: mixEntryRecord{Offered: 999, Unmeasured: true},
 			verdict: failoverPassed, report: []string{"`" + route + "`: 0 of 999, not judged"}},
+		"a write route of 900 requests from the mix and 900 from the top-up that sent none": {server: well, route: mixEntryRecord{Name: ask, Kind: kindWrite, Offered: 900, Unmeasured: true},
+			write: mixEntryRecord{Name: ask + topUp, Offered: 900, Unmeasured: true}, verdict: failoverNotJudged, why: []string{ask, "0 of 1800"}},
+		"a write route whose 900 requests from the top-up were sent and whose 900 from the mix were not": {server: well, route: mixEntryRecord{Name: ask, Kind: kindWrite, Offered: 900, Unmeasured: true},
+			write: mixEntryRecord{Name: ask + topUp, Offered: 900, Sent: 900}, verdict: failoverNotJudged, why: []string{ask, "900 of 1800"}},
+		"a write that was never sent, on a path whose reads all were": {server: well, route: mixEntryRecord{Name: "PATCH /api/v1/issues/{key}", Kind: kindWrite, Offered: 1000, Unmeasured: true},
+			verdict: failoverNotJudged, why: []string{"PATCH /api/v1/issues/{key}", "0 of 1000"}},
 		"a rare route out of targets in a load of 2,735,226 requests sent": {server: well, minutes: oftenSent, route: mixEntryRecord{Name: claim, Offered: 84, Sent: 73, Unmeasured: true},
 			verdict: failoverPassed, report: []string{"`" + claim + "`: 73 of 84, not judged"}},
 		"that load, and a server that stays away": {server: gone, minutes: oftenSent, route: mixEntryRecord{Name: claim, Offered: 84, Sent: 73, Unmeasured: true},
@@ -671,10 +678,13 @@ func TestAScheduledFailoverIsNotJudgedWhenTheLoadSentLessThanItOffered(t *testin
 		}
 		c.route.Name, c.route.PerSecond = cmp.Or(c.route.Name, route), 30
 		c.write.Kind, c.write.PerSecond = kindWrite, 10
-		common := mixEntryRecord{Name: "GET /api/v1/issues/{key}", Offered: 100_000, Sent: 100_000}
+		entries := []mixEntryRecord{c.route, c.write, {Name: "GET /api/v1/issues/{key}", Offered: 100_000, Sent: 100_000}}
+		for i := range entries {
+			entries[i].Method, entries[i].Route, _ = strings.Cut(strings.TrimSuffix(entries[i].Name, topUp), " ")
+		}
 		text, err := json.Marshal(map[string]any{"requests": requestsSummary{SentPerS: 39}, "warmup": warmupRecord{End: time.Date(2026, 12, 29, 6, 29, 50, 0, time.UTC)},
 			"window": windowRecord{EndedBy: windowEndedByDuration, End: time.Date(2026, 12, 29, 7, 29, 50, 0, time.UTC)},
-			"mix":    map[string]any{"entries": []mixEntryRecord{c.route, c.write, common}, "schedule": mixScheduleRecord{Minutes: minutes}}})
+			"mix":    map[string]any{"entries": entries, "schedule": mixScheduleRecord{Minutes: minutes}}})
 		if err != nil {
 			t.Fatal(err)
 		}
