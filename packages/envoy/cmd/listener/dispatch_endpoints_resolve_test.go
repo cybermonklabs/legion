@@ -585,6 +585,7 @@ func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 	const (
 		words                  = "the words of this message"
 		live, waiting, optsOut = "ses_private_live", "ses_private_waiting_agent", "ses_private_opted_out_agent"
+		placed                 = "ses_private_placed_agent"
 	)
 	item := func(project string) func(string) string {
 		return func(sessionID string) string { return messageTo(t, project+"-7", sessionID, words) }
@@ -619,6 +620,7 @@ func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 	rig := newEndpointsRig(t)
 	agents := withLegionAgent(t, rig.deps, legionAgentEntry(waiting, "INFRA-204", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(optsOut, "INFRA-205", "implementer"))
+	putLegionAgent(t, agents, legionAgentEntry(placed, "INFRA-206", "implementer"))
 	for index, row := range rows {
 		putLegionAgent(t, agents, legionAgentEntry(row.sessionID, fmt.Sprintf("INFRA-%d", 300+index), "implementer"))
 		if row.outcome == unknown {
@@ -631,7 +633,7 @@ func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 		rig.register(t, row.sessionID, map[string]any{"capabilities": capabilities})
 		rig.stop(t, row.sessionID)
 	}
-	for _, sessionID := range []string{waiting, optsOut} {
+	for _, sessionID := range []string{waiting, optsOut, placed} {
 		rig.register(t, sessionID, nil)
 		rig.stop(t, sessionID)
 	}
@@ -673,6 +675,19 @@ func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 			requireWhole(t, row.sessionID, public)
 		})
 	}
+
+	t.Run("a public item on the session's own subject of a private project", func(t *testing.T) {
+		on := func(project string) map[string]any {
+			return send(placed, item("INFRA")(placed), map[string]any{"subject": formSubject(t, project, placed)})
+		}
+		rig.requireOutcome(t, "the item", on("PRIV"), stopped)
+		awaitNoWakeInFlight(t, rig.deps.wakes)
+		rig.requireHandoffs(t, placed, 0)
+		rig.requireOneWake(t, placed, words)
+		public := on("INFRA")
+		rig.requireOutcome(t, "control: the item on its own subject of a public project", public, listenerwire.DispatchOutcomeHandedOff)
+		requireWhole(t, placed, public)
+	})
 
 	t.Run("while the list of private projects cannot be read", func(t *testing.T) {
 		unread := newPrivateProjects(nil, rig.harness.config.logger)

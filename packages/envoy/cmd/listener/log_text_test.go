@@ -274,13 +274,14 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	endpoints.deps.delivery.logger = endpoints.harness.config.logger
 	endpoints.serve(t)
 	sent := logTextMessage(contracts.LegacyAgentSubject(absent))
-	unread := json.RawMessage(logTextUnreadable(sent.Topic, `"issued_at":`+logTextNumber))
+	misnumberedSend := asJSON(t, sent).(map[string]any)
+	misnumberedSend["issued_at"] = json.Number(logTextNumber)
 	for _, row := range []struct {
 		endpoint, refusal string
 		request           map[string]any
 	}{
 		{native.DispatchEndpointSendsResolve, "", resolveRequest(sent, absent)},
-		{native.DispatchEndpointSendsResolve, "envelope does not decode as a message", resolveRequest(sent, absent, map[string]any{"envelope": unread})},
+		{native.DispatchEndpointSendsResolve, "envelope does not decode as a message", resolveRequest(sent, absent, map[string]any{"envelope": misnumberedSend})},
 		{native.DispatchEndpointInterestsUnfollow, "asker has a kind that names no form",
 			map[string]any{"session_id": absent, "topics": []string{followed}, "asker": map[string]any{"kind": logTextWords}}},
 	} {

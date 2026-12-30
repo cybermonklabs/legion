@@ -234,6 +234,9 @@ func TestTheInterestsEndpointsAnswerAsTheRoutes(t *testing.T) {
 		}
 
 		postListener(t, registrar.port, "/v1/roles/set", `{"session_id":"`+byEndpoint+`","role":"`+role+`"}`)
+		testwait.Eventually(t, "the listener beside Dispatch to list the role's topic", func() bool {
+			return slices.Contains(topicsOf(byEndpoint).([]any), any(contracts.RoleTopicPrefix+role))
+		})
 		before := topicsOf(byEndpoint)
 		for what, fields := range map[string]map[string]any{
 			"a removal with no topic":                 {"topics": []string{}, "asker": person},
