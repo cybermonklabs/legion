@@ -281,12 +281,14 @@ func TestTheCopyKeepsCopiedDeltaVersionsSearchableAtTheirCut(t *testing.T) {
 }
 
 // TestTheIDRuleKeepsADeclaredBinaryHashAndRewritesByteaProse writes a private project's spec whose
-// first version is a delta and gives its form row a text_sha256 whose 32 bytes are the letters of
+// newest version is whole and gives its form row a text_sha256 whose 32 bytes are the letters of
 // one word that no other row holds, a column copy_rules.go names among artifact_version_forms'
-// MetaTextCols. A login only the private project's user_issue_state holds also stands in the
-// bytea content of a dashboard asset, a table no project owns. After the id rule the hash holds
-// the bytes it held and its letters are no word the rule replaces, and the asset's content holds
-// a made-up login of the same length in place of the private one.
+// MetaTextCols. No read of a whole version compares that hash, so the version stays readable: the
+// scrub replaces the hash of one that does not read. A login only the private project's
+// user_issue_state holds also stands in the bytea content of a dashboard asset, a table no project
+// owns. After the id rule the hash holds the bytes it held and its letters are no word the rule
+// replaces, and the asset's content holds a made-up login of the same length in place of the
+// private one.
 func TestTheIDRuleKeepsADeclaredBinaryHashAndRewritesByteaProse(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -304,8 +306,10 @@ func TestTheIDRuleKeepsADeclaredBinaryHashAndRewritesByteaProse(t *testing.T) {
 	}
 	storeVersionAsDelta(t, ctx, database.Pool, spec, 1)
 	for _, stmt := range []string{
-		`update artifact_version_forms f set text_sha256 = convert_to('` + hash + `', 'UTF8')
-			from artifact_versions v where v.id = f.version_id and v.artifact_id = '` + spec + `'::uuid and v.number = 1`,
+		`insert into artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length)
+			select id, 2, number + 1, '[]', convert_to('` + hash + `', 'UTF8'), 0 from artifact_versions where artifact_id = '` + spec + `'::uuid and number = 2
+			on conflict (version_id) do update set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
+				text_sha256 = excluded.text_sha256, text_length = excluded.text_length`,
 		`insert into user_issue_state (login, issue_key) values ('` + login + `', 'PRIVH-1')`,
 		`insert into dashboard_assets (path, content, size, sha256)
 			values ('/loadtest/asset.txt', convert_to('asset of ` + login + `', 'UTF8'), 17, sha256(convert_to('asset of ` + login + `', 'UTF8')))`,
@@ -327,7 +331,7 @@ func TestTheIDRuleKeepsADeclaredBinaryHashAndRewritesByteaProse(t *testing.T) {
 	var kept, asset string
 	if err := database.Pool.QueryRow(ctx, `
 		select convert_from(f.text_sha256, 'UTF8') from artifact_version_forms f join artifact_versions v on v.id = f.version_id
-		where v.artifact_id = $1::uuid and v.number = 1`, spec).Scan(&kept); err != nil {
+		where v.artifact_id = $1::uuid and v.number = 2`, spec).Scan(&kept); err != nil {
 		t.Fatal(err)
 	}
 	if kept != hash {
