@@ -62,6 +62,17 @@ test("a page is read from the issue's tree route in the conversation view, with 
   ]);
 });
 
+test.each([{}, { nodes: null }, null])(
+  "a page of the tree answered with %j, which holds no list of nodes, is a failed read",
+  async (answer) => {
+    const get = spyOn(api, "get").mockResolvedValue(answer as never);
+    restore = () => get.mockRestore();
+    await expect(
+      readConversationPage("CORE-1", null, new AbortController().signal)
+    ).rejects.toBeInstanceOf(TypeError);
+  }
+);
+
 test("node operations are one POST to the issue's node-operations route, with the key escaped", () => {
   const ops = [{ node: "dispatch://requirement/r1", op: "settle" }] as const;
   expect(nodeOperationsRequest("CORE 1/x", ops)).toEqual({

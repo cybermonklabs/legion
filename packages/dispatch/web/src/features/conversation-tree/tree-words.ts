@@ -7,6 +7,7 @@ export const TREE_WORDS = {
   closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
   contents: "Contents",
   decided: "decided",
+  deleting: "Deleting…",
   editLabel: "Row words",
   fieldLabel: "Row words",
   kindMenu: "Kind of this row",

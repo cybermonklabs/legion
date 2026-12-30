@@ -387,6 +387,7 @@ export function useNodeActs({
         return;
       }
       hold([row.id], "reject");
+      note([row.id], TREE_WORDS.deleting);
       void own.again.then((again) =>
         mutate({
           act: "reject",
@@ -405,7 +406,7 @@ export function useNodeActs({
         })
       );
     },
-    [busy, hold, mutate, send, withRevision]
+    [busy, hold, mutate, note, send, withRevision]
   );
 
   const reject = useCallback(

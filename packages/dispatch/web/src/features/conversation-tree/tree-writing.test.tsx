@@ -815,8 +815,9 @@ test.each([
     made: (): Store => ({ held: undefined, nodes: nodesWithMyRule(), sent: [] }),
   },
 ])(
-  "Delete of the reader's own $kind, pressed again before its write goes and while it is out, reads it at most once, deletes it once and leaves the focus on its row",
+  "Delete of the reader's own $kind, pressed again before its write goes and while it is out, says Deleting… while its read is out, reads it at most once, deletes it once and leaves the focus on its row",
   async ({ gone, id, made }) => {
+    const reads = id === `requirement/${MY_RULE}` ? 0 : 1;
     const store = made();
     const reading = Promise.withResolvers<void>();
     const going = Promise.withResolvers<void>();
@@ -824,6 +825,8 @@ test.each([
     store.holdDelete = going.promise;
     await withTree(store, async ({ row, user }) => {
       await pressMenu(row(id), "delete", user);
+      const note = row(id).querySelector("[data-tree-note]")?.textContent;
+      expect(note ?? "").toBe(reads === 0 ? "" : TREE_WORDS.deleting);
       await pressMenu(row(id), "delete", user);
       await act(async () => reading.resolve());
       await waitFor(() => expect(gone(store)).toHaveLength(1));
@@ -896,7 +899,7 @@ for (const outcome of ["lands", "is refused"] as const) {
       await pressMenu(row(`comment/${MY_REPLY}`), "delete", user);
       await waitFor(() => expect(store.deleted).toEqual([MY_REPLY]));
       await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-      expect(words()).toBe("");
+      expect(words()).toBe(TREE_WORDS.deleting);
       await act(async () => answer());
       await waitFor(() =>
         outcome === "lands"

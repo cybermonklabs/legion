@@ -238,6 +238,19 @@ test("a page of the issue list answered with a bare list rejects, and is not rea
   expect(stub.requests).toHaveLength(2);
 });
 
+test("a document's current text answered with JSON that holds no text rejects, and an empty text is a text", async () => {
+  const text = { markdown: "", version: 1 };
+  const answers = [{}, { markdown: null }, null, text];
+  const stub = scriptedFetch(answers.map((answer) => () => Response.json(answer)));
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+  for (const _broken of answers.slice(0, -1)) {
+    await expect(api.getArtifactText("artifact-1")).rejects.toBeInstanceOf(TypeError);
+  }
+  expect(await api.getArtifactText("artifact-1")).toMatchObject(text);
+  expect(stub.requests).toHaveLength(answers.length);
+});
+
 test("a request aborted during a no-route wait rejects at once with the abort and is not sent again", async () => {
   const stub = scriptedFetch([
     () => noRoute("GET", "/api/github/rest/user"),

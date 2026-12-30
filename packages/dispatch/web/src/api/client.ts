@@ -2111,8 +2111,12 @@ export class DispatchApiClient {
     return this.read("/api/v1/agents/{session_id}/artifacts", { session_id: sessionId });
   }
 
-  getArtifactText(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+  async getArtifactText(id: string) {
+    const text = await this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+    if (typeof text?.markdown !== "string") {
+      throw new TypeError(`Document ${id} was answered with no text.`);
+    }
+    return text;
   }
 
   getIssueArtifactTextWithBlocks(key: string, slug: string) {

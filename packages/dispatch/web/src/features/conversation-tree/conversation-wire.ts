@@ -115,15 +115,19 @@ export function nodeAddress(node: Pick<ConversationNode, "kind" | "id">): string
   return `dispatch://${node.kind}/${node.id}`;
 }
 
-export function readConversationPage(
+export async function readConversationPage(
   issueKey: string,
   cursor: string | null,
   signal: AbortSignal
 ): Promise<ConversationPage> {
   const query = { view: "conversation" as const, ...(cursor === null ? {} : { cursor }) };
-  return api.get("/api/v2/issues/{key}/tree", { key: issueKey }, query, {
+  const page = (await api.get("/api/v2/issues/{key}/tree", { key: issueKey }, query, {
     signal,
-  }) as Promise<ConversationPage>;
+  })) as ConversationPage | null;
+  if (!Array.isArray(page?.nodes)) {
+    throw new TypeError(`The tree of ${issueKey} was answered with no list of nodes.`);
+  }
+  return page;
 }
 
 export function nodeOperationsRequest(

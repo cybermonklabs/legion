@@ -3264,47 +3264,61 @@ test("a recent Approve in flight resumes after a reload before its document load
   }
 });
 
-test("a stopped Approve made beside a comparison waits for the current text while that comparison is open, and its Retry sends it once the comparison is closed", async () => {
-  const user = userEvent.setup();
-  const target = artifact({ latest_version: 3, state: "awaiting" });
-  const read: QueryKey = ["artifact", target.id];
-  const text = currentTextKey(target.id);
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(read, target);
-  const review = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
-  const page = (comparing: boolean) => (
-    <QueryClientProvider client={client}>
-      <PendingWritesIndicator />
-      <ApprovalChip
-        alsoReads={comparing ? [text] : undefined}
-        artifact={target}
-        read={read}
-        variant="header"
-      />
-    </QueryClientProvider>
-  );
-  const view = render(page(true));
-  try {
-    await user.click(screen.getByRole("button", { name: "Approve" }));
-    await waitFor(() => expect(writesOf(client).rows()[0]?.status).toBe("refused"));
-    expect(inCorner("Retry").getAttribute("aria-disabled")).toBeNull();
-
-    await readAs(client, text, () => Promise.reject(noAnswer()));
-    await expectCornerHeld(
-      user,
-      review,
-      "Could not refresh this document, so it may have a newer version. You can review it once it refreshes."
+test.each([
+  { others: null, where: "" },
+  {
+    others: (target: Artifact) => (
+      <div hidden>
+        <ApprovalChip artifact={target} read={["issue", "CORE-1"]} variant="header" />
+      </div>
+    ),
+    where: ", also beside a hidden chip of the same document",
+  },
+])(
+  "a stopped Approve made beside a comparison waits for the current text while that comparison is open, and its Retry sends it once the comparison is closed$where",
+  async ({ others }) => {
+    const user = userEvent.setup();
+    const target = artifact({ latest_version: 3, state: "awaiting" });
+    const read: QueryKey = ["artifact", target.id];
+    const text = currentTextKey(target.id);
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    client.setQueryData(read, target);
+    const review = answerArtifactReviews().mockRejectedValue(new SendStoppedError());
+    const page = (comparing: boolean) => (
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        <ApprovalChip
+          alsoReads={comparing ? [text] : undefined}
+          artifact={target}
+          read={read}
+          variant="header"
+        />
+        {others?.(target)}
+      </QueryClientProvider>
     );
+    const view = render(page(true));
+    try {
+      await user.click(screen.getByRole("button", { name: "Approve" }));
+      await waitFor(() => expect(writesOf(client).rows()[0]?.status).toBe("refused"));
+      expect(inCorner("Retry").getAttribute("aria-disabled")).toBeNull();
 
-    view.rerender(page(false));
-    await waitFor(() => expect(inCorner("Retry").getAttribute("aria-disabled")).toBeNull());
-    await user.click(inCorner("Retry"));
-    await waitFor(() => expect(review).toHaveBeenCalledTimes(2));
-  } finally {
-    act(() => writesOf(client).clear());
-    view.unmount();
-    client.clear();
-    review.mockRestore();
+      await readAs(client, text, () => Promise.reject(noAnswer()));
+      await expectCornerHeld(
+        user,
+        review,
+        "Could not refresh this document, so it may have a newer version. You can review it once it refreshes."
+      );
+
+      view.rerender(page(false));
+      await waitFor(() => expect(inCorner("Retry").getAttribute("aria-disabled")).toBeNull());
+      await user.click(inCorner("Retry"));
+      await waitFor(() => expect(review).toHaveBeenCalledTimes(2));
+    } finally {
+      act(() => writesOf(client).clear());
+      view.unmount();
+      client.clear();
+      review.mockRestore();
+    }
   }
-});
+);

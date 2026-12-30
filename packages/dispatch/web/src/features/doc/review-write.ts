@@ -157,17 +157,24 @@ function adoptPlainReview(kept: KeptWrite): KeptWrite | undefined {
   return { ...kept, detail: scope, kind: "review" };
 }
 
-const drawnReviews = new WeakMap<QueryClient, Map<string, number>>();
+const drawnReviews = new WeakMap<QueryClient, Map<string, readonly ReviewScope[]>>();
 
-function countDrawn(client: QueryClient, subject: string, by: 1 | -1): void {
-  const drawn = drawnReviews.get(client) ?? new Map<string, number>();
-  drawn.set(subject, (drawn.get(subject) ?? 0) + by);
-  drawnReviews.set(client, drawn);
-  for (const changed of refusalListeners.get(client) ?? []) changed();
+function drawnScopes(client: QueryClient, subject: string | undefined): readonly ReviewScope[] {
+  return (subject === undefined ? undefined : drawnReviews.get(client)?.get(subject)) ?? [];
+}
+
+function drawScope(client: QueryClient, subject: string, scope: ReviewScope): () => void {
+  const change = (scopes: readonly ReviewScope[]) => {
+    const drawn = drawnReviews.get(client) ?? new Map<string, readonly ReviewScope[]>();
+    drawnReviews.set(client, drawn.set(subject, scopes));
+    for (const changed of refusalListeners.get(client) ?? []) changed();
+  };
+  change([...drawnScopes(client, subject), scope]);
+  return () => change(drawnScopes(client, subject).filter((each) => each !== scope));
 }
 
 export function scopeDrawn(client: QueryClient, subject: string | undefined): boolean {
-  return subject !== undefined && (drawnReviews.get(client)?.get(subject) ?? 0) > 0;
+  return drawnScopes(client, subject).length > 0;
 }
 
 export const reviewWrite = defineWriteKind<ReviewScope>({
@@ -175,8 +182,10 @@ export const reviewWrite = defineWriteKind<ReviewScope>({
   kept: keptScope,
   name: "review",
   retryRefusal: (client, { detail, status, subject }) => {
-    const refusal = reviewRefusal(client, detail);
-    if (refusal !== null) return refusal;
+    for (const scope of [detail, ...drawnScopes(client, subject)]) {
+      const refusal = reviewRefusal(client, scope);
+      if (refusal !== null) return refusal;
+    }
     if (status !== "refused") return null;
     return notLoaded(client, detail, scopeDrawn(client, subject)) ? REVIEW_NOT_LOADED : null;
   },
@@ -229,9 +238,9 @@ export function useDrawnReview(
   const hash = hashKey([scope]);
   useLayoutEffect(() => {
     if (subject === undefined) return undefined;
-    countDrawn(client, subject, 1);
-    return () => countDrawn(client, subject, -1);
-  }, [client, subject]);
+    const [drawn] = JSON.parse(hash) as [ReviewScope];
+    return drawScope(client, subject, drawn);
+  }, [client, hash, subject]);
   useLayoutEffect(() => {
     const [drawn] = JSON.parse(hash) as [ReviewScope];
     for (const id of stopped) writes.amend(id, kind, (kept) => drawnScope(kept, drawn));
