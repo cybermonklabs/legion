@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -93,12 +95,13 @@ const stepGate = 4711
 const sessionsEndAfter = 3 * time.Second
 
 // standInFirst puts the schema of the stand-ins first, and makes the server end each session whose
-// client is gone, and each transaction after sessionsEndAfter, where the session does not say
-// otherwise.
+// client is gone, and each transaction and each wait for a lock after sessionsEndAfter, where the
+// session does not say otherwise.
 func standInFirst(config *pgxpool.Config) {
 	config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
 	config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
 	config.ConnConfig.RuntimeParams["transaction_timeout"] = fmt.Sprintf("%dms", sessionsEndAfter.Milliseconds())
+	config.ConnConfig.RuntimeParams["lock_timeout"] = fmt.Sprintf("%dms", sessionsEndAfter.Milliseconds())
 }
 
 // processOf is a store of a process of its own on s's database, and kill ends that process for
@@ -219,11 +222,19 @@ func awaitAsleep(t *testing.T, s *Store, pid uint32) {
 	awaitTrue(t, s, "the step to work", `select coalesce(bool_or(wait_event = 'PgSleep'), false) from pg_stat_activity where pid = $1`, int64(pid))
 }
 
-// awaitOlder waits until the statement of the session pid is older than age, or is over.
+// olderThan is whether the statement of the session pid is older than age, or is over.
+func olderThan(t *testing.T, s *Store, pid uint32, age time.Duration) (older bool) {
+	t.Helper()
+	if err := s.Pool.QueryRow(testwait.Context(t), `select coalesce(bool_or(query_start < clock_timestamp() - make_interval(secs => $2::float8)), true)
+		from pg_stat_activity where pid = $1`, int64(pid), age.Seconds()).Scan(&older); err != nil {
+		t.Fatalf("read the age of the step: %v", err)
+	}
+	return older
+}
+
 func awaitOlder(t *testing.T, s *Store, pid uint32, age time.Duration) {
 	t.Helper()
-	awaitTrue(t, s, fmt.Sprintf("the step to be older than %s", age), `select coalesce(bool_or(query_start < clock_timestamp() - make_interval(secs => $2::float8)), true)
-		from pg_stat_activity where pid = $1`, int64(pid), age.Seconds())
+	testwait.Eventually(t, fmt.Sprintf("the step to be older than %s", age), func() bool { return olderThan(t, s, pid, age) })
 }
 
 // buildElsewhere starts a concurrent build of a table that no step touches, and returns once it waits
@@ -234,7 +245,7 @@ func buildElsewhere(t *testing.T, s *Store, pid uint32) <-chan error {
 	conn := connectForTest(t, ctx, s)
 	built := make(chan error, 1)
 	go func() {
-		_, err := conn.Exec(ctx, `set transaction_timeout = 0`)
+		_, err := conn.Exec(ctx, `set transaction_timeout = 0; set lock_timeout = 0`)
 		if err == nil {
 			_, err = conn.Exec(ctx, `create index concurrently on stand_in.elsewhere (v)`)
 		}
@@ -322,7 +333,7 @@ func beginLongStep(t *testing.T, s *Store, name, lease bool) (pid uint32, work f
 	if lease && !takeStepLease(t, tx) {
 		t.Fatal("the step did not get the free lease")
 	}
-	if _, err := tx.Exec(ctx, `set local statement_timeout = 0; set local transaction_timeout = 0`); err != nil {
+	if _, err := tx.Exec(ctx, `set local statement_timeout = 0; set local transaction_timeout = 0; set local lock_timeout = 0`); err != nil {
 		t.Fatal(err)
 	}
 	return conn.PgConn().PID(), func() <-chan error {
@@ -416,6 +427,79 @@ func oneCancelFromSeveralProcesses(t *testing.T, then string) {
 	}
 }
 
+type operatorAnswer struct {
+	held, ended bool
+	err         error
+}
+
+func startOperator(ctx context.Context, s *Store) <-chan operatorAnswer {
+	answered := make(chan operatorAnswer, 1)
+	go func() {
+		held, ended, err := s.EndSearchIndexStep(ctx)
+		answered <- operatorAnswer{held, ended, err}
+	}()
+	return answered
+}
+
+// A look of another process has the lease of the cancels for a moment and cancels nothing. An operator
+// who comes then tries again and ends the step. Only where a session keeps the lease through all the
+// tries does the operator hear that the step is cancelled already.
+//
+// Negative control: an operator who tries once hears that beside such a look, and the step works on.
+func TestAnOperatorOutwaitsALookThatCancelsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openStoreWithALongStep(t)
+	fake := clocktest.New(time.Unix(0, 0))
+	s.locking.Clock = fake
+	pid, stepped := startLongStep(t, s, true, true)
+	look, err := connectForTest(t, ctx, s).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := look.Exec(ctx, `set local transaction_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := duty.TryTransactionLease(ctx, look, searchIndexStepEndLease); err != nil || !held {
+		t.Fatalf("the look's lease of the cancels: %v, %v, want it", held, err)
+	}
+	nextTry := func(operator <-chan operatorAnswer, after string) time.Time {
+		t.Helper()
+		return testwait.UntilBeforeAnswer(t, "the operator's wait after "+after, "the operator", operator, func() (time.Time, bool) {
+			armed := fake.Armed()
+			if len(armed) == 0 {
+				return time.Time{}, false
+			}
+			return armed[0], true
+		})
+	}
+
+	operator := startOperator(ctx, s)
+	for try := range searchIndexStepEndTries - 1 {
+		fake.Set(nextTry(operator, fmt.Sprintf("try %d", try+1)))
+	}
+	if got := testwait.Receive(t, "the operator to give up", operator); got != (operatorAnswer{}) {
+		t.Errorf("beside a session that keeps the lease of the cancels the operator hears %+v, want that the step is cancelled already", got)
+	}
+	awaitAsleep(t, s, pid)
+
+	operator = startOperator(ctx, s)
+	second := nextTry(operator, "a try beside the look")
+	if err := look.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.Set(second)
+	if got := testwait.Receive(t, "the operator to end the step", operator); got != (operatorAnswer{held: true, ended: true}) {
+		t.Errorf("after the look the operator hears %+v, want that the step has ended", got)
+	}
+	if err := testwait.Receive(t, "the step to end", stepped); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Errorf("the step ended with %v, want a cancel", err)
+	}
+	if !cleanedUp(t, s) {
+		t.Error("the clean-up of the step did not get to its end")
+	}
+}
+
 // An operator ends a step for which nobody waits, and no process cancels it again while it cleans up,
 // although a build waits by then. A second operator hears that it is cancelled already.
 //
@@ -430,15 +514,7 @@ func TestAnOperatorEndsAStepWithOneCancel(t *testing.T) {
 	}
 	pid, stepped := startLongStep(t, s, true, true)
 	letGo := holdStepGate(t, s)
-	type answer struct {
-		held, ended bool
-		err         error
-	}
-	operator := make(chan answer, 1)
-	go func() {
-		held, ended, err := s.EndSearchIndexStep(ctx)
-		operator <- answer{held, ended, err}
-	}()
+	operator := startOperator(ctx, s)
 	awaitAtStepGate(t, s, "the step to clean up")
 	built := buildElsewhere(t, s, pid)
 	if ended, err := s.EndSearchIndexStepWaitedFor(ctx); err != nil || ended {
@@ -448,7 +524,7 @@ func TestAnOperatorEndsAStepWithOneCancel(t *testing.T) {
 		t.Errorf("a second operator hears %v, %v, %v, want that the step is cancelled already", held, ended, err)
 	}
 	letGo()
-	if got := testwait.Receive(t, "the operator's command to answer", operator); got != (answer{held: true, ended: true}) {
+	if got := testwait.Receive(t, "the operator's command to answer", operator); got != (operatorAnswer{held: true, ended: true}) {
 		t.Errorf("the operator hears %+v, want that the step has ended", got)
 	}
 	if err := testwait.Receive(t, "the step to end", stepped); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
@@ -459,6 +535,98 @@ func TestAnOperatorEndsAStepWithOneCancel(t *testing.T) {
 	}
 	if !cleanedUp(t, s) {
 		t.Error("the clean-up of the step did not get to its end")
+	}
+}
+
+// Nothing ends a clean-up that hangs once the statement_timeout of its step has fired. Each process
+// that looks tells of such a step once, the step's own process too, whose pass waits for it. Nobody
+// tells of a younger step, and the next one that hangs is told of again.
+//
+// Negative controls: a look that asks for no age tells of the younger step; one that does not keep
+// which step it told of tells of it at every look; a process that leaves the telling to its polls
+// says nothing of its own step.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines.
+func TestAStepThatHangsIsToldOfOnce(t *testing.T) {
+	ctx := testwait.Context(t)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	told := func() (pids []uint32) {
+		for _, record := range records.Records() {
+			if record.Message != searchIndexStepLongLine {
+				continue
+			}
+			record.Attrs(func(attr slog.Attr) bool {
+				if attr.Key == "pid" {
+					pids = append(pids, uint32(attr.Value.Int64()))
+				}
+				return true
+			})
+		}
+		return pids
+	}
+	requireTold := func(when string, want ...uint32) {
+		t.Helper()
+		if got := told(); !slices.Equal(got, want) {
+			t.Errorf("%s the lines tell of the sessions %v, want %v", when, got, want)
+		}
+	}
+	s := openStoreWithALongStep(t)
+	fake := clocktest.New(time.Unix(0, 0))
+	s.locking.Clock = fake
+	s.searchIndexStepTimeout = 3 * time.Second
+	letGo := holdStepGate(t, s)
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.CompactSearchIndex(ctx, compactedIndex)
+		done <- err
+	}()
+	next := fake.AwaitArmed(t, "the step's first look", 1)[0]
+	pid := awaitStepAsleep(t, s)
+	look := func() {
+		t.Helper()
+		fake.Set(next)
+		next = next.Add(searchIndexStepLookInterval)
+		testwait.UntilBeforeAnswer(t, "the look after this one", "the step", done, func() (struct{}, bool) {
+			return struct{}{}, slices.Contains(fake.Armed(), next)
+		})
+	}
+	look()
+	requireTold("beside a step within its limit")
+	awaitAtStepGate(t, s, "the step to clean up after its statement_timeout")
+	awaitOlder(t, s, pid, searchIndexStepLong(s.searchIndexStepTimeout))
+	look()
+	requireTold("after the first look at the step that hangs", pid)
+	look()
+	requireTold("after its process's next look", pid)
+
+	other := &Store{Pool: s.Pool, searchIndexStepTimeout: time.Hour}
+	lookOfAnother := func() {
+		t.Helper()
+		if ended, err := other.EndSearchIndexStepWaitedFor(ctx); err != nil || ended {
+			t.Fatalf("another process that looks answers %v, %v, want no cancel", ended, err)
+		}
+	}
+	lookOfAnother()
+	requireTold("after another process's look at a step that is younger than its age for one that hangs", pid)
+	other.searchIndexStepTimeout = time.Second
+	lookOfAnother()
+	lookOfAnother()
+	requireTold("after another process's two looks", pid, pid)
+	letGo()
+	if err := testwait.Receive(t, "the step to end", done); !errors.Is(err, ErrSearchIndexStepCut) {
+		t.Errorf("the step answered %v, want %v", err, ErrSearchIndexStepCut)
+	}
+
+	second, stepped := startLongStep(t, s, true, true)
+	awaitOlder(t, s, second, searchIndexStepLong(other.searchIndexStepTimeout))
+	lookOfAnother()
+	requireTold("after a look at the next step", pid, pid, second)
+	if _, err := s.Pool.Exec(ctx, `select pg_cancel_backend($1)`, int64(second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the next step to end", stepped); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Errorf("the next step ended with %v, want a cancel", err)
 	}
 }
 
@@ -611,7 +779,7 @@ func TestAStepNearItsStatementTimeoutIsLeftToIt(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			s := openStoreWithALongStep(t)
-			s.searchIndexStepTimeout = 6 * time.Second
+			s.searchIndexStepTimeout = 12 * time.Second
 			fake := clocktest.New(time.Unix(0, 0))
 			s.locking.Clock = fake
 			letGo := holdStepGate(t, s)
@@ -644,6 +812,9 @@ func TestAStepNearItsStatementTimeoutIsLeftToIt(t *testing.T) {
 					return struct{}{}, slices.Contains(fake.Armed(), back.Add(searchIndexStepLookInterval))
 				})
 			}
+			if olderThan(t, s, pid, searchIndexStepStatementTimeout(s.searchIndexStepTimeout)) {
+				t.Fatal("the look was over only after the step's statement_timeout, so it shows nothing")
+			}
 			awaitAtStepGate(t, s, "the step to clean up")
 			awaitOlder(t, s, pid, searchIndexStepStatementTimeout(s.searchIndexStepTimeout)+time.Second)
 			letGo()
@@ -663,22 +834,19 @@ func TestAStepNearItsStatementTimeoutIsLeftToIt(t *testing.T) {
 	}
 }
 
-// Another process ends only a step, and none that is past searchIndexStepLastCancel. An operator who took the lease for a REINDEX keeps it, though a build
-// waits for that session too.
+// Another process ends only a step. An operator who took the lease for a REINDEX keeps it, though a
+// build waits for that session too.
 //
-// Negative controls: a query that asks for the lease alone cancels the operator's session, one that
-// asks for the name alone the session without the lease, and one that reads no time the step that
-// is too old.
-func TestAnotherProcessEndsOnlyAStepBeforeItsLastCancel(t *testing.T) {
+// Negative controls: a query that asks for the lease alone cancels the operator's session, and one
+// that asks for the name alone the session without the lease.
+func TestAnotherProcessEndsOnlyAStep(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		what        string
 		name, lease bool
-		limit       time.Duration
 		want        bool
 	}{
 		{what: "a step", name: true, lease: true, want: true},
-		{what: "a step past its last cancel", name: true, lease: true, limit: time.Second},
 		{what: "an operator's session with the lease of the steps", lease: true},
 		{what: "a session with the name of a step and no lease", name: true},
 	} {
@@ -686,12 +854,8 @@ func TestAnotherProcessEndsOnlyAStepBeforeItsLastCancel(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			s := openStoreWithALongStep(t)
-			s.searchIndexStepTimeout = row.limit
 			pid, done := startLongStep(t, s, row.name, row.lease)
 			built := buildElsewhere(t, s, pid)
-			if row.limit > 0 {
-				awaitOlder(t, s, pid, searchIndexStepLastCancel(row.limit))
-			}
 			if ended, err := s.EndSearchIndexStepWaitedFor(ctx); err != nil || ended != row.want {
 				t.Errorf("beside %s that a build waits for, a process answers %v, %v, want %v", row.what, ended, err, row.want)
 			}

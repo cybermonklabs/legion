@@ -48,6 +48,7 @@ type Store struct {
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
 	searchItemsQueueRows           atomic.Int64
+	longSearchIndexStep            atomic.Pointer[searchIndexStepStart]
 	system                         *Store
 }
 

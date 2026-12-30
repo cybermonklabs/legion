@@ -63,7 +63,7 @@ type searchIndexCompactor interface {
 // pass: each step tries the lease of the steps for its own transaction, and a process that finds it
 // held asks again at its next poll. At the start of each poll, whatever the indexes owe, it ends
 // the step of another process for which a session waits (store.EndSearchIndexStepWaitedFor), since
-// that process may be gone.
+// that process may be gone. The same look tells of a step that hangs.
 //
 // An index whose question or step fails is left until the next pass, which comes later after each
 // pass that failed, and the pass goes on with the others.

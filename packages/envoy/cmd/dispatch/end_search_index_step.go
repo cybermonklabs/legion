@@ -36,7 +36,7 @@ func endSearchIndexStep(ctx context.Context, args []string, databaseURL string, 
 	case !held:
 		fmt.Fprintln(stderr, "end-search-index-step: another session has cancelled the step already, and it is giving back its pages; wait for its end")
 	case !ended:
-		fmt.Fprintln(stderr, "end-search-index-step: there is no step to end: none runs, or one that is so old that its statement_timeout ends it within a few minutes")
+		fmt.Fprintln(stderr, "end-search-index-step: there is no step to end: none runs, or one that is older than 16 minutes, which its statement_timeout ends after 20 and which then gives back its pages")
 	default:
 		fmt.Fprintln(stdout, "end-search-index-step: the step has ended and given back its pages; a worker process starts its join again at a later poll")
 		return 0

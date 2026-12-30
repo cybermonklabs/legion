@@ -8,12 +8,15 @@ body: |-
   which took 107 s after 625 s of work. Such a step logs `dispatch: a step that joins segments of a
   search index was cancelled` and starts from the beginning at a later poll. It does not count
   towards the two cut-offs in a row after which the index is left alone for an hour.
-  A process that stops no longer ends its step: PostgreSQL goes on with it, the join stands once it
-  is published, and no other process begins a step meanwhile. Every `worker` process looks at
-  each of its polls for a build that waits for such a step, cancels it then, and says so in `dispatch:
-  cancelled another process's step that joins segments of a search index`. No process cancels a step
-  that is older than 16 minutes: that one ends by itself or at its `statement_timeout`, after 20
-  minutes, and then cleans up. The same holds with no `worker` process running.
+  A process that stops no longer ends its step: PostgreSQL goes on with it, the join stands once
+  it is published, and no other process begins a step meanwhile. Every `worker` process looks at
+  each of its polls for a build that waits for such a step, cancels it then, and says so in
+  `dispatch: cancelled another process's step that joins segments of a search index`. With no
+  `worker` process running, no such look happens. No process cancels a step that is older than 16
+  minutes: that one ends by itself or at its `statement_timeout`, after 20 minutes, and then
+  cleans up. A step that still runs after 30 minutes hangs: each `worker` process then logs
+  one warning, `dispatch: a step that joins segments of a search index still runs long after its
+  time limit`, which says how to end it.
   More large joins now succeed, and after one searches are slow, or by keyword only, for up to about
   two and a half minutes (on a full copy of production's data), while a later step gives the join's
   old pages back. That is no reason to roll back by itself. The search worker's own write of an item

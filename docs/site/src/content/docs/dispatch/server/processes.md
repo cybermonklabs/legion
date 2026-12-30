@@ -63,7 +63,9 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   The step keeps the lease meanwhile, and its join stands if PostgreSQL finishes it within 20 minutes.
   Otherwise the join starts again from the beginning.
   A step ends early where a concurrent index build waits for it: its own process sees that within seconds, and another `worker` process does where the step's own is gone.
-  After the step's 16th minute no process ends it any more, and the build waits for its timeout.
+  After the step's 16th minute no process ends it any more: PostgreSQL does at its `statement_timeout`, after 20 minutes, and the build gives up if its own limit comes first.
+  To end a step by hand, run `envoy-dispatch end-search-index-step`, never `pg_cancel_backend`; `packages/envoy/internal/dispatch/store/README.md` says why.
+  A step that still runs after 30 minutes hangs, and each `worker` process logs one WARN line that says how to end it.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.

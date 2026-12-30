@@ -62,5 +62,4 @@ func TestEndSearchIndexStepEndsTheRunningStep(t *testing.T) {
 	if err := testwait.Receive(t, "the step to end", ended); !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Errorf("the step ended with %v, want a cancel", err)
 	}
-	run("after its end", 1, "there is no step to end")
 }

@@ -577,6 +577,13 @@ After a cancel pg_textsearch gives back the pages that the join wrote, and a sec
 A process that finds a build waiting would send that second cancel, because a cancel by hand takes no lease.
 `pg_terminate_backend` loses all of the pages at once.
 The command and the processes cancel under the lease `search-index-compaction-end`, which the session that cancelled holds until the step has ended (20 minutes at most, also where its process stops or is killed).
+Each look of a process has that lease for a moment too, so the command tries for it for about five seconds before it says that another session has cancelled the step already.
+Like the processes, the command cancels no step that is older than 16 minutes, and says then that there is no step to end: its `statement_timeout` ends it after 20 minutes, and would end the clean-up after a cancel too.
+
+Nothing bounds the clean-up after that timeout, and a disk that stands still can keep it from its end.
+After 30 minutes each `worker` process logs one WARN line for such a step, `dispatch: a step that joins segments of a search index still runs long after its time limit`, with the `pid` of its session.
+First read which index it is, for the `REINDEX` afterwards: `select distinct relation::regclass from pg_locks where locktype = 'relation' and pid = <pid>`.
+Then `select pg_terminate_backend(<pid>)` ends the step, and the pages that it has not given back by then are lost to the index until a `REINDEX`.
 A step that fails by itself, as at a lock timeout, gives its pages back in the same way, and a process that cancels it in that time ends this too: nothing shows from outside that it is no longer joining.
 
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
