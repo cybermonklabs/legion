@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "asks_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "answer_agreements_test.go",
         "answer_question_references_test.go",
@@ -121,6 +122,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
@@ -138,10 +140,18 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/graph",
+        "//packages/envoy/internal/dispatch/api/inbox",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",

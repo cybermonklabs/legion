@@ -1,0 +1,23 @@
+package documents
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/me/definitions", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Sight: core.SightOwnForAPI,
+		Read:  core.ReadNoHistory,
+		Description: "The caller's own definitions (POST /definitions), one page of them, the newest first: {items, total, " +
+			"limit, offset}, items limit definitions (1 to 200, default 50) from offset, and total how many the caller has; " +
+			"no other person's. It needs the person scope.",
+		Handler:  (&Server{Server: s}).listMyDefinitions,
+		Resource: "definitions", Kind: core.KindCollectionForAPI,
+		Query:    myDefinitionsQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.DefinitionRead]{}},
+		Refusals: core.ListRefusals(core.ActingSessionMismatchRefusal),
+	}
+})

@@ -30,6 +30,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,6 +60,11 @@ var issueKeyPathAnswers = map[string]struct {
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":              {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":               {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check":            {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/notice-comments":                         {http.StatusForbidden, "NOTICE_DAEMON_REQUIRED"},
+	"PUT /api/v2/issues/{key}/workflow/import":                          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/workflow/import/continuation":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                      {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":      {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 }
 
 // The census parts below send each write that takes an issue key the next key of a project, which
@@ -106,7 +114,7 @@ func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(
 
 func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	held := map[string]bool{}
 	for _, cases := range [][]issueKeyCase{issueKeyPathCases(t, tour), issueKeyBodyCases(t, tour)} {
 		ran := make([]int, len(cases))
@@ -148,7 +156,7 @@ type issueKeyCase struct {
 
 func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *testserver.RouteTour) []issueKeyCase, part int) {
 	t.Parallel()
-	issues := &unbornIssues{tour: testserver.NewRouteTour(t)}
+	issues := &unbornIssues{tour: testserver.NewRouteTourServing(t, apptest.RegisterModules)}
 	cases := build(t, issues.tour)
 	low, high := issueKeyCensusPartBounds(len(cases), part)
 	for _, c := range cases[low:high] {
@@ -262,7 +270,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 		plan := w.ReadPlan(t, path)
 		unborn := apitest.NextIssueKey(t, tour.Database, projectOfKey(t, issue.Key))
 		ticked := true
-		input := api.GoingReviewInputForTest{
+		input := going.GoingReviewInputForTest{
 			Decision: "approve", Plan: plan.Number, Version: plan.Version,
 			Rows: []goingplan.Tick{{
 				Row: 0, Tick: &ticked,
@@ -1039,7 +1047,7 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a pre-mortem on %s: %d %s", key, invoked.Code, invoked.Body.String())
 		}
-		lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked).Address
+		lens := apitest.DecodeBody[apiMoveIssues.LensInvokedForTest](t, invoked).Address
 		if strings.Contains(route.Pattern, "{id}") {
 			request.Path["id"] = lens
 		}
@@ -1163,14 +1171,14 @@ func issueKeyPathRows() []issueKeyRow {
 			on(person, keyAnd("session_id", "unlisted"), fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
-		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": api.TestEventArtifactRemovedForTest}))),
-		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": api.TestEventArtifactRemovedForTest}))),
+		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": apiMoveIssues.TestEventArtifactRemovedForTest}))),
+		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": apiMoveIssues.TestEventArtifactRemovedForTest}))),
 	}
 }
 
 func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	database := tour.Database
 	project := tour.Project(t)
 	key := apitest.NextIssueKey(t, database, project)

@@ -405,7 +405,7 @@ type Server struct {
 	ServerSessionsState       `dispatch:"private"`
 }
 
-// queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
+// Queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
 // several statements at once queues them in one batch on it (LoadArtifactDetails)
 // rather than spending a round trip on each.
@@ -1010,6 +1010,15 @@ func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.WriteHandlerError(w, r, err)
+}
+
+func writeSignInUnavailable(w http.ResponseWriter, r *http.Request, err error) bool {
+	if !errors.Is(err, identity.ErrSignInUnavailable) {
+		return false
+	}
+	code, message := identity.Refusal(err)
+	WriteError(w, r, code, message)
+	return true
 }
 
 func (s *Server) RequireActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
@@ -1837,4 +1846,18 @@ func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Led
 		return "", false, nil
 	}
 	return stored.Text, err == nil, err
+}
+
+func (s *Server) SettingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	if s.CallerHoldsScope(r, model.ScopePerson) {
+		return s.ActingPerson(w, r)
+	}
+	if !ActorNamesWriter(supplied) {
+		sent := RequestSessionSent(r)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
+		if session := strings.TrimSpace(sent); session != "" {
+			supplied = &model.Actor{Kind: "session", ID: session}
+		}
+	}
+	return s.RequireActor(w, r, supplied)
 }

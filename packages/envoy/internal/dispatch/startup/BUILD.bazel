@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "startup",
     srcs = ["started.go"],
@@ -35,8 +37,8 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",

@@ -17,8 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -273,7 +274,7 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 		{"the visibility of a session's conversations, for a personal token that holds person",
 			func(next http.HandlerFunc) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
-					if _, err := api.ConversationVisibilityForTest(r.Context(), nil); err != nil {
+					if _, err := conversations.ConversationVisibilityForTest(r.Context(), nil); err != nil {
 						api.ServerWriteHandlerErrorForTest(served, w, r, err)
 						return
 					}
@@ -380,7 +381,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	delegatedV2 := func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
 		return api.ServerGateDelegatedWriteForTest(served, route, api.MustV2DecoderForTest(route), next)
 	}
-	routes := testserver.ReadOnlyTable()
+	routes := apptest.ReadOnlyTable()
 	for _, row := range []struct {
 		name, method, pattern, body string
 		caller                      model.Actor

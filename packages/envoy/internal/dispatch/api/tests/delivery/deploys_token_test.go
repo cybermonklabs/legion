@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -81,7 +83,7 @@ func deploysLimitedToken() testserver.LimitedToken {
 func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	var declared []string
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.DeploysScope {
 			declared = append(declared, route.Method+" "+route.Pattern)
 		}
@@ -96,12 +98,12 @@ func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t
 	if !slices.Equal(declared, want) {
 		t.Fatalf("declared deploy operation inventory = %v, want %v; caller introspection must not add DeploysScope", declared, want)
 	}
-	testserver.WalkEveryChainWith(t, deploysLimitedToken())
+	testserver.WalkEveryChainWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
 }
 
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
-	testserver.WalkTheMountedServerWith(t, deploysLimitedToken())
+	testserver.WalkTheMountedServerWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
 }
 
 func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
@@ -111,7 +113,7 @@ func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
 		"workflow=session=acme/widgets=*",
 		"one=session=Acme/Widgets=worker two=other=acme/widgets=worker",
 	} {
-		if _, err := api.ParseDeployRecorderRows(value); err == nil {
+		if _, err := delivery.ParseDeployRecorderRows(value); err == nil {
 			t.Errorf("accepted invalid deploy policy %q", value)
 		}
 	}
@@ -427,7 +429,7 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 		if version.path != "/api/v1/deploys" {
 			continue
 		}
-		writer := apitest.DecodeBody[api.DeployResponseForTest](t, recorded).Deploy.RecordedBy
+		writer := apitest.DecodeBody[delivery.DeployResponseForTest](t, recorded).Deploy.RecordedBy
 		if writer.Kind != "session" || writer.ID != apitest.DeploysTokenSession || writer.Service == nil || *writer.Service != apitest.DeploysTokenService || writer.Owner != nil {
 			t.Fatalf("the deploy's writer = %+v; want the session %s for the service %s and no person", writer, apitest.DeploysTokenSession, apitest.DeploysTokenService)
 		}

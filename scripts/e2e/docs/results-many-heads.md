@@ -28,7 +28,7 @@ The wall times are the runner's, and the evidence records its CPU count.
 
 ## What it proves
 
-It proves `comparisonReader` (`packages/envoy/internal/dispatch/api/results_comparison.go`) on the wire, through the packaged client a reader runs:
+It proves `ComparisonReader` (`packages/envoy/internal/dispatch/api/core/results_comparison.go`) on the wire, through the packaged client a reader runs:
 the head's answer to an issue with ten open pull requests in three repositories, whose six history checks hold 630 results at 516 commits, equals the baseline's undelayed answer, every `before_merge` check names each of the ten heads as a subject, and nothing is cut.
 It also proves what the head answers where GitHub fails it:
 a failed discovery of a result's pull requests leaves the check not known, and a failure the baseline already answers as not known stays that way.
@@ -247,7 +247,7 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached 
   both head reads exit 0 under 60 s, and each invocation's independently correlated consumed answer and printed text equal the oracle's; any difference, missing receipt or uncorrelated response fails the cell.
   The fake cannot tell which read made a request, so the cell records the fetches and the requests of the two reads together, the baseline's beside the head's, claims no count for either read alone, and gates nothing on them
 
-- 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once; then each class `credentialOf` (`packages/envoy/internal/dispatch/api/server.go`) resolves without a broker or an OIDC issuer reads the issue's results through the proxy, the read-only token's read first, with the rows of `pull_request_heads`, `branch_commits` and `events` counted on both sides of it
+- 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once; then each class `CredentialOf` (`packages/envoy/internal/dispatch/api/core/server.go`) resolves without a broker or an OIDC issuer reads the issue's results through the proxy, the read-only token's read first, with the rows of `pull_request_heads`, `branch_commits` and `events` counted on both sides of it
 
   the head answers each row as the base does (`credentialProblems`): the sign-in cookie 200, no credential 401, a Basic header and an empty bearer 401, the shared agent token 200, the personal token 200, the read-only token 200 with the three counts unchanged and 403 `READ_ONLY_TOKEN` on a write route, a revoked token, an unknown bearer and a JWT-shaped bearer 401, and a `DPoP` presentation with no broker 401 `UNAUTHORIZED`
 

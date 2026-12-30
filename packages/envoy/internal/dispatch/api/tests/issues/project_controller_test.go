@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
@@ -254,7 +255,7 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	parent := rig.Issue(t, project, "Parent already at zero", map[string]any{"priority": 0})
 	publishRoles := func(key string) {
 		answer := rig.Send(t, "daemon-"+project, http.MethodPut, "/api/v1/issues/"+key+"/role-holders", map[string]any{
-			"holders": []api.IssueRoleHolderForTest{{Role: "tester", Session: "phase-worker-session"}, {Role: "architect", Session: "architect-session"}},
+			"holders": []issues.IssueRoleHolderForTest{{Role: "tester", Session: "phase-worker-session"}, {Role: "architect", Session: "architect-session"}},
 		})
 		apitest.RequireTaken(t, "publish fixture issue roles", answer, http.StatusOK)
 	}

@@ -17,11 +17,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -293,7 +295,7 @@ var tourRefusals = map[string][]tourRefusal{
 }
 
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTour(t).Walking(table)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 	contract := testserver.NewTourContract(t)
 	steps := testserver.TourSteps()
 	first := map[string]testserver.TourStep{}
@@ -438,7 +440,7 @@ func refusalWithoutWindow(_ *testing.T, _ *testserver.RouteTour, request testser
 func refusalWindowOverADay(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	request = refusalWithoutWindow(t, tour, request)
 	to := time.Now().UTC()
-	request.Query.Set("from", to.Add(-api.SearchRecordsWindowMaxForTest-time.Second).Format(time.RFC3339))
+	request.Query.Set("from", to.Add(-search.SearchRecordsWindowMaxForTest-time.Second).Format(time.RFC3339))
 	request.Query.Set("to", to.Format(time.RFC3339))
 	return request
 }

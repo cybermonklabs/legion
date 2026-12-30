@@ -48,7 +48,7 @@ func (s *server) getInvocationV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	digest, steps, err := s.readInvocationSteps(r.Context(), requestKeyLogin(actor, human), id, nil)
+	digest, steps, err := s.readInvocationSteps(r.Context(), core.RequestKeyLogin(actor, human), id, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

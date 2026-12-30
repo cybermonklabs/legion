@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -180,26 +181,26 @@ func readDelegatedV1Body(r *http.Request, route core.ApiRoute) (any, error) {
 
 func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, delivery delegatedDelivery) error {
 	target := core.MessageTarget(delivery.message.Target)
-	principal, err := s.callerPrincipal(r)
+	principal, err := (&conversations.Server{Server: s.Server}).CallerPrincipal(r)
 	if err != nil {
 		return err
 	}
-	roleReply, err := s.lookUpRoleHolderReply(r.Context(), target, delivery.session, actor, principal)
+	roleReply, err := (&conversations.Server{Server: s.Server}).LookUpRoleHolderReply(r.Context(), target, delivery.session, actor, principal)
 	if err != nil {
 		return err
 	}
-	if roleReply.allows(target) {
+	if roleReply.Allows(target) {
 		return nil
 	}
 	session := ""
 	if delivery.session != nil {
 		session = *delivery.session
 	}
-	kept, err := s.keptMessageReplier(r.Context(), delivery.message.ID, delivery.attempt)
+	kept, err := (&conversations.Server{Server: s.Server}).KeptMessageReplier(r.Context(), delivery.message.ID, delivery.attempt)
 	if err != nil {
 		return err
 	}
-	if kept.takes(target, session, delivery.state, actor.ID) {
+	if kept.Takes(target, session, delivery.state, actor.ID) {
 		return nil
 	}
 	return core.DelegationRefusal("the conversation delivery is not authorized for this subject")
@@ -212,7 +213,7 @@ func delegationV1Body(operation core.DelegationWriteForAPI, data []byte) (any, e
 	case core.DelegationIssueMessageForAPI:
 		return delegationInputOf[core.CreateMessageInput](data)
 	case core.DelegationMessageReplyForAPI:
-		return delegationInputOf[messageReplyInput](data)
+		return delegationInputOf[conversations.MessageReplyInput](data)
 	}
 	return nil, nil
 }
@@ -241,7 +242,7 @@ func (s *server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, cov
 			return nil, delegatedTargetOutside(ctx, q, messageProject, covers, strings.TrimSpace(*input.InReplyTo))
 		}
 	case core.DelegationMessageReplyForAPI:
-		return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), body.(messageReplyInput).Attempt)
+		return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), body.(conversations.MessageReplyInput).Attempt)
 	}
 	return nil, nil
 }
@@ -251,7 +252,7 @@ func (s *server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 		return core.DelegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
 	}
 	if input.ReplyTo != nil {
-		if err := delegatedTargetOutside(ctx, q, commentProject, covers, strings.TrimSpace(*input.ReplyTo)); err != nil {
+		if err := delegatedTargetOutside(ctx, q, conversations.CommentProject, covers, strings.TrimSpace(*input.ReplyTo)); err != nil {
 			return err
 		}
 	}

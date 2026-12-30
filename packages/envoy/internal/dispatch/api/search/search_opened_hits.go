@@ -1,0 +1,129 @@
+package search
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+)
+
+type searchOpenedHitInput struct {
+	Kind string `json:"kind" required:"true"`
+	ID   string `json:"id" required:"true"`
+	Rank int    `json:"rank" required:"true"`
+}
+
+type searchOpenedHit struct {
+	SearchID string    `json:"search_id"`
+	Rank     int       `json:"rank"`
+	Kind     string    `json:"kind"`
+	ID       string    `json:"id"`
+	OpenedAt time.Time `json:"opened_at"`
+}
+
+func (s *Server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
+	caller, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
+	search := r.PathValue("id")
+	if _, err := uuid.Parse(search); err != nil {
+		core.WriteError(w, r, apicode.SearchRecordNotFound, "no search record has this id, which is no uuid")
+		return
+	}
+	hit, err := s.storeSearchOpenedHit(core.WithRequestViewer(r.Context(), caller), caller, search, core.V2Body[searchOpenedHitInput](r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusCreated, hit)
+}
+
+func (s *Server) storeSearchOpenedHit(ctx context.Context, caller model.Actor, search string, input searchOpenedHitInput) (searchOpenedHit, error) {
+	if err := s.requireOpenedHitAtRank(ctx, caller, search, input); err != nil {
+		return searchOpenedHit{}, err
+	}
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return searchOpenedHit{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	hit := searchOpenedHit{SearchID: search, Rank: input.Rank, Kind: input.Kind, ID: input.ID}
+	err = tx.QueryRow(ctx, `
+		insert into search_opened_hits (search_id, rank, kind, item_id)
+		select id, $2::bigint, $3::text, $4::text from search_records where id = $1::uuid for key share
+		returning opened_at`, search, input.Rank, input.Kind, input.ID).Scan(&hit.OpenedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return searchOpenedHit{}, searchRecordMissing(search)
+	}
+	if err != nil {
+		return searchOpenedHit{}, fmt.Errorf("store an opened hit of search record %s: %w", search, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return searchOpenedHit{}, fmt.Errorf("commit an opened hit of search record %s: %w", search, err)
+	}
+	return hit, nil
+}
+
+func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor, search string, input searchOpenedHitInput) error {
+	callerKind, callerID := searchorigin.Caller(ctx)
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return err
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return fmt.Errorf("begin the read of search record %s: %w", search, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var recordKind, recordID string
+	var offset int
+	var kinds, ids []string
+	err = tx.QueryRow(ctx, `
+		select caller_kind, caller_id, page_offset, result_kinds, result_ids
+		  from search_records where id = $1::uuid`, search).Scan(&recordKind, &recordID, &offset, &kinds, &ids)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return searchRecordMissing(search)
+	}
+	if err != nil {
+		return fmt.Errorf("read search record %s: %w", search, err)
+	}
+	if recordKind != callerKind || recordID != callerID {
+		return core.Errorf(apicode.SearchRecordNotYours,
+			"search record %s is another caller's search: a hit is recorded only for the caller's own search", search)
+	}
+	notAtRank := core.Errorf(apicode.OpenedHitNotAtRank,
+		"search record %s holds no result of that kind and id that the caller may see now at rank %d, the place in its answer's results plus its offset %d",
+		search, input.Rank, offset)
+	place := input.Rank - offset - 1
+	if place < 0 || place >= len(kinds) {
+		return notAtRank
+	}
+	stored := searchRecordShown{Kind: kinds[place], ID: ids[place]}
+	readCtx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("read what the caller may read: %w", err)
+	}
+	reading, err := s.readSearchRecordTargets(readCtx, tx, caller, viewer, []searchRecordShown{stored})
+	if err != nil {
+		return err
+	}
+	if _, readable := reading.readable(stored); !readable || stored.Kind != input.Kind || stored.ID != input.ID {
+		return notAtRank
+	}
+	return nil
+}
+
+func searchRecordMissing(search string) error {
+	return core.Errorf(apicode.SearchRecordNotFound,
+		"no search record has the id %s: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later", search)
+}
