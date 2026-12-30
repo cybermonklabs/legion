@@ -37,7 +37,7 @@ import { itemOf, waitingOf } from "./dashboard-support";
 import { setModelRules } from "./fake-model-helpers";
 import { describeFocus, frameAndTask } from "./focus";
 import { nextFrames, scrollOffsets } from "./frames";
-import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { inboxPane, inboxRow, openFootConversation, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -1011,7 +1011,10 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   const thread = pane
     .locator(`[data-dispatch-thread-anchor="${root.anchor?.block_id ?? ""}"]`)
     .locator("[data-inbox-thread-body]");
-  const reply = thread.locator(".dispatch-markdown").filter({ hasText: "One hour" });
+  await openFootConversation(pane);
+  const reply = pane
+    .locator("[data-foot-replies] .dispatch-markdown")
+    .filter({ hasText: "One hour" });
   await expect(reply).toBeVisible();
   await selectAcross(reply, "One hour", reply, ".");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
@@ -1086,13 +1089,18 @@ test("a message on the Conversation tab and on the Agents page sets the composer
 
   await page.goto("/");
   await selectRow(page, replyRowId(conversation));
-  const thread = inboxPane(page).locator('[data-inbox-thread-body="message"]');
-  const answer = thread.locator(".dispatch-markdown").filter({ hasText: "It moved" });
+  await openFootConversation(inboxPane(page));
+  const answer = inboxPane(page)
+    .locator("[data-foot-replies] .dispatch-markdown")
+    .filter({ hasText: "It moved" });
   await expect(answer).toBeVisible();
   await selectAcross(answer, "It moved", answer, "runner.");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  await expectQuoted(thread.locator("textarea"), "> It moved to the `north` runner.\n\n");
+  await expectQuoted(
+    inboxPane(page).locator("[data-held-foot] textarea"),
+    "> It moved to the `north` runner.\n\n"
+  );
 });
 
 // SLOW(>=2s): an agent thread opened in the Inbox's column, and a quote into its composer.
@@ -1105,9 +1113,10 @@ test("an agent thread read in the Inbox quotes into its composer", async ({ page
   });
   await page.goto("/");
   await selectRow(page, agentRowId(agentThread));
-  const thread = inboxPane(page).locator('[data-inbox-thread-body="agent"]');
+  const thread = inboxPane(page).locator("[data-held-foot]");
+  await openFootConversation(inboxPane(page));
   const reply = thread
-    .locator("[data-inbox-thread-turn] .dispatch-markdown")
+    .locator("[data-foot-replies] .dispatch-markdown")
     .filter({ hasText: "Both hold" });
   await expect(reply).toBeVisible();
   await selectAcross(reply, "Both hold", reply, ".");

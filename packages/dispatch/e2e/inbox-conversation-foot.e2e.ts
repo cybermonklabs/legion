@@ -6,6 +6,7 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
+  createMessage,
   createProject,
   editArtifact,
   getInbox,
@@ -15,7 +16,14 @@ import {
 import { displayChoice, openDisplayMenu, shutDisplayMenu } from "./filters";
 import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { seedApprovalWithMarks } from "./inbox-pane-scroll";
-import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
+import {
+  agentRowId,
+  asSession,
+  replyRowId,
+  seedAgentThread,
+  seedAskThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
@@ -40,7 +48,7 @@ const OPTIONS = [
 ];
 const BLOCK = "lease-window";
 
-type Kind = "approval" | "decision" | "question" | "thread";
+type Kind = "agent" | "answered" | "approval" | "decision" | "message" | "question" | "thread";
 
 interface Seeded {
   readonly card: string;
@@ -147,8 +155,50 @@ async function seedThread(replies: number, project = true): Promise<Seeded> {
   return { card: "article[data-inbox-thread-card]", row: replyRowId(root.id) };
 }
 
+async function seedMessage(replies: number, project = true): Promise<Seeded> {
+  if (project) await seedProject();
+  await setLiveSessions([THREAD_SESSION]);
+  const issue = await createIssue({ project: "FOOT", title: "Lease message" });
+  const root = await createMessage(issue.key, { body: "Which build holds the lease?" });
+  for (let place = 1; place <= replies; place++) {
+    await createMessage(
+      issue.key,
+      { body: replyText(place), in_reply_to: root.id },
+      place % 2 === 0 || place === replies ? asSession() : {}
+    );
+  }
+  return { card: "article[data-inbox-thread-card]", row: replyRowId(root.id) };
+}
+
+async function seedAgent(replies: number): Promise<Seeded> {
+  await setLiveSessions([THREAD_SESSION]);
+  const thread = await seedAgentThread({
+    body: "Who holds the lease now?",
+    delivery: "aside",
+    replies: Array.from({ length: replies }, (_, at) => replyText(at + 1)),
+  });
+  return { card: "article[data-inbox-thread-card]", row: agentRowId(thread) };
+}
+
+async function seedAnswered(replies: number, project = true): Promise<Seeded> {
+  if (project) await seedProject();
+  await setLiveSessions([THREAD_SESSION]);
+  const issue = await createIssue({ project: "FOOT", title: "Lease answer" });
+  const ask = await seedAskThread(issue.key, "Ship the lease?", replyText(1));
+  for (let place = 2; place <= replies; place++) {
+    await createComment(issue.key, { ask_id: ask, body: replyText(place) }, asSession());
+  }
+  return { card: "article[data-ask-card]", row: replyRowId(ask) };
+}
+
 function seedKind(kind: Kind, replies: number): Promise<Seeded> {
   switch (kind) {
+    case "agent":
+      return seedAgent(replies);
+    case "answered":
+      return seedAnswered(replies);
+    case "message":
+      return seedMessage(replies);
     case "approval":
       return seedApproval();
     case "decision":
@@ -456,7 +506,15 @@ for (const [kind, count] of [
   });
 }
 
-for (const kind of ["approval", "decision", "question", "thread"] as const) {
+for (const kind of [
+  "agent",
+  "answered",
+  "approval",
+  "decision",
+  "message",
+  "question",
+  "thread",
+] as const) {
   // SLOW(>=2s): one item of each kind with three replies seeded, then its line pressed twice.
   test(`a ${kind}'s conversation has its line above the box closed and open, and the line closes and opens it`, async ({
     page,
@@ -466,7 +524,10 @@ for (const kind of ["approval", "decision", "question", "thread"] as const) {
     await expect(
       foot(card).getByRole("textbox").first(),
       "every kind's box names what it writes"
-    ).toHaveAttribute("placeholder", kind === "thread" ? "Reply" : /\S/);
+    ).toHaveAttribute(
+      "placeholder",
+      kind === "approval" || kind === "decision" || kind === "question" ? /\S/ : "Reply"
+    );
     await page.waitForLoadState("networkidle");
     await expect(conversation(card), "the form the rule gives").toHaveAttribute(
       "data-foot-conversation",
@@ -491,6 +552,42 @@ for (const kind of ["approval", "decision", "question", "thread"] as const) {
         "no reply stands in the item"
       ).toBe(false);
     }
+  });
+}
+
+for (const config of WINDOWS) {
+  // SLOW(>=2s): six items of six kinds seeded, then each opened at one width.
+  test(`at ${config.width} px the box and its foot stand in one place for every kind of item`, async ({
+    page,
+  }) => {
+    const kinds: Readonly<Record<string, Seeded>> = {
+      approval: await seedApproval(),
+      question: await seedQuestion(3, false),
+      thread: await seedThread(3, false),
+      message: await seedMessage(3, false),
+      answered: await seedAnswered(3, false),
+      agent: await seedAgent(3),
+    };
+    const places: Record<string, { box: number; line: number; row: number }> = {};
+    for (const [kind, seeded] of Object.entries(kinds)) {
+      const card = await openItem(page, config, seeded);
+      await expect(line(card), kind).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      if ((await line(card).getAttribute("aria-expanded")) === "true") await line(card).click();
+      await expect(line(card)).toHaveAttribute("aria-expanded", "false");
+      await twoFrames(page);
+      const bottom = (await boxOf(card, `the ${kind}'s card`)).bottom;
+      const textbox = foot(card).getByRole("textbox").first();
+      places[kind] = {
+        box: Math.round(bottom - (await boxOf(textbox, `the ${kind}'s box`)).top),
+        line: Math.round(bottom - (await boxOf(line(card), `the ${kind}'s line`)).top),
+        row: Math.round((await boxOf(foot(card), `the ${kind}'s foot`)).height),
+      };
+    }
+    const first = places.approval;
+    expect(places, "every kind's line, box and foot").toEqual(
+      Object.fromEntries(Object.keys(kinds).map((kind) => [kind, first]))
+    );
   });
 }
 

@@ -361,7 +361,7 @@ for (const host of ["split pane", "drawer"] as const) {
       await pressOnceTheShellListens(page, "i");
       card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${ask.id}"]`);
     }
-    await expect(card.getByText(question, { exact: true })).toBeVisible();
+    await expect(card.getByText(question, { exact: true }).first()).toBeVisible();
     const more = card.locator("[data-ask-card-head] [data-ask-more]");
     await expect(more).toHaveCount(1);
     await expect(more).toBeVisible();

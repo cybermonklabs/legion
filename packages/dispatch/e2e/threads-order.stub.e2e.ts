@@ -1,7 +1,7 @@
 /** @stack stub
  *  One thread order everywhere, in the surface the Inbox draws itself over one fixed
- *  answer: an ask's own thread in the reading pane, with the fold the chosen order places and
- *  the reply box the card holds in its foot in either order.
+ *  answer: an ask's own thread in the reading pane, whose card holds the replies in its foot,
+ *  oldest first above the reply box in either order.
  *
  *  Every row reads what the page draws over one fixed answer, the order being the reader's own
  *  choice kept in their browser, so each runs against a recording rather than against a harness
@@ -13,12 +13,11 @@
  */
 import { expect } from "@playwright/test";
 
-import { inboxPane } from "./inbox-pane";
+import { inboxPane, openFootConversation } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import {
-  FOLD_ORDERS,
   foldParts,
   REPLIES,
   readAskThrough,
@@ -59,32 +58,34 @@ const unreadAskTest = stubbed(async () => {
 
 unreadAskTest.use({ abortsUnanswered });
 
-askTest("an ask's thread folds and places its box by the chosen order", async ({ page, scene }) => {
-  for (const [order, expected] of FOLD_ORDERS) {
-    await page.goto("/");
-    await setThreadOrder(page, order);
-    const row = page.locator(`[data-inbox-row="${replyRowId(scene.askId)}"]`);
-    await expect(row).toBeVisible();
-    await row.locator("time").first().click();
-    const thread = inboxPane(page).getByTestId(`thread-${scene.askId}`);
-    await expect(thread, order).toBeVisible();
-    const { box: threadBox, ...threadParts } = foldParts(thread, 4);
-    expect(await verticalOrder(threadParts), order).toEqual(
-      expected.filter((part) => part !== "box")
-    );
-    await expect(threadBox, `${order}: a Reply box in the thread`).toHaveCount(0);
-    const box = inboxPane(page)
-      .locator("article[data-ask-card]")
-      .filter({ has: page.getByTestId(`thread-${scene.askId}`) })
-      .getByRole("textbox", { name: "Reply" });
-    await expect(box, `${order}: the card's Reply boxes`).toHaveCount(1);
-    await expect(box, order).toBeVisible();
-    expect(
-      await box.evaluate((held) => held.closest("[data-held-foot]") !== null),
-      `${order}: its box stands in the foot held at the column's bottom`
-    ).toBe(true);
+askTest(
+  "an ask's thread reads oldest first above its box in the foot, whatever the chosen order",
+  async ({ page, scene }) => {
+    for (const order of ["oldest", "newest"] as const) {
+      await page.goto("/");
+      await setThreadOrder(page, order);
+      const row = page.locator(`[data-inbox-row="${replyRowId(scene.askId)}"]`);
+      await expect(row).toBeVisible();
+      await row.locator("time").first().click();
+      const thread = inboxPane(page).getByTestId(`thread-${scene.askId}`);
+      await expect(thread, order).toBeVisible();
+      await openFootConversation(inboxPane(page));
+      const { box: threadBox, ...threadParts } = foldParts(thread, 4);
+      expect(await verticalOrder(threadParts), order).toEqual(["fold", "reply-5", "reply-6"]);
+      await expect(threadBox, `${order}: a Reply box in the thread`).toHaveCount(0);
+      const box = inboxPane(page)
+        .locator("article[data-ask-card]")
+        .filter({ has: page.getByTestId(`thread-${scene.askId}`) })
+        .getByRole("textbox", { name: "Reply" });
+      await expect(box, `${order}: the card's Reply boxes`).toHaveCount(1);
+      await expect(box, order).toBeVisible();
+      expect(
+        await box.evaluate((held) => held.closest("[data-held-foot]") !== null),
+        `${order}: its box stands in the foot held at the column's bottom`
+      ).toBe(true);
+    }
   }
-});
+);
 
 unreadAskTest(
   "an ask's thread leaves every unread reply on screen and folds only the read ones",
@@ -97,6 +98,7 @@ unreadAskTest(
     await row.locator("time").first().click();
     const thread = inboxPane(page).getByTestId(`thread-${scene.askId}`);
     await expect(thread).toBeVisible();
+    await openFootConversation(inboxPane(page));
     await expect(thread.getByRole("button", { name: "Show 2 earlier replies" })).toBeVisible();
     for (const place of [3, 4, 5, 6]) {
       await expect(thread.getByText(REPLIES[place - 1] ?? ""), `reply ${place}`).toBeVisible();
