@@ -81,9 +81,11 @@ export function TreeAnswer({
     );
   }
   return (
+    /* The box is as tall as the answer row that takes its place, so the answer moves no row: its
+       space under the field follows the rows' own space (ROW_SPACE), 4 px less from 48rem up. */
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape from the answer's own field or option hands the focus back to the question's row
     <div
-      className={`pt-1 pb-2 ${answering ? "" : "[&_[data-control=split-button]]:invisible"}`}
+      className={`pt-1 pb-2 md:pb-1 ${answering ? "" : "[&_[data-control=split-button]]:invisible"}`}
       onKeyDown={keyDown}
       ref={box}
       {...{ [ANSWERING]: ask.id }}
