@@ -688,7 +688,7 @@ describe("the item read of a project's experiment label", () => {
       commit,
       release_slug: "v1",
       release_commit: "release-v1",
-      run_id: commit,
+      run_id: String(Bun.hash.crc32(commit) + 1),
       run_attempt: 1,
       pushed_at: String(pushed),
       graded_at: String(pushed + hour),

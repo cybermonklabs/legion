@@ -250,6 +250,8 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     evidence: {},
     ...fields,
   });
+  // One workflow run for each fixture commit name, quoted as the store quotes a 64-bit integer.
+  const runOf = (commit: string) => String(Bun.hash.crc32(commit) + 1);
   const grade = (commit: string, pushed: number, functions: number, points: number) =>
     coverage({
       kind: "grade",
@@ -263,7 +265,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       commit,
       release_slug: "v1",
       release_commit: "release-v1",
-      run_id: commit,
+      run_id: runOf(commit),
       run_attempt: 1,
       pushed_at: String(pushed),
       graded_at: String(pushed + hour),
@@ -407,12 +409,12 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       measures: [
         {
           measure: "boot",
-          before: { runId: "before", functions: 8, points: 3 },
+          before: { runId: runOf("before"), functions: 8, points: 3 },
           runs: [
             { commit: "first", repositoryId: "4001", branch: "topic" },
             {
               commit: "last",
-              runId: "last",
+              runId: runOf("last"),
               runAttempt: 1,
               functions: null,
               points: null,
@@ -420,7 +422,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
             },
             {
               commit: "last",
-              runId: "last",
+              runId: runOf("last"),
               runAttempt: 2,
               functions: 9,
               totals: { functions: 9000, points: 90 },
@@ -437,7 +439,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         },
         {
           measure: "safety",
-          before: { runId: "safety-before", functions: 14, points: 9 },
+          before: { runId: runOf("safety-before"), functions: 14, points: 9 },
           runs: [{ commit: "first" }, { commit: "last" }],
           added: {
             from: "2026-12-25T22:00:00.000Z",
@@ -471,7 +473,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect(partial.graded?.measures).toMatchObject([
       {
         measure: "boot",
-        before: { runId: "before" },
+        before: { runId: runOf("before") },
         added: { functions: 1, points: 3, coversWindow: true },
         reason: null,
       },
@@ -603,11 +605,15 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     {
       name: "the same commit on two branches",
       rows: [
-        { ...grade("shared", pushed, 10, 4), run_id: "run-topic" },
-        { ...grade("shared", pushed + 2 * hour, 7, 2), branch: "other", run_id: "run-other" },
+        { ...grade("shared", pushed, 10, 4), run_id: runOf("run-topic") },
+        {
+          ...grade("shared", pushed + 2 * hour, 7, 2),
+          branch: "other",
+          run_id: runOf("run-other"),
+        },
         retried(grade("shared", pushed + 2 * hour, 12, 5), {
           branch: "other",
-          run_id: "run-other",
+          run_id: runOf("run-other"),
         }),
       ],
       runs: [
@@ -1307,8 +1313,8 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       expect(response.graded?.measures).toMatchObject([
         {
           measure: "boot",
-          before: { runId: "before" },
-          runs: [{ runId: "inside", commit: null, repositoryId: null, repo: null }],
+          before: { runId: runOf("before") },
+          runs: [{ runId: runOf("inside"), commit: null, repositoryId: null, repo: null }],
           added: { ...change, coversWindow: true },
         },
       ]);
@@ -1516,13 +1522,15 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   test("a repository with a baseline and no window run leaves the aggregate change unknown", async () => {
     using model = routeModel();
     const secondRepo = "example/other-repository";
+    // Runs pushed and graded at the same times are ordered by their workflow run IDs.
     const secondBaseline = {
       ...grade("other-before", day.from - hour, 17, 2),
       repository_id: "4002",
       repo: secondRepo,
+      run_id: "2",
     };
-    const baseline = grade("before", day.from - hour, 10, 1);
-    const current = grade("in-window", day.from + hour, 13, 4);
+    const baseline = { ...grade("before", day.from - hour, 10, 1), run_id: "1" };
+    const current = { ...grade("in-window", day.from + hour, 13, 4), run_id: "3" };
     await publish(model.db, standIn(listed([baseline, secondBaseline, current])));
     const answerWithMissingEndpoint = await answer(model, launch, undefined, project);
     expect(answerWithMissingEndpoint.graded).toMatchObject({
@@ -1546,6 +1554,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       ...grade("other-in-window", day.from + hour, 21, 3),
       repository_id: "4002",
       repo: secondRepo,
+      run_id: "4",
     };
     await publish(
       model.db,
@@ -1689,6 +1698,85 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect(response.graded?.repositories[0]?.grades.map(({ commit }) => commit)).toEqual(["kept"]);
     expect(response.source?.failure).toEqual({ kind: "corrupt_answer" });
     expect(response.source?.observedAt).toBe(new Date(observe).toISOString());
+  });
+
+  test.each([
+    { name: "a workflow run ID that is not a number", fields: { run_id: "run-1" } },
+    { name: "workflow run 0", fields: { run_id: "0" } },
+    { name: "repository 0", fields: { repository_id: 0 } },
+    {
+      name: "a repository ID past the safe integers",
+      fields: { repository_id: "9007199254740993" },
+    },
+    { name: "grading attempt 0", fields: { run_attempt: 0 } },
+    { name: "an empty repository name", fields: { repo: "" } },
+    { name: "an empty commit", fields: { commit: "" } },
+    { name: "an empty state", fields: { state: "" } },
+  ])(
+    "refuses a grade row with $name as a malformed answer, and keeps the earlier read",
+    async ({ fields }) => {
+      using model = routeModel();
+      await publish(model.db, standIn(listed([grade("kept", day.from, 31, 2)])));
+      await publish(
+        model.db,
+        standIn(listed([{ ...grade("new", day.from + hour, 99, 9), ...fields }])),
+        "g2",
+        observe + hour
+      );
+      const response = await answer(model, launch, undefined, project);
+      expect(response.source?.failure).toEqual({ kind: "corrupt_answer" });
+      expect(response.graded?.measures?.[0]?.runs?.map(({ commit }) => commit)).toEqual(["kept"]);
+    }
+  );
+
+  test("reads a grade row whose every nullable field is null, and refuses none of them", async () => {
+    using model = routeModel();
+    const unverified = {
+      ...grade("unverified", day.from + hour, 0, 0),
+      state: null,
+      reason: null,
+      repository_id: null,
+      repo: null,
+      branch: null,
+      commit: null,
+      release_slug: null,
+      release_commit: null,
+      run_id: null,
+      run_attempt: null,
+      graded_at: null,
+      loaded_at: null,
+      decision_url: null,
+      grade_failed: null,
+      checked: { "built.functions": null, "built.proofs": null, "built.links": null, points: null },
+      totals: { functions: null, proofs: null, links: null, points: null },
+      evidence: { build: null, collector: null },
+    };
+    await publish(model.db, standIn(listed([unverified])));
+    const response = await answer(model, launch, undefined, project);
+    expect(response.source?.failure).toBeUndefined();
+    expect(response.graded?.measures?.[0]?.runs).toEqual([
+      {
+        commit: null,
+        pushedAt: new Date(day.from + hour).toISOString(),
+        gradedAt: null,
+        functions: null,
+        proofs: null,
+        links: null,
+        points: null,
+        reason: "the scoped grade read does not say which grading attempt saved this result",
+        repositoryId: null,
+        repo: null,
+        branch: null,
+        releaseSlug: null,
+        releaseCommit: null,
+        runId: null,
+        runAttempt: null,
+        loadedAt: null,
+        state: null,
+        decisionUrl: null,
+        totals: { functions: null, proofs: null, links: null, points: null },
+      },
+    ]);
   });
 
   const privateText = "private fixture payload";

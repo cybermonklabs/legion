@@ -88,14 +88,19 @@ const integer = z.preprocess(
   (value) => (typeof value === "string" && /^-?\d+$/.test(value) ? Number(value) : value),
   z.int()
 );
+// No repository ID, workflow run ID or attempt number is 0 or below.
+const positive = integer.refine((value) => value > 0).nullable();
 const instant = integer.refine((value) => Number.isFinite(new Date(value).getTime())).nullable();
 const text = z.string().nullable();
+// The projection sends null where a field does not apply or cannot be verified, so an empty name
+// is a malformed answer, not an unknown one.
+const word = z.string().min(1).nullable();
 const attribution = z.object({
   project: z.string(),
   experiment_id: z.string(),
   measure: z.string().min(1),
   run_key: z.string().min(1),
-  state: text,
+  state: word,
   reason: text,
 });
 const rows = z.discriminatedUnion("kind", [
@@ -107,18 +112,18 @@ const rows = z.discriminatedUnion("kind", [
   }),
   attribution.extend({
     kind: z.literal("grade"),
-    repository_id: z.union([z.int().positive(), z.string().regex(/^[1-9]\d*$/)]).nullable(),
-    repo: text,
-    branch: text.optional(),
-    commit: text,
-    release_slug: text.optional(),
-    release_commit: text.optional(),
-    run_id: text,
-    run_attempt: integer.nullable(),
+    repository_id: positive,
+    repo: word,
+    branch: word.optional(),
+    commit: word,
+    release_slug: word.optional(),
+    release_commit: word.optional(),
+    run_id: positive,
+    run_attempt: positive,
     pushed_at: instant,
     graded_at: instant,
     loaded_at: instant.optional(),
-    decision_url: text.optional(),
+    decision_url: word.optional(),
     grade_failed: z.union([z.boolean(), z.literal(0), z.literal(1)]).nullable(),
     checked: z.record(z.string(), z.union([z.number(), z.string(), z.null()])),
     totals: z.record(z.string(), z.union([z.number(), z.string(), z.null()])).optional(),

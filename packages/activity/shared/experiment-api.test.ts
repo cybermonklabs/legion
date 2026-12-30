@@ -1253,6 +1253,27 @@ describe("the item's grades", () => {
     }
   });
 
+  test("a coverage row keeps each field the projection could not verify as null, and the measure says why", () => {
+    const why = "a scoped grade listing does not cover the window";
+    const [listing] = gradeMeasure("acme-boot").coverage;
+    for (const member of ["covered_from", "covered_until", "listed_at", "state"]) {
+      const coverage = [{ ...listing, [member]: null }];
+      expect([member, graded({ coverage, runs: null, added: null, reason: why })]).toEqual([
+        member,
+        true,
+      ]);
+    }
+    const unverified = {
+      covered_from: null,
+      covered_until: null,
+      listed_at: null,
+      state: null,
+      reason: null,
+    };
+    expect(graded({ coverage: [unverified], runs: null, added: null, reason: why })).toBe(true);
+    expect(graded({ coverage: [unverified], runs: null, added: null, reason: null })).toBe(false);
+  });
+
   test("runs not known makes added not known; before is a graded run", () => {
     const why = "No complete listing covers the window.";
     expect(graded({ runs: null, added: null, reason: why })).toBe(true);

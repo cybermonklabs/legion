@@ -117,7 +117,7 @@ function listing(
         coveredUntil: instant(row.covered_until),
         listedAt: instant(row.listed_at),
         state: row.state,
-        reason: row.reason,
+        reason: row.reason?.trim() || null,
       });
       if (
         row.state !== "complete" ||
@@ -153,7 +153,7 @@ function compareRuns(a: Run, b: Run): number {
   return (
     (a.pushed_at ?? 0) - (b.pushed_at ?? 0) ||
     (a.graded_at ?? -Infinity) - (b.graded_at ?? -Infinity) ||
-    (a.run_id ?? "").localeCompare(b.run_id ?? "") ||
+    (a.run_id ?? 0) - (b.run_id ?? 0) ||
     (a.run_attempt ?? 0) - (b.run_attempt ?? 0)
   );
 }
@@ -293,7 +293,7 @@ function auditRun(run: Reading): GradeRun {
     commit: run.commit,
     releaseSlug: run.release_slug ?? null,
     releaseCommit: run.release_commit ?? null,
-    runId: run.run_id,
+    runId: run.run_id === null ? null : String(run.run_id),
     runAttempt: run.run_attempt,
     pushedAt: instant(run.pushed_at),
     gradedAt: instant(run.graded_at),
@@ -464,14 +464,14 @@ function readMeasure(
     const note = provider === functions || provider === points ? null : provider;
     if (functions !== null && functions === points)
       return [
-        reasons(`Built functions and points at the ${side} endpoint are unknown`, functions),
+        reasons(`build_functions and points at the ${side} endpoint are unknown`, functions),
         note,
       ];
     return [
       functions === null
         ? null
-        : reasons(`Built functions at the ${side} endpoint are unknown`, functions),
-      points === null ? null : reasons(`Points at the ${side} endpoint are unknown`, points),
+        : reasons(`build_functions at the ${side} endpoint is unknown`, functions),
+      points === null ? null : reasons(`points at the ${side} endpoint is unknown`, points),
       note,
     ];
   });

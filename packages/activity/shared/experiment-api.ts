@@ -326,17 +326,23 @@ const gradeRunSchema = withReasons(
  * when a complete listing covers every source of the window: otherwise it is null, and so is
  * `added`. `before` is the measure's newest `graded` run in the seven days before the window.
  * `added` runs from its first endpoint, `before` or else the window's oldest `graded` run, to the
- * window's newest `graded` run.
+ * current grading attempt of the window's newest push. When that attempt is not graded, `added` is
+ * null with its reason, and no older push or attempt stands in (LINUX-2194 plan v418, lines 306 and
+ * 308).
  */
 const gradeMeasureSchema = withReasons(
   z.strictObject({
     measure: name,
+    /**
+     * As the projection sends them, null where a field cannot be verified. A row with no interval
+     * or no state leaves `runs` unknown, and the measure's `reason` says why.
+     */
     coverage: z.array(
       z.strictObject({
-        covered_from: timestampSchema,
-        covered_until: timestampSchema,
-        listed_at: timestampSchema,
-        state: name,
+        covered_from: timestampSchema.nullable(),
+        covered_until: timestampSchema.nullable(),
+        listed_at: timestampSchema.nullable(),
+        state: name.nullable(),
         reason,
       })
     ),

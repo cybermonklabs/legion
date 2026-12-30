@@ -327,7 +327,7 @@ test.each([
               commit: "earlier",
               release_slug: null,
               release_commit: null,
-              run_id: "grade-1",
+              run_id: "1",
               run_attempt: 1,
               pushed_at: pushedAt,
               graded_at: pushedAt + 1,

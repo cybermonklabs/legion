@@ -34,7 +34,7 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
       state Nullable(String), reason Nullable(String), covered_from Nullable(Int64),
       covered_until Nullable(Int64), listed_at Nullable(Int64), repository_id Nullable(UInt64),
       repo Nullable(String), branch Nullable(String), \`commit\` Nullable(String),
-      release_slug Nullable(String), release_commit Nullable(String), run_id Nullable(String),
+      release_slug Nullable(String), release_commit Nullable(String), run_id Nullable(UInt64),
       run_attempt Nullable(UInt32), pushed_at Nullable(Int64), graded_at Nullable(Int64),
       loaded_at Nullable(Int64), decision_url Nullable(String), grade_failed Nullable(UInt8),
       checked Map(String, Float64), totals Map(String, Float64), evidence Map(String, String)
@@ -73,20 +73,20 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
     const fixtures = [
       coverage,
       ...[
-        { revision: "before", at: from - 1, functions: 12, points: 5 },
-        { revision: "first", at: from + 1, functions: 20, points: 6 },
-        { revision: "upper", at: from + 2, functions: 500, points: 90 },
-      ].map(({ revision, at, functions, points }) => ({
+        { revision: "before", run: 1, at: from - 1, functions: 12, points: 5 },
+        { revision: "first", run: 2, at: from + 1, functions: 20, points: 6 },
+        { revision: "upper", run: 3, at: from + 2, functions: 500, points: 90 },
+      ].map(({ revision, run, at, functions, points }) => ({
         ...grade,
         commit: revision,
-        run_id: revision,
+        run_id: run,
         pushed_at: at,
         graded_at: at + hour,
         loaded_at: at + 2 * hour,
         checked: { "built.functions": functions, points },
       })),
-      { ...grade, commit: "other-label", run_id: "4", pushed_at: from + 1, experiment_id: "other" },
-      { ...grade, commit: "other-project", run_id: "5", pushed_at: from + 1, project: "OTHER" },
+      { ...grade, commit: "other-label", run_id: 4, pushed_at: from + 1, experiment_id: "other" },
+      { ...grade, commit: "other-project", run_id: 5, pushed_at: from + 1, project: "OTHER" },
     ];
     await statement(
       `INSERT INTO ${table} FORMAT JSONEachRow\n${fixtures.map((row) => JSON.stringify(row)).join("\n")}`
