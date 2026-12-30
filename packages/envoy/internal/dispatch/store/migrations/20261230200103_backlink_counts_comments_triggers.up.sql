@@ -27,7 +27,7 @@
 -- trigger`, each locking comments alone and reading no row; a `create trigger` or an `enable always
 -- trigger` takes SHARE ROW EXCLUSIVE, which waits for writers only. Half a second, shorter than
 -- deadlock_timeout, bounds the wait as every migration of this release does
--- (internal/pgmigrate/doc.go). The triggers fire in every session, session_replication_role =
+-- (pgmigrate.RetryLockTimeouts). The triggers fire in every session, session_replication_role =
 -- replica included (ENABLE ALWAYS), as the other relations' do. The rollback is its .down.sql.
 set local lock_timeout = '500ms';
 

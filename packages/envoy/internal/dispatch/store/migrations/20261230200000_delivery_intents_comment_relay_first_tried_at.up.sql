@@ -13,7 +13,7 @@
 -- The column is nullable with no default, a catalog-only change under ACCESS EXCLUSIVE on
 -- delivery_intents until commit. The release before this one neither reads nor writes it. Half a
 -- second, shorter than deadlock_timeout, makes this migration give up first with 55P03, having
--- applied nothing, and the runner tries it again within its retry budget (internal/pgmigrate/doc.go).
+-- applied nothing, and the runner tries it again within its retry budget (pgmigrate.RetryLockTimeouts).
 set local lock_timeout = '500ms';
 
 alter table delivery_intents add column comment_relay_first_tried_at timestamptz;

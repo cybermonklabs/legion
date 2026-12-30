@@ -48,7 +48,7 @@
 -- table it puts a trigger on in SHARE ROW EXCLUSIVE, which waits for each open write of them. The
 -- copy runs after it and reads what those writes left. Half a second of lock_timeout, shorter than
 -- deadlock_timeout, makes it give up first where a writer holds one table and waits for another,
--- having applied nothing, and the runner tries it again (internal/pgmigrate/doc.go).
+-- having applied nothing, and the runner tries it again (pgmigrate.RetryLockTimeouts).
 --
 -- A message with no issue that names no session has no place among the comments, each of which has an
 -- issue, a document or a session (20261230170000). No build writes one, so the migration counts them

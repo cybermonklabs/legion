@@ -19,7 +19,7 @@
 -- `create trigger` takes SHARE ROW EXCLUSIVE on search_items, which holds every write and no read,
 -- so nothing here reads a table. Half a second, shorter than deadlock_timeout, makes this migration
 -- give up first with 55P03, having applied nothing, and the runner tries it again within its retry
--- budget (internal/pgmigrate/doc.go). Rolling back past it is an image rollback alone.
+-- budget (pgmigrate.RetryLockTimeouts). Rolling back past it is an image rollback alone.
 set local lock_timeout = '500ms';
 
 create function search_items_comment_owner() returns trigger language plpgsql

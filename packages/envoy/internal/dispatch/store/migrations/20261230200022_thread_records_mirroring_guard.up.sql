@@ -16,7 +16,7 @@
 -- Each new body is the old one behind one check of the guard, which no build before this one sets,
 -- so a write outside the guard records and clears as before, and the release before this one serves
 -- on this schema unchanged. `create or replace function` takes no lock on any table. Half a second,
--- shorter than deadlock_timeout, bounds the catalog writes (internal/pgmigrate/doc.go). The rollback
+-- shorter than deadlock_timeout, bounds the catalog writes (pgmigrate.RetryLockTimeouts). The rollback
 -- is its .down.sql, which puts back each earlier body.
 set local lock_timeout = '500ms';
 

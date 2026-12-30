@@ -20,7 +20,7 @@
 -- ROW EXCLUSIVE on comments, which holds every write of comments and no read for the moment of the
 -- catalog write, and reads no row. Half a second, shorter than deadlock_timeout, makes this
 -- migration give up first with 55P03, having applied nothing, and the runner tries it again within
--- its retry budget (internal/pgmigrate/doc.go). Rolling back past it is an image rollback while no
+-- its retry budget (pgmigrate.RetryLockTimeouts). Rolling back past it is an image rollback while no
 -- comment has no issue and no document.
 set local lock_timeout = '500ms';
 

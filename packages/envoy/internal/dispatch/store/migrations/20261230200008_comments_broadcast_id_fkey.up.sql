@@ -8,7 +8,7 @@
 -- It takes SHARE ROW EXCLUSIVE on both tables until commit, which holds up their writes and no read.
 -- Both locks are asked for at once with nowait, so the migration never holds one table while it
 -- waits for the other: where one is held it has applied nothing, and the runner tries it again
--- within its retry budget (internal/pgmigrate/doc.go). Rolling back past it is an image rollback
+-- within its retry budget (pgmigrate.RetryLockTimeouts). Rolling back past it is an image rollback
 -- alone: the release before this one writes no broadcast_id.
 set local lock_timeout = '500ms';
 

@@ -12,7 +12,7 @@
 -- commit, and every read and write of comments waits behind it for the moment of the catalog write.
 -- Half a second, shorter than deadlock_timeout, makes this migration give up first with 55P03,
 -- having applied nothing, and the runner tries it again within its retry budget
--- (internal/pgmigrate/doc.go). Rolling back past it is an image rollback alone.
+-- (pgmigrate.RetryLockTimeouts). Rolling back past it is an image rollback alone.
 set local lock_timeout = '500ms';
 
 alter table comments add column moved boolean not null default false;

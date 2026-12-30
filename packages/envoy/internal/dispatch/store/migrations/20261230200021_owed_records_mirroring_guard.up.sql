@@ -19,7 +19,7 @@
 --
 -- `create or replace function` takes no lock on any table: each trigger calls the body current when
 -- it fires. Half a second, shorter than deadlock_timeout, bounds the catalog writes as every
--- migration of this release does (internal/pgmigrate/doc.go). The rollback is its .down.sql, which
+-- migration of this release does (pgmigrate.RetryLockTimeouts). The rollback is its .down.sql, which
 -- puts back each earlier body.
 set local lock_timeout = '500ms';
 
