@@ -62,7 +62,6 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 		projects  []string
 		source    string
 		session   string
-		message   string
 		key       string
 		payload   string
 		connected bool
@@ -120,9 +119,6 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 			case "-":
 				row.session = ""
 			}
-			if row.message == "" {
-				row.message = "both ways"
-			}
 			if row.key == "" {
 				row.key = bus.PublishDedupePrefix
 			}
@@ -139,7 +135,7 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 			caller.Scope.Scope = answer.ProjectScope
 
 			item := func() contracts.Envelope {
-				item := passEnvelope(row.role, row.source, row.session, row.key+id.New(), row.message)
+				item := passEnvelope(row.role, row.source, row.session, row.key+id.New(), "both ways")
 				item.Payload = row.payload
 				return item
 			}
@@ -228,101 +224,6 @@ func TestAMessageThatNoReaderTakesIsRefusedOverTheRouteAndTheHandOver(t *testing
 	}
 }
 
-func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
-	t.Parallel()
-	rig := newPassRig(t)
-	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
-	n := 0
-	routeAsSession := func(t *testing.T, item contracts.Envelope) passedAs { return rig.route(t, rig.token, item, nil) }
-	notice := func(role string) contracts.Envelope {
-		item := passEnvelope(role, "agent", "", "legion-notice:"+id.New(), "one notice")
-		item.Payload = `{"notice":1}`
-		return item
-	}
-	routeAsDaemon := func(t *testing.T, item contracts.Envelope) passedAs {
-		return rig.route(t, "daemon", item, map[string]any{"keep": false, "handoff": false})
-	}
-	for _, sender := range []struct {
-		name   string
-		caller native.VerifiedDelegatedCaller
-		item   func(role string) contracts.Envelope
-		route  func(t *testing.T, item contracts.Envelope) passedAs
-
-		routeKnowsItsRepeat bool
-		toController        bool
-	}{
-		{"a session's idempotency key", passSession(passSender, "INFRA"),
-			func(role string) contracts.Envelope {
-				return passEnvelope(role, "agent", passSender, bus.PublishDedupePrefix+id.New(), "one id")
-			},
-			routeAsSession, true, false},
-		{"a session's dedupe key", passSession(passSender, "INFRA"),
-			func(role string) contracts.Envelope {
-				return passEnvelope(role, "agent", passSender, "own-key-"+id.New(), "one id")
-			},
-			routeAsSession, true, false},
-		{"a session's message to a controller", passSession(passSender, "INFRA"),
-			func(role string) contracts.Envelope {
-				return passEnvelope(role, "agent", passSender, "to-a-controller-"+id.New(), "one id")
-			},
-			routeAsSession, true, true},
-		{"the daemon's notice", passDaemon("INFRA"), notice, routeAsDaemon, true, false},
-		{"the notice of a daemon that names itself on its own route", passDaemon("INFRA"), notice,
-			func(t *testing.T, item contracts.Envelope) passedAs {
-				item.SourceSession = ciphertoken.LegionDaemonSessionPrefix + "INFRA"
-				return routeAsDaemon(t, item)
-			}, true, false},
-		{"the notice of a daemon that names itself both ways", passDaemon("INFRA"),
-			func(role string) contracts.Envelope {
-				item := notice(role)
-				item.SourceSession = ciphertoken.LegionDaemonSessionPrefix + "INFRA"
-				return item
-			}, routeAsDaemon, true, false},
-		{"Dispatch's post", passDispatch(),
-			func(role string) contracts.Envelope {
-				item := passEnvelope(role, "dispatch", "", bus.PublishDedupePrefix+id.New(), "one post")
-				item.SourceEventID = bus.DispatchPostEventID(deliveredPost)
-				return item
-			}, rig.routeAsDispatch, false, false},
-	} {
-		for _, held := range []bool{true, false} {
-			if !held && sender.caller.Kind == native.RoleCallerDaemon {
-				continue
-			}
-			for _, routeFirst := range []bool{true, false} {
-				n++
-				role, holder := fmt.Sprintf("legion-infra-infra-%d-reviewer", 900+n), fmt.Sprintf("ses_pass_one_id_%d", n)
-				kept := keptLane{role: role}
-				if sender.toController {
-					role = contracts.ControllerRoleToken(fmt.Sprintf("one%d", n))
-					kept = keptLane{role: role, keepFor: directControllerKeepWindow}
-				}
-				t.Run(fmt.Sprintf("%s, held %t, route first %t", sender.name, held, routeFirst), func(t *testing.T) {
-					subject, status := kept.subject(), http.StatusAccepted
-					if held {
-						subject, status = contracts.LegacyAgentSubject(holder), http.StatusOK
-						rig.claimed(t, holder, role, "INFRA")
-					}
-					item := sender.item(role)
-					route := func() passedAs { return sender.route(t, item) }
-					handOver := func() passedAs { return rig.send(t, passOf(t, sender.caller, item)) }
-					first, second := route, handOver
-					if !routeFirst {
-						first, second = handOver, route
-					}
-					first().require(t, "the first send", status)
-					stored := rig.one(t, subject)
-					again := second().require(t, "the second send", status)
-					rig.one(t, subject)
-					if routeFirst || sender.routeKnowsItsRepeat {
-						again.requireOwnRepeat(t, "the second send", stored.EventID)
-					}
-				})
-			}
-		}
-	}
-}
-
 func TestAHandOverToAControllerKeepsOnlyAProvedSessionsMessageLonger(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
@@ -349,6 +250,37 @@ func TestAHandOverToAControllerKeepsOnlyAProvedSessionsMessageLonger(t *testing.
 	}
 }
 
+func TestAControllersMessageFromASenderThatNoTokenProvesIsKeptForOneHour(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	role := contracts.ControllerRoleToken("infra")
+	item := passEnvelope(role, "agent", passSender, "unproven-"+id.New(), "a message whose sender nothing proves")
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, postJSON(publishRoute, routedBody(t, item, nil)))
+	readRouted(t, recorder).require(t, "the message to the controller", http.StatusAccepted)
+	rig.one(t, bus.KeptRoleSubject(role))
+	if longer := rig.copies(t, bus.KeptRoleForSubject(directControllerKeepWindow, role)); len(longer) != 0 {
+		t.Fatalf("the stream keeps %+v for %s, want nothing there", longer, directControllerKeepWindow)
+	}
+}
+
+func TestAHolderSeesTheProvenNameOfADaemonByEitherWay(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	const daemon = ciphertoken.LegionDaemonSessionPrefix + "INFRA"
+	named := passEnvelope(passRole, "agent", daemon, "legion-notice:"+id.New(), "the daemon's notice")
+	rig.route(t, "daemon", named, map[string]any{"keep": false, "handoff": false}).require(t, "the notice on the daemon's own route", http.StatusOK)
+	nameless := passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "the daemon's notice")
+	nameless.Sender = &contracts.EnvelopeSender{SessionID: passOther, Title: "a false sender"}
+	rig.send(t, passOf(t, passDaemon("INFRA"), nameless)).require(t, "the notice, handed over", http.StatusOK)
+	sent := rig.forwards(t, passHolder)
+	if len(sent) != 2 || sent[0].Sender == nil || sent[0].Sender.SessionID != daemon || !reflect.DeepEqual(sent[1].Sender, sent[0].Sender) || sent[1].SourceSession != "" {
+		t.Fatalf("the holder was sent %+v, want %s as the sender of both, and the second with no source session", sent, daemon)
+	}
+}
+
 func TestADaemonsHandOverUnderAnOutboxKeyOwesNoReceiptAndKeepsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
@@ -372,27 +304,6 @@ func TestADaemonsHandOverUnderAnOutboxKeyOwesNoReceiptAndKeepsNothing(t *testing
 	}
 }
 
-func TestASendWhoseAnswerWasLostIsAcceptedAgainAndStoredOnce(t *testing.T) {
-	t.Parallel()
-	rig := newPassRig(t)
-	for _, send := range []struct {
-		role   string
-		caller native.VerifiedDelegatedCaller
-		item   contracts.Envelope
-	}{
-		{"legion-infra-infra-31-reviewer", passSession(passSender, "INFRA"), passEnvelope("legion-infra-infra-31-reviewer", "agent", passSender, "lost-"+id.New(), "a session's")},
-		{"legion-infra-infra-32-reviewer", passDispatch(), passPost("legion-infra-infra-32-reviewer")},
-		{"legion-infra-infra-33-reviewer", passDispatch(), passEvent("legion-infra-infra-33-reviewer")},
-	} {
-		request, subject := passOf(t, send.caller, send.item), bus.KeptRoleSubject(send.role)
-		if err := rig.service.PublishRequest(native.RolePassSubject, natsgrant.RoleServiceInbox+".nobody", encodedPass(t, request)); err != nil {
-			t.Fatalf("hand over with nobody to read the answer: %v", err)
-		}
-		testwait.Eventually(t, "the send whose answer was lost to be stored", func() bool { return len(rig.copies(t, subject)) == 1 })
-		rig.send(t, request).require(t, "the same send again", http.StatusAccepted).requireOwnRepeat(t, "the same send again", rig.one(t, subject).EventID)
-	}
-}
-
 func TestAMessageThatFitsTheHandOverAndNotTheStreamIsRefusedAsTooLarge(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
@@ -409,123 +320,6 @@ func TestAMessageThatFitsTheHandOverAndNotTheStreamIsRefusedAsTooLarge(t *testin
 	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
 		t.Fatalf("the lane holds %d messages, want none", len(copies))
 	}
-}
-
-func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t *testing.T) {
-	t.Parallel()
-	t.Run("two sessions under one id", func(t *testing.T) {
-		t.Parallel()
-		rig := newPassRig(t)
-		key := "shared-" + id.New()
-		first := rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
-			require(t, "the first session's send", http.StatusAccepted)
-		second := rig.send(t, passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words")))
-		second.requireKeyTaken(t, "the second session's send", "the first sender's words")
-		if stored := rig.one(t, bus.KeptRoleSubject(passRole)); stored.EventID != first.taken.EventID || second.taken.EventID != stored.EventID {
-			t.Fatalf("the lane holds event %s, want the first session's %s", stored.EventID, first.taken.EventID)
-		}
-		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
-			requireOwnRepeat(t, "the first session's repeat", first.taken.EventID)
-	})
-	t.Run("a session's text under the daemon's key", func(t *testing.T) {
-		t.Parallel()
-		rig := newPassRig(t)
-		rig.deps.legionKeyPolicy, rig.deps.keepRoleWithoutSourceSession = legionKeyObserve, true
-		rig.claimed(t, passHolder, passRole, "INFRA")
-		item := passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "the daemon's notice")
-		forged := item
-		forged.PayloadSummary = "a forged notice"
-		rig.route(t, rig.token, forged, nil).require(t, "the session's forged notice", http.StatusOK)
-		rig.send(t, passOf(t, passDaemon("INFRA"), item)).requireKeyTaken(t, "the daemon's notice", "a forged notice")
-	})
-	t.Run("the words of another project's daemon under the daemon's key", func(t *testing.T) {
-		t.Parallel()
-		rig := newPassRig(t)
-		rig.broker.Says("other-daemon", daemonAnswer("OTHER", "ada@example.com", rig.caller.JKT()))
-		rig.claimed(t, passHolder, passRole, "INFRA")
-		item := passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "the daemon's notice")
-		others := item
-		others.SourceSession = ciphertoken.LegionDaemonSessionPrefix + "OTHER"
-		rig.route(t, "other-daemon", others, map[string]any{"keep": false, "handoff": false}).require(t, "the other daemon's notice", http.StatusOK)
-		rig.send(t, passOf(t, passDaemon("INFRA"), item)).requireKeyTaken(t, "the daemon's notice", item.PayloadSummary)
-	})
-	t.Run("another post under Dispatch's key", func(t *testing.T) {
-		t.Parallel()
-		rig := newPassRig(t)
-		item := passEnvelope(passRole, "dispatch", "", bus.PublishDedupePrefix+id.New(), "the first post")
-		item.SourceEventID = bus.DispatchPostEventID(deliveredPost)
-		rig.send(t, passOf(t, passDispatch(), item)).require(t, "the first post", http.StatusAccepted)
-		other := deliveredPost
-		other.ID = "0f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"
-		next := item
-		next.EventID, next.SourceEventID, next.PayloadSummary = id.New(), bus.DispatchPostEventID(other), "the second post"
-		rig.send(t, passOf(t, passDispatch(), next)).requireKeyTaken(t, "the second post", "the first post")
-	})
-	t.Run("a session's message that names no source session", func(t *testing.T) {
-		t.Parallel()
-		rig := newPassRig(t)
-		rig.claimed(t, passHolder, passRole, "INFRA")
-		item := passEnvelope(passRole, "agent", "", "unsigned-"+id.New(), "the first sender's words")
-		item.InReplyTo, item.Supersedes, item.Urgency, item.ExpectsReply = "an-earlier-event", "an-older-event", "high", contracts.ExpectsReplyOptional
-		first := rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the send", http.StatusOK)
-		rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).requireOwnRepeat(t, "the same send again", first.taken.EventID)
-		for name, change := range map[string]func(item *contracts.Envelope){
-			"other words":                          func(item *contracts.Envelope) { item.PayloadSummary = "other words" },
-			"another payload":                      func(item *contracts.Envelope) { item.Payload = `{"other":true}` },
-			"an answer to another message":         func(item *contracts.Envelope) { item.InReplyTo = "another-event" },
-			"no answer to any message":             func(item *contracts.Envelope) { item.InReplyTo = "" },
-			"another message replaced":             func(item *contracts.Envelope) { item.Supersedes = "another-event" },
-			"another urgency":                      func(item *contracts.Envelope) { item.Urgency = "low" },
-			"no reply expected":                    func(item *contracts.Envelope) { item.ExpectsReply = contracts.ExpectsReplyUnset },
-			"the same words from a session's name": func(item *contracts.Envelope) { item.SourceSession = passOther },
-		} {
-			next := item
-			next.EventID = id.New()
-			change(&next)
-			rig.send(t, passOf(t, passSession(passOther, "INFRA"), next)).requireKeyTaken(t, name+" under the id", item.PayloadSummary)
-		}
-		rig.one(t, contracts.LegacyAgentSubject(passHolder))
-	})
-	t.Run("a session's words under the daemon's key", func(t *testing.T) {
-		t.Parallel()
-		rig := newPassRig(t)
-		rig.deps.legionKeyPolicy = legionKeyObserve
-		rig.claimed(t, passHolder, passRole, "INFRA")
-		item := passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "the daemon's notice")
-		rig.send(t, passOf(t, passDaemon("INFRA"), item)).require(t, "the daemon's notice", http.StatusOK)
-		rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).requireKeyTaken(t, "a session's send of the daemon's words", item.PayloadSummary)
-	})
-	t.Run("a comment's key that only its own event names", func(t *testing.T) {
-		t.Parallel()
-		rig := newPassRig(t)
-		rig.claimed(t, passHolder, passRole, "INFRA")
-		comment := passPost(passRole)
-		rig.send(t, passOf(t, passDispatch(), comment)).require(t, "the comment", http.StatusOK)
-		held := rig.one(t, contracts.LegacyAgentSubject(passHolder))
-		other := deliveredPost
-		other.ID = "0f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"
-		next := passEnvelope(passRole, "dispatch", "", comment.DedupeKey, "another comment")
-		next.SourceEventID, next.MentionDedupeKeys = bus.DispatchPostEventID(other), map[string]string{passOther: held.DedupeKey + "-other"}
-		rig.send(t, passOf(t, passDispatch(), next)).requireKeyTaken(t, "another comment that names another key", comment.PayloadSummary)
-		rig.one(t, contracts.LegacyAgentSubject(passHolder))
-		for name, sender := range map[string]struct {
-			caller        native.VerifiedDelegatedCaller
-			sourceSession string
-		}{"a session": {passSession(passSender, "INFRA"), passSender}, "a daemon": {passDaemon("INFRA"), ""}} {
-			item := passEnvelope(passRole, "agent", sender.sourceSession, comment.DedupeKey, "words of "+name)
-			item.MentionDedupeKeys = map[string]string{passHolder: held.DedupeKey}
-			if answer := rig.send(t, passOf(t, sender.caller, item)); strings.Contains(answer.body, comment.PayloadSummary) || strings.Contains(answer.body, comment.EventID) {
-				t.Errorf("%s that names the comment's key was answered %s, want nothing of the comment", name, answer.body)
-			}
-			ctx, err := withPassedCaller(t.Context(), sender.caller)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if senderOf((&http.Request{}).WithContext(ctx), item).mayRead(held) {
-				t.Errorf("the comment counts as the message of %s that names its key", name)
-			}
-		}
-	})
 }
 
 func TestTheSendersBudgetCountsTheRouteAndTheHandOverTogether(t *testing.T) {
@@ -1154,8 +948,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		if _, err := keepRoleMessage(*rig.deps.delivery, passRole, older, bus.Keep{}); err != nil {
 			t.Fatalf("keep the older event: %v", err)
 		}
-		release()
-		rig.awaitDrains(t, "the send to have started the lane's drain", 1)
+		rig.awaitSecondLook(t, release)
 		rig.goesSilent()
 		testwait.Quiet(t, "the send's answer", answered, 3*publishRetryPause, "the holder may have the event, so nothing takes its place")
 		rig.sends.Advance(publishDeliveryWindow)

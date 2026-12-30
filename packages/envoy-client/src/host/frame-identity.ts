@@ -34,7 +34,7 @@ export function frameIdentity(
 ): HandledIdentity {
   const { envelope, delivery } = rendered;
   const source = named(envelope?.source) ?? "envoy";
-  const senderSession = named(envelope?.source_session);
+  const senderSession = named(envelope?.source_session) ?? named(envelope?.sender?.session_id);
   const sourceEventId = named(envelope?.source_event_id);
   const dedupeKey = named(envelope?.dedupe_key);
   const edited = delivery === undefined ? undefined : editedAt(envelope?.payload);
