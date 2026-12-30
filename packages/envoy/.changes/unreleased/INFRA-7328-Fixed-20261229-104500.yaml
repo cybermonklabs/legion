@@ -17,8 +17,9 @@ body: |-
   while its commit's pending job attempts are listed but unread, so a replay can still apply them;
   existing records still take updates.
   Settlement CAS, verify-stop clearing and revision readback no longer take an unread record
-  for a missing one. A cached role-holder registration is judged for private-project access
-  even while its cached revision is zero.
+  for a missing one, nor does the order of the verify queue: such a record keeps its known place,
+  and a WARN names the first. A cached role-holder registration is judged for private-project
+  access even while its cached revision is zero.
 time: 2026-12-29T10:45:00Z
 custom:
   Issue: INFRA-7328

@@ -819,6 +819,56 @@ func TestCASAndClearVerifyStopRefuseAnUnreadableRecord(t *testing.T) {
 	}
 }
 
+func TestVerifyPlacesGoesPastARecordTheLeaderCannotRead(t *testing.T) {
+	t.Parallel()
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	fake := verifyFake()
+	kept := openStore(t, direct)
+	holder := dispatchWriter(t, direct, WithWriterClock(stampsOn(t, fake)))
+	stream, ctx := streamOf(t, holder), testwait.Context(t)
+	var requests []contracts.CIVerifyRequest
+	for i, number := range []string{"131", "132"} {
+		h := head{"example-org", "example-repo", number, heldCommit}
+		putRecord(t, kept, h, func(*State) {})
+		request := contracts.CIVerifyRequest{Head: contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, Revision: uint64(i + 1), Stream: stream}
+		requests = append(requests, request)
+	}
+	hold := func(request contracts.CIVerifyRequest) time.Time {
+		t.Helper()
+		fake.Advance(time.Minute)
+		held := time.UnixMilli(fake.Now().UnixMilli())
+		if marked, err := holder.MarkHeld(ctx, request.Head, request.Revision, stream); err != nil || !marked {
+			t.Fatalf("a hold of request %d: marked %v, %v", request.Revision, marked, err)
+		}
+		return held
+	}
+	known := []time.Time{hold(requests[0]), hold(requests[1])}
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	reader := dispatchWriter(t, testnats.Connect(t, unread.URL()), WithWriterClock(stampsOn(t, fake)))
+	require := func(what string, unreadable bool, want ...time.Time) {
+		t.Helper()
+		places, err := reader.VerifyPlaces(ctx, requests)
+		if errors.Is(err, bus.ErrUnreadableSubject) != unreadable || !unreadable && err != nil {
+			t.Fatalf("%s: error %v, want an unreadable record named: %v", what, err, unreadable)
+		}
+		for i, place := range places {
+			if !place.Held.Equal(want[i]) {
+				t.Errorf("%s: request %d stands at %v, want %v", what, i+1, place.Held, want[i])
+			}
+		}
+	}
+	require("both records read", false, known...)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, Key(requests[0].Head.Owner, requests[0].Head.Repo, requests[0].Head.Number, requests[0].Head.SHA)), -1)
+	for range 2 {
+		hold(requests[0])
+		require("the first record unread", true, known[0], hold(requests[1]))
+	}
+	unread.Heal()
+	healed := []time.Time{hold(requests[0]), hold(requests[1])}
+	require("both records read again", false, healed...)
+}
+
 func TestStoredAtDistinguishesAnUnreadableKeyFromAnOldRevision(t *testing.T) {
 	t.Parallel()
 	direct, cleanup := connectNATS(t)
