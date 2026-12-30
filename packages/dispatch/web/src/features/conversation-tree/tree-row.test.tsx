@@ -19,6 +19,7 @@ import {
   sampleNodes,
   treeNode,
 } from "./tree-fixtures";
+import { TREE_WORDS } from "./tree-words";
 
 const HANDS: RowHands = {
   act: () => undefined,
@@ -246,5 +247,39 @@ test("a requirement, a check and a post carry no fill across the row; only the s
   for (const [kind, id] of Object.entries(rows)) {
     expect(boxPaint(nodes, id, false), `the ${kind} row, not selected`).toEqual([]);
     expect(boxPaint(nodes, id, true), `the ${kind} row, selected`).toEqual(["bg-page-selected"]);
+  }
+});
+
+test("a question whose resolution is null stands open, and a resolution whose parts have the wrong shape closes it with only those parts left out", () => {
+  const id = rowIdOf("ask", IDS.q2);
+  const question = treeNode({ id: IDS.q2, kind: "ask", text: "Which order?" });
+  const closedBy = (resolution: unknown) => {
+    const view = drawnRow([{ ...question, resolution } as unknown as ConversationNode], id);
+    try {
+      const closed = view.container.querySelector("[data-tree-closed]");
+      return {
+        kind: closed?.getAttribute("data-tree-closed"),
+        reason: view.container.querySelector("[data-tree-reason]"),
+        words: closed?.textContent,
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  try {
+    expect(closedBy(null)).toEqual({ kind: undefined, reason: null, words: undefined });
+    expect(closedBy({ at: null, by: null, kind: "declined", reason: null })).toEqual({
+      kind: "declined",
+      reason: null,
+      words: TREE_WORDS.closed.declined,
+    });
+    expect(closedBy({ at: 5, by: { id: 3 }, kind: {}, reason: ["no"] })).toEqual({
+      kind: "resolved",
+      reason: null,
+      words: TREE_WORDS.closed.resolved,
+    });
+  } finally {
+    asks.mockRestore();
   }
 });

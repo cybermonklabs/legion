@@ -8,6 +8,7 @@ import {
   firstLine,
   firstLineIn,
   hereOf,
+  isOpenQuestion,
   isRemoved,
   rowIdOf,
   rowKindOf,
@@ -238,6 +239,38 @@ test("rejecting a requirement takes the checks that serve only it, and leaves a 
   expect(checksServingOnly(tree, R3)).toEqual([]);
   const r1Rejected = assembleTree(withState(nodes, IDS.r1, { state: "rejected" }));
   expect(checksServingOnly(r1Rejected, R3)).toEqual([C2]);
+});
+
+test("a serves, attributes or resolution of the wrong shape costs only that field, and a node of the right shape is the same object", () => {
+  const wrong = (node: ConversationNode, fields: Record<string, unknown>) =>
+    ({ ...node, ...fields }) as unknown as ConversationNode;
+  const nodes = sampleNodes().map((node) => {
+    if (node.id === IDS.c1) return wrong(node, { attributes: null, serves: { 0: "x" } });
+    if (node.id === IDS.c2) {
+      return wrong(node, {
+        attributes: { run: "bun test", when: 1 },
+        serves: [7, `dispatch://requirement/${IDS.r3}`],
+      });
+    }
+    if (node.id === IDS.q2) return wrong(node, { resolution: null });
+    return node;
+  });
+  const tree = assembleTree(nodes);
+  expect(checksServingOnly(tree, R1)).toEqual([]);
+  expect(checksServingOnly(tree, R3)).toEqual([C2]);
+  expect(tree.rows.get(C1)?.node).toMatchObject({ attributes: {} });
+  expect(tree.rows.get(C1)?.node.serves).toBeUndefined();
+  expect(tree.rows.get(C2)?.node).toMatchObject({
+    attributes: { run: "bun test" },
+    serves: [`dispatch://requirement/${IDS.r3}`],
+  });
+  const q2 = tree.rows.get(rowIdOf("ask", IDS.q2));
+  if (q2 === undefined) throw new Error("the tree holds no second question");
+  expect(q2.node.resolution).toBeUndefined();
+  expect(isOpenQuestion(q2)).toBe(true);
+  expect(tree.rows.get(R1)?.node).toBe(
+    nodes.find((node) => node.id === IDS.r1) as ConversationNode
+  );
 });
 
 test("the map lists each root, the rows that hold requirements, and marks what waits: an open question for any reader, a proposal only for a reader who may settle", () => {

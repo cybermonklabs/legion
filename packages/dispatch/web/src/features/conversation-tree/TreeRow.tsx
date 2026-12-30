@@ -362,14 +362,18 @@ function ClosedLine({ closed }: { readonly closed: NodeResolution }): ReactNode 
           data-tree-closed={closed.kind}
         >
           {closedWord(closed.kind)}
-          <span className="group-data-[fit-who]/fit:sr-only">
-            {` ${TREE_WORDS.by} `}
-            <Who actor={closed.by} />
-          </span>
-          <span className="group-data-[fit-when]/fit:sr-only">
-            {" · "}
-            <Timestamp at={closed.at} />
-          </span>
+          {closed.by === undefined ? null : (
+            <span className="group-data-[fit-who]/fit:sr-only">
+              {` ${TREE_WORDS.by} `}
+              <Who actor={closed.by} />
+            </span>
+          )}
+          {closed.at === undefined ? null : (
+            <span className="group-data-[fit-when]/fit:sr-only">
+              {" · "}
+              <Timestamp at={closed.at} />
+            </span>
+          )}
         </span>
       </span>
     </Field>

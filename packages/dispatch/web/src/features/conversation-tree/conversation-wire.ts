@@ -1,18 +1,28 @@
 import type { IssueTreeNode, IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
 
 import { api, type WriteBounds, type WriteRequest } from "../../api/client";
-import type { DisplayTree } from "../../api/types";
+import type { Actor, DisplayTree } from "../../api/types";
 
 export type NodeAnswer = Omit<NonNullable<IssueTreeNode["answer"]>, "text_tree"> & {
   readonly text_tree?: DisplayTree;
 };
 
-export type ConversationNode = Omit<IssueTreeNode, "text_tree" | "answer"> & {
-  readonly text_tree?: DisplayTree;
-  readonly answer?: NodeAnswer;
+export type ResolutionKind = "resolved" | "retracted" | "declined";
+
+export type NodeResolution = Omit<NonNullable<IssueTreeNode["resolution"]>, "at" | "by"> & {
+  readonly at?: string;
+  readonly by?: Actor;
 };
 
-export type NodeResolution = NonNullable<ConversationNode["resolution"]>;
+export type ConversationNode = Omit<
+  IssueTreeNode,
+  "text_tree" | "answer" | "resolution" | "serves"
+> & {
+  readonly text_tree?: DisplayTree;
+  readonly answer?: NodeAnswer;
+  readonly resolution?: NodeResolution;
+  readonly serves?: readonly string[];
+};
 
 export type NodePlace = NonNullable<ConversationNode["on"]>;
 
