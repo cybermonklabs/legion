@@ -722,6 +722,53 @@ func TestCheckHandsTheReplayThePreviousReleasesGoSQL(t *testing.T) {
 		daemon + "/cmd/older/main.go": "package main\n\nimport _ \"example.com/older/store\"\n\nfunc main() {}\n",
 		daemon + "/store/older.go":    "package store\n\nconst forget = `delete from claims where token = $1`\n",
 	}, map[string]string{daemon + "/internal/store/migrations/20990101000000_probe.up.sql": probeChild + "\n"})
+	handed := handedWrites(t)
+	if want := "DELETE on public.claims at " + daemon + "/store/older.go:3:16"; !slices.Contains(handed, want) {
+		t.Errorf("check handed the replay the writes %q, want one %q", handed, want)
+	}
+}
+
+// TestCheckHandsTheReplayThePreviousReleasesEmbeddedSQL runs check itself with -replay on a
+// repository whose previous release embeds a SQL file in a shipped package: the catalog it hands
+// the replay holds that file's write. (The tester's round-4 probe.)
+func TestCheckHandsTheReplayThePreviousReleasesEmbeddedSQL(t *testing.T) {
+	gitRepository(t, map[string]string{
+		daemon + "/go.mod":            "module example.com/older\n\ngo 1.24\n",
+		daemon + "/cmd/older/main.go": "package main\n\nimport _ \"example.com/older/store\"\n\nfunc main() {}\n",
+		daemon + "/store/older.go":    "package store\n\nimport \"embed\"\n\n//go:embed writes.sql\nvar files embed.FS\n\nconst control = `select 1`\n",
+		daemon + "/store/writes.sql":  "delete from claims where token = 1;\n",
+	}, map[string]string{daemon + "/internal/store/migrations/20990101000000_probe.up.sql": probeChild + "\n"})
+	if handed := handedWrites(t); !slices.Contains(handed, "DELETE on public.claims at "+daemon+"/store/writes.sql") {
+		t.Errorf("check handed the replay the writes %q, want the DELETE in store/writes.sql", handed)
+	}
+}
+
+// TestCheckReadsAModuleALocalReplaceMapsOutsideTheDaemonSource runs check itself with -replay on a
+// repository whose previous daemon reaches its own package through a module its go.mod maps to a
+// directory beside packages/daemon, with a shorter path, as packages/envoy is: check reads that
+// directory at the release too, and the daemon's module stays the main one.
+func TestCheckReadsAModuleALocalReplaceMapsOutsideTheDaemonSource(t *testing.T) {
+	gitRepository(t, map[string]string{
+		daemon + "/go.mod":              "module example.com/older\n\ngo 1.24\n\nreplace example.com/kit => ../kit\n",
+		daemon + "/cmd/older/main.go":   "package main\n\nimport _ \"example.com/kit\"\n\nfunc main() {}\n",
+		daemon + "/store/older.go":      "package store\n\nconst forget = `delete from claims where token = $1`\n",
+		"packages/kit/go.mod":           "module example.com/kit\n\ngo 1.24\n",
+		"packages/kit/kit.go":           "package kit\n\nimport _ \"example.com/older/store\"\n",
+		"packages/kit/cmd/kit/main.go":  "package main\n\nimport _ \"example.com/kit/unused\"\n\nfunc main() {}\n",
+		"packages/kit/unused/unused.go": "package unused\n\nconst forget = `truncate claims`\n",
+	}, map[string]string{daemon + "/internal/store/migrations/20990101000000_probe.up.sql": probeChild + "\n"})
+	handed := handedWrites(t)
+	if !slices.Contains(handed, "DELETE on public.claims at "+daemon+"/store/older.go:3:16") {
+		t.Errorf("check handed the replay the writes %q, want the DELETE in store/older.go", handed)
+	}
+	if slices.ContainsFunc(handed, func(write string) bool { return strings.HasPrefix(write, "TRUNCATE") }) {
+		t.Errorf("check handed the replay the writes %q, with the TRUNCATE only the other module's package main reaches", handed)
+	}
+}
+
+// handedWrites runs check with -replay from HEAD~1 to HEAD and lists the writes it hands the replay.
+func handedWrites(t *testing.T) []string {
+	t.Helper()
 	var handed []string
 	replay := runReplay
 	t.Cleanup(func() { runReplay = replay })
@@ -734,8 +781,138 @@ func TestCheckHandsTheReplayThePreviousReleasesGoSQL(t *testing.T) {
 	if err := check(io.Discard, "HEAD~1", "HEAD", true); err != nil {
 		t.Fatal(err)
 	}
-	if want := "DELETE on public.claims at " + daemon + "/store/older.go:3:16"; !slices.Contains(handed, want) {
-		t.Errorf("check handed the replay the writes %q, want one %q", handed, want)
+	return handed
+}
+
+// TestSQLStatementsJudgesEachPieceWhereTheParserFails splits strings into the statements
+// PostgreSQL would run. A piece whose parse fails at its first token is not SQL; one whose parse
+// fails later is unparsed, which the check refuses. A psql meta-command line is not SQL, unless it
+// runs other SQL.
+func TestSQLStatementsJudgesEachPieceWhereTheParserFails(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string][]string{
+		"serving the clone as it was:":                                 nil,
+		"fetch failed":                                                 {"FetchStmt"},
+		"fetch failed; serving the clone as it was: ":                  {"FetchStmt"},
+		"update failed: the claim moved":                               {"unparsed"},
+		"delete from claims where (":                                   {"unparsed"},
+		"do the cleanup now":                                           {"unparsed"},
+		"set local lock_timeout = '1s'; delete from claims":            {"VariableSetStmt", "DeleteStmt"},
+		"begin; delete from claims where token = ?":                    {"TransactionStmt", "unparsed"},
+		"select 1; delete from claims where (":                         {"SelectStmt", "unparsed"},
+		"the claim ended; retry later":                                 nil,
+		"/* a note */ serving the clone":                               nil,
+		"-- a note\nupdate the claim's row":                            {"unparsed"},
+		"delete from claims where token = 1;\n":                        {"DeleteStmt"},
+		"\\echo pruning claims\ndelete from claims where token = 1;\n": {"DeleteStmt"},
+		"\\i prune_claims.sql\nselect 1;\n":                            {"unparsed", "SelectStmt"},
+	} {
+		var got []string
+		for _, statement := range sqlStatements(text) {
+			if statement == nil {
+				got = append(got, "unparsed")
+				continue
+			}
+			got = append(got, strings.TrimPrefix(fmt.Sprintf("%T", statement.GetNode()), "*pg_query.Node_"))
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("sqlStatements(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// TestEmbedPatternsReadsQuotedPathsAsGoDoes splits //go:embed directives as go/build does.
+func TestEmbedPatternsReadsQuotedPathsAsGoDoes(t *testing.T) {
+	t.Parallel()
+	for directive, want := range map[string][]string{
+		"*.up.sql":                     {"*.up.sql"},
+		`"prune claims.sql" bare.sql`:  {"prune claims.sql", "bare.sql"},
+		"`raw name.sql`\tall:fixtures": {"raw name.sql", "all:fixtures"},
+		`"tab\tin.sql"`:                {"tab\tin.sql"},
+		`"unterminated.sql`:            nil,
+		`"joined.sql"next.sql`:         nil,
+	} {
+		if got := embedPatterns(directive); !reflect.DeepEqual(got, want) {
+			t.Errorf("embedPatterns(%q) = %q, want %q", directive, got, want)
+		}
+	}
+}
+
+// TestTheReplayBuildsTheHarnessWhenThePreviousReleaseEmbedsSessionlogMigrations builds the harness
+// database the replay hands the previous release's tests, and none for a release without
+// sessionlog migrations.
+func TestTheReplayBuildsTheHarnessWhenThePreviousReleaseEmbedsSessionlogMigrations(t *testing.T) {
+	t.Setenv("LEGION_TEST_PG_DSN", testdb.ServerDSN(t))
+	migration := embeddedMigration{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000001},
+		SQL: "create table schema_version (version bigint primary key);"}
+	migration.Path = "a.up.sql"
+	dsn, drop, err := replayHarness(io.Discard, replayCatalog{Migrations: []embeddedMigration{migration}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(drop)
+	if dsn == "" {
+		t.Fatal("the replay built no harness database for a previous release with a sessionlog migration")
+	}
+	ctx := pg.InClass(context.Background(), pg.ClassBoot)
+	pool, err := pg.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var versions []int64
+	if err := pool.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select array_agg(version order by version) from schema_version`)).Scan(&versions)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []int64{20990101000001}; !reflect.DeepEqual(versions, want) {
+		t.Errorf("the harness database records %v, want %v", versions, want)
+	}
+	none, dropNone, err := replayHarness(io.Discard, replayCatalog{})
+	if err != nil || none != "" {
+		t.Errorf("replayHarness for a release without sessionlog migrations = %q, %v, want no database", none, err)
+	}
+	if dropNone != nil {
+		dropNone()
+	}
+}
+
+// TestTheReplayHandsThePreviousReleasesTestsTheHarnessDSN reads the environment the replay gives the
+// previous release's tests, where the applier finds the harness database.
+func TestTheReplayHandsThePreviousReleasesTestsTheHarnessDSN(t *testing.T) {
+	t.Parallel()
+	env := replayTestEnv("/bin/checker", "/tmp/migrations", "postgres://harness", 2)
+	for _, want := range []string{replayHarnessDSN + "=postgres://harness", "LEGION_ROLLBACK_APPLIER=/bin/checker",
+		"LEGION_ROLLBACK_MIGRATIONS=/tmp/migrations", "LEGION_ROLLBACK_EXPECTED=2"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("the previous release's tests get %q, want %q in it", env, want)
+		}
+	}
+}
+
+// TestTheApplierOpensTheHarnessDatabaseTheReplayNames opens the database LEGION_ROLLBACK_HARNESS_DSN
+// names, and none when it names none.
+func TestTheApplierOpensTheHarnessDatabaseTheReplayNames(t *testing.T) {
+	ctx := pg.InClass(context.Background(), pg.ClassBoot)
+	t.Setenv(replayHarnessDSN, testdb.PlainDatabase(t, "rollback_harness"))
+	harness, err := openReplayHarness(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if harness == nil {
+		t.Fatal("the applier opened no harness database, though LEGION_ROLLBACK_HARNESS_DSN names one")
+	}
+	defer harness.Close()
+	if err := harness.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		var name string
+		return tx.QueryRow(ctx, pg.Read("select pg_catalog.current_database()")).Scan(&name)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(replayHarnessDSN, "")
+	if none, err := openReplayHarness(ctx); err != nil || none != nil {
+		t.Errorf("the applier with no harness DSN opened %v, %v, want none", none, err)
 	}
 }
 
@@ -744,11 +921,12 @@ func TestCheckHandsTheReplayThePreviousReleasesGoSQL(t *testing.T) {
 func TestTheReplayBuildsTheHarnessDatabaseFromThePreviousSessionlogMigrations(t *testing.T) {
 	t.Parallel()
 	ctx := pg.InClass(context.Background(), pg.ClassBoot)
-	dsn, drop, err := buildHarnessDatabase(ctx, testdb.ServerDSN(t), []embeddedMigration{
-		{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000002}, Path: "b.up.sql", SQL: "alter table log add column body text;"},
-		{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000001}, Path: "a.up.sql",
-			SQL: "create table schema_version (version bigint primary key);\ncreate table log (id integer);"},
-	})
+	later := embeddedMigration{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000002}, SQL: "alter table log add column body text;"}
+	later.Path = "b.up.sql"
+	first := embeddedMigration{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000001},
+		SQL: "create table schema_version (version bigint primary key);\ncreate table log (id integer);"}
+	first.Path = "a.up.sql"
+	dsn, drop, err := buildHarnessDatabase(ctx, testdb.ServerDSN(t), []embeddedMigration{later, first})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1167,6 +1345,39 @@ create table public.claims (token integer primary key, middle integer references
 			older:    []string{"the claim ended; retry later", "update claims set mark = $1 where token = $2"},
 			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
 
+		// A piece the parser cannot read is not SQL when its parse fails at the first token, since
+		// every statement that writes starts with a keyword the parser accepts there. It refuses
+		// when the parse fails later.
+		{name: "an older log message whose first clause parses as FETCH", previous: claimsTable, candidate: probeChild,
+			older:    []string{"fetch failed; serving the clone as it was: "},
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "an older string that starts like an UPDATE and does not parse", previous: claimsTable, candidate: probeChild,
+			older:   []string{"update failed: the claim moved"},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+		{name: "an older DELETE cut off inside a parenthesis", previous: claimsTable, candidate: probeChild,
+			older:   []string{"delete from claims where ("},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+		{name: "an older string that starts like a DO block and does not parse", previous: claimsTable, candidate: probeChild,
+			older:   []string{"do the cleanup now"},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+		{name: "an older string whose DELETE after a statement is cut off inside a parenthesis", previous: claimsTable, candidate: probeChild,
+			older:   []string{"select 1; delete from claims where ("},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+
+		// A function or procedure the older SQL defines runs its body when something calls it.
+		{name: "an older string that defines a PL/pgSQL function and calls it", previous: claimsTable, candidate: probeChild,
+			older:   []string{"create function public.erase_claim() returns void language plpgsql as $$ begin delete from public.claims where token = 1; end $$; select public.erase_claim()"},
+			refusal: []string{"DELETE on public.claims at store/older.go:4:20"}},
+		{name: "an older string that defines a SQL function", previous: claimsTable, candidate: probeChild,
+			older:   []string{"create function public.erase_claim() returns void language sql as 'delete from public.claims where token = 1'"},
+			refusal: []string{"DELETE on public.claims at store/older.go:4:20"}},
+		{name: "an older string that defines a procedure", previous: claimsTable, candidate: probeChild,
+			older:   []string{"create procedure public.erase_claims() language plpgsql as $$ begin truncate public.claims cascade; end $$"},
+			refusal: []string{"TRUNCATE on public.claims at store/older.go:4:20"}},
+		{name: "an older string that defines a function in another language", previous: claimsTable, candidate: probeChild,
+			older:   []string{"create function public.erase_claim() returns void language plperl as $$ 1; $$"},
+			refusal: []string{"a function in language plperl at store/older.go:4:20, which can write any table"}},
+
 		// A foreign key of the parent to itself, or a cycle of foreign keys back to it, cascades an
 		// update of another key into the referenced one.
 		{name: "a parent whose own foreign key cascades a key update into it", previous: selfCascadingClaims, candidate: probeChild,
@@ -1304,6 +1515,27 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 	const storeRecords = versions + "insert into schema_version values (20990101000000);\n"
 	const harnessRecords = versions + "insert into schema_version values (20990101000001);\n"
 	const leftOut = "leaving out 1 embedded migrations its databases record as applied"
+	// bridged is a previous release whose main package imports example.com/bridge, which its go.mod
+	// replaces with dir, and whose package jobs deletes claims; extra adds files.
+	const deleted = "DELETE on public.claims at jobs/jobs.go:3:16"
+	const bridge = "package bridge\n\nimport _ \"example.com/older/jobs\"\n"
+	bridged := func(replace string, extra map[string]string) map[string]string {
+		files := map[string]string{
+			"go.mod":            "module example.com/older\n\ngo 1.24\n\nreplace example.com/bridge => " + replace + "\n",
+			"cmd/older/main.go": mainOf("example.com/bridge", "example.com/older/store"),
+			"store/older.go":    store,
+			"jobs/jobs.go":      "package jobs\n\nconst forget = `delete from claims where token = $1`\n",
+		}
+		maps.Copy(files, extra)
+		return shippedSource(files)
+	}
+	dupMigrations := shippedSource(map[string]string{
+		"cmd/older/main.go":                                        mainOf("example.com/older/internal/store/migrations"),
+		"internal/store/migrations/embed.go":                       strings.Replace(embedding("*.up.sql"), "package store", "package migrations", 1),
+		"internal/store/migrations/20990101000000_recorded.up.sql": "select 1;\n",
+		"internal/store/migrations/20990101000000_other.up.sql":    "delete from claims where token = 1;\n",
+	})
+	const otherPath = "internal/store/migrations/20990101000000_other.up.sql"
 	runReplayRows(t, []replayRow{
 		// The scan reads the non-test files of the packages the main packages import, whatever
 		// their build constraints, and every package when an import of the module matches none.
@@ -1338,6 +1570,61 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"), "store/older.go": store},
 			refusal: []string{"found no go.mod that names a module in the previous daemon's source"}},
 
+		// A module the go.mod maps to a local directory is part of the build: its packages can
+		// import the module's own.
+		{name: "a package a main package reaches through a module a local replace maps", previous: claimsTable, candidate: probeChild,
+			sources: bridged("./bridge", map[string]string{"bridge/go.mod": "module example.com/bridge\n\ngo 1.24\n", "bridge/bridge.go": bridge}),
+			refusal: []string{deleted}},
+		{name: "a package a main package reaches through a module a local replace maps outside the source", previous: claimsTable, candidate: probeChild,
+			sources: bridged("../bridge", map[string]string{"../bridge/go.mod": "module example.com/bridge\n\ngo 1.24\n", "../bridge/bridge.go": bridge}),
+			refusal: []string{deleted}},
+		{name: "a module a local replace maps to a directory the source does not hold", previous: claimsTable, candidate: probeChild,
+			sources: bridged("../bridge", map[string]string{"claimseed/claimseed.go": claimseed}),
+			refusal: []string{seeded}},
+		{name: "a module a replace maps to another module", previous: claimsTable, candidate: probeChild,
+			sources: bridged("example.com/fork v1.0.0", map[string]string{"bridge/go.mod": "module example.com/bridge\n\ngo 1.24\n", "bridge/bridge.go": bridge})},
+		{name: "a module a local replace maps beside the daemon, with a shorter path", previous: claimsTable, candidate: probeChild,
+			sources: map[string]string{
+				"packages/daemon/go.mod":            "module example.com/older\n\ngo 1.24\n\nreplace example.com/kit => ../kit\n",
+				"packages/daemon/cmd/older/main.go": mainOf("example.com/kit", "example.com/older/store"),
+				"packages/daemon/store/older.go":    store,
+				"packages/daemon/jobs/jobs.go":      "package jobs\n\nconst forget = `delete from claims where token = $1`\n",
+				"packages/kit/go.mod":               "module example.com/kit\n\ngo 1.24\n",
+				"packages/kit/kit.go":               "package kit\n\nimport _ \"example.com/older/jobs\"\n",
+			},
+			refusal: []string{"DELETE on public.claims at packages/daemon/jobs/jobs.go:3:16"}},
+
+		// The scan reads a constant whole, also one built from another package's constants, and
+		// refuses SQL joined with a name it cannot resolve.
+		{name: "a constant a reached package builds from another package's constant", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/jobs"),
+				"jobs/jobs.go":   "package jobs\n\nimport \"example.com/older/parts\"\n\nconst forget = parts.Prefix + \"public.claims where token = $1\"\n",
+				"parts/parts.go": "package parts\n\nconst Prefix = \"delete from \"\n"}),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:16"}},
+		{name: "SQL a reached package joins with a constant of a package outside the source", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/jobs"),
+				"jobs/jobs.go": "package jobs\n\nimport \"example.com/other/parts\"\n\nconst forget = \"select 1; \" + parts.Rest\n"}),
+			refusal: []string{"SQL joined with a constant the check cannot resolve at jobs/jobs.go:5:16, which can write any table"}},
+		{name: "a log message a reached package joins with a call", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/jobs"),
+				"jobs/jobs.go": "package jobs\n\nfunc oneLine(text string) string { return text }\n\nvar message = \"fetch failed; serving the clone as it was: \" + oneLine(\"x\")\n\nconst control = `select 1`\n"}),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+
+		// The tester's round-4 rows: an unresolvable import in a reached package that is not a main
+		// package, and a reached package in a directory named for tests.
+		{name: "an import of the module that matches no package, in a package main reaches", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{
+				"cmd/older/main.go":      mainOf("example.com/older/store"),
+				"store/older.go":         "package store\n\nimport _ \"example.com/older/missing\"\n\nconst control = `select 1`\n",
+				"claimseed/claimseed.go": claimseed,
+			}), refusal: []string{"dynamic SQL (EXECUTE) at claimseed/claimseed.go:3:14"}},
+		{name: "a reached package in a directory named for tests", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{
+				"cmd/older/main.go":            mainOf("example.com/older/store", "example.com/older/internal/testpg/seed"),
+				"store/older.go":               store,
+				"internal/testpg/seed/seed.go": "package seed\n\nconst seed = `" + doExecute + "`\n",
+			}), refusal: []string{"dynamic SQL (EXECUTE) at internal/testpg/seed/seed.go:3:14"}},
+
 		// The scan reads the files those packages embed as SQL text.
 		{name: "SQL a reached package embeds", previous: claimsTable, candidate: probeChild,
 			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
@@ -1351,6 +1638,33 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
 				"store/older.go": embedding("prompt.md"), "store/prompt.md": "Read the claim; then stop.\n"}),
 			accepted: []string{"in the 2 Go files and 1 embedded files of the 2 packages"}},
+		{name: "SQL a reached package embeds under a quoted name with a space", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding(`"prune claims.sql"`), "store/prune claims.sql": "delete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/prune claims.sql"}},
+		{name: "SQL a reached package embeds under a backquoted name with a space", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("`prune claims.sql`"), "store/prune claims.sql": "delete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/prune claims.sql"}},
+		{name: "SQL a reached package embeds with a directive in a var block", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go":   "package store\n\nimport \"embed\"\n\nvar (\n\t//go:embed writes.sql\n\tfiles embed.FS\n)\n\nconst control = `select 1`\n",
+				"store/writes.sql": "delete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/writes.sql"}},
+
+		// A psql meta-command ends at the end of its line; the rest of the script is SQL.
+		{name: "an embedded script whose psql meta-command line comes before a DELETE", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("prune.sql"), "store/prune.sql": "\\echo pruning claims\ndelete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/prune.sql"}},
+		{name: "the same embedded script without the meta-command line", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("prune.sql"), "store/prune.sql": "delete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/prune.sql"}},
+		{name: "an embedded script whose psql meta-command includes another file", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("prune.sql"), "store/prune.sql": "\\i prune_claims.sql\nselect 1;\n"}),
+			refusal: []string{"a statement the check cannot parse at store/prune.sql, which can write any table"}},
 
 		// An embedded migration is left out only when the database it migrates records its version,
 		// with the same checksum or text where its schema_version keeps one.
@@ -1384,6 +1698,39 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			candidate: probeChild, sources: sessionlogMigration, refusal: []string{"dynamic SQL (EXECUTE) at " + rolesPath}},
 		{name: "a sessionlog migration without a harness database", previous: claimsTable,
 			candidate: probeChild, sources: sessionlogMigration, refusal: []string{"dynamic SQL (EXECUTE) at " + rolesPath}},
+
+		// The exemption is of a file: a version two files share leaves out only the one whose
+		// recorded checksum matches, and neither without a checksum.
+		{name: "a store migration that shares its recorded version with a file whose checksum matches", candidate: probeChild, sources: dupMigrations,
+			previous: claimsTable + "create table schema_version (version bigint primary key, checksum text);\n" +
+				"insert into schema_version values (20990101000000, '" + fileSHA256("select 1;\n") + "');",
+			refusal: []string{"DELETE on public.claims at " + otherPath}},
+		{name: "two store migrations that share a recorded version without a checksum", candidate: probeChild, sources: dupMigrations,
+			previous: claimsTable + storeRecords, refusal: []string{"DELETE on public.claims at " + otherPath}},
+		{name: "a store migration whose version the store does not record, though it records a later one", candidate: probeChild, sources: storeMigration,
+			previous: claimsTable + versions + "insert into schema_version values (20990101000001);\n",
+			refusal:  []string{"dynamic SQL (EXECUTE) at " + fencePath}},
+		{name: "an embedded file named like a migration outside the migration directories", candidate: probeChild,
+			previous: claimsTable + storeRecords,
+			sources: shippedSource(map[string]string{
+				"cmd/older/main.go":                         mainOf("example.com/older/store"),
+				"store/older.go":                            "package store\n\nimport \"embed\"\n\n//go:embed fixtures\nvar files embed.FS\n\nconst control = `select 1`\n",
+				"store/fixtures/20990101000000_seed.up.sql": doExecute + ";\n",
+			}), refusal: []string{"dynamic SQL (EXECUTE) at store/fixtures/20990101000000_seed.up.sql"}},
+
+		// Only a table named schema_version records versions, as the previous release's sessionlog
+		// requires; a view of the name records none.
+		{name: "a store migration a view named schema_version lists", candidate: probeChild, sources: storeMigration,
+			previous: claimsTable + "create view schema_version as select 20990101000000::bigint as version;\n",
+			refusal:  []string{"dynamic SQL (EXECUTE) at " + fencePath}},
+		{name: "a sessionlog migration a harness view named schema_version lists", previous: claimsTable, candidate: probeChild,
+			sources: sessionlogMigration, harness: "create view schema_version as select 20990101000001::bigint as version;\n",
+			refusal: []string{"dynamic SQL (EXECUTE) at " + rolesPath}},
+		{name: "a store migration a partitioned schema_version records", candidate: probeChild, sources: storeMigration,
+			previous: claimsTable + "create table schema_version (version bigint primary key) partition by range (version);\n" +
+				"create table schema_version_all partition of schema_version default;\n" +
+				"insert into schema_version values (20990101000000);\n",
+			accepted: []string{leftOut}},
 	})
 }
 
