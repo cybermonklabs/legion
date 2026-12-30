@@ -350,7 +350,7 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 
 	m := sh.measure()
 	mark := watch.mark()
-	writeInRoom(t, service, artifactID, "the cleanup ygo commits", noOrigin, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
+	writeInRoom(t, service, artifactID, "the commit with no origin", noOrigin, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 		text := xmlTextWithPrefix(t, fragment, nilOriginParagraph)
 		at := text.Len()
 		return func(txn *crdt.Transaction) { text.Insert(txn, at, " Cleaned up.", nil) }
@@ -369,7 +369,7 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 		t.Fatal("the room did not classify the nil-origin commit, which writes text, as a content change, so this test no longer reaches the credit path")
 	}
 	if commit.credited {
-		t.Errorf("the nil-origin commit credited %v: ygo's own cleanup transaction is nobody's edit (reearth/ygo #284)", commit.authors)
+		t.Errorf("the nil-origin commit credited %v: a commit with no origin is nobody's edit", commit.authors)
 	}
 	after := commit.after
 	if after.creditSeq != before.creditSeq {
@@ -425,7 +425,7 @@ func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 	m := sh.measure()
 	mark := watch.mark()
 	const cleaned = " Cleaned up."
-	writeInRoom(t, service, artifactID, "the cleanup ygo commits under an open write", noOrigin, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
+	writeInRoom(t, service, artifactID, "the commit with no origin under an open write", noOrigin, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 		text := xmlTextWithPrefix(t, fragment, nilOriginParagraph)
 		at := text.Len()
 		return func(txn *crdt.Transaction) {
@@ -447,7 +447,7 @@ func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 		t.Fatal("the room classified the nil-origin commit as a content change, so this test no longer reaches the shadow's credit (unchangedCredit)")
 	}
 	if commit.roomCredited {
-		t.Errorf("the nil-origin commit carries %v for the open write's shadow: ygo's own cleanup transaction is nobody's edit (reearth/ygo #284)",
+		t.Errorf("the nil-origin commit carries %v for the open write's shadow: a commit with no origin is nobody's edit",
 			commit.roomAuthors)
 	}
 	waitForLandedAppends(t, service, artifactID)

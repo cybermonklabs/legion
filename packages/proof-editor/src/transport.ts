@@ -128,8 +128,6 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
 }
 
 const SILENCE_TIMEOUT_MS = 30_000;
-// What a page missed comes in one message, for which the server allows 280 seconds
-// (packages/envoy/internal/dispatch/docs/write_queue.go).
 const LONGEST_ANSWER_TIMEOUT_MS = 300_000;
 
 export function createDocumentConnection({

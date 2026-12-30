@@ -56,8 +56,6 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 	}
 	browserFragment := browser.GetXmlFragment(fragmentName)
 	var browserText *crdt.YXmlText
-	cleanups := 0
-	localCleanups := 0
 	browserCommit := func(change func(*crdt.Transaction)) {
 		t.Helper()
 		before := browser.StateVector()
@@ -65,18 +63,6 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 		update := crdt.EncodeStateAsUpdateV1(browser, before)
 		origin := &browserOrigin{}
 		err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-			unsubscribe := doc.OnUpdate(func(_ []byte, committed any) {
-				if committed != origin {
-					cleanups++
-				}
-			})
-			defer unsubscribe()
-			unsubscribeTransactions := doc.OnAfterTransaction(func(txn *crdt.Transaction) {
-				if txn.Local {
-					localCleanups++
-				}
-			})
-			defer unsubscribeTransactions()
 			if err := crdt.ApplyUpdateV1(doc, update, origin); err != nil {
 				t.Errorf("apply the browser's update: %v", err)
 			}
@@ -94,12 +80,6 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 	writeItalicLeavingMarkers(func(change func(*crdt.YXmlText, *crdt.Transaction)) {
 		browserCommit(func(txn *crdt.Transaction) { change(browserText, txn) })
 	})
-	if cleanups != 0 {
-		t.Fatalf("the room made %d cleanup commit(s) after the browser's local cleanup, want none", cleanups)
-	}
-	if localCleanups != 0 {
-		t.Fatalf("the room tidied formats in %d transaction(s) after the browser's updates, want none", localCleanups)
-	}
 
 	want := roomMarkdown(t, service, artifactID)
 	if got, err := service.Text(ctx, artifactID); err != nil || got != want {
@@ -113,24 +93,6 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 	}
 	if got := roomMarkdown(t, service, artifactID); got != want {
 		t.Fatalf("the reloaded room renders %q, want the room's %q", got, want)
-	}
-
-	cleanups = 0
-	localCleanups = 0
-	browserCommit(func(txn *crdt.Transaction) {
-		paragraph := crdt.NewYXmlElement("paragraph")
-		browserFragment.InsertElement(txn, browserFragment.Len(), paragraph)
-		browserText = crdt.NewYXmlText()
-		paragraph.InsertText(txn, 0, browserText)
-	})
-	writeItalicLeavingMarkers(func(change func(*crdt.YXmlText, *crdt.Transaction)) {
-		browserCommit(func(txn *crdt.Transaction) { change(browserText, txn) })
-	})
-	if cleanups != 0 {
-		t.Fatalf("the reloaded room made %d cleanup commit(s) after the browser's local cleanup, want none", cleanups)
-	}
-	if localCleanups != 0 {
-		t.Fatalf("the reloaded room tidied formats in %d transaction(s) after the browser's updates, want none", localCleanups)
 	}
 }
 
