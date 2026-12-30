@@ -498,6 +498,18 @@ test("an open question names whose turn it is only where it is not the reader's,
   }
 });
 
+test("the outline frame draws no line of whose turn it is: the row's by-line says it, so the card's height does not change with the turn", async () => {
+  const outline = draw(<Body ask={openAsk({ waiting_on: "agent" })} frame="outline" />);
+  try {
+    const body = bodyOf(outline.container);
+    await within(body).findByRole("radio", { name: "Hold" });
+    expect(within(body).queryByTestId("turn-ask-1")).toBe(null);
+    expect(body.querySelector("[data-ask-turn-region] p")).toBe(null);
+  } finally {
+    outline.unmount();
+  }
+});
+
 test("the hand-on list heads its people with Nobody, picked where the ask names nobody and taken by no press", async () => {
   const user = userEvent.setup();
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
