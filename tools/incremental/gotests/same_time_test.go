@@ -129,12 +129,11 @@ func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t *testing.T) {
 
 	name := func(r records) string { return slices.Collect(maps.Keys(r))[0] }
 	hour := uint64(time.Now().Add(-time.Hour).UnixMilli())
-	// after gives what runs in the first checkout after an edit of this way, with one run that took way B so many
-	// milliseconds before the oldest of ten that took way A. The last ten records count. (A run also writes down what the ten
-	// before it used, and so ten count besides the newest. These here began with no record, and have nothing of others.)
+	// after gives what runs in the first checkout after an edit of this way. Before that the test runs there once more and takes
+	// way A, with ten records that took way A, and one that took way B so many milliseconds before the oldest of these. The run
+	// writes down what the last ten before it used, and nothing else says later that a run took way B.
 	after := func(edited string, apart, oldest uint64) []string {
 		t.Helper()
-		files := empty(t, store)
 		all := records{}
 		for i := range uint64(earlierRuns) {
 			one, _ := a.at(t, oldest+i)
@@ -145,10 +144,25 @@ func TestAnEditOfWhatOneOfTwoRunsOfOneMillisecondUsedRunsTheTest(t *testing.T) {
 		if len(all) != earlierRuns+1 {
 			t.Fatalf("%d files of records, want %d", len(all), earlierRuns+1)
 		}
-		for name, data := range all {
-			if err := os.WriteFile(filepath.Join(files, name), data, 0o644); err != nil {
-				t.Fatal(err)
+		took := func() bool {
+			files := empty(t, store)
+			for name, data := range all {
+				if err := os.WriteFile(filepath.Join(files, name), data, 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
+			here.forced = true
+			defer func() { here.forced = false }()
+			here.engine(engine, store)
+			return here.way(engine, store) == "A"
+		}
+		for tries := 0; !took(); tries++ {
+			if tries == 40 {
+				t.Fatal("the test took way A in none of 40 runs")
+			}
+		}
+		if tests, _ := here.engine(engine, store); len(tests) != 0 {
+			t.Fatalf("with no edit these ran: %v, so this test would show nothing", tests)
 		}
 		here.edit("p.go", edited+"() int { return 1 }", edited+"() int { return 2 }")
 		defer here.edit("p.go", edited+"() int { return 2 }", edited+"() int { return 1 }")
