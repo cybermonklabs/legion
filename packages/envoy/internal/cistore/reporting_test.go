@@ -2562,10 +2562,18 @@ func TestAnErasedRecordOfARenameGivesOneAnswer(t *testing.T) {
 
 	t.Run("an old name that only an App row holds still spares a failure", func(t *testing.T) {
 		other := appRunAt(h, "lint", 103, foreign, "success", "15:31")
-		_, st := erased(appRunAt(h, "lint", 102, app, "success", "15:20"), appRunAt(h, "test", 102, app, "success", "15:20"), other)
-		s.wholeListing(HeadListing{Runs: []contracts.CIObservation{appRunAt(h, "test", 101, app, "failure", "15:10"), other}})(&st)
-		if sum := SummaryOf(st); listedRuns(sum)[101].Conclusion != "failure" {
-			t.Fatalf("the report lists %+v with %v replaced; want failed run 101 of test, since run 102 is on record as test and as lint", sum.CheckRunDetails, sum.SupersededRunIDs)
+		reported := func(name string, id uint64, conclusion, at string) contracts.CIObservation {
+			return appRunAt(h, name, id, app, conclusion, at)
+		}
+		posted := func(name string, id uint64, conclusion, at string) contracts.CIObservation {
+			return postedRunAt(h, name, id, conclusion, at)
+		}
+		for _, run := range []func(name string, id uint64, conclusion, at string) contracts.CIObservation{reported, posted} {
+			_, st := erased(run("lint", 102, "success", "15:20"), run("test", 102, "success", "15:20"), other)
+			s.wholeListing(HeadListing{Runs: []contracts.CIObservation{run("test", 101, "failure", "15:10"), other}})(&st)
+			if sum := SummaryOf(st); listedRuns(sum)[101].Conclusion != "failure" {
+				t.Fatalf("the report lists %+v with %v replaced; want failed run 101 of test, since run 102 is on record as test and as lint", sum.CheckRunDetails, sum.SupersededRunIDs)
+			}
 		}
 	})
 

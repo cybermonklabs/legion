@@ -96,6 +96,18 @@ export async function relayHttp(
   });
 }
 
+export function withPolicyAt(asked: string, served: string, answer: Response): Response {
+  const policy = answer.headers.get("content-security-policy");
+  if (policy === null) return answer;
+  const headers = new Headers(answer.headers);
+  headers.set("content-security-policy", policy.replaceAll(served, asked));
+  return new Response(answer.body, {
+    headers,
+    status: answer.status,
+    statusText: answer.statusText,
+  });
+}
+
 function sendableCloseCode(code: number, client: boolean): number | undefined {
   if (code === 1000 || (code >= 3000 && code <= 4999)) return code;
   if (client) return undefined;

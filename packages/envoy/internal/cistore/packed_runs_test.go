@@ -354,6 +354,23 @@ func TestMergingSameTimeCompletionsKeepsTheLaterAttempt(t *testing.T) {
 	}
 }
 
+func TestMergingTheSameCompletionKeepsTheHigherRunCount(t *testing.T) {
+	t.Parallel()
+	const id = "10"
+	listed := Suite{ID: id, AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success",
+		ObservedAt: "2026-11-19T15:02:00Z", LatestRuns: 2, CompletedAttempt: 1, NoPullRequest: true}
+	corrected := listed
+	corrected.LatestRuns, corrected.NoPullRequest = 3, false
+	unknown := listed
+	unknown.LatestRuns = 0
+	a, b, c := State{Suites: map[string]Suite{id: listed}}, State{Suites: map[string]Suite{id: corrected}}, State{Suites: map[string]Suite{id: unknown}}
+	for _, states := range [][]State{{a, b, c}, {b, a, c}, {c, b, a}, {c, a, b}} {
+		if got := MergeStates(states...).Suites[id]; got != corrected {
+			t.Fatalf("merged one completion's counts 2, 3 and none into %+v, want the higher count: %+v", got, corrected)
+		}
+	}
+}
+
 func TestTheLastFormOfAnOverflowedRecordFitsForAnyHeadAKeyCanName(t *testing.T) {
 	t.Parallel()
 	const longestSubject = 4096

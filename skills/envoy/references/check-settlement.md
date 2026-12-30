@@ -31,6 +31,7 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
   Earlier listeners omit each field from every entry.
 - **Check App-pinned rules.** Use `check_runs_by_app` for checks the base branch's rules pin to Apps (`integration_id`), and require a passing run from each named App.
   A newer run from another App can hide a named App's run in `check_runs`.
+  Where a rerun ended and left a job without a result, `check_runs_by_app` can still show another run's pass of that name: read `check_run_details` before you take it.
   Use `check_runs` when `check_runs_by_app` is absent. A run that does not identify the named App does not prove an App-pinned pass.
   Keep the highest ID for each name and App across every settlement, even one stale by the attempt set.
 - **Know when a head publishes.** At least one check must have a positive run ID; a status alone never causes publication.
@@ -56,7 +57,7 @@ Read `check_run_details` before you choose the words or counts of a notice.
    | Only `current` entries, all `passed` | All passed. |
    | Any other readable list | The counts, with failed and cancelled runs first. A `skipped` or `neutral` run is no pass. |
 
-4. **Keep a held run until the settlement accounts for it.** The listener's record of a commit expires a week after its last write, and a new one lists only later runs.
+4. **Keep a held run until the settlement accounts for it.** The listener's record of a commit expires a week after its last write, and a new one can leave out earlier runs.
    A run you hold for the commit is accounted for if `check_run_details` lists its ID or `superseded_run_ids` names it.
    Report any other held run beside the settlement's runs as unresolved.
    Do not work out a replacement from names, attempts, workflow files, higher IDs, `check_runs` or `superseded_settlement`. The listener decides it from facts the settlement does not carry.

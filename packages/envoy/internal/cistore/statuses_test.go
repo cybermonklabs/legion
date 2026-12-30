@@ -448,6 +448,16 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		if !reflect.DeepEqual(payload, todays) {
 			t.Fatalf("with statuses, every other field of the settlement is not today's:\n%s\nwant\n%s", env.Payload, todaysPayload)
 		}
+		long := "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 2 failed; failing statuses: ci/license, test (re-settled)"
+		if want := contracts.OneLineSummary(long); env.PayloadSummary != want || want == long {
+			t.Fatalf("the settlement reads %q, want %q, which is cut", env.PayloadSummary, want)
+		}
+		both := today
+		both.SupersededSettlement = ""
+		both.Statuses = []StatusRef{{"x", "error", "2026-11-17T06:01:00Z"}, {"y", "failure", "2026-11-17T06:01:00Z"}, {"z", "success", "2026-11-17T06:01:00Z"}}
+		if got, want := settledPayloadSummary(both), "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 2 failed; failing statuses: x, y"; got != want {
+			t.Fatalf("a settlement of two failed statuses reads %q, want %q", got, want)
+		}
 	})
 
 	t.Run("through the store and the summary loop", func(t *testing.T) {
