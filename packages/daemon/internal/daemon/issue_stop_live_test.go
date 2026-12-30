@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -32,6 +33,36 @@ func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant
 	var child createdIssue
 	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": title, "parent": parent, "labels": []string{"legion"}}, http.StatusCreated, &child)
 	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
+	token := r.tokenOf(child.Key, claim.RoleArchitect)
+	if !testwait.Holds(40*time.Second, 100*time.Millisecond, func() bool {
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
+				return true
+			}
+		}
+		return false
+	}) {
+		var workflow json.RawMessage
+		err := r.personRead("/api/v2/issues/"+child.Key+"/workflow", &workflow)
+		var parentView json.RawMessage
+		perr := r.personRead("/api/v2/issues/"+parent+"/workflow", &parentView)
+		var lines []string
+		for _, line := range strings.Split(r.logs.String(), "\n") {
+			if strings.Contains(line, child.Key) || strings.Contains(line, "admission") || strings.Contains(line, "admit") {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) > 80 {
+			lines = lines[len(lines)-80:]
+		}
+		var calls []string
+		for _, call := range r.rt.Calls() {
+			calls = append(calls, call.Method+" "+string(call.Spec.Claim)+" "+call.Spec.Issue)
+		}
+		state, _ := json.Marshal(r.d.state())
+		r.t.Fatalf("TRIAL: no launch of %s within 40s\nCHILD WORKFLOW %s (err %v)\nPARENT WORKFLOW %s (err %v)\nCALLS %v\nSTATE %s\nLOG\n%s",
+			token, workflow, err, parentView, perr, calls, state, strings.Join(lines, "\n"))
+	}
 	return child.Key, r.workerOf(child.Key, claim.RoleArchitect)
 }
 
