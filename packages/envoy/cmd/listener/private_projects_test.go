@@ -718,8 +718,8 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	writerSeed, writerPublic := testnats.User(t)
 	staticSeed, staticPublic := testnats.User(t)
 	calloutSeed, calloutPublic := testnats.User(t)
-	static := natsgrant.Listener("private-reader")
-	callout := natsgrant.Listener("private-reader")
+	static := natsgrant.Listener("private-reader", storeWords)
+	callout := natsgrant.Listener("private-reader", storeWords)
 	callout.Publish = append(callout.Publish, natsgrant.PrivateProjectsRead()...)
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: writerPublic, Publish: []string{">"}, Subscribe: []string{">"}},
