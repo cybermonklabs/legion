@@ -4871,25 +4871,24 @@ function InboxBody({
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
           <EmptyState
-            action={
-              emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
-                <Button
-                  onClick={() => {
-                    clearPressed.current = true;
-                    clearFilters();
-                  }}
-                  ref={clearHandOff}
-                >
-                  Clear filters
-                </Button>
-              ) : undefined
-            }
             elementTiming="inbox-content"
             label="Inbox empty state"
             marks={{ [EMPTY_ATTRIBUTE]: "" }}
             message={emptyMessage}
             tabIndex={-1}
-          />
+          >
+            {emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
+              <Button
+                onClick={() => {
+                  clearPressed.current = true;
+                  clearFilters();
+                }}
+                ref={clearHandOff}
+              >
+                Clear filters
+              </Button>
+            ) : undefined}
+          </EmptyState>
         )}
         {doneShowMore}
       </ListFrame>
