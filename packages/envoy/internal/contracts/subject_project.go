@@ -117,14 +117,7 @@ func init() {
 		{family: "notifications.ghostwispr.>", read: noProject},
 		{family: "notifications.whatsapp.>", read: noProject},
 		{family: "notifications.team.>", read: noProject},
-		{family: "notifications.envoy.exceptions.>", read: func(rest []string) (string, string) {
-			_, wrapped := cutExceptions(strings.Join(rest, "."))
-			project, repo, ok := SubjectProject(wrapped)
-			if !ok {
-				return NoProject, ""
-			}
-			return project, repo
-		}},
+		{family: "notifications.envoy.exceptions.>", read: noProject},
 		{family: "notifications.envoy.kept.>", read: func(rest []string) (string, string) {
 			if rest[0] == "daemon" && len(rest) >= 3 {
 				return projectOfToken(rest[1]), ""
@@ -277,6 +270,13 @@ func SubjectProject(subject string) (project, repo string, ok bool) {
 		}
 		_, repo, _ := SubjectProject(wrapped)
 		return private, repo, true
+	}
+	if lead, wrapped := cutExceptions(subject); lead != "" {
+		project, repo, ok = SubjectProject(wrapped)
+		if !ok {
+			return NoProject, "", true
+		}
+		return project, repo, true
 	}
 	for _, row := range subjectProjectRows {
 		if rest, named := familyRest(row.family, subject); named {

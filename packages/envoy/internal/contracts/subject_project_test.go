@@ -406,13 +406,14 @@ func TestPrivateRecordSubjectContracts(t *testing.T) {
 	}
 }
 
-func TestRepeatedExceptionPrefixesReadAsOneAtTheSameCost(t *testing.T) {
+//nolint:paralleltest // testing.AllocsPerRun refuses a parallel test
+func TestRepeatedWrappersReadAsOneAtTheSameCost(t *testing.T) {
 	type reading struct {
 		Project, Repo, Canonical, Filter, Twin string
 		Known, Legacy, Filters, HasTwin        bool
 	}
-	read := func(prefixes int, topic string) (r reading) {
-		lead := strings.Repeat("notifications.envoy.exceptions.", prefixes)
+	read := func(wrapper string, wraps int, topic string) (r reading) {
+		lead := strings.Repeat(wrapper, wraps)
 		r.Project, r.Repo, r.Known = SubjectProject(lead + topic)
 		r.Canonical, r.Legacy = CanonicalTopic(lead + topic)
 		r.Filter, r.Filters = LegacyIssueFilter(lead + topic)
@@ -422,20 +423,24 @@ func TestRepeatedExceptionPrefixesReadAsOneAtTheSameCost(t *testing.T) {
 		}
 		return r
 	}
-	for _, topic := range []string{
+	topics := []string{
 		"notifications.dispatch.issue.INFRA-1.commented", "notifications.dispatch.issue.INFRA.INFRA-1.commented",
 		"notifications.dispatch.issue.*.commented", "notifications.agent.ses_a", "notifications.agent.INFRA.ses_a",
 		"notifications.role.legion-infra-reviewer", "notifications.github.sjawhar.legion.pull.1",
 		"notifications.envoy.kept.role.reviewer", "notifications.team.deploys", "envoy.other", "notifications.", "",
-	} {
-		want := read(1, topic)
-		allowed := testing.AllocsPerRun(5, func() { read(1, topic) }) + 10
-		for _, prefixes := range []int{2, 3, 2000} {
-			if got := read(prefixes, topic); got != want {
-				t.Errorf("%q behind %d prefixes reads as %+v, and as %+v behind one", topic, prefixes, got, want)
-			}
-			if took := testing.AllocsPerRun(5, func() { read(prefixes, topic) }); took > allowed {
-				t.Errorf("%q behind %d prefixes takes %v allocations, more than %v", topic, prefixes, took, allowed)
+		"private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded", "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+	}
+	for _, wrapper := range []string{"notifications.envoy.exceptions.", "private.PRIV.notifications.envoy.exceptions."} {
+		for _, topic := range topics {
+			want := read(wrapper, 1, topic)
+			allowed := testing.AllocsPerRun(5, func() { read(wrapper, 1, topic) }) + 10
+			for _, wraps := range []int{2, 3, 2000} {
+				if got := read(wrapper, wraps, topic); got != want {
+					t.Errorf("%q behind %d times %q reads as %+v, and as %+v behind one", topic, wraps, wrapper, got, want)
+				}
+				if took := testing.AllocsPerRun(5, func() { read(wrapper, wraps, topic) }); took > allowed {
+					t.Errorf("%q behind %d times %q takes %v allocations, more than %v", topic, wraps, wrapper, took, allowed)
+				}
 			}
 		}
 	}

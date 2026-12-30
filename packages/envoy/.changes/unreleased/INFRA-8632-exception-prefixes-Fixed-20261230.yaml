@@ -1,9 +1,9 @@
 kind: Fixed
 body: |-
-  A topic that begins with `notifications.envoy.exceptions.` many times over no longer keeps the
-  listener's processor busy. Each repeat was read by splitting and joining the rest of the topic
-  again, so one topic of 310 KB took 21 seconds. The project, the canonical form and the old form
-  of such a topic stay the same.
+  A topic made of `notifications.envoy.exceptions.`, alone or in turns with `private.<KEY>.`, many
+  times over no longer keeps the listener's processor busy. Each exception prefix was read by
+  splitting and joining the rest of the topic again, so one topic of 310 KB took 21 seconds. The
+  project, the canonical form and the old form of such a topic stay the same.
 time: 2026-12-30T18:20:00Z
 custom:
     Issue: INFRA-8632

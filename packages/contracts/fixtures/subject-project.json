@@ -431,6 +431,42 @@
       "ok": true
     },
     {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.PRIV.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.github.sjawhar.legion.pull.1",
+      "project": "",
+      "repo": "sjawhar/legion",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.private.PRIV.notifications.envoy.exceptions.notifications.agent.INFRA.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    {
+      "subject": "notifications.envoy.exceptions.private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.ACME.notifications.envoy.exceptions.private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "ACME",
+      "repo": "",
+      "ok": true
+    },
+    {
       "subject": "notifications.envoy.kept.role.legion-priv-priv-1-architect",
       "project": "PRIV",
       "repo": "",
@@ -838,6 +874,11 @@
       "legacy": true
     },
     {
+      "topic": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.ses_a",
+      "canonical": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.*.ses_a",
+      "legacy": true
+    },
+    {
       "topic": "notifications.envoy.kept.role.lead-reviewer",
       "canonical": "notifications.envoy.kept.role._.lead-reviewer",
       "legacy": true
@@ -931,6 +972,10 @@
     {
       "canonical": "notifications.envoy.exceptions.notifications.agent.*.ses_a",
       "twin": "notifications.envoy.exceptions.notifications.agent.ses_a"
+    },
+    {
+      "canonical": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.*.ses_a",
+      "twin": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.ses_a"
     },
     {
       "canonical": "notifications.envoy.kept.role.PRIV.lead-reviewer",

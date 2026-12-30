@@ -134,15 +134,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: "notifications.ghostwispr.>", read: none },
   { family: "notifications.whatsapp.>", read: none },
   { family: "notifications.team.>", read: none },
-  {
-    family: "notifications.envoy.exceptions.>",
-    read: (rest) => {
-      const wrapped = subjectProject(cutExceptions(rest.join(".")).wrapped);
-      return wrapped.ok
-        ? { project: wrapped.project, repo: wrapped.repo }
-        : { project: NO_PROJECT };
-    },
-  },
+  { family: "notifications.envoy.exceptions.>", read: none },
   {
     family: "notifications.envoy.kept.>",
     read: (rest) => {
@@ -242,16 +234,37 @@ export function dispatchRecordSubjectParts(subject: string):
 }
 
 export function subjectProject(subject: string): SubjectProject {
-  const wrapped = splitPrivate(subject);
-  if (wrapped !== undefined) {
-    if (
-      wrapped.subject.startsWith(DISPATCH_RECORD_TOPIC_PREFIX) &&
-      dispatchRecordSubjectParts(subject) === undefined
-    ) {
-      return { project: "", repo: "", ok: false };
+  const { topic, project, exception } = unwrap(subject);
+  const read = topic === undefined ? { project: "", repo: "", ok: false } : topicProject(topic);
+  if (project !== undefined) return { project, repo: read.repo, ok: true };
+  return exception && !read.ok ? { project: NO_PROJECT, repo: "", ok: true } : read;
+}
+
+function unwrap(subject: string): { topic?: string; project?: string; exception: boolean } {
+  let topic = subject;
+  let project: string | undefined;
+  let exception = false;
+  for (;;) {
+    const hidden = splitPrivate(topic);
+    if (hidden === undefined) {
+      const { lead, wrapped } = cutExceptions(topic);
+      if (lead === "") return { topic, project, exception };
+      topic = wrapped;
+      exception = true;
+      continue;
     }
-    return { ...subjectProject(wrapped.subject), project: wrapped.project };
+    if (
+      hidden.subject.startsWith(DISPATCH_RECORD_TOPIC_PREFIX) &&
+      dispatchRecordSubjectParts(topic) === undefined
+    ) {
+      return { project, exception };
+    }
+    project ??= hidden.project;
+    topic = hidden.subject;
   }
+}
+
+function topicProject(subject: string): SubjectProject {
   for (const row of SUBJECT_PROJECT_ROWS) {
     const rest = familyRest(row.family, subject);
     if (rest !== undefined) {
