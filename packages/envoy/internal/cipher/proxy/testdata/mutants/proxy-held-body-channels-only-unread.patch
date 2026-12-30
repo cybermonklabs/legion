@@ -1,0 +1,17 @@
+# proxy-held-body-channels-only-unread: the read after a held body is not compared by whether it
+# serves the Legion Slack bot token, so a post whose grant stopped serving that token while its
+# body was held is sent on the checks made for it.
+# must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1279,7 +1279,7 @@
+ 	return before.Type == after.Type &&
+ 		before.GitHubValue == after.GitHubValue &&
+ 		before.Limited == after.Limited &&
+-		before.ChannelsOnly == after.ChannelsOnly
++		true /* MUTANT: the Legion Slack bot token flag is not compared */
+ }
+ 
+ // credentialChanged is the words a request is refused with, 503 GRANT_UNREADABLE, when the values

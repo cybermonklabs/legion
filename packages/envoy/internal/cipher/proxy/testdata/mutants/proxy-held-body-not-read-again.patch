@@ -1,20 +1,24 @@
-# proxy-held-body-not-read-again: the AWS sign path and a Limited Slack post send the values the
-# call started with, with no read after the body they read in whole, so a command that holds the
-# body open past the release checks' refusal still has its call signed or its token swapped.
+# proxy-held-body-not-read-again: a call whose body the proxy reads before it sends - an AWS call it
+# signs, a Slack post, a GitHub GraphQL call, an event subscription's create, a call an operation
+# row checks, a token request - is sent with the values it started with, with no read of its grant
+# after the body, so a command that holds the body open past a refusal of the grant, past its end
+# or past a new key still has its call signed, its token swapped or its exchange made with the
+# values read before.
 # must fail: TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves
+# must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
+# must fail: TestASlotWithdrawnBeforeTheBodyNamesItEndsTheCallWhenItDoes
 # Applied with patch -p1 from a copy.
 
-diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -1111,6 +1111,10 @@
- 		refuse(http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
- 		return requests.AirlockSecret{}, false
- 	}
-+	// MUTANT: the values the request started with are sent, with no read after its body.
-+	if true {
-+		return requests.AirlockSecret{}, true
-+	}
- 	reads, endReads := s.grantReads(r.Context())
- 	defer endReads()
- 	values, err := s.valuesFor(reads, info.grant)
+@@ -447,6 +447,10 @@
+ 	// answers false. A read whose values are of another shape than the ones the request was decided
+ 	// on (sameShape) refuses it (refuseChanged). The caller sends nothing of the values read before.
+ 	afterBody := func(slot string) (requests.AirlockSecret, bool) {
++		// MUTANT: the values the request started with are sent, with no read after its body.
++		if true {
++			return *secret, true
++		}
+ 		read := chosen
+ 		read.slot = slot
+ 		again, ok := s.valuesAfterBody(r, info, read, refuse)

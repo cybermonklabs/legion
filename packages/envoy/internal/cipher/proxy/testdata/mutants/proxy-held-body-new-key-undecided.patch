@@ -1,0 +1,21 @@
+# proxy-held-body-new-key-undecided: a key or federated token that the read after a held body
+# releases in place of the one decided is used without the decision, so an AWS call that already
+# carries the refreshed key id is signed with it, where the rules refuse a call that carries its
+# value.
+# must fail: TestABufferedCallSendsOnlyTheValuesReadAfterItsBody
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -632,10 +632,7 @@
+ 		if !held || refreshed == value {
+ 			return true
+ 		}
+-		if allowed, _ := proxyrules.Decide(rules, grant, refreshed, request); refreshed == "" || !allowed {
+-			refuseChanged()
+-			return false
+-		}
++		// MUTANT: the refreshed value is used without the decision.
+ 		value = refreshed
+ 		return true
+ 	}

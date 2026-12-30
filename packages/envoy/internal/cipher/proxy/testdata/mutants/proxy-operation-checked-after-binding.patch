@@ -5,23 +5,23 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -479,9 +479,6 @@
- 		if graphqlCall.attempted {
+@@ -521,9 +521,6 @@
  			info.route = githubRoute(r.Method, r.URL.Path, graphqlCall)
+ 			bodyRead = true
  		}
 -		if operationRefused() {
 -			return
 -		}
- 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: *secret}
- 		// Attribute each lookup to its installation and to the caller that caused it.
- 		owners := githubOwnerLookup{s: s, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
-@@ -493,6 +490,9 @@
+ 		// The binding asks GitHub whose repository an id names with the tokens of the App's
+ 		// installations (githubOwnerLookup), and the call takes the token of the account the body
+ 		// names, so both are of a read after the body. The account's slot is not known until the
+@@ -546,6 +543,9 @@
  			refuse(refusal.status, refusal.code, refusal.why)
  			return
  		}
 +		if operationRefused() {
 +			return
 +		}
- 		chosen.slot = requests.GitHubSlot(picked.Account)
- 		picked.Installation = secret.GitHubScopes[chosen.slot].InstallationID
- 		account = picked
+ 		// The create of an event subscription names its repository in its body, which the binding
+ 		// read (resourceURLName), and the swap below reads the values again after it.
+ 		bodyRead = bodyRead || eventSubscriptionCreate(r, info.host, s.gitHubAPIHost)
