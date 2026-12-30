@@ -132,7 +132,7 @@ func TestTheRowCheckSeesAPlantedRow(t *testing.T) {
 		want  string
 	}{
 		{"ChanceMeeting", IssueRank, func(row *Row) { row.ChanceMeeting = "" }, "ChanceMeeting"},
-		{"ReachedBy", OwnerLockGate, func(row *Row) { row.ReachedBy = "" }, "ReachedBy"},
+		{"ReachedBy", MeaningVectorsOwner, func(row *Row) { row.ReachedBy = "" }, "ReachedBy"},
 		{"Why", PriorityRank, func(row *Row) { row.Why = "" }, "Why"},
 		{"SQL-only modes removed", PriorityMembers, func(row *Row) { row.SQLModes = nil },
 			"statements and SQL-only modes take 0x1, but Modes is 0x3"},
