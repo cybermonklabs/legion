@@ -253,6 +253,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
 	"DISPATCH_FINAL_METRICS_LOG":                 {"invalid-secret", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
+	"DISPATCH_SESSION_COPY_FORM":                 {"invalid-secret", nil},
 
 	"DISPATCH_REVIEWER_RULES":                         {"invalid-secret", nil},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":              {"invalid-secret", nil},

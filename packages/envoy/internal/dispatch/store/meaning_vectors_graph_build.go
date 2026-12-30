@@ -333,12 +333,16 @@ type graphPass struct {
 }
 
 func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- graphReturn) (graphLaunch, error) {
-	var fillDone, paused bool
-	if err := p.coordinator.QueryRow(ctx, `select done, paused from public.meaning_vectors_fill where singleton`).Scan(&fillDone, &paused); err != nil {
+	var fillDone, paused, skip bool
+	if err := p.coordinator.QueryRow(ctx, `select done, paused, `+meaningVectorPartitionTakesNoGraph+` from public.meaning_vectors_fill where singleton`,
+		graph.Partition).Scan(&fillDone, &paused, &skip); err != nil {
 		return graphLaunch{}, fmt.Errorf("read meaning vector fill: %w", err)
 	}
 	if !fillDone || paused {
 		return graphLaunch{stop: graphStopFill}, nil
+	}
+	if skip {
+		return graphLaunch{}, nil
 	}
 	build := graph.Index
 	table := pgx.Identifier{cmp.Or(build.Schema, "public"), build.Table}.Sanitize()

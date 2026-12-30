@@ -167,6 +167,64 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 	requireMissing(dropped, "with "+strings.Join(dropped, " and ")+" dropped")
 }
 
+// The first form of the filtered count pass's author index served a test of author ->> 'id'
+// (FilteredPassAuthorIDSQL). The build replaces it, and the index it leaves serves the pass and no such
+// test; a query by project and kind can still read it.
+func TestTheFilteredPassAuthorIndexServesNoTestOfAuthorArrowArrowID(t *testing.T) {
+	t.Parallel()
+	store := withoutSearchIndexes(t)
+	ctx := context.Background()
+	const index = "search_items_project_kind_author"
+	const ofOneKind = `select ctid from search_items where kind = 'comment' and author ->> 'id' = 'someone@example.com'`
+	const ofThePass = `select ctid from search_items where project_key = 'CORE' and kind = 'comment' and (` + FilteredPassAuthorIDSQL + `) = 'someone@example.com'`
+	onlyIndex := func() []string {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `select 'drop index ' || c.relname from pg_index i join pg_class c on c.oid = i.indexrelid
+			where i.indrelid = 'search_items'::regclass and not i.indisprimary and c.relname <> $1`, index)
+		if err != nil {
+			t.Fatalf("read the other indexes of search_items: %v", err)
+		}
+		drops, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the other indexes of search_items: %v", err)
+		}
+		return append(drops, `alter table search_items drop constraint search_items_pkey cascade`)
+	}
+	requireServes := func(query, condition string, want bool, when string) {
+		t.Helper()
+		plan := explainWithoutSeqScan(t, store, query, onlyIndex()...)
+		if !strings.Contains(plan, index) {
+			t.Fatalf("%s: the plan reads no %s, so it shows nothing of it:\n%s", when, index, plan)
+		}
+		served := false
+		for line := range strings.Lines(plan) {
+			served = served || strings.Contains(line, "Index Cond:") && strings.Contains(line, condition)
+		}
+		if served != want {
+			t.Fatalf("%s: %s serves %q: %t, want %t:\n%s", when, index, condition, served, want, plan)
+		}
+	}
+	if _, err := store.Pool.Exec(ctx, "create index "+index+" on search_items (project_key, kind, (author ->> 'id'))"); err != nil {
+		t.Fatalf("build the index's first form: %v", err)
+	}
+	requireServes(ofOneKind, "author ->> 'id'", true, "with the first form")
+
+	built, err := store.BuildSearchIndexes(ctx)
+	if want := (SearchIndexBuildResult{Name: index, Outcome: SearchIndexBuilt}); err != nil || !slices.Contains(built, want) {
+		t.Fatalf("the build over the first form returned %+v, %v; want it to hold %+v", built, err, want)
+	}
+	requireSearchIndexesReady(t, store, true, "after the build over the first form")
+	var forms int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from pg_class where relname like $1 || '%'`, index).Scan(&forms); err != nil {
+		t.Fatalf("count the indexes named after %s: %v", index, err)
+	}
+	if forms != 1 {
+		t.Fatalf("%d indexes are named after %s once the first form is replaced, want 1", forms, index)
+	}
+	requireServes(ofOneKind, "author ->> 'id'", false, "with the index of this build")
+	requireServes(ofThePass, FilteredPassAuthorIDSQL, true, "with the index of this build")
+}
+
 // FilteredPassIndexesCurrentSQL holds only while each of the filtered count pass's four indexes is
 // valid, ready and live: the three on search_items the builder builds, and issues_project_status,
 // which a migration builds. Which of the twelve present indexes are built does not change it.

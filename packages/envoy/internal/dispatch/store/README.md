@@ -471,7 +471,10 @@ A file that an agent session owns has no row there, because search is meant to r
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.
 `searchIndexSyncLimit` is a size that a boot can wait for: the builds over 63 MB took 6.3 s.
 `searchIndexes` lists the cheapest index first and the bm25 index over every kind last, because a search of the present on a database that already ranks with BM25 gets the indexes back in that order, in a process that has not yet found them all built.
-The three indexes that the count pass of a [filtered search](#how-a-search-reads-the-vectors) reads come after them, because no other search reads them; a missing one marks no answer `indexes_building`.
+The three indexes that the count pass of a [filtered search](#how-a-search-reads-the-vectors) reads come after them, because no other search needs them; a missing one marks no answer `indexes_building`.
+Their author index holds `author #>> '{id}'`, the same text as `author ->> 'id'`, so that it serves no test of `author ->> 'id'`.
+This matters beside `search_items_author`, the index on the author alone: a word count of one author and one kind reads that index and the words' index together.
+PostgreSQL does not combine two bitmaps that share a condition, and the words' index tests `kind` as well, so a count that took the pass's index for the author would leave out one of the two.
 Keep every concurrent build but the meaning graphs' serial: pg_textsearch 1.5.1's parallel build has defects of its own with HOT chains and with partial indexes, and a parallel build asks the host for a shared-memory segment that a container's 64 MB `/dev/shm` refuses.
 pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so `pg_cancel_backend` and `pg_terminate_backend` can wait for that scan to finish before aborting the build and leaving an INVALID index.
 A stop, restart or failover of the server, a lock wait past the build's bound and the build's own error can also leave an INVALID index, which the next try drops and builds again.
@@ -844,8 +847,37 @@ Each meaning arm tests a graph hit against its live rows inside the walk, before
 Keep these tests beside the hiding triggers, because a changed text keeps its old copy until its new vector replaces it, and a write can run with the triggers disabled.
 Keep `meaningVectorTestNeutral` around a test that compares two columns and around the test of a document's deleted mark: the planner takes the bare test to pass few rows, and then reads and sorts every window in place of the walk, which took 798 ms of a document arm's 1,328 ms.
 
-The default partition can hold multiple projects and has no HNSW graph, so no arm walks it: a project's copies there are read exactly, or, where they are many comment or document windows, left out.
+The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue, ask and message copies there are read exactly at any number, and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
+Above that bound a search leaves the project's copies of the kind out and is marked `meaning_partial`, except a filtered search whose complete count is small enough to read the passing windows by their ids.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
+
+Every database login can read the names, bounds and constraints of all tables, and those of a partition hold its project's key.
+So a project that is private, or whose latest privacy preparation is not cancelled, has no partition, and its vectors stand in the default partition.
+The pass that makes the partitions moves such a project's vectors out to the default partition, and back into a partition once the project may have one.
+Both ways go in steps that commit on their own, and a later pass goes on from the step where one stopped, also after a switch halfway.
+After 5 s on one project a pass looks after the others, in both directions.
+Do not let it stop for the build of a graph: until that build ended, a half-moved private project would keep its key in names, and the moved vectors of a half-moved public one would stay out of reach.
+A walk through a project's vectors passes over those that a writer holds, and the next walk takes them.
+A walk that moved nothing ends the project's turn if more vectors are left than the last step may take: any at all on the way out, and more than a batch on the way back, where the attach takes the rest.
+A later pass goes on. Without that rule the walks would follow each other for as long as the writer holds the vectors, and the pass would not end.
+During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
+`ReadMeaningReach` answers `MeaningReachMoving` for such a project, and each search that reads it in `meaning_vectors` is marked `meaning_partial` with the cause `graph_missing`.
+The search reads the reach of its reader's projects alone, so the mark tells a reader without access nothing of the move.
+Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
+A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
+A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
+Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
+Keep that order, although advisory locks come first elsewhere: every write of the project waits for its owner lock, and none waits for a lock in that mode, which conflicts with a vacuum and with no write.
+The two steps that make a name, the one that makes the table and the attach, take the project's owner lock among them; the detach and the drop of the graphs take none.
+Under that lock the attach moves at most one batch, and with more left it goes back to the batches.
+It counts what is left between that first lock and the owner lock, so that a large project gets its table without waiting and no writer waits for the count.
+Do not count earlier: the count's own lock on the default partition stays until the step commits, and the step would then wait for another server's attach while that one waits for it.
+The statement that moves them counts again under the lock, and moves none if more than a batch is left, because a writer can have committed vectors during the wait.
+Look for the project's vectors in the order of the primary key: the table's statistics are from before the batches, so without `order by` the planner can read the vectors of every other project in the default partition before it finds the few that are left, while the project's writers wait.
+The drop of an emptied partition has the longer limit itself instead, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
+An autovacuum against wraparound is not cancelled, nor is the build of a graph: the step gives up, and a later pass goes on from there.
+So the key of a project made private while its graph is built stands in names until that build ends.
+While a release rolls out, a server of a release without this rule can make the partition again; the next pass of a newer server takes it away.
 
 `select progress_at from meaning_vectors_fill;` answers when the fill's row last changed, by a batch, a pause or a resume: a resume that measures the database's load over a past hour reads it first, to tell whether that hour can hold the fill's own batches.
 `progress_at` records changes of the row alone, not the graph builds that run once the fill is done, or that a pause lets finish.
@@ -868,7 +900,19 @@ Two transactions that lock the same rows in different orders can each hold a row
 An insert of several rows takes their keys in the same order, because another insert of the same key waits for it.
 A statement that locks with `skip locked` waits for no row and needs no order.
 
-Queue an owner repair for every owner that an attach moves, because a delete planned before the attach can miss the moved copy.
+While a vector stands in a detached partition, the triggers that delete or clear its copy, and the repair of its owner, do not reach it.
+So each move compares the vectors with their sources and queues an owner repair where the source or the owner's place in the project is gone.
+On the way out a batch does so for the vectors that it moves, and on the way back the comparison follows the attach.
+A batch out also leaves out a vector whose source is gone or has no vector, because no writer can change that while the batch holds the owner's key.
+Let it leave out a vector for no other reason: a move of an issue to another project and the deletion of a comment take no owner key, so the batch moves those vectors and queues the repair of their owner.
+It first tries the owners' keys, exclusively, and compares in a later statement, because a statement that did both would compare with a snapshot from before the keys.
+On the way out the vectors of an owner whose key a writer holds stay for the next walk: the batch would wait for the copy that the writer has written, while the writer can wait for the key of another owner that the batch holds.
+Every writer of a source takes the owner's key first, and a batch of the owner repair tries it too, so a batch out and a repair leave each other's owner for a later turn.
+On the way back the batches take no owner key and pass over only the rows that another transaction has locked; a repair that waits for such a batch gives way after 100 ms and tries again.
+After the attach nothing moves any more, so the comparison queues each owner whose key it does not get.
+Do not queue every owner that moves: the repair job takes `MeaningVectorOwnerRepairBatch` owners a minute, oldest first, so a large project would hold up the repairs of all others.
+The table `<partition>_unchecked` keeps the place of the comparison on the way back, from the attach to its end, so a stop does not lose it.
+The last step of an attach queues each owner that it moves under its lock, because a delete planned before the attach can miss the moved copy; those are at most the few vectors that were left.
 Queue one for every owner that changes project too, because the delete and clear triggers read only the owner's project and the project that the row names.
 Keep `force_custom_plan` on the sync and the delete and clear triggers of `embeddings`, because a generic plan locks every partition before it prunes them.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and must return at once when no vector was cleared.
@@ -953,11 +997,12 @@ Two waits for a lock may outlast that default: a build's wait for its session lo
 
 A window that repeats an earlier window of its owner word for word is marked `text_repeat`, which leaves it out of its graph, because a search answers one window for each item, so a repeat only takes a place in the walk.
 The mark is a column because it depends on the owner's other windows, which no index predicate can read.
-A move of rows into a new partition must carry the mark, because that partition has no trigger yet that would queue the owner.
+Each move of rows into or out of a partition carries the mark, because a detached partition has no trigger that would queue the owner.
 The marking takes the key of each owner whose marks it changes, because without the key it and a removal of the same document can each hold a row that the other waits for, and PostgreSQL then ends one of them.
 It only tries the key, also before the first graph build, and leaves an owner that a writer holds in `meaning_vectors_repeat_queue` for the repeat pass.
 The gauge `envoy_dispatch_meaning_vector_repeat_queue_rows` has no sample in a process that has run no repeat pass.
-It counts the rows of a project whose first graph is not built yet too: no repeat pass takes them, so they stand until that graph's build has marked the project.
+It counts the rows of a public project whose first graph is not built yet too: no repeat pass takes them, so they stand until that graph's build has marked the project.
+A private project has no graph, so the repeat pass takes its rows.
 
 To drop a graph, for instance to free its disk or to have it built again:
 

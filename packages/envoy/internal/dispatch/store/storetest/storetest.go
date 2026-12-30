@@ -97,6 +97,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1583,12 +1584,14 @@ func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
 }
 
 // RunEager is Run, but before run, once Open's template is resolved, it also makes each of
-// filled's templates, in order, each once, through the entries OpenFilled reads (makeTemplate), so
-// the tests find them made and none pays for them. Under Main the first test that calls OpenFilled
-// pays for its template; under RunEager TestMain pays it. The time moves from that test to
-// TestMain and is not saved: it stays in the package's time, which go test prints beside the
-// package. So a run of one test by name, even one that opens no database, pays for every template
-// RunEager makes, where under Main it pays only for those it asks for. With no filled it is Run.
+// filled's templates, each once, through the entries OpenFilled reads (makeTemplate), so the tests
+// find them made and none pays for them. It makes them beside each other, a template after the one
+// its From names, and at most half of GOMAXPROCS, or two, at a time (makeEagerly). Under Main the
+// first test that calls OpenFilled pays for its template; under RunEager TestMain pays it. The time
+// moves from that test to TestMain and is not saved: it stays in the package's time, which go test
+// prints beside the package. So a run of one test by name, even one that opens no database, pays
+// for every template RunEager makes, where under Main it pays only for those it asks for. With no
+// filled it is Run.
 //
 // Where filled names a template, it opens the admin pool before the tests with TestMain's connect
 // end, as ready would with a test's (openAdmin), so the pool's new connections take it for the
@@ -1604,9 +1607,10 @@ func RunEager(run func() int, filled ...Filled) int {
 }
 
 // RunEagerFrom is RunEager with OpenFrom templates too: once Open's template is resolved it makes
-// each Filled in filled, in order, and each From in from beside them, since a From copies no other
-// template; OpenFrom with the same Key reuses the template without running Migrate again; it uses
-// RunEager's bounds, logging and failure handling, and makes nothing where Run makes nothing.
+// each Filled in filled, as RunEager does, and each From in from beside them, since a From copies
+// no other template; OpenFrom with the same Key reuses the template without running Migrate again;
+// it uses RunEager's bounds, logging and failure handling, and makes nothing where Run makes
+// nothing.
 func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
 	return runPackage(0, 0, func(int) int { return run() }, true, from, filled, nil)
 }
@@ -1652,7 +1656,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 			}
 		}
 		if eager {
-			makeEagerly(raw, from, filled, built)
+			makeEagerly(raw, max(2, runtime.GOMAXPROCS(0)/2), from, filled, built)
 		}
 	}
 	started := time.Now()
@@ -1709,12 +1713,13 @@ func eagerServer() (string, bool) {
 // makeEagerly is the step Run, RunEager, RunEagerFrom and RunEagerBuilt take before the tests, on
 // the server raw names, under TestMain's connect end (testwait.MainGiveUpAt): it resolves Open's
 // template (makeOpen) on the template connection alone, and, where filled, built or from names a
-// template, opens the admin pool, as ready would, and makes each of filled's and then each of
-// built's in order on one goroutine, and each of from's on a goroutine of its own beside them,
-// writing one line to stderr for each; it returns once every one is made or failed. Where the
-// admin pool could not be opened it makes none of them, and each line says why; ready then fails
-// each test that asks with the same error, as under Main.
-func makeEagerly(raw string, from []From, filled []Filled, built []Built) {
+// template, opens the admin pool, as ready would, and makes filled's templates beside each other,
+// at most atOnce of them at a time, built's in order once those are made, and each of from's on a
+// goroutine of its own beside them, writing one line to stderr for each; it returns once every one
+// is made or failed. filled names each Key once. Where the admin pool could not be opened it makes
+// none of them, and each line says why; ready then fails each test that asks with the same error,
+// as under Main.
+func makeEagerly(raw string, atOnce int, from []From, filled []Filled, built []Built) {
 	end, bounded := testwait.MainGiveUpAt()
 	// Its error stays in Open's entry, for each test that asks; resolveOpen wrote its line.
 	_, _ = makeOpen(end, bounded)
@@ -1737,15 +1742,27 @@ func makeEagerly(raw string, from []From, filled []Filled, built []Built) {
 		}
 		fmt.Fprintf(os.Stderr, "storetest: template %q made in %s\n", key, took)
 	}
-	// Open's template is resolved above; a filled template copies it, a Built copies it, template1
-	// or the Built its From field names, and a From copies the empty template, so the filled and
-	// then the Built templates are made in order on one goroutine and each From on one of its own
-	// beside them. makeTemplate makes each key once, whichever goroutine asks first.
-	var making sync.WaitGroup
-	making.Go(func() {
-		for _, each := range filled {
+	// A template that waits for the one its From names holds no slot, so the slots go to templates
+	// that can be made.
+	ended := make(map[string]chan struct{}, len(filled))
+	for _, each := range filled {
+		ended[each.Key] = make(chan struct{})
+	}
+	slots := make(chan struct{}, atOnce)
+	var filling, making sync.WaitGroup
+	for _, each := range filled {
+		filling.Go(func() {
+			defer close(ended[each.Key])
+			if each.From != nil && ended[each.From.Key] != nil {
+				<-ended[each.From.Key]
+			}
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			made(each.Key, func() (string, error) { return makeFilled(each, end, bounded) })
-		}
+		})
+	}
+	making.Go(func() {
+		filling.Wait()
 		for _, each := range built {
 			made(each.Key, func() (string, error) { return makeBuilt(each, end, bounded) })
 		}

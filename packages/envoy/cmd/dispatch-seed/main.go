@@ -20,7 +20,8 @@
 // (graphcensus.BackfillObjects) nor that repair acts on a seeded row. No block ask names its issue's
 // spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
 // and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
-// creates each project's partition after creating its projects and before writing vectors, so the
+// creates the partition of each project that may have one (expert-press has two private projects,
+// which have none) after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
 // step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
 // passes the seed does not settle. A serving process runs the text tree fill, the refs forms index,

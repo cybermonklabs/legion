@@ -258,23 +258,6 @@ func TestAnAuthorsHiddenMatchesMoveNoReadAndNoScore(t *testing.T) {
 		controlPlan, func(tb testing.TB) { requireAuthorBody(tb, "the control", controlPlan, "comment", true) })
 }
 
-func indexesOfAuthors(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select c.relname from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = 'search_items'::regclass and pg_get_indexdef(i.indexrelid) like '%author%' order by 1`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(names, store.SearchAuthorIndex) {
-		t.Fatalf("the indexes of search_items that hold the author are %v, want %s among them", names, store.SearchAuthorIndex)
-	}
-	return names
-}
-
 func requireCountReads(tb testing.TB, name string, plan json.RawMessage, most float64) {
 	tb.Helper()
 	var rows float64
@@ -314,11 +297,9 @@ func TestAnAuthorsCountReadsTheAuthorsItemsAndNotEveryHit(t *testing.T) {
 	}
 	requireCountReads(t, "the count of bob's matches", explain(), theirs)
 
-	for _, index := range indexesOfAuthors(t, database) {
-		dropSearchIndex(t, database, index)
-	}
+	dropSearchIndex(t, database, store.SearchAuthorIndex)
 	control := explain()
-	explaintest.RequireControlFails(t, "the count without an index that holds the author", "the control",
+	explaintest.RequireControlFails(t, "the count without "+store.SearchAuthorIndex, "the control",
 		"a count that read bob's items from one that read every hit of the word",
 		control, func(tb testing.TB) { requireCountReads(tb, "the control", control, theirs) })
 }

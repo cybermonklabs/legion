@@ -1770,11 +1770,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
-		countStarted := clock.Now()
-		read, err = countBM25(ctx, tx, parameters, read)
-		if parameters.bm25Count() != "" {
-			trace.recordPart(searchStepCount, clock.Now().Sub(countStarted), outcome(err))
-		}
+		read, err = countBM25Recorded(ctx, tx, parameters, read, outcome)
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
@@ -1901,11 +1897,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
-		countStarted := boundClock.Now()
-		read, err = countBM25(ctx, tx, parameters, read)
-		if parameters.bm25Count() != "" {
-			SearchTraceOf(ctx).recordPart(searchStepCount, boundClock.Now().Sub(countStarted), outcome(err))
-		}
+		read, err = countBM25Recorded(ctx, tx, parameters, read, outcome)
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
