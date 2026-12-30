@@ -43,6 +43,11 @@ For a spec you add or change, run the Bazel target that owns it at the proposed 
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
 
+`bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index that `e2e/tools/lane-cost.ts` and `e2e/tools/selection-replay.ts` read with `--population`: each target that runs a browser spec, with its label, identity tags, stack (`real` when its data holds the Dispatch server's binaries, else `stub`), Playwright projects and spec files, and each spec file with the targets that run it or the reason none does.
+`e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target that runs a spec.
+`//packages/dispatch:spec_targets_test` fails on a spec file that no target runs and that names no reason in `e2e_population`'s `on_demand`, and on a target that runs no spec.
+A target that lists spec files and runs none, such as `e2e_cross_build_roster`, goes in `e2e_population`'s `discovery`: the index names it apart, with no project, and it covers no spec file.
+
 Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once:
 
 ```bash
@@ -89,9 +94,10 @@ mkdir -p "$TMPDIR/doc-links/head" &&
 ```
 
 The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
-`DOC_LINKS_OUT` is an absolute output directory; `DOC_LINKS_BASE` names the base ledger in head mode.
+`DOC_LINKS_OUT` names an absolute output directory.
+`DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/4`).
+For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/dispatch-doc-links.md) in a checkout with complete Git history so the driver can identify legacy destinations.
 No browser group runs the driver (`e2e/browser-step-specs.bzl`).
-The target `//packages/dispatch:e2e_doc_links_on_request` runs it on request through a full shard's command, and passes `DOC_LINKS_MODE`, `DOC_LINKS_OUT`, `DOC_LINKS_BASE` and `DOC_LINKS_COMMIT` through: `bazel test //packages/dispatch:e2e_doc_links_on_request --test_timeout=3600 --test_env=DOC_LINKS_MODE=base --test_env=DOC_LINKS_OUT=<absolute directory> --sandbox_writable_path=<that directory>`.
 
 ## Projects
 

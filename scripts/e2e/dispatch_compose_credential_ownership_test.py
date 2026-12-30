@@ -31,6 +31,7 @@ class DockerTransport:
         self.sequence = 0
         self.queries = []
         self.fail_psql = False
+        self.dispatch_template = "dispatch_shared_v1_0123456789abcdef_0123456789ab\n"
         self.uncertain_create = set()
         self.uncertain_volume = set()
         self.fail_start = set()
@@ -39,6 +40,8 @@ class DockerTransport:
         self.exec_error = None
         self.uncertain_stage = False
         self.fail_inspect = False
+        self.stop_leaves_running = False
+        self.stop_times_out = False
         self.fail_compose = False
         self.uncertain_compose = False
         self.fail_remove = set()
@@ -80,6 +83,8 @@ class DockerTransport:
             return self.compose(arguments[1:])
         if arguments[0] == "psql":
             self.queries.append((arguments, kwargs["env"]))
+            if "-At" in arguments:
+                return self.result(arguments, stdout=self.dispatch_template)
             return self.result(arguments, 2 if self.fail_psql else 0, stderr="psql: error: Connection refused\n" if self.fail_psql else "")
         return REAL_RUN(arguments, **kwargs)
 
@@ -131,7 +136,10 @@ class DockerTransport:
             value = self.find(arguments[-1])
             if value is None:
                 return self.result(arguments, 1, stderr="No such container\n")
-            value["State"]["Running"] = False
+            if self.stop_times_out:
+                raise subprocess.TimeoutExpired(arguments, 1)
+            if not self.stop_leaves_running:
+                value["State"]["Running"] = False
             return self.result(arguments)
         if operation == "rm":
             missing = False
@@ -144,6 +152,8 @@ class DockerTransport:
                     continue
                 if reference in self.fail_remove:
                     return self.result(arguments, 1, stderr="fixture removal failed\n")
+                if value["State"]["Running"] and "--force" not in arguments:
+                    return self.result(arguments, 1, stderr="cannot remove a running container\n")
                 if value["Name"].lstrip("/") == self.proof.stage:
                     self.stage_present_at_removal.append(Path(self.proof.stage_path).exists())
                 self.removed_containers.append(reference)
@@ -305,6 +315,36 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.assertIn(self.proof.nats_volume, self.backend.volumes)
         self.cleanup()
         self.assertEqual(self.backend.volumes, {})
+
+    def test_delayed_container_removal_allows_owned_volume_and_staging_cleanup(self):
+        volume = self.proof.nats_volume
+        self.proof.create_volume(volume)
+        container = self.proof.create("nats", "fixture", "--mount", f"type=volume,source={volume},target=/data")
+        self.proof.start(container)
+        self.proof.stage_tokens()
+        identity = self.proof.container_ids[container]
+        clock = self.proof.started + 36
+
+        def run(arguments, **kwargs):
+            nonlocal clock
+            if arguments[:4] == ["docker", "rm", "--force", "--volumes"] and identity in arguments:
+                delay = 3
+                timeout = kwargs["timeout"]
+                clock += min(delay, timeout)
+                if timeout < delay:
+                    raise subprocess.TimeoutExpired(arguments, timeout)
+            if arguments[:3] == ["docker", "volume", "rm"] and volume in arguments and container in self.backend.containers:
+                return self.backend.result(arguments, 1, stderr="volume is in use\n")
+            return self.backend.run(arguments, **kwargs)
+
+        with mock.patch.object(LIVE.time, "monotonic", side_effect=lambda: clock), \
+                mock.patch.object(LIVE.subprocess, "run", side_effect=run):
+            self.cleanup()
+
+        self.assertEqual(self.proof.cleanup_errors, [])
+        self.assertEqual(self.backend.containers, {})
+        self.assertEqual(self.backend.volumes, {})
+        self.assertFalse(Path(self.proof.stage_path).exists())
 
     def test_uncertain_volume_acquisition_reconciles_marker(self):
         self.backend.uncertain_volume.add(self.proof.nats_volume)
@@ -621,24 +661,90 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.assertIn(second_id, self.backend.removed_containers)
         self.assertIs(self.backend.containers.get(foreign_name), foreign)
 
-    def test_databases_are_created_with_the_password_only_in_the_environment(self):
+    def test_stop_refuses_removal_while_owned_dispatch_is_running(self):
+        self.configure_compose()
+        name, _ = self.proof.start_dispatch("admitted", self.proof.token_directory)
+        identity = self.proof.container_ids[name]
+        self.backend.stop_leaves_running = True
+
+        with self.refused("removing owned Compose Dispatch exited with status 1"):
+            self.proof.stop_dispatch("admitted")
+
+        self.assertTrue(self.backend.containers[name]["State"]["Running"])
+        self.assertEqual(self.proof.container_ids[name], identity)
+        self.cleanup()
+        self.assertNotIn(name, self.backend.containers)
+        self.assertEqual(self.backend.removed_containers, [identity])
+
+    def test_expired_stop_budget_preserves_owned_dispatch_for_cleanup(self):
+        self.configure_compose()
+        name, _ = self.proof.start_dispatch("admitted", self.proof.token_directory)
+        identity = self.proof.container_ids[name]
+        with mock.patch.object(LIVE.time, "monotonic", return_value=self.proof.deadline):
+            with self.refused("the bounded live-proof budget expired"):
+                self.proof.stop_dispatch("admitted")
+        self.assertTrue(self.backend.containers[name]["State"]["Running"])
+        self.assertEqual(self.proof.container_ids[name], identity)
+        self.cleanup()
+        self.assertNotIn(name, self.backend.containers)
+        self.assertEqual(self.proof.cleanup_errors, [])
+
+    def test_timed_out_stop_preserves_owned_dispatch_for_cleanup(self):
+        self.configure_compose()
+        name, _ = self.proof.start_dispatch("admitted", self.proof.token_directory)
+        identity = self.proof.container_ids[name]
+        foreign_name = self.proof.project + "-unowned"
+        foreign = self.backend.container(foreign_name, {"com.docker.compose.project": self.proof.project})
+        foreign["State"]["Running"] = True
+        self.backend.stop_times_out = True
+
+        with self.refused("stopping owned Compose Dispatch exceeded the remaining budget"):
+            self.proof.stop_dispatch("admitted")
+
+        self.assertEqual(self.proof.container_ids[name], identity)
+        self.assertTrue(self.backend.containers[name]["State"]["Running"])
+        self.assertNotIn("stopped-admitted", self.proof.summaries)
+        self.cleanup()
+        self.assertNotIn(name, self.backend.containers)
+        self.assertEqual(self.backend.removed_containers, [identity])
+        self.assertIs(self.backend.containers.get(foreign_name), foreign)
+        self.assertTrue(foreign["State"]["Running"])
+        self.assertEqual(self.proof.cleanup_errors, [])
+
+    def test_databases_clone_only_dispatch_and_keep_the_password_in_the_environment(self):
         self.prepare_until_databases()
         self.backend.fail_psql = False
         self.proof.create_databases()
-        arguments, environment = self.backend.queries[-1]
+        lookup, (arguments, environment) = self.backend.queries[-2:]
         broker, dispatch = ("dcc_" + owner + "_" + self.proof.run_id for owner in ("broker", "dispatch"))
         self.assertEqual(
             [value for option, value in zip(arguments, arguments[1:]) if option == "-c"],
-            ['CREATE DATABASE "' + broker + '"', 'CREATE DATABASE "' + dispatch + '"'],
+            [
+                'CREATE DATABASE "' + broker + '"',
+                'CREATE DATABASE "' + dispatch + '" TEMPLATE "dispatch_shared_v1_0123456789abcdef_0123456789ab" STRATEGY FILE_COPY',
+            ],
         )
-        self.assertIn(self.server_url.replace(":ci@", "@"), arguments)
-        self.assertFalse([argument for argument in arguments if argument == "ci" or ":ci@" in argument])
-        self.assertEqual(environment["PGPASSWORD"], "ci")
+        for command, command_env in (lookup, (arguments, environment)):
+            self.assertIn(self.server_url.replace(":ci@", "@"), command)
+            self.assertFalse([argument for argument in command if argument == "ci" or ":ci@" in argument])
+            self.assertEqual(command_env["PGPASSWORD"], "ci")
         self.assertEqual(self.proof.broker_dsn, self.server_url.replace("/postgres?", "/" + broker + "?"))
         self.assertEqual(
             self.proof.dispatch_dsn,
             self.server_url.replace("/postgres?", "/" + dispatch + "?") + "&application_name=credential-proof$DCC_LITERAL",
         )
+
+    def test_missing_or_ambiguous_snapshot_refuses_before_database_creation(self):
+        self.prepare_until_databases()
+        self.backend.fail_psql = False
+        for output in ("", self.backend.dispatch_template * 2, "not-a-prepared-template\n"):
+            with self.subTest(output=output):
+                self.backend.dispatch_template = output
+                self.backend.queries.clear()
+                with self.refused("PostgreSQL has no unique prepared Dispatch template"):
+                    self.proof.create_databases()
+                self.assertEqual(len(self.backend.queries), 1)
+                self.assertIn("-At", self.backend.queries[0][0])
 
     def test_recorded_runtime_error_is_kept_when_docker_cannot_run_a_command_in_dispatch(self):
         name = self.proof.project + "-dispatch-1"

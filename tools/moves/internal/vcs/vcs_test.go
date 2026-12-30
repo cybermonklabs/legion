@@ -58,7 +58,7 @@ func TestWholeSplitRecoveryNext(t *testing.T) {
 					t.Fatalf("Next has no recovery command %q:\n%s", apply, next)
 				}
 				if tc.formatting {
-					for _, step := range []string{"buildozer", "Gazelle", "buildifier", "Formatting left pending by a patch conflict"} {
+					for _, step := range []string{"buildozer", "Gazelle", "buildifier", "biome", "Formatting left pending by a patch conflict"} {
 						if !strings.Contains(next, step) {
 							t.Fatalf("Next omits pending formatting step %q:\n%s", step, next)
 						}

@@ -159,7 +159,11 @@ func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *even
 
 const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`
 
-func lockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
+// LockRepositoryHeadWrites takes, in tx, the lock of each of repositories that a write of a pull
+// request's head shares and the write of the repository's default branch holds alone, to tx's end.
+// The default branch's write then takes owner locks, so a transaction that takes this lock and owner
+// locks takes this lock first, and before LockPullRequestHead's.
+func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
 	return store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock_shared(`+repositoryBranchLockKey+`)
 		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`, repositories)
@@ -196,7 +200,8 @@ func recordRepositoryBranch(ctx context.Context, pool *store.Pool, broker *event
 func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events.Broker, repo, branch string, readAt time.Time,
 	writeWindow func(context.Context, pgx.Tx) (bool, error),
 ) error {
-	ctx, cancel := context.WithTimeout(ctx, repositoryBranchWriteLimit)
+	// The branch decides which merges deliver, for issues that a request which learns it does not see, too.
+	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
 	defer cancel()
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {

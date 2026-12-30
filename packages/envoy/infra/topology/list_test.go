@@ -62,7 +62,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, 3, privateProjects.Replicas)
 	require.NotEmpty(t, privateProjects.Owner)
 	require.Empty(t, privateProjects.Consumers)
-	ci := listed.Stores[4]
+	ci := listed.Stores[5]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, "stream", ci.Kind)
 	require.Equal(t, "72h0m0s", ci.MaxAge)
@@ -150,7 +150,7 @@ func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
 	require.Equal(t, 0, command.Command(t.Context(), []string{"list", "--json"}, &stdout, &stderr), stderr.String())
 	var listed listing
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed), stdout.String())
-	ci := listed.Stores[4]
+	ci := listed.Stores[5]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, int64(134_836_387_840), ci.MaxBytes)
 	jobsAlone := topology.Declared()

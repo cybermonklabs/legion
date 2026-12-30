@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -163,15 +164,6 @@ const (
 	IntentRefused = "refused"
 )
 
-// IntentPostKinds, IntentReasons and IntentStates are every value the post_kind, reason and state
-// checks of delivery_intents allow (migration 20261222210717_delivery_intents), which store's
-// TestEveryEnumerationCheckMatchesItsGoSet holds to these sets.
-var (
-	IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
-	IntentReasons   = []string{IntentReasonMention, IntentReasonDirect, IntentReasonBroadcast}
-	IntentStates    = []string{IntentPending, IntentSent, IntentQueued, IntentKept, IntentFailed, IntentRefused}
-)
-
 // DeliveryIntentInsertColumns is the delivery_intents column list every writer of an intent
 // inserts: the six delivery writers of internal/dispatch/api and the outbox's adoption of an
 // attempt a build before the delivery intents left. The remaining columns take their defaults -
@@ -197,6 +189,8 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // send window passed before publication. The carrying event backs off and counts another attempt.
 type IntentOutcome struct {
 	LeftToLaterRelease bool
+
+	Unsent bool
 
 	Settled           bool
 	State             string
@@ -281,9 +275,22 @@ type SendTurn struct {
 	sent     bool
 }
 
+// ErrRelayUnsent marks an error a relay (RelayFunc) answers before it sent anything, to the
+// listener or on Dispatch's own queue: the relay made no send.
+var ErrRelayUnsent = errors.New("delivery intent relay: no send was made")
+
+// RelayUnsent is err marked ErrRelayUnsent, the answer of a relay that made no send; an err that
+// carries the mark already is returned as it is.
+func RelayUnsent(err error) error {
+	if errors.Is(err, ErrRelayUnsent) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrRelayUnsent, err)
+}
+
 // ErrSendTurnStopped is what Await answers once an earlier turn of its chain was released as not
-// sent: the relay behind it makes no send.
-var ErrSendTurnStopped = errors.New("delivery intent relay: an earlier intent on its chain did not send, so this one did not either")
+// sent: the relay behind it makes no send (ErrRelayUnsent).
+var ErrSendTurnStopped = RelayUnsent(errors.New("an earlier intent on its chain did not send, so this one did not either"))
 
 // NewSendTurn is the turn of an intent whose chain relays after as the turn of the intent before
 // it, nil for the first intent of the chain.
