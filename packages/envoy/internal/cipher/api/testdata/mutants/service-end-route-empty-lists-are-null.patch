@@ -1,0 +1,14 @@
+# service-end-route-empty-lists-are-null: an end that met nothing answers null for its lists.
+# package: ./internal/cipher/api/
+# must fail: TestTheOperatorEndsAPodOrAnAccount
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -200,7 +200,7 @@
+ }
+ 
+ func meetsOf(met enroll.Inspection) natsEndMeets {
+-	meets := natsEndMeets{LauncherLogins: []natsEndLogin{}, PaneRegistrations: []natsEndHolder{}, EnrollmentsEnded: met.Enrollments}
++	meets := natsEndMeets{EnrollmentsEnded: met.Enrollments}
+ 	for _, login := range met.Logins {
+ 		meets.LauncherLogins = append(meets.LauncherLogins, natsEndLogin{ID: login.ID.String(), RunningSessions: login.Sessions})
+ 	}
