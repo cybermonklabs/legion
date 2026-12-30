@@ -779,11 +779,12 @@ func TestAnOlderClientIsToldAgainAfterAnAnswerThatDidNotReachIt(t *testing.T) {
 				var standIn *sessionStandIn
 				if path.unchanged {
 					standIn = rig.attach(t, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
-					rig.comeBack(t, expiryReturn{})
+					rig.requireGaps(t, "before any mail left", expiryReturn{}, false, false)
 				}
 				lost := rig.store(t, rig.inbox())
 				if standIn != nil {
 					standIn.receive(t, 1)
+					rig.awaitStartJudged(t)
 				}
 				rig.pass(t, walkedAge)
 				rig.ageOut(t, lost)
