@@ -2205,9 +2205,9 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			forged.Expires = list.token.Expires.Add(-2 * continuation.Life)
 			target := withToken(t, list.target, list.token, forged)
 			refused(t, 7, "a past expiry re-encoded against its live row on "+route.name, member, target, http.StatusGone, apicode.PageTokenExpired)
+			fenced = nil
 			apitest.ExpireContinuation(t, database, list.token.ID)
 			api.MaintenancePassForTest(ctx, database.Pool)
-			fenced = nil
 			var rows, keyRows int
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from issue_continuations where id = $1::uuid),
