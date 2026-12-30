@@ -425,12 +425,12 @@ func NewAsOfRig(t *testing.T) *AsOfRig {
 func NewTracedAsOfRig(t *testing.T, serving TestServerOptions) *AsOfRig {
 	t.Helper()
 	statements := &MarkedStatements{}
-	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
+	rig := NewAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
 	rig.Statements = statements
 	return rig
 }
 
-func newAsOfRigOn(t *testing.T, database *store.Store, serving TestServerOptions) *AsOfRig {
+func NewAsOfRigOn(t *testing.T, database *store.Store, serving TestServerOptions) *AsOfRig {
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	serving.Store = database
