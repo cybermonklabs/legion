@@ -77,22 +77,30 @@ func PlanReplace(ctx context.Context, q store.Queryer, fromKind, fromID string, 
 	return PlanReplaceFrom(held, fromKind, fromID, found, insertedAt), nil
 }
 
-func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) ([]Target, error) {
-	held, err := scanTargets(q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds))
+// HeldTargets is what the stored references of a text point at, those that its writer may not see among them: a write
+// that did not find one would leave its row.
+func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) (held []Target, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) (err error) {
+		held, err = scanTargets(q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds))
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read references: %w", err)
 	}
 	return held, nil
 }
 
-func QueueHeldTargets(b *pgx.Batch, fromKind, fromID string, held *[]Target) {
-	b.Queue(heldTargetsStatement, fromKind, fromID, nodeKinds).Query(func(rows pgx.Rows) error {
-		targets, err := scanTargets(rows, nil)
-		if err != nil {
-			return fmt.Errorf("read references: %w", err)
-		}
-		*held = targets
-		return nil
+// QueueHeldTargets puts the read of HeldTargets on b, a batch that its caller sends on tx.
+func QueueHeldTargets(ctx context.Context, tx pgx.Tx, b *pgx.Batch, fromKind, fromID string, held *[]Target) error {
+	return store.QueueReadAsOwner(ctx, tx, b, store.OwnerWritesTextReferences, func(b *pgx.Batch) {
+		b.Queue(heldTargetsStatement, fromKind, fromID, nodeKinds).Query(func(rows pgx.Rows) error {
+			targets, err := scanTargets(rows, nil)
+			if err != nil {
+				return fmt.Errorf("read references: %w", err)
+			}
+			*held = targets
+			return nil
+		})
 	})
 }
 
@@ -344,7 +352,17 @@ const CountedChangeLimit = 100
 
 var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 
-func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (model.ReferenceChanges, error) {
+// CountedChanges is what a write's event says of the targets in changed. It reads them under rule, as the tables' owner,
+// so the stored event names each one, whoever wrote. A reader's copy of the event leaves out what that reader may not see.
+func CountedChanges(ctx context.Context, q store.Queryer, rule store.OwnerRule, changed []Target) (changes model.ReferenceChanges, err error) {
+	err = store.AsOwnerIn(ctx, q, rule, func(q store.Queryer) (err error) {
+		changes, err = countedChanges(ctx, q, changed)
+		return err
+	})
+	return changes, err
+}
+
+func countedChanges(ctx context.Context, q store.Queryer, changed []Target) (model.ReferenceChanges, error) {
 	type counted struct{ target, lookup Target }
 	lookups := map[string][]string{}
 	ordered := make([]counted, 0, len(changed))

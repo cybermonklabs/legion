@@ -1059,7 +1059,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 						}
 						counted = append(counted, moved...)
 					}
-					change, err := refs.CountedChanges(ctx, tx, counted)
+					change, err := refs.CountedChanges(ctx, tx, store.OwnerWritesTextReferences, counted)
 					if err != nil {
 						return err
 					}

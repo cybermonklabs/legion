@@ -182,13 +182,7 @@ func IssueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 			name(blocker)
 		}
 	}
-	var changes model.ReferenceChanges
-	err := store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
-		var err error
-		changes, err = refs.CountedChanges(ctx, q, targets)
-		return err
-	})
-	return changes, err
+	return refs.CountedChanges(ctx, tx, store.OwnerRecordsIssueWrites, targets)
 }
 
 func AdmittedIssueWriteProject(ctx context.Context) string {
