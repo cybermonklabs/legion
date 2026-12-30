@@ -74,6 +74,11 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobIndexRetirement, func() {
 		api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	})
+	if !boot.IndexBuildJobOff {
+		runner.startJob(jobOwedIndexBuild, func() {
+			api.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, api.OwedIndexBuildRetry), startup.serving)
+		})
+	}
 	runner.startJob(jobSearchIndexCompaction, func() { api.RunSearchIndexCompaction(ctx, database) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
@@ -112,10 +117,8 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake, boot.LeaseInterval)
 	})
 	runner.startJob(jobBlockIndexReconciliation, func() {
-		if wakes.blockIndexTest == nil {
+		if !wakes.blockIndexTest.run(ctx, documentService, leases.jobs[jobBlockIndexReconciliation]) {
 			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], boot.LeaseInterval)
-		} else {
-			documentService.RunBlockIndexReconciliationOnWake(ctx, leases.jobs[jobBlockIndexReconciliation], wakes.blockIndexTest)
 		}
 	})
 	runner.startJob(jobRefsFormsReconciliation, func() {

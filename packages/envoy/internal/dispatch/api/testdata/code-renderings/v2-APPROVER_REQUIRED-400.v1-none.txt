@@ -1,0 +1,2 @@
+v2 problem v2 APPROVER_REQUIRED 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#approver_required","title":"Bad Request","status":400,"detail":"m","code":"APPROVER_REQUIRED","error":"m"}
+v2 v2 APPROVER_REQUIRED 400, v1 none	400	application/json	{}	{"code":"APPROVER_REQUIRED","error":"m"}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
 
@@ -119,6 +120,31 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 	return p.appendRoomTx(ctx, room, nil, 0, nil, updates, owes)
 }
 
+type appendConn struct {
+	conn  *pgxpool.Conn
+	trips int
+}
+
+func (c *appendConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	c.trips++
+	return c.conn.Exec(ctx, sql, args...)
+}
+
+func (c *appendConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	c.trips++
+	return c.conn.Query(ctx, sql, args...)
+}
+
+func (c *appendConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	c.trips++
+	return c.conn.QueryRow(ctx, sql, args...)
+}
+
+func (c *appendConn) send(ctx context.Context, batch *pgx.Batch) error {
+	c.trips++
+	return c.conn.SendBatch(ctx, batch).Close()
+}
+
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
 	if flush != nil {
 		flush.service.awaitStoreDelay(ctx)
@@ -151,11 +177,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}()
 	defer release()
 
-	trips := 0
-	send := func(ctx context.Context, batch *pgx.Batch) error {
-		trips++
-		return conn.SendBatch(ctx, batch).Close()
-	}
+	tx := &appendConn{conn: conn}
 	open := false
 	land := func() {
 		credit.landed()
@@ -173,14 +195,14 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			rollback := &pgx.Batch{}
 			rollback.Queue(`rollback`)
 			rollbackCtx, cancel := duty.LeaseCall()
-			err := send(rollbackCtx, rollback)
+			err := tx.send(rollbackCtx, rollback)
 			cancel()
 			if err != nil {
 				closeRoomConnection(p.logger, conn, room, err)
 			}
 		}
 		if flush != nil {
-			flush.service.appendFigures.roundTrips.Add(uint64(trips))
+			flush.service.appendFigures.roundTrips.Add(uint64(tx.trips))
 		}
 	}
 
@@ -189,7 +211,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	store.QueueLockWait(opening, "", `select pg_advisory_xact_lock(hashtext($1))`, room)
 	gate := queueAppendGate(opening, room, nil)
 	open = true
-	if err := send(ctx, opening); err != nil {
+	if err := tx.send(ctx, opening); err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			finish()
 		}
@@ -206,7 +228,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		pruneCeiling = read.pruneCeiling
 		rereading := &pgx.Batch{}
 		gate = queueAppendGate(rereading, room, pruneCeiling)
-		if err := send(ctx, rereading); err != nil {
+		if err := tx.send(ctx, rereading); err != nil {
 			return 0, fmt.Errorf("finish the document's prune: %w", err)
 		}
 		if read, err = gate.result(); err != nil {
@@ -230,7 +252,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	head, admitted := read.latest, len(updates)
 	if gating != nil {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, gating, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, gating, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			if errors.Is(err, errRoomDroppedRefusal) {
 				return 0, nil
@@ -245,15 +267,15 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	updates = updates[:admitted]
-	if err := checkSocketProjectAccess(ctx, conn, room, flush, updates); err != nil {
+	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
 		return 0, err
 	}
-	updates, err = cutRefusedGuards(ctx, conn, room, updates)
+	updates, err = cutRefusedGuards(ctx, tx, room, updates)
 	if err != nil || len(updates) == 0 {
 		return 0, err
 	}
 	first = persistence.Version(head + 1)
-	plan, err := p.appendWrites(ctx, nil, conn, room, head, updates, owes)
+	plan, err := p.appendWrites(ctx, nil, tx, room, head, updates, owes)
 	if err != nil {
 		return 0, err
 	}
@@ -265,7 +287,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	for _, statement := range plan.statements {
 		statement.queue(writes)
 	}
-	if err := send(ctx, writes); err != nil {
+	if err := tx.send(ctx, writes); err != nil {
 		return 0, fmt.Errorf("write document update: %w", err)
 	}
 	var state *roomState
@@ -291,9 +313,8 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			flush.service.unlockState(room, state)
 		}
 	}()
-	trips++
 	committing, cancel := context.WithTimeout(ctx, roomCommitTimeout)
-	tag, err := conn.Exec(committing, `commit`)
+	tag, err := tx.Exec(committing, `commit`)
 	cancel()
 	if err == nil && tag.String() == "ROLLBACK" {
 		err = pgx.ErrTxCommitRollback
@@ -330,6 +351,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		for index, update := range updates {
 			update.Credit.held(first + persistence.Version(index))
 		}
+		p.publishRoomRelay(room, read.generation, first, last, updates)
 		return first, nil
 	}
 	flush.appendedRun(taking[:admitted], updates, persistence.Version(head+1))
@@ -343,6 +365,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		credit.landed()
 	}
 	flush.service.appendFigures.committed(len(updates))
+	p.publishRoomRelay(room, read.generation, first, last, updates)
 	return first, nil
 }
 
@@ -452,14 +475,7 @@ func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 }
 
 func (s *Service) awaitStoreDelay(ctx context.Context) {
-	delay := s.safeDeleteHooks.StoreDelay()
-	if delay <= 0 {
-		return
-	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
+	if delay := s.safeDeleteHooks.StoreDelay(); delay > 0 {
+		_ = s.clock.Sleep(ctx, delay)
 	}
 }

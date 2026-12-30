@@ -15,7 +15,8 @@ On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 
 The helper builds `cmd/dispatch` and `cmd/dispatch-freeze-test` from the checkout and records the checkout commit and each binary's SHA-256.
-Every server build, the wrong builds and seed mode's main build included, carries `-tags testhooks`: `dispatch-freeze-test` starts each server with `DISPATCH_TEST_HOOKS=1`.
+Every server build, the wrong builds and seed mode's main build included, carries `-tags testhooks`, the build that takes the `DISPATCH_TEST_*` settings.
+`dispatch-freeze-test` also starts each server with `DISPATCH_TEST_HOOKS=1`, for seed mode's main build, which may predate the tag and takes those settings only with it; a build with the tag ignores it.
 Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the seven wrong server binaries.
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
 Only seed mode stamps its two server builds with production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` syntax.

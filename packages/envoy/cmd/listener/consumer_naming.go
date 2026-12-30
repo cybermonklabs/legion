@@ -20,7 +20,7 @@ const fixedNamingRetry = 2 * time.Second
 
 func startConsumerNaming(cfg config.Service, consumers *bus.SessionConsumers, finished *finishedDeletes, client *bus.Client, met *metrics.Registry, logger *logging.Logger, converted func(error)) error {
 	if !consumers.Fresh() {
-		gated := []gatedConnection{{name: "session consumers", connection: consumers}, {name: "durable", connection: client}}
+		gated := gatedConnection{name: "session consumers", connection: consumers}
 		return guardFixedNaming(context.Background(), cfg, gated, logger, fixedNamingRetry, converted)
 	}
 	names := met.NewCounter("envoy_session_consumer_names_total", "Session consumer selection steps in the fresh naming mode, by op (select, create, replace, delete, recover, missing_current, last_floor, cleanup) and outcome (ok, adopted, retired, refused, conflict, limit, error)")
@@ -48,19 +48,14 @@ type gatedConnection struct {
 	connection markerGated
 }
 
-func guardFixedNaming(ctx context.Context, cfg config.Service, connections []gatedConnection, logger *logging.Logger, interval time.Duration, converted func(error)) error {
+func guardFixedNaming(ctx context.Context, cfg config.Service, gated gatedConnection, logger *logging.Logger, interval time.Duration, converted func(error)) error {
 	if setting := cfg.NoSelectionRead(); setting != "" {
 		logger.Info("the listener's NATS user holds no read of the selection bucket, so it runs fixed consumer names for good and reads no cutover marker",
 			slog.String("setting", setting), slog.String("bucket", consumernames.SessionBucket))
 		return nil
 	}
-	for _, gated := range connections {
-		gated.connection.GateOnMarker(converted)
-		if err := awaitFixedNaming(ctx, gated, logger, interval); err != nil {
-			return err
-		}
-	}
-	return nil
+	gated.connection.GateOnMarker(converted)
+	return awaitFixedNaming(ctx, gated, logger, interval)
 }
 
 func awaitFixedNaming(ctx context.Context, gated gatedConnection, logger *logging.Logger, interval time.Duration) error {
@@ -103,11 +98,20 @@ func sentinelRefusal(err error) (reason string, ok bool) {
 	return "malformed", true
 }
 
-func startingSelectionHealth(ctx context.Context, client *bus.Client) *listenerwire.Health {
-	if client == nil || client.ConsumerNames() != consumernames.ModeFresh {
+type startingListener struct {
+	client        *bus.Client
+	consumerNames consumernames.Mode
+}
+
+func startingSelectionHealth(ctx context.Context, starting *startingListener) *listenerwire.Health {
+	if starting == nil || starting.client == nil || starting.consumerNames != consumernames.ModeFresh {
 		return nil
 	}
-	state, err := client.SelectionStore().State(ctx)
+	state, err := starting.client.SelectionStore().State(ctx)
+	return selectionStateHealth(state, err)
+}
+
+func selectionStateHealth(state consumernames.StoreState, err error) *listenerwire.Health {
 	body := &listenerwire.Health{
 		Status:        listenerwire.HealthNotReady,
 		Bucket:        consumernames.SessionBucket,
@@ -131,15 +135,10 @@ func startingSelectionHealth(ctx context.Context, client *bus.Client) *listenerw
 	return body
 }
 
-func hookStallHealth(stall time.Duration, hookErr error) (dependency string, err error, extra listenerwire.Health) {
-	dependency, step := "KV watch rebuild", "rebuild"
-	if errors.Is(hookErr, bus.ErrMarkerRead) {
-		dependency, step = "cutover marker read", "read"
-		extra = listenerwire.Health{Bucket: consumernames.SessionBucket, Key: consumernames.SentinelKey}
-	}
-	err = fmt.Errorf("no %s has succeeded for %s", step, stall.Round(time.Second))
+func hookStallError(step string, stall time.Duration, hookErr error) error {
+	err := fmt.Errorf("no %s has succeeded for %s", step, stall.Round(time.Second))
 	if hookErr != nil {
 		err = fmt.Errorf("%w (%w)", hookErr, err)
 	}
-	return dependency, err, extra
+	return err
 }
