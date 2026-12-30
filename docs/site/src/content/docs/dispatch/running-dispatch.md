@@ -1453,6 +1453,38 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 
 The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
+### GitHub authorization rollout
+
+Deploy the readers before the workers that record pending GitHub authorization revocations.
+On a combined deployment, first split `api,rooms` and `worker` onto separate workloads using the
+currently serving image. The delivery intake and its authority replay run in the `worker` role.
+
+1. Apply the new schema using `envoy-dispatch migrate` with the release image and the target
+   database's normal migration settings. Keep worker images pinned to the previous release.
+2. Roll the `api,rooms` Deployment on its own. On Kubernetes, set the `envoy-dispatch` container
+   image on that Deployment and wait for `kubectl rollout status deployment/<api-deployment>`.
+   Verify the stamped `commit` from `GET /healthz` on each serving API replica. Wait for the old
+   API processes to finish draining before advancing.
+3. Roll the worker Deployments to the new image. For the `gcp:Dispatch` component, advance the
+   shared `envoyImage` pin only at this step. An ordinary component update can start workers
+   before the API, and `server.started` reports agreement across all roles after the fleet rolls.
+
+A worker on the previous release can leave legacy authorization debt while the workers roll.
+The new gate applies once a revocation is recorded as pending. A snippet request that already
+passed its last authority check can still finish. Public snippets can use the GitHub App while
+a user's private snippet waits for replay to settle their pending revocation.
+
+Parked revocations are due for replay immediately. A failed replay of an individual revocation
+starts at ten minutes of backoff, doubling to a maximum of one hour. Once a row is due, a worker
+waits at most five minutes after its preceding pass finishes before trying the lease again.
+An available lease and room in the batch let that pass attempt the revocation. A database outage
+or a backlog can delay settlement further.
+
+For rollback, keep the gate-aware API serving while authority replay drains the pending
+revocations. Roll back the workers first and verify `github_revocations_pending` is empty after
+the last gate-aware worker drains. If rows remain, restore a gate-aware worker and let it replay
+them before returning any API replica to the earlier image.
+
 ### Delivery-rank cutover
 
 The release that ranks the issues of every project by one board order across projects reads no

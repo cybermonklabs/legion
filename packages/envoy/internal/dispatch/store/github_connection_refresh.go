@@ -18,6 +18,9 @@ const (
 	githubRefreshPoll           = 50 * time.Millisecond
 )
 
+// ErrGitHubRevocationPending indicates that a snippet may not refresh the user's credential yet.
+var ErrGitHubRevocationPending = errors.New("the GitHub user's revocation is pending")
+
 func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, provider GitHubProvider) (GitHubConnection, error) {
 	principal := auth.Principal{Issuer: c.Issuer, Subject: c.Subject}
 	for {
@@ -27,6 +30,7 @@ func (s *GitHubConnections) Refresh(ctx context.Context, c GitHubConnection, pro
 			set refresh_claimant = $6::uuid, refresh_claim_until = clock_timestamp() + make_interval(secs => $7)
 			where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4 and token_generation = $5
 			and state = 'connected' and (refresh_claim_until is null or refresh_claim_until <= clock_timestamp())
+			and not exists (select from github_revocations_pending p where p.github_user_id = $3)
 			returning `+githubConnectionColumns+`, refresh_token`,
 			c.Issuer, c.Subject, c.GitHubUserID, c.ConnectionGeneration, c.TokenGeneration, claimant, githubRefreshLease.Seconds()),
 			principal, &sealed)
@@ -68,12 +72,16 @@ func (s *GitHubConnections) awaitRefresh(ctx context.Context, c GitHubConnection
 			return c, false, ctx.Err()
 		case <-timer.C:
 		}
-		var claimHeld bool
+		var claimHeld, pending bool
 		next, err := scanGitHubConnection(s.pool.QueryRow(ctx, `select `+githubConnectionColumns+`,
-			coalesce(refresh_claim_until > clock_timestamp(), false)
-			from github_connections where issuer = $1 and subject = $2`, c.Issuer, c.Subject), principal, &claimHeld)
+			coalesce(refresh_claim_until > clock_timestamp(), false),
+			exists (select from github_revocations_pending p where p.github_user_id = c.github_user_id)
+			from github_connections c where issuer = $1 and subject = $2`, c.Issuer, c.Subject), principal, &claimHeld, &pending)
 		if err != nil {
 			return c, false, fmt.Errorf("read the GitHub connection another process refreshes: %w", err)
+		}
+		if pending {
+			return next, false, ErrGitHubRevocationPending
 		}
 		if next.State != GitHubConnected || next.ReaderKey != c.ReaderKey {
 			return next, false, nil

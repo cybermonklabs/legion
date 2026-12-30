@@ -42,13 +42,16 @@ type snippetAuthorityArrival struct {
 	file  bool
 }
 type snippetAuthorityGitHub struct {
-	mu         sync.Mutex
-	visibility string
-	denied     map[string]bool
-	arrivals   []snippetAuthorityArrival
-	holdToken  string
-	arrived    chan struct{}
-	release    chan struct{}
+	mu                  sync.Mutex
+	visibility          string
+	denied              map[string]bool
+	arrivals            []snippetAuthorityArrival
+	holdToken           string
+	arrived             chan struct{}
+	release             chan struct{}
+	installationLookups atomic.Int64
+	installationMints   atomic.Int64
+	totalRequests       atomic.Int64
 }
 
 func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
@@ -56,8 +59,10 @@ func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/installation"):
+			g.installationLookups.Add(1)
 			fmt.Fprint(w, `{"id":77,"permissions":{"contents":"read"}}`)
 		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			g.installationMints.Add(1)
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_authority","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		case r.URL.Path == "/login/oauth/access_token":
@@ -147,7 +152,10 @@ type snippetAuthorityRig struct {
 func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRig {
 	t.Helper()
 	fake := &snippetAuthorityGitHub{visibility: visibility, denied: map[string]bool{}}
-	base := githubtest.Server(t, githubtest.Spec{Handle: fake.Serve(t)})
+	base := githubtest.Server(t, githubtest.Spec{
+		Record: func(*http.Request) { fake.totalRequests.Add(1) },
+		Handle: fake.Serve(t),
+	})
 	person := &snippetPrincipalIdentity{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		App: &auth.AppConfig{ClientID: "Iv1.authority", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: base, Identity: person, TestHooks: true,
@@ -436,4 +444,27 @@ func TestGitHubSnippetHeldResultCannotRestoreInvalidation(t *testing.T) {
 	if visibility == string(githubauthority.Public) {
 		t.Fatal("late read restored PUBLIC authority")
 	}
+}
+
+func TestPublicSnippetUsesTheSameColdInstallationReadsDuringRevocationCutoffOutage(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+
+	restore, acknowledged, _ := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
+	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
+	total, user := rig.github.Count(), snippetUserGraphQL(rig, "alice")
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "cold.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	lookupCount, mintCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints
+	graphQLCount, userCount := rig.github.Count()-total, snippetUserGraphQL(rig, "alice")-user
+	t.Logf("public snippet with a cold App installation made %d lookups, %d mints and %d GraphQL requests (%d with Alice's token)",
+		lookupCount, mintCount, graphQLCount, userCount)
+	if lookupCount != 1 || mintCount != 1 || graphQLCount != 1 || userCount != 0 {
+		t.Error("want one installation lookup, one token mint and one App-token GraphQL request")
+	}
+	restore()
+	acknowledged()
 }

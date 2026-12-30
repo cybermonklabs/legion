@@ -125,7 +125,7 @@ func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testin
 	pool, ctx := deliveryTestPool(t)
 	pushHeads(t, ctx, pool)
 	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
-	if err := intake.handlePushEnvelope(ctx, map[string]string{
+	if err := intake.handlePushEnvelope(ctx, ctx, map[string]string{
 		"repo": "acme/widgets", "ref": "refs/heads/main", "after": "2222222222222222222222222222222222222222",
 		"head_subject": "fix: the work (#81)",
 	}); err != nil {
@@ -329,7 +329,7 @@ func TestAnEventThatSaysOpenLeavesAMarkedRowUnread(t *testing.T) {
 			}
 
 			event("opened", "2026-11-30T00:00:00Z")
-			if err := intake.handlePushEnvelope(ctx, map[string]string{
+			if err := intake.handlePushEnvelope(ctx, ctx, map[string]string{
 				"repo": deliveryRepo, "ref": "refs/heads/main", "after": strings.Repeat("2", 40), "head_subject": "fix: the work (#81)",
 			}); err != nil {
 				t.Fatalf("the push envelope: %v", err)

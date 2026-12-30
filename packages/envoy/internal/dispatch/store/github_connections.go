@@ -53,6 +53,15 @@ func (s *GitHubConnections) Get(ctx context.Context, principal auth.Principal) (
 		from github_connections where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject), principal)
 }
 
+// GetForSnippet reads a connection and whether a pending revocation bars use of its credential.
+func (s *GitHubConnections) GetForSnippet(ctx context.Context, principal auth.Principal) (GitHubConnection, bool, error) {
+	var pending bool
+	c, err := scanGitHubConnection(s.pool.QueryRow(ctx, `select `+githubConnectionColumns+`,
+		exists (select from github_revocations_pending p where p.github_user_id = c.github_user_id)
+		from github_connections c where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject), principal, &pending)
+	return c, pending, err
+}
+
 func scanGitHubConnection(row pgx.Row, principal auth.Principal, extra ...any) (GitHubConnection, error) {
 	c := GitHubConnection{ReaderKey: githubauthority.ReaderKey{Issuer: principal.Issuer, Subject: principal.Subject}, State: GitHubUnlinked}
 	var access, refresh *time.Time
@@ -139,6 +148,7 @@ func (s *GitHubConnections) AccessToken(ctx context.Context, c GitHubConnection)
 	err := s.pool.QueryRow(ctx, `select access_token from github_connections
 		where issuer = $1 and subject = $2 and github_user_id = $3 and connection_generation = $4
 		and token_generation = $5 and state = 'connected'
+		and not exists (select from github_revocations_pending p where p.github_user_id = $3)
 		and (access_expires_at is null or clock_timestamp() < access_expires_at)`,
 		c.Issuer, c.Subject, c.GitHubUserID, c.ConnectionGeneration, c.TokenGeneration).Scan(&sealed)
 	if err != nil {

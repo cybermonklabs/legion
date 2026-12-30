@@ -120,8 +120,7 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 // pass, and logs each at ERROR with its last error. It keeps an authority envelope
 // (owedAuthorityKinds) whatever its age: a revocation it deleted would leave the user's
 // connections and reader proofs standing. The reconcile replays such an envelope until it applies
-// (replayOwedDeliveries), so one whose transaction never succeeds stays owed, and is tried again
-// once each maxOwedBackoff.
+// (replayAuthorityOwedDeliveries), so a failed transaction leaves the envelope due for a later try.
 func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {
 	rows, err := pool.Query(ctx, `
 		delete from delivery_owed_envelopes where delivery_guid in (
@@ -145,10 +144,11 @@ func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Tim
 }
 
 type owedDelivery struct {
-	GUID       string
-	Payload    []byte
-	Attempts   int64
-	ReceivedAt time.Time
+	GUID              string
+	Payload           []byte
+	Attempts          int64
+	ReceivedAt        time.Time
+	PendingRevocation bool
 }
 
 type owedFailure struct {
@@ -165,7 +165,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		keptGUIDs = append(keptGUIDs, failure.delivery.GUID)
 	}
 	rows, err := r.pool.Query(ctx, `
-		select delivery_guid, payload, attempts, received_at from delivery_owed_envelopes
+		select delivery_guid, payload, attempts, received_at, false from delivery_owed_envelopes
 		where not (kind = any($6)) and ((owed_since >= $1 and next_attempt_at <= $2 and ($4 or kind = 'pr')) or delivery_guid = any($5))
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
 		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(keptGUIDs), timeline && settings != nil, keptGUIDs, owedAuthorityKinds)
@@ -179,9 +179,17 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 
 func (r *Reconcile) replayAuthorityOwedDeliveries(ctx context.Context, now time.Time) error {
 	rows, err := r.pool.Query(ctx, `
-		select delivery_guid, payload, attempts, received_at from delivery_owed_envelopes
-		where kind = any($1) and next_attempt_at <= $2
-		order by next_attempt_at, owed_since, delivery_guid limit $3`, owedAuthorityKinds, now, owedDeliveryBatch)
+		select delivery_guid, payload, attempts, received_at, pending_revocation from (
+			select delivery_guid, payload, attempts, received_at, false as pending_revocation, next_attempt_at, owed_since
+			from delivery_owed_envelopes where kind = any($1) and next_attempt_at <= $2
+			union all
+			select p.delivery_guid, json_build_object('kind', $4::text, 'action', 'revoked', 'github_user_id', p.github_user_id::text)::text,
+				p.attempts, p.received_at, true, p.next_attempt_at, p.received_at
+			from github_revocations_pending p where p.next_attempt_at <= $2
+			and not exists (select from delivery_owed_envelopes o where o.delivery_guid = p.delivery_guid)
+		) as due
+		order by next_attempt_at, owed_since, delivery_guid limit $3`,
+		owedAuthorityKinds, now, owedDeliveryBatch, contracts.GitHubAuthorityKindAuthorization)
 	if err != nil {
 		return err
 	}
@@ -195,6 +203,7 @@ func (r *Reconcile) replayOwedRows(ctx context.Context, rows pgx.Rows, keepForTi
 		return nil, err
 	}
 	var failed []owedFailure
+	var pendingErr error
 	deadline := time.Now().Add(intakeMessageTimeout)
 	for _, delivery := range owed {
 		if time.Now().After(deadline) {
@@ -209,8 +218,10 @@ func (r *Reconcile) replayOwedRows(ctx context.Context, rows pgx.Rows, keepForTi
 			continue
 		}
 		if err == nil || (!retry && timelineFinal(err)) {
-			if _, err := duty.ExecFenced(ctx, r.pool, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
-				return failed, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
+			if !delivery.PendingRevocation {
+				if _, err := duty.ExecFenced(ctx, r.pool, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
+					return failed, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
+				}
 			}
 			if err == nil {
 				slog.Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
@@ -223,13 +234,16 @@ func (r *Reconcile) replayOwedRows(ctx context.Context, rows pgx.Rows, keepForTi
 		if keepForTimeline {
 			failed = append(failed, owedFailure{delivery: delivery, err: err})
 		} else if writeErr := r.oweAgain(ctx, owedFailure{delivery: delivery, err: err}); writeErr != nil {
-			return failed, writeErr
+			if !delivery.PendingRevocation || ctx.Err() != nil {
+				return failed, errors.Join(pendingErr, writeErr)
+			}
+			pendingErr = errors.Join(pendingErr, writeErr)
 		}
 		if limited {
 			break
 		}
 	}
-	return failed, nil
+	return failed, pendingErr
 }
 
 func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error {
@@ -242,9 +256,16 @@ func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error
 		}
 		next := r.clock.Now().Add(wait)
 		shown := githubapp.ShownErr(failure.err)
-		if _, err := duty.ExecFenced(ctx, r.pool, `
-			update delivery_owed_envelopes set last_error = $2, next_attempt_at = $3, attempts = $4 where delivery_guid = $1`,
-			failure.delivery.GUID, shown.Error(), next, attempts); err != nil {
+		var err error
+		if failure.delivery.PendingRevocation {
+			_, err = duty.ExecFenced(ctx, r.pool, `update github_revocations_pending
+				set next_attempt_at = $2, attempts = $3 where delivery_guid = $1`, failure.delivery.GUID, next, attempts)
+		} else {
+			_, err = duty.ExecFenced(ctx, r.pool, `update delivery_owed_envelopes
+				set last_error = $2, next_attempt_at = $3, attempts = $4 where delivery_guid = $1`,
+				failure.delivery.GUID, shown.Error(), next, attempts)
+		}
+		if err != nil {
 			return fmt.Errorf("retain owed delivery %s: %w", failure.delivery.GUID, err)
 		}
 		slog.Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", failure.delivery.GUID,
