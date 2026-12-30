@@ -1677,7 +1677,7 @@ func (w *mailWorld) key() string {
 	}
 	if w.beat != nil {
 		h := *w.beat
-		fmt.Fprint(&s, h.at.After(b.beatAt), h.at.Before(b.enteredAt))
+		fmt.Fprint(&s, h.at.After(b.beatAt), h.at.Before(b.enteredAt), h.at.Before(b.pagedAt))
 		h.at = time.Time{}
 		fmt.Fprint(&s, h)
 	}
@@ -1698,7 +1698,7 @@ func TestInbox_TheSearchWasWrittenForEachFieldOfTheLibrary(t *testing.T) {
 		of     any
 		fields string
 	}{
-		{inbox{}, "mailbox ending limits slept answerGaps online reads listDue sign first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals calls read readAfter readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt nothingMissing came readsGone oldsPutOff"},
+		{inbox{}, "mailbox ending limits slept answerGaps online reads listDue sign first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals calls read readAfter readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt pagedAt nothingMissing came readsGone oldsPutOff"},
 		{boxItem{}, "key copy gap fault state old given page slept"},
 		{boxCall{}, "number tries at beat until stale isLeft"},
 		{boxRefusal{}, "boxCall store reason"},

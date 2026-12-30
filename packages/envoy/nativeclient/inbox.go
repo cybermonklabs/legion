@@ -132,6 +132,7 @@ type inbox struct {
 	receipts       uint64
 	beatAt         time.Time
 	enteredAt      time.Time
+	pagedAt        time.Time
 	nothingMissing time.Time
 
 	came       [2]uint64
@@ -597,6 +598,9 @@ func (b *inbox) paged(number uint64, a *native.SessionCallAnswer[native.SessionM
 	}
 	learned := b.store != b.readStore
 	stale := b.read.stale || learned && a.Result != nil && a.Result.MailboxID != b.store
+	if a.Result != nil {
+		b.pagedAt = now
+	}
 	switch r := a.Refusal; {
 	case r != nil && r.Code == native.SessionCallRefusalOtherMailbox:
 		b.read.tries = 0
@@ -811,7 +815,7 @@ func (b *inbox) beats(h boxBeat, now time.Time) {
 	case h.store == b.store:
 	case b.store == "":
 		b.enters(h.store)
-	case h.at.Before(b.enteredAt):
+	case h.at.Before(b.enteredAt), !b.until.IsZero() && h.at.Before(b.pagedAt):
 		b.otherStore = true
 		return
 	default:

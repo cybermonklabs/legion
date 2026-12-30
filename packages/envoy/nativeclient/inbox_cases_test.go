@@ -6274,3 +6274,53 @@ func TestInbox_HB12_AnAnswerWhileTheFirstMessageIsOpenIsNoAnsweredPlace(t *testi
 	w.live(1, 2)
 	w.sees("mail after=map[] reach=4", gapKey(gap.GapID)+"; copy 1; copy 4")
 }
+
+func TestInbox_RD13_OnlyANewerHeartbeatEndsTheWaitOfAPage(t *testing.T) {
+	t.Parallel()
+	inWait := func(t *testing.T, knownBefore bool) *inboxCase {
+		t.Helper()
+		w := newInboxCase(t, 16)
+		w.page(pageOf(1))
+		w.confirms()
+		if knownBefore {
+			w.beats(boxBeat{store: storeTwo})
+			w.pump()
+		} else {
+			w.reconnect()
+		}
+		w.after(2 * time.Second)
+		p := pageWith(storeTwo, 0)
+		p.RetryAfterMs = 600_000
+		w.page(p)
+		w.calls = nil
+		w.now = w.now.Add(time.Second)
+		return w
+	}
+	for _, knownBefore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("m2 was known before its page %t", knownBefore), func(t *testing.T) {
+			t.Parallel()
+			t.Run("a heartbeat after the page", func(t *testing.T) {
+				t.Parallel()
+				w := inWait(t, knownBefore)
+				w.beats(boxBeat{store: storeOne})
+				w.pump()
+				w.sees("mail after=map[] reach=0", "")
+			})
+			t.Run("a heartbeat before the page", func(t *testing.T) {
+				t.Parallel()
+				w := inWait(t, knownBefore)
+				w.b.beats(boxBeat{at: w.now.Add(-2 * time.Second), store: storeOne}, w.now)
+				w.pump()
+				w.after(time.Minute)
+				w.sees("", "")
+			})
+			t.Run("a live copy", func(t *testing.T) {
+				t.Parallel()
+				w := inWait(t, knownBefore)
+				w.livesAs(1, 2, "another", storeOne)
+				w.after(time.Minute)
+				w.sees("", "")
+			})
+		})
+	}
+}
