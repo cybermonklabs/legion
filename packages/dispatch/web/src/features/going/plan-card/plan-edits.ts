@@ -338,6 +338,13 @@ function union(was: readonly string[], added: readonly string[]): readonly strin
   return [...was, ...added.filter((item) => !was.includes(item))];
 }
 
+function withLinks(was: unknown, added: readonly string[]): readonly unknown[] {
+  if (added.length === 0) return [];
+  const held = Array.isArray(was) ? was : [];
+  const urls = held.map((link: unknown) => (typeof link === "string" ? link : valuesOf(link).url));
+  return [...held, ...added.filter((url) => !urls.includes(url)).map((url) => ({ url }))];
+}
+
 export function shownAfter(row: PlanRow, edits: FieldEdits | undefined): Values {
   const after = valuesOf(row.after);
   const values = editedArguments(row, edits);
@@ -354,6 +361,10 @@ export function shownAfter(row: PlanRow, edits: FieldEdits | undefined): Values 
       shown.blocked_by = (strings(before.blocked_by) ?? []).filter((key) => !items.includes(key));
     } else if (field === "advances") {
       shown.advances = { ...valuesOf(after.advances), ids: items };
+    } else if (field === "external_links") {
+      shown.external_links = withLinks(before.external_links, items);
+    } else if (field === "before" || field === "after") {
+      shown.rank = { [field]: value };
     } else if (field in after || row.fields?.includes(field) === true) {
       shown[field] = value;
     }
