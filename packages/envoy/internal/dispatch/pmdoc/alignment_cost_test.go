@@ -1,9 +1,11 @@
 package pmdoc
 
 import (
+	"cmp"
 	"fmt"
 	"hash/fnv"
 	"math"
+	"math/rand/v2"
 	"runtime"
 	"slices"
 	"strings"
@@ -76,11 +78,18 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 		fmt.Fprintf(&named, ":::callout{#c%d kind=\"note\" title=\"\"}\nX\n\nA%d\n:::\n\n", index, index)
 		fmt.Fprintf(&swapped, ":::callout{#c%d kind=\"note\" title=\"\"}\nA%d\n\nX\n:::\n\n", index, index)
 	}
+	copies := func(count int, block string) string { return strings.Repeat(block, count) }
+	rows := func(count int, row string) string { return "| A |\n| --- |\n" + copies(count, row) }
+	eitherOf := func(seed uint64) func(int) string {
+		random := rand.New(rand.NewPCG(seed, 5))
+		return func(int) string { return []string{"a", "b"}[random.IntN(2)] }
+	}
 	for _, shape := range []struct {
 		name         string
 		live, upload string
 		liveObjects  func(int) float64
 		timed        bool
+		limit        time.Duration
 		someUnpaired bool
 		fresh        bool
 		walks        bool
@@ -140,6 +149,16 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 			live: descent.String(), upload: descentUpload.String(), timed: true, someUnpaired: true, walks: true},
 		{name: "4,000 named callouts each holding one shared paragraph and one of its own, each uploaded with the two swapped",
 			live: named.String(), upload: swapped.String(), timed: true, someUnpaired: true, walks: true},
+		{name: "4,096 equal paragraphs uploaded as 8,192 equal ones of another text",
+			live: copies(4_096, "Old.\n\n"), upload: copies(8_192, "New.\n\n"), timed: true, limit: 5 * time.Second, someUnpaired: true},
+		{name: "1,600 equal paragraphs uploaded as 3,200 equal ones of another text, whose grid the budget only just holds",
+			live: copies(1_600, "Old.\n\n"), upload: copies(3_200, "New.\n\n")},
+		{name: "3,200 paragraphs of two texts in random order uploaded as 9,792 of the same two, the slowest shape found",
+			live: repeated(3_200, eitherOf(1), ""), upload: repeated(9_792, eitherOf(2), ""), someUnpaired: true, walks: true},
+		{name: "4,096 equal list items uploaded as 8,192 equal ones of another text",
+			live: copies(4_096, "- Old.\n"), upload: copies(8_192, "- New.\n"), timed: true, someUnpaired: true},
+		{name: "4,096 equal table rows uploaded as 8,190 equal ones of another text",
+			live: rows(4_096, "| Old. |\n"), upload: rows(8_190, "| New. |\n"), timed: true, someUnpaired: true},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			live := alignCostTree(t, shape.live, shape.liveObjects)
@@ -195,8 +214,8 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 					t.Errorf("%d of the %d live blocks carry their id and %d do not stand in, want none of either", kept, blocks, away)
 				}
 			}
-			if shape.timed && took > alignCostWall {
-				t.Errorf("the alignment took %v, want at most %v", took, alignCostWall)
+			if limit := cmp.Or(shape.limit, alignCostWall); shape.timed && took > limit {
+				t.Errorf("the alignment took %v, want at most %v", took, limit)
 			}
 		})
 	}
