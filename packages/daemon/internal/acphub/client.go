@@ -140,7 +140,7 @@ func (c *client) attach(asked request) {
 	c.joined, c.writes, c.next = true, access == legionacp.AccessWrite, last+1
 	meta := metaOf(
 		legionacp.KeyLog, h.name, legionacp.KeyLogStart, h.began.UnixMilli(),
-		legionacp.KeyFirst, 1, legionacp.KeyLast, last, legionacp.KeyState, h.standing(),
+		legionacp.KeyFirst, h.lines.first(), legionacp.KeyLast, last, legionacp.KeyState, h.standing(),
 	)
 	if h.turn != "" {
 		maps.Copy(meta, metaOf(legionacp.KeyTurn, h.turn))
@@ -157,13 +157,18 @@ func (c *client) history(asked request) {
 	h := c.hub
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if last := h.lines.last(); params.From < 1 || params.To < params.From || params.To > last {
+	first, last := h.lines.first(), h.lines.last()
+	switch {
+	case params.From < 1 || params.To < params.From || params.To > last:
 		c.reply(asked, nil, invalid(fmt.Errorf("the lines %d to %d are not in 1 to %d", params.From, params.To, last)))
+		return
+	case params.To < first:
+		c.reply(asked, nil, acp.NewInvalidParams(map[string]any{"error": "these lines are gone", legionacp.KeyFirst: first}))
 		return
 	}
 	from, part := h.lines.newest(params.From, params.To, partBytes)
 	c.queue(answer{text: func() ([]byte, error) {
-		data, err := h.lines.read(part)
+		data, err := part.read()
 		if err != nil {
 			return nil, err
 		}
@@ -265,11 +270,15 @@ func (c *client) wait(ctx context.Context) (func() ([]byte, error), error) {
 			h.mu.Unlock()
 			return next.text, nil
 		}
+		if first := h.lines.first(); behind && c.next < first {
+			h.mu.Unlock()
+			return nil, fmt.Errorf("it is so slow that its next line %d is gone: the first one is %d", c.next, first)
+		}
 		if behind {
 			line, part := h.lines.oldest(c.next, last, liveBytes)
 			c.next = line + 1
 			h.mu.Unlock()
-			return func() ([]byte, error) { return h.lines.read(part) }, nil
+			return part.read, nil
 		}
 		h.mu.Unlock()
 		if closed {

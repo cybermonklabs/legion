@@ -123,9 +123,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
-	if r.hub, err = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log); err != nil {
-		return err
-	}
+	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
 	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
 }

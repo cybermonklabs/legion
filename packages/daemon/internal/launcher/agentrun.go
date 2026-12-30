@@ -22,11 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex, shimwire.AgentProgramOhMyPi}
+var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex}
 
 func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
 	if m.runAgent != nil {
@@ -601,16 +600,6 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Home:        filepath.Join(state, codexHomeDir),
 			Socket:      roleSocket,
 			RoleText:    roleText,
-			Model:       order.Model,
-			ToolServers: servers,
-		})
-	case shimwire.AgentProgramOhMyPi:
-		program, err = ohmypi.Prepare(ohmypi.Settings{
-			Program:     command.Argv,
-			Environment: env,
-			Directory:   order.Directory,
-			Socket:      roleSocket,
-			RoleText:    order.RoleTextFile,
 			Model:       order.Model,
 			ToolServers: servers,
 		})

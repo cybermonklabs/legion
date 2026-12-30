@@ -96,10 +96,7 @@ func (r *runner) took(id string) {
 		r.work = t
 	}
 	t.took = append(t.took, id)
-	if t.message != "" && !t.looking {
-		t.looking = true
-		r.watchers.Go(func() { r.watchPrompt(t) })
-	}
+	r.watchForPrompt(t)
 }
 
 func (r *runner) prompted() *turn {

@@ -65,6 +65,7 @@ func (r *runner) prompt(t *turn) {
 	session := r.session
 	if t.sent {
 		r.hub.Message(t.messageID(), legionacp.ActorLegion, t.blocks)
+		r.watchForPrompt(t)
 	} else {
 		t.ending = &journal.Ending{Reason: launcherwire.EndReasonStopped}
 		r.notify()
@@ -365,6 +366,14 @@ func (r *runner) lookForPrompt(t *turn) bool {
 	if looked {
 		return t.message != ""
 	}
+	if len(took) == 0 {
+		message := r.journal.Message(t.message)
+		if message.Turn != t.id {
+			return false
+		}
+		shown, _ := r.shows(t.conversation, Sought{Blocks: t.blocks, Since: message.Window.Since, Until: message.Window.Until})
+		return shown && r.prove(t.id, t.message)
+	}
 	return slices.ContainsFunc(took, func(id string) bool {
 		shown, _ := r.shows(t.conversation, Sought{ID: id})
 		return shown
@@ -387,12 +396,26 @@ func (r *runner) prove(id, message string) bool {
 	return true
 }
 
+func (r *runner) watchForPrompt(t *turn) {
+	if t.message != "" && !t.looking {
+		t.looking = true
+		r.watchers.Go(func() { r.watchPrompt(t) })
+	}
+}
+
 func (r *runner) watchPrompt(t *turn) {
 	missed := 0
-	for wait := firstLook; !r.lookForPrompt(t); wait = min(2*wait, slowestLook) {
+	for wait := firstLook; ; wait = min(2*wait, slowestLook) {
+		over := !t.runs()
+		if r.lookForPrompt(t) {
+			return
+		}
 		r.mu.Lock()
-		over := r.unshown[t.message] == t
+		named := len(t.took) > 0
 		r.mu.Unlock()
+		if over && !named {
+			return
+		}
 		if over {
 			if missed++; missed == missedLooks {
 				r.log.Error("the program took the prompt of a message, and the conversation does not show it",
@@ -402,6 +425,15 @@ func (r *runner) watchPrompt(t *turn) {
 		if backoff.Sleep(r.life, wait) != nil {
 			return
 		}
+	}
+}
+
+func (t *turn) runs() bool {
+	select {
+	case <-t.done:
+		return false
+	default:
+		return true
 	}
 }
 

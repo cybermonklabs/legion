@@ -1461,7 +1461,7 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 	if named := s.Annotations[displacedAnnotation]; named != "" {
 		r.strand(l.name, named)
 	}
-	if err := r.deleteStoredSandbox(ctx, l.name); err != nil {
+	if _, err := r.deleteStoredSandbox(ctx, s, nil); err != nil {
 		return nil, err
 	}
 	deadline := r.clock.Now().Add(r.bootTimeout)
@@ -2260,7 +2260,8 @@ func (e ownEnd) annotations() map[string]*string {
 }
 
 type daemonEnd struct {
-	storeOnly bool
+	storeOnly              bool
+	issueSuspensionReceipt string
 }
 
 func (e daemonEnd) meanToEnd(ctx context.Context, r *Runtime, s *sandbox) {
@@ -2271,7 +2272,12 @@ func (e daemonEnd) meanToEnd(ctx context.Context, r *Runtime, s *sandbox) {
 	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
 }
 
-func (daemonEnd) annotations() map[string]*string { return map[string]*string{} }
+func (e daemonEnd) annotations() map[string]*string {
+	if e.issueSuspensionReceipt != "" {
+		return map[string]*string{issueSuspensionReceiptAnnotation: &e.issueSuspensionReceipt}
+	}
+	return map[string]*string{}
+}
 
 func (r *Runtime) suspendRecordingEnd(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
 	var names suspensionNames = daemonEnd{}
@@ -2319,7 +2325,11 @@ func (r *Runtime) annotate(ctx context.Context, s *sandbox, annotations map[stri
 }
 
 func (r *Runtime) mergePatch(ctx context.Context, s *sandbox, mode string, annotations map[string]*string) (*sandbox, error) {
-	patch := map[string]any{"metadata": map[string]any{"uid": string(s.UID), "annotations": annotations}}
+	metadata := map[string]any{"uid": string(s.UID), "annotations": annotations}
+	if _, recordsSuspension := annotations[issueSuspensionReceiptAnnotation]; recordsSuspension {
+		metadata["resourceVersion"] = s.ResourceVersion
+	}
+	patch := map[string]any{"metadata": metadata}
 	if mode != "" {
 		patch["spec"] = map[string]any{"operatingMode": mode}
 	}

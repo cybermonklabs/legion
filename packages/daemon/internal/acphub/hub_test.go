@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -101,11 +102,13 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigIn(t, t.TempDir())
+}
+
+func newRigIn(t *testing.T, dir string) *rig {
+	t.Helper()
 	agent := &stops{}
-	hub, err := acphub.New(t.TempDir(), agent, slog.New(slog.NewTextHandler(t.Output(), nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	hub := acphub.New(dir, agent, slog.New(slog.NewTextHandler(t.Output(), nil)))
 	r := &rig{t: t, hub: hub, agent: agent, listener: &listener{open: make(chan net.Conn), closed: make(chan struct{})}, served: make(chan struct{})}
 	ctx, end := context.WithCancel(context.Background())
 	go func() {
@@ -426,6 +429,128 @@ func TestALineLargerThanAPartStillComes(t *testing.T) {
 	})
 }
 
+func TestTheOldestLinesGoOverTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.hub.KeepLines(20_000)
+		early, _ := r.join("watch")
+		for i := range 300 {
+			r.says(fmt.Sprint(i))
+			if got := early.line().Update.Content.Text; got != fmt.Sprint(i) {
+				t.Fatalf("a client that follows got %q, want %d", got, i)
+			}
+		}
+		late, state := r.join("watch")
+		first, last := state.Meta.First, state.Meta.Last
+		if first < 100 || first > 250 || last != 300 {
+			t.Fatalf("the join says lines %d to %d, want 300 as the last and only the newest 20,000 bytes", first, last)
+		}
+		from, lines := late.history(1, last)
+		for from > first {
+			before, older := late.history(1, from-1)
+			from, lines = before, append(older, lines...)
+		}
+		if from != first || lines[0].Update.Content.Text != fmt.Sprint(first-1) || int64(len(lines)) != last-first+1 {
+			t.Fatalf("the history begins with line %d %q and has %d lines, want each line from %d to %d", from, lines[0].Update.Content.Text, len(lines), first, last)
+		}
+		gone := late.refused(legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": first - 1})
+		var data struct {
+			First int64 `json:"dev.theorem.legion/first"`
+		}
+		if err := json.Unmarshal(gone.Data, &data); err != nil || gone.Code != -32602 || data.First != first {
+			t.Fatalf("a request for lines that are gone answered the error %d %s (%v), want -32602 with %d as the first line", gone.Code, gone.Data, err, first)
+		}
+	})
+}
+
+func TestAClientLosesItsConnectionWhenItsNextLineIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.hub.KeepLines(20_000)
+		slow := r.dial()
+		slow.ask(legionacp.MethodAttach, joining("watch"))
+		answer := bufio.NewReader(slow.conn)
+		if _, err := answer.ReadBytes('\n'); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 300 {
+			r.says(fmt.Sprint(i))
+		}
+		synctest.Wait()
+		for want := int64(1); ; want++ {
+			data, err := answer.ReadBytes('\n')
+			if err != nil {
+				if want > 200 {
+					t.Fatalf("the connection closed at line %d, want that lines were gone before", want)
+				}
+				return
+			}
+			var m message
+			if err := json.Unmarshal(data, &m); err != nil {
+				t.Fatal(err)
+			}
+			if got := parsed(t, m.Params).Meta.Line; got != want {
+				t.Fatalf("got line %d, want %d or the end of the connection", got, want)
+			}
+		}
+	})
+}
+
+func (c *client) numbers(from, to int64) (numbers []int64) {
+	c.t.Helper()
+	part := call[legionacp.SessionHistoryResult[line]](c, legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": from, "to": to})
+	for _, line := range part.Updates {
+		numbers = append(numbers, line.Meta.Line)
+	}
+	return numbers
+}
+
+func TestALineThatHasNoRoomOnTheDiskLeavesItsNumberFree(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "later")
+		r := newRigIn(t, dir)
+		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		early, _ := r.join("watch")
+		r.says("lost")
+		r.update(session, `{"sessionUpdate":"plan","entries":[]}`)
+		early.silent()
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r.says("kept")
+		if got := early.line(); got.Meta.Line != 3 || got.Update.Content.Text != "kept" {
+			t.Fatalf("the next line is %+v, want the number 3, which shows that two are missing", got)
+		}
+		late, state := r.join("watch")
+		if state.Meta.Last != 3 || len(state.Meta.State) != 1 {
+			t.Fatalf("the join says %+v, want 3 as the last line and the plan, which is in memory", state.Meta)
+		}
+		if got := late.numbers(1, 3); !slices.Equal(got, []int64{3}) {
+			t.Fatalf("the history has the lines %v, want only 3", got)
+		}
+	})
+}
+
+func TestAFullDiskGetsTheOldLinesBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.hub.KeepLines(20_000)
+		for i := range 80 {
+			r.says(fmt.Sprint(i))
+		}
+		c, before := r.join("watch")
+		if err := r.hub.FillDisk(); err != nil {
+			t.Fatal(err)
+		}
+		r.says("no room")
+		_, after := r.join("watch")
+		if before.Meta.First != 1 || after.Meta.First < 40 || after.Meta.Last != 81 {
+			t.Fatalf("the first line was %d and is %d, and the last one is %d, want that all but the newest part went from the disk", before.Meta.First, after.Meta.First, after.Meta.Last)
+		}
+		c.silent()
+	})
+}
+
 func TestAClientThatTakesNothingHoldsUpNobody(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
@@ -512,10 +637,55 @@ func TestAJoinHasWhatStillHolds(t *testing.T) {
 		want := []string{
 			`1 {"availableCommands":[{"name":"compact"}],"sessionUpdate":"available_commands_update"}`,
 			`3 {"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"now"}`,
+			`7 {"sessionId":"child-2","sessionUpdate":"subagent_update","state":{"state":"idle","stopReason":"end_turn"},"title":"Test"}`,
 			`8 {"description":"reads","sessionId":"child-1","sessionUpdate":"subagent_update","state":{"state":"running"},"title":"Look"}`,
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("the join has the state\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
+}
+
+func TestAJoinDropsTheOldestEndedSubagentsOverTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		says := func(child int, state string) {
+			r.update(session, fmt.Sprintf(`{"sessionUpdate":"subagent_update","sessionId":"child-%d","state":{"state":%q}}`, child, state))
+		}
+		held := func() []string {
+			t.Helper()
+			_, state := r.join("watch")
+			var children []string
+			for _, line := range state.Meta.State {
+				var params struct {
+					Update struct {
+						Child string `json:"sessionId"`
+					} `json:"update"`
+				}
+				if err := json.Unmarshal(line, &params); err != nil {
+					t.Fatal(err)
+				}
+				children = append(children, params.Update.Child)
+			}
+			return children
+		}
+		for child := range 64 {
+			says(child, "running")
+		}
+		says(20, "idle")
+		says(10, "idle")
+		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-20","title":"named after its end"}`)
+		if got := held(); len(got) != 64 {
+			t.Fatalf("the state has %d subagents, want all 64", len(got))
+		}
+		says(64, "running")
+		if got := held(); len(got) != 64 || slices.Contains(got, "child-10") || !slices.Contains(got, "child-20") || !slices.Contains(got, "child-64") {
+			t.Fatalf("the state has %d subagents %q, want 64 without child-10, which has the oldest line of the two that ended", len(got), got)
+		}
+		says(20, "running")
+		says(65, "running")
+		if got := held(); len(got) != 65 || !slices.Contains(got, "child-20") {
+			t.Fatalf("the state has %d subagents %q, want all 65 that run, child-20 among them", len(got), got)
 		}
 	})
 }
@@ -759,10 +929,7 @@ func TestTheEndReachesEachClientBeforeItsConnectionCloses(t *testing.T) {
 func TestTheLinesLeaveNoFileBehind(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
-		hub, err := acphub.New(dir, &stops{}, slog.New(slog.DiscardHandler))
-		if err != nil {
-			t.Fatal(err)
-		}
+		hub := acphub.New(dir, &stops{}, slog.New(slog.DiscardHandler))
 		hub.Update(json.RawMessage(`{"sessionId":"ses-1","update":{"sessionUpdate":"plan"}}`))
 		left, err := os.ReadDir(dir)
 		if err != nil || len(left) != 0 {

@@ -63,7 +63,7 @@ func TestALivingAgentRunKeepsItsTaskReportAndTurnAfterTheSettingIsRemoved(t *tes
 	cfg := config.Config{}
 	cfg.Runtime.Name = "kubernetes"
 	p := plan{project: r.project}
-	if err := prepareAgentRuns(ctx, cfg, &p, st, quietLogger()); err != nil {
+	if err := prepareAgentRuns(ctx, cfg, &p, st, liveClaimsOf(t, st, p.project), quietLogger()); err != nil {
 		t.Fatal(err)
 	}
 	registry := p.agentRegistry

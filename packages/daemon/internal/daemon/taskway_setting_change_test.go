@@ -39,7 +39,7 @@ func TestALiveProcessOfTodaysWayStillReceivesItsTaskAfterTheSettingChanges(t *te
 			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
 				t.Fatal(err)
 			}
-			recordImportedQueuedStart(t, st, worker, take.TeamRun)
+			recordImportedQueuedStart(t, st, worker, claim.RoleImplementer, take.TeamRun)
 			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: bootStoreQueuedDelivery,
 				Task: "the imported task", Generation: 1, Entry: 7, PlanTask: "build"}); err != nil {
 				t.Fatal(err)

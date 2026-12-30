@@ -20,9 +20,12 @@ go_library(
 
 go_test(
     name = "acphub_test",
-    srcs = ["hub_test.go"],
+    srcs = [
+        "export_test.go",
+        "hub_test.go",
+    ],
+    embed = [":acphub"],
     deps = [
-        ":acphub",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
     ],
