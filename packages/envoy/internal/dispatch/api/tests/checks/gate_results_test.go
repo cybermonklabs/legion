@@ -444,10 +444,10 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 
 // TestTheGateWaivesNoCheckWhoseNewestResultFailed: while no check of the issue names a branch
 // (the INFRA-7964 interim), a check with no result at the head keeps no pull request out
-// (NoBranchNoResult). A merge of main leaves a manual check with no result at the new head, and
-// Dispatch no longer counts an earlier head's result there by itself (INFRA-4843, R41). So a
-// check whose newest result at the pull request's head or at a head that a push replaced is a
-// failure stays failing: the merge of main does not clear it. Newest is by insertion time
+// (NoBranchNoResult). A merge of main can leave a manual check with no result at the new head,
+// and R41 (INFRA-4843) has Dispatch count no earlier head's result there by itself. So a check
+// whose newest result at the pull request's head or at a head that a push replaced is a failure
+// stays failing: the merge of main does not clear it. Newest is by insertion time
 // (OrderTime), then by id. A retracted failure and one the read does not count are no result,
 // and a result at another pull request's head decides nothing here: a failure there does not hold
 // this pull request, and a newer pass there does not clear this pull request's failure. In each
