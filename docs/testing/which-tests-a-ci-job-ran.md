@@ -18,6 +18,8 @@ Keep a small test at that label and add larger coverage under a new label, or fi
 The check reports removed or renamed tests without blocking the change.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
+The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
+A failed inventory check stops that job before its tests.
 The separate `Full CI` workflow has one job, not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
 It runs when a pull request is opened, reopened or marked ready for review; a later push alone starts no run, so to test a later head, reopen the pull request or mark it ready for review again.
