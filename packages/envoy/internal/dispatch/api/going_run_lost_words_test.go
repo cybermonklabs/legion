@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -116,10 +117,16 @@ func TestAPlanWithoutWordsKeepsNamesAndTakesOutTextAtAnyDepth(t *testing.T) {
 		"a list":  `{"issue":"FERRY-1","labels":["the lock"]}`,
 		"a claim": `{"issue":"FERRY-1","claim":{"kind":"user","id":"bob"},"note":"the lock"}`,
 		"an edit": `{"issue":"FERRY-1","ops":[{"op":"replace","text":"the lock"}]}`,
+		"a call":  `{"method":"PATCH","path":"/api/v2/issues/FERRY-1","body":{"status":"done","title":"the lock"}}`,
 	} {
 		kept := string(withoutWords(json.RawMessage(held)))
-		if strings.Contains(kept, "the lock") || !strings.Contains(kept, `"FERRY-1"`) {
+		if strings.Contains(kept, "the lock") || !strings.Contains(kept, `FERRY-1"`) {
 			t.Errorf("%s: %s becomes %s, want the issue and none of the text", name, held, kept)
+		}
+	}
+	for _, names := range []string{`{"method":"PATCH","path":"/api/v2/issues/FERRY-1","body":{"status":"done"}}`, `{"method":"PUT","path":"/api/v2/issues/FERRY-1/claim"}`} {
+		if kept := withoutWords(json.RawMessage(names)); !goingplan.SameValue(json.RawMessage(names), kept) {
+			t.Errorf("a call of names alone, %s, becomes %s; want it unchanged, as it carries no word", names, kept)
 		}
 	}
 }
@@ -274,7 +281,7 @@ func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *te
 			read := dispatchRequest(t, w.bob, http.MethodGet, path, nil, "")
 			for _, row := range decodeBody[goingRunWithPlan](t, read).Plan.Rows {
 				want := "done"
-				if loses && row.Tool == "dispatch_issue" {
+				if loses && row.Class == goingtools.CreatePlain {
 					want = "skipped"
 				}
 				if row.State != want || (row.Reason == "") != (want == "done") {
