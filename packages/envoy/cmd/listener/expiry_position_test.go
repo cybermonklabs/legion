@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -720,13 +721,19 @@ func (r *expiryRig) awaitLook(t *testing.T) {
 	})
 }
 
+// lateExpiryReads runs between at each read of the stream that follows a cycle's walk. The cycle's first read comes before
+// the walk.
 type lateExpiryReads struct {
 	presenceReads
 	between func()
+	begun   bool
 }
 
-func (r lateExpiryReads) StreamPresence(ctx context.Context) (bus.StreamPresence, error) {
-	r.between()
+func (r *lateExpiryReads) StreamPresence(ctx context.Context) (bus.StreamPresence, error) {
+	if r.begun {
+		r.between()
+	}
+	r.begun = true
 	return r.presenceReads.StreamPresence(ctx)
 }
 
@@ -734,7 +741,7 @@ func (r *expiryRig) cycle(t *testing.T, between func()) {
 	t.Helper()
 	observer := &presenceObserver{
 		relays: r.relays, logger: logging.New("test"), present: map[uint64]struct{}{}, clock: clocktest.New(r.reached(r.now())),
-		reads: lateExpiryReads{streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client}, between},
+		reads: &lateExpiryReads{presenceReads: streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client}, between: between},
 	}
 	observer.cycle(testwait.Context(t))
 }
@@ -743,6 +750,15 @@ func (r *expiryRig) expireInACycle(t *testing.T, sequence uint64) {
 	t.Helper()
 	r.setClock(r.storedAt(t, sequence).Add(agedMailLife - time.Second))
 	r.cycle(t, func() { r.ageOut(t, sequence) })
+}
+
+// edgeExpiryRelay is expiryRelay for an edge listener. Only an edge's socket withholds a message from its session, and the
+// relay takes that answer on an edge's reply subject alone.
+func edgeExpiryRelay(t *testing.T) *relayRig {
+	t.Helper()
+	url := expiryURL(t)
+	client := relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld))
+	return newRelayRigUnownedOnAs(t, client, url, relayPauseFirst, relayPauseMax, testEdgeGrant(t, metrics.New()))
 }
 
 func newReceivedRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *sessionStandIn, relayedFrame) {
@@ -1055,14 +1071,17 @@ func (s *sessionStandIn) withhold(frame relayedFrame) {
 func socketWithheldUnsaved(t *testing.T) (*expiryRig, *sessionStandIn, uint64) {
 	t.Helper()
 	probe := &bucketWriteProbe{}
-	rig, standIn, frame := newReceivedRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+	rig, standIn, frame := receivedRigOn(t, edgeExpiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
 	rig.settleUnsaved(t, probe, frame.seq, func() { standIn.withhold(frame) })
 	return rig, standIn, frame.seq
 }
 
 func TestAWithheldMessageStaysSettledWhenTheListenerAnswersItsRepeat(t *testing.T) {
 	t.Parallel()
-	rig := newToldRig(t, answerSettings{repeatWait: answerRepeatWait})
+	settings := answerSettings{repeatWait: answerRepeatWait}
+	rig := answerRigOn(t, edgeExpiryRelay(t), settings, expiryRigOn)
+	rig.join(t, expirySession)
+	rig.told(t, settings)
 	frame := answerPaths[0].handOver(t, rig)
 	rig.failWrites(math.MaxInt64)
 	rig.standIn.withhold(frame)
@@ -1176,7 +1195,7 @@ func TestAMessageThatAnotherListenerShowedAfterItWasWithheldIsTold(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			probe := &bucketWriteProbe{}
-			rig, standIn, frame := newReceivedRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+			rig, standIn, frame := receivedRigOn(t, edgeExpiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
 			if row.ended {
 				rig.removeConsumer(t)
 				testwait.Eventually(t, "the run of the session's relay to end", func() bool {

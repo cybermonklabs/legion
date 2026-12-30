@@ -496,6 +496,7 @@ func TestSessionConsumerOverlappingFollowsAreAccepted(t *testing.T) {
 	want := []string{
 		"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.>",
 		"notifications.envoy.brokerwake." + sessionID, "notifications.envoy.notice.*." + sessionID, "notifications.github._._.merge_state." + sessionID + ".>",
+		"private.*.notifications.dispatch.record.>",
 	}
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v", got, want)

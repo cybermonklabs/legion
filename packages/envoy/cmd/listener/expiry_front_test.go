@@ -662,7 +662,10 @@ func TestAHeartbeatDuringACyclesExpiryWalkIsJudgedByThatCyclesFront(t *testing.T
 
 			at(61)
 			rig.storeBeside(t)
-			rig.ageOut(t, gone)
+			// ageOut would also move the clock on, and the test counts its seconds.
+			if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: gone + 1}); err != nil {
+				t.Fatalf("remove the messages through %d from the stream: %v", gone, err)
+			}
 			placed, judging := make(chan struct{}), make(chan struct{})
 			reachPlace, reachRecord := sync.OnceFunc(func() { close(placed) }), sync.OnceFunc(func() { close(judging) })
 			reads.arm(session.ExpiryWalkKey, func(ctx context.Context, _ int) error {

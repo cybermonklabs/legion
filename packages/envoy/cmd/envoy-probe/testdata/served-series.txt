@@ -1,5 +1,8 @@
 # TYPE envoy_probe_duplicate_receipts_total counter
 # TYPE envoy_probe_last_send_timestamp_seconds gauge
+# TYPE envoy_probe_native_changes_total counter
+# TYPE envoy_probe_native_heartbeat_missing_since_timestamp_seconds gauge
+# TYPE envoy_probe_native_heartbeats_total counter
 # TYPE envoy_probe_oldest_unreceived_send_timestamp_seconds gauge
 # TYPE envoy_probe_overdue_messages gauge
 # TYPE envoy_probe_overdue_messages_total counter
@@ -12,6 +15,15 @@ envoy_probe_duplicate_receipts_total{path="role"}
 envoy_probe_last_send_timestamp_seconds{path="direct"}
 envoy_probe_last_send_timestamp_seconds{path="other"}
 envoy_probe_last_send_timestamp_seconds{path="role"}
+envoy_probe_native_changes_total{state="lost"}
+envoy_probe_native_changes_total{state="not_offered"}
+envoy_probe_native_changes_total{state="other"}
+envoy_probe_native_changes_total{state="refused"}
+envoy_probe_native_changes_total{state="stands"}
+envoy_probe_native_heartbeats_total{result="other"}
+envoy_probe_native_heartbeats_total{result="refused"}
+envoy_probe_native_heartbeats_total{result="stands"}
+envoy_probe_native_heartbeats_total{result="unanswered"}
 envoy_probe_oldest_unreceived_send_timestamp_seconds{path="direct"}
 envoy_probe_oldest_unreceived_send_timestamp_seconds{path="other"}
 envoy_probe_oldest_unreceived_send_timestamp_seconds{path="role"}
