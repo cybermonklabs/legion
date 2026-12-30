@@ -18,6 +18,16 @@
 - **Live proof:** For launch, pod or daemon run changes, give the task a full check from `scripts/e2e/`. Use the script that exercises the changed behavior.
 
 - **Reach of each task:** Before you settle the tasks, count the test targets that each task's files reach.
+  To list the non-manual test targets that depend on a Go package's library, run:
+
+  ```sh
+  bazel query --output=label 'let t = kind(".*_test rule", rdeps(//..., kind(go_library, //packages/envoy/internal/dispatch/api:*))) in $t except attr(tags, "\bmanual\b", $t)'
+  ```
+
+  Substitute the package's label pattern for `//packages/envoy/internal/dispatch/api:*`.
+  Count the labels only if the query exits successfully.
+  A failed load leaves the result unknown.
+  This lists graph dependencies, not what a workflow ran.
   When a shared package reaches thousands, its pull request's `ci` can run out of time before any test starts.
   Give that package a pull request of its own, so that the other tasks get a result.
   Weigh this against the extra merge runs that `skill://legion-plan-review` counts.
