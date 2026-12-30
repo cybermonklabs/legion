@@ -1209,6 +1209,25 @@ describe("the session's to-do list and subagents", () => {
     const before = applyFrames(EMPTY_CONVERSATION, [plan(5, "pending"), subagents(6, "running")]);
     expect(applyFrames(before, [plan(7, "paused"), subagents(8, "napping")])).toBe(before);
   });
+
+  test("a frame that lists one subagent twice keeps its later row, in that row's place", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      {
+        kind: "subagents",
+        seq: 5,
+        subagents: [
+          { id: "Scout", state: "running", title: "Read the code" },
+          { id: "Tests", state: "running", title: "Write the tests" },
+          { id: "Scout", state: "completed", title: "Read the code" },
+        ],
+        v: 1,
+      },
+    ]);
+    expect(state.subagents?.subagents).toEqual([
+      { id: "Tests", state: "running", title: "Write the tests" },
+      { id: "Scout", state: "completed", title: "Read the code" },
+    ]);
+  });
 });
 
 describe("what the header shows of the session's settings", () => {

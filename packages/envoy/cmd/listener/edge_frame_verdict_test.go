@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type rulesBothWays struct {
@@ -218,6 +221,7 @@ func TestEdgeFrameVerdict(t *testing.T) {
 		{"a frame on the session's own subject whose topic is another session's agent subject of no project is withheld", own, contracts.AgentSubject(contracts.NoProject, "ses_other"), "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on the session's agent subject with an empty project is withheld", contracts.AgentTopicPrefix + "." + session, own, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame stored on the session's agent subject of no project is withheld", ownNoProject, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
+		{"a frame stored on the session's agent subject of no project whose topic is its agent subject is withheld", ownNoProject, own, "", frameDrops(withheldProjectNotHeld)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			verdict := rules.edge(t, nil, projects, tc.subject, frame(tc.topic, tc.role))
@@ -683,6 +687,52 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					own, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
+			}
+		})
+	}
+}
+
+// TestEdgeFrameVerdictOfARolesCopyFromAFormerHoldersFormOfNoProject holds the edge's rule on a role's
+// copy whose topic is the former holder's agent subject of no project: the role's new holder gets it when
+// the copy was first read on that same session's own form, and only for the token's role and project. The
+// record of an expired message is judged the same.
+func TestEdgeFrameVerdictOfARolesCopyFromAFormerHoldersFormOfNoProject(t *testing.T) {
+	t.Parallel()
+	const reader, previous = "ses_v", "ses_w"
+	const privRole, pubRole = "legion-priv-priv-1-tester", "legion-pub-pub-1-tester"
+	rules := newRulesBothWays(t, reader)
+	own, topic := contracts.LegacyAgentSubject(reader), contracts.AgentSubject(contracts.NoProject, previous)
+	form := formSubject(t, contracts.NoProject, previous)
+	notHeld := frameDrops(withheldProjectNotHeld)
+	for _, row := range []struct {
+		name, origin, role, project string
+		want                        frameVerdict
+	}{
+		{"first read on the former holder's form", form, privRole, "PRIV", framePasses()},
+		{"first read on another session's form", formSubject(t, contracts.NoProject, "ses_x"), privRole, "PRIV", notHeld},
+		{"first read on the agent subject itself", topic, privRole, "PRIV", notHeld},
+		{"with no first subject named", "", privRole, "PRIV", notHeld},
+		{"for another project's role", form, pubRole, "PRIV", notHeld},
+		{"of another project's event", form, privRole, "PUB", notHeld},
+		{"for no role", form, "", "PRIV", notHeld},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			event, err := json.Marshal(issueEvent(row.project, "comment.created", comment(row.project+"-1", "The build is green.")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields := map[string]string{"source": "dispatch", "topic": topic, "payload": string(event)}
+			if row.role != "" {
+				fields["role"] = row.role
+			}
+			data, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := bus.SessionMessage{Subject: own, Header: natsgo.Header{native.HeaderOriginSubject: {row.origin}}, Data: data}
+			if verdict := rules.message(t, nil, []string{"PRIV"}, msg); verdict != row.want {
+				t.Fatalf("edgeFrameVerdict(origin=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+					row.origin, data, verdict.action, verdict.reason, row.want.action, row.want.reason)
 			}
 		})
 	}

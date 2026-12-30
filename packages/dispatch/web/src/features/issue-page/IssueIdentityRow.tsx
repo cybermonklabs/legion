@@ -8,6 +8,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { ShellNavigationButton, ShellSearchButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -25,26 +26,26 @@ export function IssueIdentityRow({
   const details = useMarginDrawer();
   return (
     <div
-      // biome-ignore lint/plugin: main's existing spacing, which this header keeps
-      className="flex min-h-[22px] min-w-0 flex-nowrap items-center gap-x-2.5"
+      // biome-ignore lint/plugin: main's 10 px between the header's controls from md up; below md the row wraps, 6 px between controls and 4 px between lines, so that they fit at 320 px
+      className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 md:flex-nowrap md:gap-x-2.5"
     >
       <ShellNavigationButton className={pageHeaderControl} />
       <ShellSearchButton className={pageHeaderControl} />
       <div
         // biome-ignore lint/plugin: main's existing spacing, which this header keeps
-        className={`flex min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden text-xs leading-[18px] font-medium ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium md:flex-nowrap md:overflow-hidden ${pageQuietText}`}
       >
-        <span className="hidden min-w-0 truncate md:inline" {...authorText}>
+        <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
           {project}
         </span>
-        <span aria-hidden="true" className="hidden shrink-0 md:inline" {...pageChrome}>
+        <span aria-hidden="true" className="shrink-0" {...pageChrome}>
           ›
         </span>
         {parent === null ? null : (
           <>
             {}
             <Link
-              className={`min-w-0 max-w-24 truncate underline underline-offset-2 ${linkHoverText}`}
+              className={`min-w-0 underline underline-offset-2 [overflow-wrap:anywhere] ${linkHoverText}`}
               to={buildIssuePath({ key: parent, kind: "issue" })}
               {...authorText}
             >
@@ -68,9 +69,8 @@ export function IssueIdentityRow({
       <IssueActionsMenu actions={actions} />
       <span className="flex-1" />
       {details === undefined ? null : (
-        <button
+        <PageButton
           aria-expanded={details.open}
-          className={`shrink-0 ${pageHeaderControl}`}
           data-dd-action-name="Issue details"
           data-testid="issue-details-control"
           {...{ [DETAILS_ATTRIBUTE]: "" }}
@@ -80,11 +80,9 @@ export function IssueIdentityRow({
             details.setOpen(opening, "reader");
           }}
           onMouseDown={(event) => event.preventDefault()}
-          type="button"
-          {...pageChrome}
         >
           {CONTROL_LABELS.details}
-        </button>
+        </PageButton>
       )}
     </div>
   );

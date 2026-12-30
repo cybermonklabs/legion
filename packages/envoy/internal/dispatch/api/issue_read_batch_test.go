@@ -381,7 +381,6 @@ func issueRowReadPath(key string) string {
 
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
-		issueRowStatement:           "issueRowStatement",
 		issueExternalLinksStatement: "issueExternalLinksStatement",
 		issueArtifactsStatement:     "issueArtifactsStatement",
 		issueBlocksStatement:        "issueBlocksStatement",
@@ -390,6 +389,7 @@ func issueReadStatementNames(statements []string) []string {
 		artifactVersionsStatement:   "artifactVersionsStatement",
 		issueCommentCountStatement:  "issueCommentCountStatement",
 	}
+	known[issueRowStatements[issueRowForm{progress: true}]] = "issueRowStatements"
 	names := make([]string, len(statements))
 	for index, statement := range statements {
 		name, held := known[statement]
@@ -437,7 +437,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 
 	row := decodeBody[map[string]json.RawMessage](t, response)
-	issue, err := directServer(rig.deps).loadIssue(context.Background(), rig.deps.Store.Pool, fixture.key)
+	issue, _, err := loadIssueForm(context.Background(), rig.deps.Store.Pool, fixture.key, issueRowForm{progress: true, eligibility: true})
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.key, err)
 	}
@@ -468,7 +468,14 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 	detail := decodeBody[map[string]json.RawMessage](t, detailRead)
 	for _, member := range slices.Sorted(maps.Keys(row)) {
-		if got, held := detail[member]; !held || !bytes.Equal(got, row[member]) {
+		got, held := detail[member]
+		if member == "eligible" || member == "unmet_blockers" {
+			if held {
+				t.Errorf("the v1 detail carries %s: %s", member, got)
+			}
+			continue
+		}
+		if !held || !bytes.Equal(got, row[member]) {
 			t.Errorf("the row read's %s is %s, the detail's is %s (held %t)", member, row[member], got, held)
 		}
 	}
