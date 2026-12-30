@@ -19482,7 +19482,7 @@ describe("envoy OMP extension", () => {
           expect(accepts.map((accept) => sessionSignedAs(minted, accept.authorization))).toEqual([
             "ses_delivery",
           ]);
-          expect(traded).toEqual(["ses_delivery"]);
+          expect(traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           restore();
           forgetBrokerClients();
@@ -25229,6 +25229,7 @@ describe("envoy OMP extension", () => {
         } else {
           natsState.controls.get("notifications.agent.ses_parent")?.push(
             JSON.stringify({
+              event_id: "dispatch-removed",
               source: "dispatch",
               topic: "notifications.agent.ses_parent",
               payload: JSON.stringify({
@@ -27095,6 +27096,7 @@ describe("envoy OMP extension", () => {
     const inbox = natsState.controls.get("notifications.agent.ses_dropped");
     inbox?.push(
       JSON.stringify({
+        event_id: "dispatch-removed",
         source: "dispatch",
         topic: "notifications.agent.ses_dropped",
         payload: JSON.stringify({

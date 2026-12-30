@@ -275,6 +275,7 @@ export interface RecordedHostOptions {
   readonly dispatch?: RecordedDispatch;
   readonly followedAtListener?: readonly string[];
   readonly leaving?: Promise<void>;
+  readonly refusesRegistrations?: () => boolean;
   readonly roleHolder?: string;
   readonly runEphemeralTurn?: SessionContext["runEphemeralTurn"];
   readonly sendUserInput?: PiApi["sendUserInput"];
@@ -333,6 +334,9 @@ export async function bootRecordedHost(
     const id = body.session_id ?? decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
     const row = { session_id: id, machine_id: "test", dir: body.dir ?? "/tmp" };
     if (url.pathname === "/v1/interests/subscribe") {
+      if (options.refusesRegistrations?.() === true) {
+        return Response.json({ error: "the listener takes no registration" }, { status: 400 });
+      }
       const topics = body.topics ?? [];
       registrations.push({ session: id, topics, confirmedGap: body.delivery?.confirmed_gap });
       const kept = listed.get(id) ?? new Set<string>();
