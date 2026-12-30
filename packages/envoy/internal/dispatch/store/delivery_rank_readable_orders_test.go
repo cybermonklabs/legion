@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -13,6 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+var queueAndRankTables = []string{
+	"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed",
+	"delivery_rank_issue_revisions", "delivery_rank_project_revisions",
+}
+
+const queueAndRankRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry collate "C"), '') from (
+	select 'forms:' || kind || ':' || right(id::text, 2) as entry from refs_forms_owed
+	union all select 'grammar:' || kind || ':' || right(id::text, 2) from refs_grammar_owed
+	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed
+	union all select issue_key || '=' || revision from delivery_rank_issue_revisions
+	union all select project_key || '=' || revision from delivery_rank_project_revisions) stored`
+
 const rankInputProbe = `
 	create or replace function issue_planned_blocker_delivery_enabled() returns boolean
 		language sql immutable parallel safe as $$ select true $$;
@@ -20,6 +33,59 @@ const rankInputProbe = `
 	grant insert on rank_input_probe to dispatch_app;
 	create trigger rank_input_probe after insert on rank_input_probe
 		for each row execute function delivery_rank_queue_inputs()`
+
+func queueAndRankSQL(statement string) string {
+	return strings.NewReplacer("'@alice'", `'{"kind":"user","id":"alice"}'`, "'@", "'00000000-0000-4000-8000-0000000000").Replace(statement)
+}
+
+func inQueueAndRankTx(t *testing.T, database *Store, before string, run func(pgx.Tx)) {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	statements := []string{}
+	if before != "" {
+		statements = append(statements, before)
+	}
+	for _, table := range queueAndRankTables {
+		statements = append(statements, "delete from "+table)
+	}
+	for _, statement := range statements {
+		queueAndRankExec(t, tx, statement)
+	}
+	run(tx)
+}
+
+func queueAndRankExec(t *testing.T, tx pgx.Tx, statement string) {
+	t.Helper()
+	if _, err := tx.Exec(t.Context(), queueAndRankSQL(statement)); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+}
+
+func queueAndRankRows(t *testing.T, tx pgx.Tx) string {
+	t.Helper()
+	var stored string
+	if err := tx.QueryRow(t.Context(), queueAndRankRowsSQL).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
+
+func closeQueueAndRankTables(t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	for _, table := range queueAndRankTables {
+		queueAndRankExec(t, tx, "alter table "+table+" enable row level security")
+	}
+}
+
+func queueAndRankRequest(t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	queueAndRankExec(t, tx, `select set_config('dispatch.viewer_sees', 'CORE', true), set_config('dispatch.viewer_open', 'true', true)`)
+	queueAndRankExec(t, tx, "set local role dispatch_app")
+}
 
 func seedReadableOrders(t *testing.T, database *Store) {
 	t.Helper()
