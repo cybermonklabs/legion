@@ -147,7 +147,7 @@ func seedSpeedCorpus(t *testing.T) speedCorpusShape {
 		projects = append(projects, seededProject(key, projectCounts[index], at))
 	}
 	// The per-row triggers of priority_members and issue_resolved stand down while the COPY runs, as
-	// writeListCorpus's do: row by row they recompute each issue's chain once for every issue and
+	// speedcorpus.WriteList's do: row by row they recompute each issue's chain once for every issue and
 	// tuple, most of the COPY's time. An AFTER trigger on a COPY runs once the rows are all in, so
 	// one recompute of each table over every issue afterwards writes what the triggers would have.
 	ctx := context.Background()

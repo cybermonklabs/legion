@@ -35,9 +35,7 @@ def _postgres_snapshot_impl(ctx):
         ),
         tools = [ctx.attr.builder[DefaultInfo].files_to_run],
         outputs = [output],
-        env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"} | (
-            {"PG_SNAPSHOT_STEPPED_CLOCK": "1"} if ctx.attr.stepped_clock else {}
-        ),
+        env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"} | (
             {"no-remote-exec": "1"} if ctx.attr.client else {}
         ),
@@ -57,13 +55,6 @@ postgres_snapshot = rule(
                   "made as pg_snapshot.sh makes the first.",
         ),
         "client": attr.bool(doc = "Build on the same client that restores the snapshot."),
-        "stepped_clock": attr.bool(
-            default = False,
-            doc = "Whether the builder may move the servers' fixed clock: each server of the action, " +
-                  "and the builder, get FIXED_CLOCK_STEP, a file of 8 bytes that holds the " +
-                  "microseconds the clock reads past FIXED_CLOCK (fixed_clock.c). The clock moves " +
-                  "only when the builder writes the file, so each build dates its rows alike.",
-        ),
         "_check_script": attr.label(default = ":pg_snapshot_check.sh", allow_single_file = True),
         "_clock": attr.label(default = ":libfixed_clock.so", allow_single_file = True),
         "_distribution": attr.label(default = ":postgres"),
