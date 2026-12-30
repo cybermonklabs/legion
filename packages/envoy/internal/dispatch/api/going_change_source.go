@@ -64,34 +64,43 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 }
 
 func (w *changeWork) noteRead(ctx context.Context, reader model.Actor, path, read string) error {
-	seen, err := w.a.s.namesSeen(ctx, reader, goingNamesIn(read))
+	seen, mentioned, err := w.a.s.namesSeen(ctx, reader, goingNamesIn(read))
 	if err != nil {
 		return err
 	}
 	w.reading.Lock()
 	defer w.reading.Unlock()
 	w.unkept = append(append(w.unkept, goingNamesIn(path)...), seen...)
+	w.unmentioned = append(w.unmentioned, mentioned...)
 	return nil
 }
 
 func (w *changeWork) keepReads(ctx context.Context) *agentwire.Error {
 	w.reading.Lock()
 	defer w.reading.Unlock()
-	if len(w.unkept) == 0 {
+	if len(w.unkept) == 0 && len(w.unmentioned) == 0 {
 		return nil
 	}
-	slices.Sort(w.unkept)
-	body, err := json.Marshal(map[string]string{goingReadNames: strings.Join(slices.Compact(w.unkept), " ")})
+	names := map[string]string{goingReadNames: goingNamesList(w.unkept)}
+	if len(w.unmentioned) != 0 {
+		names[goingMentionedNames] = goingNamesList(w.unmentioned)
+	}
+	body, err := json.Marshal(names)
 	if err != nil {
 		return goingAgentFailed(agentwire.CallStep, err)
 	}
 	w.step++
-	if _, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
-		Kind: agentwire.StepModel, Body: body, Note: "Noted what it read"}); refusal != nil {
-		return refusal
+	if _, err := goingrun.Step(ctx, w.a.s.deps.Store.Pool, w.run.ID, w.run.LeaseToken,
+		goingrun.NewStep{Number: w.step, Kind: agentwire.StepModel, Body: body, Note: "Noted what it read"}); err != nil {
+		return goingWorkerError(agentwire.CallStep, w.run.ID, err)
 	}
-	w.unkept = nil
+	w.unkept, w.unmentioned = nil, nil
 	return nil
+}
+
+func goingNamesList(names []string) string {
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), " ")
 }
 
 type changeIssue struct {

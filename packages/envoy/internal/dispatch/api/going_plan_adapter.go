@@ -172,6 +172,7 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		var hides []bool
 		hidden := false
 		if reader, err = s.goingPlanReader(ctx, pool, caller); err == nil {
+			reader.run = id
 			hides, err = reader.namesHidden(ctx, run.Words, said)
 		}
 		if err == nil && reply != "" {

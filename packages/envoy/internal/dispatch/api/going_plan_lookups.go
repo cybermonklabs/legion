@@ -22,13 +22,16 @@ import (
 )
 
 type planBackend struct {
-	server     *server
-	q          queryer
-	viewer     model.Viewer
-	visibility []byte
-	writer     issueWriter
-	lookups    goingplan.Lookups
-	issues     map[string]model.Issue
+	server        *server
+	q             queryer
+	viewer        model.Viewer
+	visibility    []byte
+	writer        issueWriter
+	lookups       goingplan.Lookups
+	issues        map[string]model.Issue
+	run           string
+	mentions      []string
+	mentionsKnown bool
 }
 
 func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {

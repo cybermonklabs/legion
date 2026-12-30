@@ -113,13 +113,14 @@ var (
 )
 
 type changeWork struct {
-	a       *AgentListener
-	run     agentwire.ClaimedRun
-	step    int
-	tokens  int
-	lastTry bool
-	reading sync.Mutex
-	unkept  []string
+	a           *AgentListener
+	run         agentwire.ClaimedRun
+	step        int
+	tokens      int
+	lastTry     bool
+	reading     sync.Mutex
+	unkept      []string
+	unmentioned []string
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {

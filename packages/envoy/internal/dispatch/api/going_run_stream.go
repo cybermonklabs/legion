@@ -442,6 +442,7 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, id, 
 	if err != nil {
 		return nil, err
 	}
+	reader.run = id
 	unread := false
 	if slices.ContainsFunc(frames, func(frame goingrun.Frame) bool { return goingrun.WorkerFrame(frame.Name) }) {
 		if unread, err = reader.inputsHidden(r.Context(), id); err != nil {
