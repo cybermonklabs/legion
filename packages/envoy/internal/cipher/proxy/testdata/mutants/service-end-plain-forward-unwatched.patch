@@ -1,0 +1,14 @@
+# service-end-plain-forward-unwatched: nothing ends an open plain-HTTP request when its grant ends
+# package: ./internal/cipher/proxy/
+# must fail: TestOpenCallsOfAnEndedRuntime/while_the_store_answers
+# must fail: TestACallThatHasNoAnswerYetIsRefusedWhenItsGrantEnds/a_plain_forward
+--- a/packages/envoy/internal/cipher/proxy/proxy.go
++++ b/packages/envoy/internal/cipher/proxy/proxy.go
+@@ -937,6 +937,7 @@
+ 	defer toCommand.finish()
+ 	joined := s.watchCarried(grant, admitted, admitted, &carriedCall{
+ 		info: connInfo{host: host, password: placeholder, caller: user, grant: grant},
++		cut:  true,
+ 		r:    r, id: answerOf(w).ID(), message: cutMessage,
+ 		end: func(why *cutCall) {
+ 			if client, ok := carried.Value(clientKey{}).(net.Conn); ok {

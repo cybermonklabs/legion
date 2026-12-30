@@ -1,0 +1,14 @@
+# service-end-late-request-limit-from-its-second-read: the lost-contact limit of a request that waited counts from its second read, which asked neither its hold nor its grant's release checks
+# package: ./internal/cipher/proxy/
+# must fail: TestARequestThatWaitedReadsItsGrantAgainAsItsCallOpens/a_grant_that_still_stands_is_read_one_interval_after_its_second_read_and_its_limit_counts_from_the_first
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -139,7 +139,7 @@
+ 		return admission{}, removed, err
+ 	}
+ 	again := s.carried.admit(now)
+-	again.good, again.heldUntil = admitted.good, admitted.heldUntil
++	again.heldUntil = admitted.heldUntil
+ 	return again, 0, nil
+ }
+ 

@@ -91,6 +91,21 @@ func TestAResultPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
 	}
 }
 
+// TestAFailedMintOfACapabilitySaysThatItsChecksPassed: the grant of a minted capability is found live
+// before its token is minted, so the error of a mint that fails says so, and reads as the mint's own.
+func TestAFailedMintOfACapabilitySaysThatItsChecksPassed(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})
+	down := errors.New("the token store gives no answer")
+	withResultGrants(m, &mintedTokens{fail: down})
+	_, grant := resultGrant(t, m, "97", time.Now().Add(15*time.Minute))
+	_, _, err := m.AirlockValues(t.Context(), oauthwire.AirlockResultsWord+":"+grant.ID)
+	var after *ChecksPassedError
+	if !errors.As(err, &after) || after.Version != m.PolicyVersion() || !errors.Is(err, down) || err.Error() != down.Error() {
+		t.Fatalf("AirlockValues of a live grant whose mint fails = %v; want a ChecksPassedError under %s that reads as %q", err, m.PolicyVersion(), down)
+	}
+}
+
 func TestCompactResultPasswordOpensOnlyItsExactGrant(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})

@@ -29,15 +29,19 @@ const (
 )
 
 // mintedTokens is a Machine.MintedTokens that mints a token naming the grant and the key it was
-// asked for, and counts its mints.
+// asked for, and counts its mints, or fails with fail.
 type mintedTokens struct {
 	mu    sync.Mutex
 	mints []string
+	fail  error
 }
 
 func (m *mintedTokens) MintGrantToken(_ context.Context, grant oauthstore.MintedGrant, jkt string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.fail != nil {
+		return "", m.fail
+	}
 	token := "minted:" + grant.ID + ":" + jkt
 	m.mints = append(m.mints, token)
 	return token, nil
