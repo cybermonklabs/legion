@@ -14,6 +14,7 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	stored, other := r.key(5), r.key(6)
 	for _, key := range []string{approved, sequenced, copied, stored, other} {
 		r.gatedRoot(key, "spec-"+key, 1)
+		r.board.feed(key, 1)
 	}
 	r.waitingOnAsk(asked, "ask-"+asked)
 	r.boot()
@@ -64,9 +65,12 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 		dropped(t, delivered)
 		next := r.issueUpdated(sequenced, "in_progress", 2)
 		r.store(next)
-		r.applied(next)
-		if root := r.recorded(sequenced); root.LastDispatchSeq != 2 {
-			t.Fatalf("%s's recorded sequence after its next real event = %d, want 2", sequenced, root.LastDispatchSeq)
+		r.handled(r.publish(next))
+		if lines := r.notStoredLines(dispatchSubject(sequenced, next.Type), next.ID); len(lines) != 0 {
+			t.Fatalf("the drop lines naming %s's next real event dispatch-%d = %v, want none", sequenced, next.ID, lines)
+		}
+		if reads := r.board.idReadsOf(next.ID); len(reads) != 0 {
+			t.Fatalf("the fake's reads of event %d = %v, want none: %s's snapshot at 2 holds it", next.ID, reads, sequenced)
 		}
 	})
 
@@ -80,10 +84,9 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 			t.Fatalf("the spec step of %s = %s, want it closed: Dispatch stores no event of id %d", copied, gateShown(gate), forgery.ID)
 		}
 		dropped(t, forgery)
-		r.store(forgery)
-		r.applied(forgery)
+		r.applied(genuine)
 		if gate := r.gate(copied); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s after the real envelope of dispatch-%d = %s, want it open", copied, forgery.ID, gateShown(gate))
+			t.Fatalf("the spec step of %s after the real envelope of dispatch-%d = %s, want it open", copied, genuine.ID, gateShown(gate))
 		}
 	})
 
@@ -98,12 +101,9 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 				other, root.LastDispatchSeq, root.DispatchStatus, own.ID, stored, other)
 		}
 		dropped(t, onOther)
-		r.applied(own)
-		if root := r.recorded(stored); root.LastDispatchSeq != 2 {
-			t.Fatalf("%s's recorded sequence after its own envelope of dispatch-%d = %d, want 2", stored, own.ID, root.LastDispatchSeq)
-		}
-		if reads := r.board.idReadsOf(own.ID); len(reads) != 2 || reads[1] != (liveDispatchIDRead{Issue: stored, ID: own.ID}) {
-			t.Fatalf("the fake's reads of event %d = %v, want the other root's and then %s's", own.ID, reads, stored)
+		r.handled(r.publish(own))
+		if reads := r.board.idReadsOf(own.ID); len(reads) != 1 || reads[0] != (liveDispatchIDRead{Issue: other, ID: own.ID}) {
+			t.Fatalf("the fake's reads of event %d = %v, want the other root's alone: %s's snapshot already holds its own event", own.ID, reads, stored)
 		}
 		if lines := r.notStoredLines(dispatchSubject(stored, own.Type), own.ID); len(lines) != 0 {
 			t.Fatalf("the drop lines naming %s's own envelope = %v, want none", stored, lines)

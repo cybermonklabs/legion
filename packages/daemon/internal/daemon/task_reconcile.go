@@ -192,6 +192,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		return fmt.Errorf("received workflow %s from project %s for %s", snapshot.Issue, snapshot.Project, hint.Issue)
 	}
 	if snapshot.Revision < hint.Revision {
+		if hint.VerifyEvent && hint.Event > 0 && q.work.dispatch != nil {
+			if err := intake.ReadTaskNotifiedEvent(ctx, q.work.dispatch.IssueEvent, hint); err != nil {
+				return err
+			}
+		}
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
 	if !snapshot.PositionalPlan() {

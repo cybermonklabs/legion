@@ -25,7 +25,8 @@ import (
 
 // IssueHint names an issue to read again and what asked for the read. Revision is the least revision
 // that the read must show, and 0 where none is known: the seq of a task dependency wake is no
-// revision of Issue.
+// revision of Issue. VerifyEvent marks a notification delivered taskEventVerifyDelivery times or
+// more: where the issue's workflow still does not reach its revision, its event is read by id.
 type IssueHint struct {
 	Issue         string
 	Revision      int64
@@ -36,7 +37,12 @@ type IssueHint struct {
 	Lifecycle     bool
 	Priority      bool
 	ParentChanged bool
+	VerifyEvent   bool
 }
+
+// taskEventVerifyDelivery is the delivery of a notification from which the issue worker reads its
+// event by id when the workflow is behind it. Earlier deliveries wait for Dispatch to catch up.
+const taskEventVerifyDelivery = 3
 
 type taskRootReopen struct {
 	issue    string
@@ -130,6 +136,36 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	return event, true, nil
 }
 
+// EventNotStoredError says Dispatch holds no event under the id a notification named, for that
+// notification's issue. Nothing of such a notification applies.
+type EventNotStoredError struct {
+	Issue  string
+	Event  int64
+	Seq    int64
+	Answer string
+}
+
+func (e *EventNotStoredError) Error() string {
+	return fmt.Sprintf("Dispatch does not store event %d of %s at revision %d: it answered %s", e.Event, e.Issue, e.Seq, e.Answer)
+}
+
+func eventNotStored(hint IssueHint) *EventNotStoredError {
+	return &EventNotStoredError{Issue: hint.Issue, Event: hint.Event, Seq: hint.Revision, Answer: "[]"}
+}
+
+// ReadTaskNotifiedEvent reads the event a notification names by its id. A read that fails returns
+// its error; an id Dispatch does not store under the issue returns an EventNotStoredError.
+func ReadTaskNotifiedEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) error {
+	_, found, err := readTaskIssueEvent(ctx, read, hint)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return eventNotStored(hint)
+	}
+	return nil
+}
+
 // ReadTaskIssueFact reads an actionable event by its stored identity before applying it.
 func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint IssueHint) (Fact, error) {
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -137,7 +173,7 @@ func ReadTaskIssueFact(ctx context.Context, read taskIssueEventReader, hint Issu
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+		return nil, eventNotStored(hint)
 	}
 	return taskCloseFactOf(event)
 }
@@ -445,7 +481,7 @@ func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint
 		return TaskIssueLifecycle{}, DispatchIssue{}, err
 	}
 	if !found {
-		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
+		return TaskIssueLifecycle{}, DispatchIssue{}, eventNotStored(hint)
 	}
 	return decodeTaskIssueLifecycle(event)
 }
@@ -1038,11 +1074,16 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		}
 		return true
 	}
+	hint.VerifyEvent = metadata.NumDelivered >= taskEventVerifyDelivery
 	complete := func(err error) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err != nil {
+		var notStored *EventNotStoredError
+		if errors.As(err, &notStored) && notStored.Issue == hint.Issue && notStored.Event == hint.Event {
+			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message,
+				"event_id", DispatchEventID(hint.Event), "issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", notStored.Answer)
+		} else if err != nil {
 			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
 				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
 			c.returnDispatchMessage(message, metadata)
