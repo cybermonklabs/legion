@@ -305,6 +305,7 @@ func (p *SessionPull) awaitAnswer(ctx context.Context) error {
 		}
 	}
 	return nil
+}
 
 // Looked is what the pull's last idle heartbeat said, and zero before the first one.
 func (p *SessionPull) Looked() SessionLook {
