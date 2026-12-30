@@ -1,0 +1,119 @@
+/** @stack real the time until a decision's card is on the screen, from the real server */
+import type { Page } from "@playwright/test";
+
+import { createIssue, createProject, editArtifact } from "./api";
+import { DECISION_BLOCK, INBOX, seedInbox } from "./inbox-reading-pane";
+import { test } from "./test";
+import { asUser } from "./users";
+
+interface Profile {
+  readonly cpu: number;
+  readonly down: number;
+  readonly latency: number;
+  readonly name: string;
+  readonly up: number;
+}
+
+const PROFILES: readonly Profile[] = [
+  { cpu: 1, down: -1, latency: 0, name: "normal", up: -1 },
+  { cpu: 4, down: (1.6 * 1024 * 1024) / 8, latency: 150, name: "slow", up: (750 * 1024) / 8 },
+];
+
+const LABEL = process.env.CARD_TIME_LABEL ?? "unlabelled";
+const SAMPLES = Number(process.env.CARD_TIME_N ?? "5");
+
+function cardOf(block: string): string {
+  return `[data-dispatch-ask-block="${block}"] article[data-testid^="ask-"]`;
+}
+
+async function watch(page: Page, card: string): Promise<void> {
+  await page.addInitScript((selector: string) => {
+    const tick = () => {
+      const element = document.querySelector(selector);
+      if (element !== null && element.getBoundingClientRect().height > 0) {
+        document.documentElement.dataset.cardTime = String(performance.now());
+        return;
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, card);
+}
+
+async function sample(
+  browser: Parameters<typeof asUser>[0],
+  page: string,
+  path: string,
+  card: string,
+  profile: Profile,
+  run: number
+): Promise<void> {
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const tab = await context.newPage();
+    const cdp = await context.newCDPSession(tab);
+    await cdp.send("Network.enable");
+    await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+    if (profile.latency > 0) {
+      await cdp.send("Network.emulateNetworkConditions", {
+        downloadThroughput: profile.down,
+        latency: profile.latency,
+        offline: false,
+        uploadThroughput: profile.up,
+      });
+    }
+    if (profile.cpu > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: profile.cpu });
+    await watch(tab, card);
+    await tab.goto(path, { timeout: 120_000 });
+    await tab.locator(card).first().waitFor({ state: "visible", timeout: 120_000 });
+    const read = await tab.evaluate(() => {
+      const paint = performance.getEntriesByName("first-contentful-paint")[0];
+      return {
+        card: Number(document.documentElement.dataset.cardTime ?? "-1"),
+        fcp: paint?.startTime ?? -1,
+      };
+    });
+    const errors = await tab.getByText("Could not load your inbox.").count();
+    console.log(
+      `CARDTIME ${JSON.stringify({ dist: LABEL, errors, page, profile: profile.name, run, ...read })}`
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+test("time until the decision's card is on the screen", async ({ browser }) => {
+  test.setTimeout(3_600_000);
+  await seedInbox();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "## Specification\n\nContext\n",
+    title: "Ask block",
+  });
+  await editArtifact(
+    issue.primary_artifact_id,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown:
+            ':::ask{#ship-decision urgency="high" multiple="false" state="open"}\nShould we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n',
+          op: "insert",
+        },
+      ],
+    },
+    { as: "agent" }
+  );
+  const pages = [
+    { card: cardOf(DECISION_BLOCK), page: "inbox", path: INBOX },
+    { card: cardOf("ship-decision"), page: "issue", path: `/issues/${issue.key}` },
+  ];
+  for (let run = 0; run < SAMPLES; run++) {
+    for (const profile of PROFILES) {
+      for (const target of pages) {
+        await sample(browser, target.page, target.path, target.card, profile, run);
+      }
+    }
+  }
+});
