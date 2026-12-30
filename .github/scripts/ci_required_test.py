@@ -12,7 +12,14 @@ SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 
 
-class RequiredTest(unittest.TestCase):
+def load_tests(loader, tests, pattern):
+    separate = set(os.environ.get('CI_REQUIRED_SEPARATE', '').split())
+    if not separate:
+        return tests
+    return unittest.TestSuite(case for suite in tests for case in suite if case.id().rpartition('.')[0] not in separate)
+
+
+class RequiredFixture(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -37,6 +44,11 @@ case "$*" in
                 if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
                     printf '\n%s\n' '{"type":"RULE","rule":{"name":"//bazel/go:check_go_work_sum","ruleClass":"sh_test"}}'
                 fi
+                ;;
+        esac
+        case "$*" in
+            *'kind("^workspace_gazelle_test rule$", //:*)'*'attr(size, "^small$"'*)
+                if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
                 ;;
         esac
         ;;
@@ -120,6 +132,8 @@ if [ "$1" = "${GO_FAIL:-}" ]; then exit 23; fi
             self.assertEqual(0, result.returncode, result.stderr)
         return result
 
+
+class RequiredTest(RequiredFixture):
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')
         (self.root / 'pkg/nested/removed').unlink()
@@ -150,6 +164,21 @@ sh_test rule //pkg/nested:unit
         self.assertIn('--package_path=%workspace%', query)
         self.assertNotIn('//...', query)
         self.assertNotIn(':all', query)
+
+    def test_package_build_file_selects_gazelle(self):
+        gazelle_labels = ['//:gazelle_test', '//:renamed_gazelle_check']
+        self.write('gazelle', '\n'.join(json.dumps({
+            'type': 'RULE',
+            'rule': {'name': label, 'ruleClass': 'workspace_gazelle_test'},
+        }) for label in gazelle_labels))
+        self.base = self.commit()
+        self.write('pkg/BUILD.bazel', '# changed\n')
+        head = self.commit()
+        rows = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(rows)
+        self.assertEqual(gazelle_labels, self.select(head, rows).stdout.splitlines())
+        self.assertEqual([], self.select(head, rows, mode=('larger',)).stdout.splitlines())
+        self.assertNotIn('workspace_gazelle_test', (self.root / 'query').read_text())
 
     def test_fence_inputs_select_only_the_model_from_its_package(self):
         root = 'packages/envoy/internal/dispatch'
@@ -305,6 +334,8 @@ service_test rule //packages/envoy/sub:smoke
                           '//packages/envoy:go_vet_linux'],
                          result.stdout.splitlines())
 
+
+class NativeVetTest(RequiredFixture):
     def test_native_vets_run_once_per_module_alongside_aggregate_vets(self):
         modules = {
             'tools': 'go1.27.3',
@@ -485,6 +516,8 @@ service_test rule //packages/envoy/sub:smoke
         self.assertEqual('', self.select(self.base).stdout)
         self.assertFalse((self.root / 'query').exists())
 
+
+class WorkspaceInputsTest(RequiredFixture):
     def test_workspace_inputs_select_only_the_small_guard_outside_changed_packages(self):
         inputs = ('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
                   'packages/daemon/docker/worker.Dockerfile')
@@ -518,6 +551,8 @@ service_test rule //packages/envoy/sub:smoke
                     self.git('-C', str(comparison), 'checkout', '-q', '--detach', head)
                     self.base = head
 
+
+class SelectionGuardTest(RequiredFixture):
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
         result = self.select(self.commit(), '''source file //:BUILD.bazel
@@ -665,7 +700,8 @@ sh_test rule //pkg/new:moved
         jobs = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']
         self.assertEqual({'ci', 'prepare-packages', 'package-part'}, set(jobs))
         prepare, worker, ci = (jobs[name] for name in ('prepare-packages', 'package-part', 'ci'))
-        self.assertEqual("github.event_name == 'pull_request' && !github.event.pull_request.draft && !inputs.selection",
+        self.assertEqual("github.event_name == 'pull_request' && !github.event.pull_request.draft && "
+                         "(!inputs.selection || inputs.selection == 'required')",
                          prepare['if'])
         tested, merge, helpers, plan = prepare['steps']
         self.assertEqual('source', tested['with']['path'])
@@ -737,7 +773,7 @@ sh_test rule //pkg/new:moved
         result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
                                 env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual('parts=["layout","other"]\n', output.read_text())
+        self.assertEqual('parts=["layout","web","other"]\n', output.read_text())
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
@@ -762,7 +798,10 @@ sh_test rule //pkg/new:moved
     def test_larger_tests_run_separately_on_prs(self):
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
-        self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
+        self.assertEqual(['pull_request'], list(full[True]))
+        self.assertEqual({'types': ['opened', 'reopened', 'ready_for_review']}, full[True]['pull_request'])
+        self.assertNotIn('synchronize', full[True]['pull_request']['types'])
+        self.assertIn('synchronize', required[True]['pull_request']['types'])
         self.assertEqual(['larger'], list(full['jobs']))
         larger = full['jobs']['larger']
         self.assertEqual('Larger package tests', larger['name'])
@@ -778,23 +817,86 @@ sh_test rule //pkg/new:moved
             self.assertIn('$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}', step['run'])
         self.assertIn("github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required')",
                       job['env']['LEGION_PACKAGE_TESTS'])
-        inventory, = [step for step in job['steps'] if step.get('name', '').startswith('Check test inventory')]
+
+    def test_one_required_job_of_a_pull_request_checks_the_test_inventory(self):
+        self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        jobs = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']
+        self.assertNotIn('LEGION_PACKAGE_PART', jobs['ci']['env'])
+        self.assertEqual('${{ matrix.part }}', jobs['package-part']['env']['LEGION_PACKAGE_PART'])
+        inventory, = [step for step in jobs['ci']['steps'] if step.get('id') == 'inventory']
         self.assertNotIn('if', inventory)
-        for mode in ('required', 'larger'):
+        parts = '["web","other"]'
+        for mode, planned, part, checks in [('required', '', None, True), ('required', parts, 'web', True),
+                                            ('required', parts, None, False), ('required', parts, 'other', False),
+                                            ('larger', '', None, False), ('larger', parts, 'web', False)]:
+            env = dict(self.env, GITHUB_WORKSPACE=str(self.root), LEGION_PACKAGE_TESTS=mode, LEGION_PACKAGE_PARTS=planned)
+            for name in ('LEGION_BASE_SHA', 'LEGION_PACKAGE_PART'):
+                env.pop(name, None)
+            if part is not None:
+                env['LEGION_PACKAGE_PART'] = part
             result = subprocess.run(['bash', '-c', inventory['run']], cwd=self.root, text=True, capture_output=True,
-                                    env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertIn('Main cache checks the test inventory on pushes to main.', result.stdout)
+                                    env=env)
+            with self.subTest(mode=mode, parts=planned, part=part):
+                if checks:
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn('Missing CI comparison base', result.stderr)
+                    self.assertNotIn('checks the test inventory', result.stdout)
+                else:
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertIn('The first required job checks the test inventory.', result.stdout)
+
+    def test_migration_only_change_requires_both_migration_checks(self):
+        self.check_migration_selection(change_envoy=False)
+
+    def test_migration_checks_already_selected_by_the_package_run_once(self):
+        self.check_migration_selection(change_envoy=True)
+
+    def check_migration_selection(self, *, change_envoy):
+        self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        store = 'packages/envoy/internal/cipher/store'
+        migration = f'{store}/migrations/0037_pod_carry_launcher.up.sql'
+        self.write('packages/envoy/BUILD.bazel')
+        self.write(f'{store}/BUILD.bazel')
+        self.write(migration, 'SELECT 1;\n')
+        self.base = self.commit()
+        self.write(migration, '-- edited\nSELECT 1;\n')
+        rows = f'source file //{store}:BUILD.bazel\ngo_test rule //{store}:store_test\n'
+        if change_envoy:
+            self.write('packages/envoy/README.md')
+            rows += ('source file //packages/envoy:BUILD.bazel\n'
+                     'sh_test rule //packages/envoy:edited_migrations\n'
+                     'sh_test rule //packages/envoy:squawk_migrations\n')
+        head = self.commit()
+        self.comparison(rows)
+        self.results(rows)
+        steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
+        select, = [step for step in steps if step.get('id') == 'affected']
+        runner = self.root / 'runner'
+        runner.mkdir()
+        result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
+                                env=dict(self.env, LEGION_PACKAGE_TESTS='required', LEGION_PACKAGE_PARTS='',
+                                         LEGION_PLAN_RESULT='success', LEGION_PART_RESULT='skipped',
+                                         RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'),
+                                         LEGION_BASE_SHA=self.base, TESTED_SHA=head))
+        self.assertEqual(0, result.returncode, result.stderr)
+        labels = (runner / 'affected-targets.txt').read_text().splitlines()
+        for target in ('//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations',
+                       f'//{store}:store_test'):
+            self.assertEqual(1, labels.count(target), (target, labels))
 
     def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
+        self.write('zeta/BUILD.bazel')
         self.base = self.commit()
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
         self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
+        self.write('zeta/change')
         head = self.commit()
-        self.comparison('source file //:BUILD.bazel\nsh_test rule //:trusted\n')
-        self.results('source file //:BUILD.bazel\nsh_test rule //:trusted\n')
+        rows = ('source file //:BUILD.bazel\nsh_test rule //:trusted\n'
+                'source file //zeta:BUILD.bazel\nsh_test rule //zeta:trusted\n')
+        self.comparison(rows)
+        self.results(rows)
         runner = self.root / 'runner'
         runner.mkdir()
         for status, mode, plan, parts in [('7', 'required', 'success', 'skipped'),
@@ -816,6 +918,12 @@ sh_test rule //pkg/new:moved
             else:
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f'LEGION_SELECTION_COMPLETE={head}\n', environment.read_text())
-                self.assertEqual('//:trusted\n', (runner / 'affected-targets.txt').read_text())
+                labels = (runner / 'affected-targets.txt').read_text().splitlines()
+                self.assertIn('//:trusted', labels)
+                self.assertIn('//zeta:trusted', labels)
+                self.assertNotIn('//:candidate', labels)
+                self.assertEqual(sorted(set(labels)), labels)
+                if mode == 'larger':
+                    self.assertEqual(['//:trusted', '//zeta:trusted'], labels)
                 self.assertIn('^small$' if mode == 'required' else '^(medium|large|enormous)$',
                               (self.root / 'query').read_text())

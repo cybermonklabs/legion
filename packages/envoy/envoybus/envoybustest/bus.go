@@ -29,6 +29,8 @@ type (
 	KeyValue                = bus.KeyValue
 	CIConsumerState         = bus.CIConsumerState
 	NotificationStreamState = bus.NotificationStreamState
+	SequenceBinding         = bus.SequenceBinding
+	SequenceTarget          = bus.SequenceTarget
 )
 
 // The bus's durables, buckets, keys, prefixes and settings.
@@ -51,6 +53,8 @@ const (
 	RequestTimeout                = bus.RequestTimeout
 )
 
+const SequenceUnknown = bus.SequenceUnknown
+
 // The bus's errors, each the same value as internal/bus's.
 var (
 	ErrInvalidKey                = bus.ErrInvalidKey
@@ -66,6 +70,7 @@ var (
 	ErrStreamFull                = bus.ErrStreamFull
 	ErrSubscriptionHeld          = bus.ErrSubscriptionHeld
 	ErrTooLarge                  = bus.ErrTooLarge
+	ErrUnacknowledged            = bus.ErrUnacknowledged
 	ErrUnavailable               = bus.ErrUnavailable
 	ErrWindowDeadline            = bus.ErrWindowDeadline
 )
@@ -200,6 +205,10 @@ func MsgIDKey(item contracts.Envelope) bus.MsgKey {
 
 func ForwardMsgID(key string, subject string) string {
 	return bus.ForwardMsgID(key, subject)
+}
+
+func StoredMsgID(item contracts.Envelope) string {
+	return bus.StoredMsgID(item)
 }
 
 func KeptRoleSubject(role string) string {
