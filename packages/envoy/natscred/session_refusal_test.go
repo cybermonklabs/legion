@@ -35,21 +35,28 @@ import (
 )
 
 type sessionHub struct {
-	url    string
-	client *cipherclient.Client
-	clock  *clocktest.Fake
+	url     string
+	client  *cipherclient.Client
+	clock   *clocktest.Fake
+	holding atomic.Bool
 
 	mu        sync.Mutex
 	admits    []string
 	presented []string
 	trades    []url.Values
+	tradedAt  []time.Time
 }
 
 type tradeAnswer struct {
 	status  int
 	problem string
 	differs string
+	refusal string
 }
+
+// heldTrade is the broker's answer to a trade of a held person's session (R3 of the hold,
+// dispatch://INFRA-4143/spec), which a later trade cures once the hold is released.
+var heldTrade = tradeAnswer{status: http.StatusBadRequest, refusal: "membership_held"}
 
 func newSessionHub(t *testing.T, answers ...tradeAnswer) *sessionHub {
 	t.Helper()
@@ -69,11 +76,15 @@ func newSessionHub(t *testing.T, answers ...tradeAnswer) *sessionHub {
 		}
 		hub.mu.Lock()
 		hub.trades = append(hub.trades, r.PostForm)
+		hub.tradedAt = append(hub.tradedAt, hub.clock.Now())
 		trade := len(hub.trades)
 		hub.mu.Unlock()
 		answer := tradeAnswer{status: http.StatusOK}
 		if trade <= len(answers) {
 			answer = answers[trade-1]
+		}
+		if hub.holding.Load() {
+			answer = heldTrade
 		}
 		body := map[string]any{"access_token": fmt.Sprintf("tok-%d", trade), "token_type": "DPoP", "expires_in": 900}
 		if answer.problem != "" {
@@ -82,7 +93,10 @@ func newSessionHub(t *testing.T, answers ...tradeAnswer) *sessionHub {
 		if answer.differs != "" {
 			body["envoy_list_differs"] = answer.differs
 		}
-		if answer.status != http.StatusOK {
+		switch {
+		case answer.refusal != "":
+			body = map[string]any{"error": answer.refusal, "error_description": "ada@example.com's credentials are held by Dispatch"}
+		case answer.status != http.StatusOK:
 			body = map[string]any{"error": "server_error"}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -454,7 +468,7 @@ func TestARefusedTokenToTryAgainIsAskedForNoSoonerThanEachHalfMinute(t *testing.
 	handlers.awaitConnected(t, "the admission by the token without the problem", 1)
 }
 
-func TestAnAskThatFailedAfterARefusalIsMadeAgainNoSoonerThanAHalfMinuteLater(t *testing.T) {
+func TestAFailedAskAfterARefusalPresentsTheKeptTokenAndAsksAgainAtTheEndOfTheRetryWait(t *testing.T) {
 	hub := newSessionHub(t, tradeAnswer{status: http.StatusOK}, tradeAnswer{status: http.StatusInternalServerError})
 	hub.admit("tok-3")
 	handlers := hostsHandlers(t)
@@ -463,13 +477,82 @@ func TestAnAskThatFailedAfterARefusalIsMadeAgainNoSoonerThanAHalfMinuteLater(t *
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	handlers.awaitFailed(t, 8)
-	hub.clock.Advance(29 * time.Second)
+	hub.clock.Advance(14 * time.Second)
 	handlers.awaitFailed(t, 5)
-	require.Len(t, hub.asked(), 2, "a redial repeated the ask that failed inside the half minute")
-	require.Equal(t, []string{"tok-1", "tok-1"}, hub.seen(), "the dropped token was presented again")
+	require.Len(t, hub.asked(), 2, "a redial repeated the ask that failed inside the retry wait")
+	require.Empty(t, slices.DeleteFunc(hub.seen(), func(token string) bool { return token == "tok-1" }),
+		"a dial after the failed ask presented another token than the kept one")
+	require.GreaterOrEqual(t, hub.times("tok-1"), 13, "the dials after the failed ask presented no token: the drop discarded the live token")
 	hub.clock.Advance(time.Second)
-	handlers.awaitConnected(t, "the admission by the token of the ask after the failed one", 1)
+	handlers.awaitConnected(t, "the admission by the token of the ask at the end of the retry wait", 1)
 	require.Len(t, hub.asked(), 3)
+}
+
+// R4 of the hold (dispatch://INFRA-4143/spec): the Go broker client discards no credential because of
+// a hold. Through the hold the hub refuses the person's token and the broker refuses each trade.
+func TestTwoRefusalsDuringAHoldKeepTheTokenAndTradeAtMostOncePerRetryWait(t *testing.T) {
+	t.Parallel()
+	hub := newSessionHub(t)
+	option, _ := natscred.Session(hub.client)
+	options := nats.GetDefaultOptions()
+	require.NoError(t, option(&options))
+	ctx, stop := context.WithCancel(t.Context())
+	renewing := make(chan struct{})
+	go func() {
+		defer close(renewing)
+		_ = hub.client.Run(ctx, func(context.Context, *cipherclient.Token) error { return nil })
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-renewing
+	})
+	dial := func(what string) string {
+		t.Helper()
+		token, err := presentedAtLogin(&options)
+		require.NoError(t, err, what)
+		return token
+	}
+	testwait.Eventually(t, "the renewal loop's first trade", func() bool { return len(hub.asked()) == 1 })
+	require.Equal(t, "tok-1", dial("the first dial"))
+	options.ReconnectedCB(nil)
+
+	hub.holding.Store(true)
+	for range 2 {
+		require.Equal(t, "tok-1", dial("a dial that the hub refuses during the hold"))
+		options.ReconnectErrCB(nil, nats.ErrAuthorization)
+	}
+	dropped := hub.clock.Now()
+	const heldFor = 8 * time.Minute
+	for second := range int(heldFor / time.Second) {
+		require.Equal(t, "tok-1", dial(fmt.Sprintf("the dial %d s after the hub's second refusal", second)),
+			"the second refusal during a hold discarded the live token: a hold discards no credential (R4)")
+		options.ReconnectErrCB(nil, nats.ErrAuthorization)
+		hub.clock.Advance(time.Second)
+	}
+	hub.mu.Lock()
+	var offsets []time.Duration
+	for _, at := range hub.tradedAt[1:] {
+		offsets = append(offsets, at.Sub(dropped))
+	}
+	hub.mu.Unlock()
+	const s = time.Second
+	require.Equal(t,
+		[]time.Duration{0, 15 * s, 45 * s, 105 * s, 165 * s, 225 * s, 285 * s, 345 * s, 405 * s, 465 * s},
+		offsets,
+		"the trades of the hold, after the hub's second refusal: one at once, then one at the end of each retry wait, 15 s doubling to a minute, from the dials and the renewal loop together")
+
+	hub.holding.Store(false)
+	released := hub.clock.Now()
+	require.Equal(t, "tok-1", dial("the first dial after the release"))
+	options.ReconnectedCB(nil)
+	require.LessOrEqual(t, hub.clock.Now().Sub(released), 40*time.Second, "the release seen at the hub within R4's 40 seconds")
+	for hub.clock.Now().Sub(dropped) < 525*s {
+		hub.clock.Advance(time.Second)
+		require.NotEmpty(t, dial("a dial after the release"))
+		options.ReconnectedCB(nil)
+	}
+	require.NotEqual(t, "tok-1", dial("the dial after the end of the retry wait that ran at the release"),
+		"no token landed at the end of the retry wait that ran at the release")
 }
 
 func TestAnAdmissionEndsTheNamingOfReplacedSessions(t *testing.T) {

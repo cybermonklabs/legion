@@ -484,7 +484,10 @@ describe("a broker credential on a token client of the host's own", () => {
       credential.refused(ProtocolHandler.toError(VIOLATION));
       credential.refused(ProtocolHandler.toError(VIOLATION));
       expect(dropped).toEqual([first.accessToken]);
-      expect(client.inHand()).toBeUndefined();
+      expect(client.inHand()?.accessToken, "the drop kept the live token").toBe(first.accessToken);
+      expect(client.renewalOf(client.inHand() ?? first), "the drop made the kept token due").toBe(
+        0
+      );
       await credential.ready();
       expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_own", "ses_own"]);
       expect(credential.authenticator("nonce-2")).toMatchObject({
