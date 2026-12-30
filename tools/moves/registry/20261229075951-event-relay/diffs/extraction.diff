@@ -19,7 +19,7 @@ index 6f8f8ad33f740c7e0125287110287af1aff9e07d..23a19aa9f852e4abe9ff53c11a48372b
 +The API supplies that state rather than letting the relay create an independent horizon or set of marks.
 +The API depends on `events`, while the relay takes caller-supplied operations and imports no API code, keeping event transport below HTTP policy and server lifecycle.
 diff --git a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/conversations/conversations_test.tsv b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/conversations/conversations_test.tsv
-index 45e27efeef817a1c6164bece09179cb892569435..3bb08b665f04161e0b1ed674690ed6a54dfd24e0 100644
+index 8ee952dec65eff3750d752d594f834589d100424..de3a5a51c39cccadf3cd213a718b87282cc8f760 100644
 --- a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/conversations/conversations_test.tsv
 +++ b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/conversations/conversations_test.tsv
 @@ -99,7 +99,6 @@
@@ -30,7 +30,7 @@ index 45e27efeef817a1c6164bece09179cb892569435..3bb08b665f04161e0b1ed674690ed6a5
  ["TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog"]	300
  ["TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock"]	300
  ["TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain"]	300
-@@ -395,16 +394,6 @@
+@@ -394,16 +393,6 @@
  ["TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt"]	300
  ["TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed"]	300
  ["TestEventLogResetClearsTheRelaysHorizon"]	300
@@ -60,10 +60,10 @@ index 9c36a3a202bf93e7b94b97f3a7ab92f42629d88a..fa096abae8b3d3e96f3ad1f8d997b65a
  ["TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure"]	300
  ["TestSendResolvedDeliveryWordsAKeptRolesFailuresAsASendsAre"]	300
 diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
-index dab1614435a6da32baf9ccb5d7d300c5151ce920..23f42a71cc7aae9cdd909c3d921993019e283f12 100644
+index f8c92fb9be205b6c18c257c47f80b0eb56092e59..bb652d090db0789d49d75c021b4b4f22dbb75a75 100644
 --- a/bazel/test-case-exceptions.tsv
 +++ b/bazel/test-case-exceptions.tsv
-@@ -13687,7 +13687,6 @@ public_target	runner	case_id	cap_seconds	from
+@@ -13677,7 +13677,6 @@ public_target	runner	case_id	cap_seconds	from
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARelayDropEndsTheSubscriptionAsDropped"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARelayDropEndsTheSubscriptionAsDropped"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp"]]
@@ -71,7 +71,7 @@ index dab1614435a6da32baf9ccb5d7d300c5151ce920..23f42a71cc7aae9cdd909c3d92199301
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain"]]
-@@ -13983,16 +13982,6 @@ public_target	runner	case_id	cap_seconds	from
+@@ -13972,16 +13971,6 @@ public_target	runner	case_id	cap_seconds	from
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestEventLogResetClearsTheRelaysHorizon"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestEventLogResetClearsTheRelaysHorizon"]]
@@ -88,7 +88,7 @@ index dab1614435a6da32baf9ccb5d7d300c5151ce920..23f42a71cc7aae9cdd909c3d92199301
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestEveryCommentActionRouteRefusesAPathIDThatIsNoID"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestEveryCommentActionRouteRefusesAPathIDThatIsNoID"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestEveryCommentWriteMovesTheCommentListsValidator"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestEveryCommentWriteMovesTheCommentListsValidator"]]
-@@ -14212,7 +14201,6 @@ public_target	runner	case_id	cap_seconds	from
+@@ -14201,7 +14190,6 @@ public_target	runner	case_id	cap_seconds	from
  //packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	go	["TestCommentPartiesOfNamesThePersonByKind"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestCommentPartiesOfNamesThePersonByKind"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	go	["TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne"]]
  //packages/envoy/internal/dispatch/api/tests/conversations:no_database_test	go	["TestEachSocketsAgeFallsInItsWindow"]	300	["//packages/envoy/internal/dispatch/api:api_no_database_test","go",["TestEachSocketsAgeFallsInItsWindow"]]
@@ -110,10 +110,10 @@ index c7107c7aed6f66940b97502656031a9e80a6032c..176b1262a08cd9be06c6ba7c648bf5e4
  So an event write of Dispatch's database holds the frame back only when it took its transaction id before that observation took its own, and the observation saw an id above the horizon already proven.
  A write that took its transaction id after the observation's, or one open while every id the observation saw is already proven, delays nothing.
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index 5cd0fbedffd6ff04006d9018451f87643d51576d..43164c077bb79175e435c7a1afad2e980bf3c3ac 100644
+index 81223a9131d227fcae576273b82864ce430f3975..0f8a2b502532f3719b6a24b9e463e44466b30886 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
-@@ -343,6 +343,11 @@ The three share one module, which pins their dependency versions, and one image;
+@@ -414,6 +414,11 @@ The three share one module, which pins their dependency versions, and one image;
    The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
    A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
  
@@ -126,7 +126,7 @@ index 5cd0fbedffd6ff04006d9018451f87643d51576d..43164c077bb79175e435c7a1afad2e98
    Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
    The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
 diff --git a/packages/envoy/cmd/dispatch/roles_multiprocess_test.go b/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
-index 52c97b69823ce436a6e7866fc2a099232e675e8d..785c1187879e1449e5912b826b0b108926d7288f 100644
+index 281de9a3714d8aba7d5f4a0bc40538f795f3fb95..56e3f1b6febe42fd690d3c7708460cad000a809b 100644
 --- a/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
 +++ b/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
 @@ -42,7 +42,6 @@ import (
@@ -135,9 +135,9 @@ index 52c97b69823ce436a6e7866fc2a099232e675e8d..785c1187879e1449e5912b826b0b1089
  	"github.com/sjawhar/envoy/internal/dispatch/api"
 -	"github.com/sjawhar/envoy/internal/dispatch/api/core"
  	"github.com/sjawhar/envoy/internal/dispatch/app"
+ 	"github.com/sjawhar/envoy/internal/dispatch/asks"
  	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
- 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-@@ -1165,7 +1164,7 @@ var workerTakeovers = []workerTakeover{
+@@ -1167,7 +1166,7 @@ var workerTakeovers = []workerTakeover{
  	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, fenced: true, durable: bus.DispatchLegionStateDurable,
  		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
  	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
@@ -222,7 +222,7 @@ index 57104eceee0b6ff754cca8f7a0f257785a374dc4..1cda29e5e3f631580b910190f2d17743
  	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
  	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 diff --git a/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel b/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
-index d5b91515de0c76c4a141da9e8c760651844206a5..7ed8662ac8fdf6d395b64175ae380a13a7995494 100644
+index 39b719720cd70bb8437364a516fe25ec5ca2df3f..54912f9697b445de1fb5e63d7bd9aa5eab040ea1 100644
 --- a/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/apitest/BUILD.bazel
 @@ -616,6 +616,7 @@ go_library(
@@ -336,10 +336,10 @@ index f7d2b2636fde6e3d039ab3c1f0639de8f4c824ba..5f20cf5ff0a4c2cc779d78951a919bcf
  
  func LegionBodyProject(t *testing.T, body json.RawMessage) string {
 diff --git a/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel b/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
-index a5c851e8c70d3b40d8273d5ac68a32322f62a0fa..505933ebf7811338f4baa0b3f006ed69ca0887a4 100644
+index ffdd96a14a899d90e3825d3dd6294a37ba64b56b..d5f6d27667b8668c32fb5254187c12d4debb90a7 100644
 --- a/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/apitest/testserver/BUILD.bazel
-@@ -442,6 +442,7 @@ go_library(
+@@ -446,6 +446,7 @@ go_library(
          "//packages/envoy/internal/dispatch/embed",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -475,7 +475,7 @@ index 49fd1381e55218bd3803ab4aa66bb3d1cf26dc4c..d7e4bf96786cfda377898fdfbd503c00
  		api.RunSearchItemsWorker(ctx, database, wake)
  	})
 diff --git a/packages/envoy/internal/dispatch/api/bridge_conversations_testhooks.go b/packages/envoy/internal/dispatch/api/bridge_conversations_testhooks.go
-index a10d9b4737158189e8dd9984cc7427aa9d0a96b0..a9ae3b993298e506b3d10b1fa132ca37198a718d 100644
+index faae1435d8c93b7d333838d500949aaabcb580e6..20ff9453c92bfd091c2edad90d122b8a7e9505fc 100644
 --- a/packages/envoy/internal/dispatch/api/bridge_conversations_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/bridge_conversations_testhooks.go
 @@ -6,7 +6,6 @@ import (
@@ -503,10 +503,10 @@ index a10d9b4737158189e8dd9984cc7427aa9d0a96b0..a9ae3b993298e506b3d10b1fa132ca37
  	KeepForRole    string
  	ListenerAnswer ResolvedMention
 diff --git a/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go b/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go
-index de2c5e12b51633e58425a5e59938e7151964cf28..7e76ebf27462e8c68ca2b72c7fa1d256e34f9512 100644
+index f60585810bdb4a7a1883cd87f9d4fe239e3f6526..843ca9d0b0ca84938adb7d13ed45d0c21184d6f8 100644
 --- a/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/bridge_shared_testhooks.go
-@@ -775,7 +775,7 @@ var ServerEventFeedHeadForTest = (*server).eventFeedHead
+@@ -743,7 +743,7 @@ var ServerEventFeedHeadForTest = (*server).eventFeedHead
  
  func ServerEventHorizonForTest(v *server) **events.Horizon { return &v.EventHorizon }
  
@@ -516,10 +516,10 @@ index de2c5e12b51633e58425a5e59938e7151964cf28..7e76ebf27462e8c68ca2b72c7fa1d256
  type ServerForTest = server
  
 diff --git a/packages/envoy/internal/dispatch/api/core/BUILD.bazel b/packages/envoy/internal/dispatch/api/core/BUILD.bazel
-index 256e52fb4d4195f8528f0108173bc3d5592109a4..64132eb4f988c4f80d426a3f56bd18227b95c3a8 100644
+index f259a49387ff69ae35ee650a7ff52d38dfa36f35..d9d8510f49facf801837a029295076423b490e8e 100644
 --- a/packages/envoy/internal/dispatch/api/core/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/core/BUILD.bazel
-@@ -131,8 +131,6 @@ go_library(
+@@ -125,8 +125,6 @@ go_library(
          "duplicates.go",
          "envelope_v2.go",
          "envoy_resolve.go",
@@ -528,7 +528,7 @@ index 256e52fb4d4195f8528f0108173bc3d5592109a4..64132eb4f988c4f80d426a3f56bd1822
          "event_trees.go",
          "event_visibility.go",
          "events.go",
-@@ -483,7 +481,6 @@ go_library(
+@@ -480,7 +478,6 @@ go_library(
          "//packages/envoy/internal/dispatch/prioritystore",
          "//packages/envoy/internal/dispatch/processes",
          "//packages/envoy/internal/dispatch/refs",
@@ -537,10 +537,10 @@ index 256e52fb4d4195f8528f0108173bc3d5592109a4..64132eb4f988c4f80d426a3f56bd1822
          "//packages/envoy/internal/dispatch/roles",
          "//packages/envoy/internal/dispatch/rolesend",
 diff --git a/packages/envoy/internal/dispatch/api/core/bridge_conversations_testhooks.go b/packages/envoy/internal/dispatch/api/core/bridge_conversations_testhooks.go
-index 810cc6dd37d24cefd4c11d13844f35202a166fbb..801ecf99a38703885c9ad04b03092db19749c177 100644
+index b1befb23a46e7a5a9658612a36332173d7b2340c..d975449c5c863d8301737e396448b7f7fafbd466 100644
 --- a/packages/envoy/internal/dispatch/api/core/bridge_conversations_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/core/bridge_conversations_testhooks.go
-@@ -7,10 +7,7 @@ import (
+@@ -8,10 +8,7 @@ import (
  	"sync"
  	"time"
  
@@ -551,7 +551,7 @@ index 810cc6dd37d24cefd4c11d13844f35202a166fbb..801ecf99a38703885c9ad04b03092db1
  )
  
  // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
-@@ -117,46 +114,6 @@ type CreateMessageInputForTest = CreateMessageInput
+@@ -110,46 +107,6 @@ type CreateMessageInputForTest = CreateMessageInput
  
  var ErrLiveSocketClosedForTest = errLiveSocketClosed
  
@@ -598,7 +598,7 @@ index 810cc6dd37d24cefd4c11d13844f35202a166fbb..801ecf99a38703885c9ad04b03092db1
  func HubGenerationConnsForTest(v *hubGeneration) map[deliveryLiveConn]map[string]*deliverySub {
  	return v.conns
  }
-@@ -220,10 +177,6 @@ const OwnAgentReplyLockRootForTest = ownAgentReplyLockRoot
+@@ -213,10 +170,6 @@ const OwnAgentReplyLockRootForTest = ownAgentReplyLockRoot
  
  var ReadOwnerCommentsAmongForTest = readOwnerCommentsAmong
  
@@ -606,9 +606,9 @@ index 810cc6dd37d24cefd4c11d13844f35202a166fbb..801ecf99a38703885c9ad04b03092db1
 -
 -func RelayGenerationWakeForTest(v *relayGeneration) chan struct{} { return v.wake }
 -
- type ReplyBlockReadForTest = ReplyBlockRead
- 
  func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
+ 
+ func RouteRosterSessionsForTest(v *RouteRoster) []envoy.Session { return v.Sessions }
 diff --git a/packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go b/packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go
 index fe266138aaa7a62250579d22a455df83a6bfed08..f21c2aad26a7f7849a20510f5903445207af1298 100644
 --- a/packages/envoy/internal/dispatch/api/core/bridge_delivery_testhooks.go
@@ -623,24 +623,24 @@ index fe266138aaa7a62250579d22a455df83a6bfed08..f21c2aad26a7f7849a20510f59034452
  
  func HolderLivenessHolderForTest(v *holderLiveness) *envoy.Session { return v.holder }
 diff --git a/packages/envoy/internal/dispatch/api/core/bridge_rest_testhooks.go b/packages/envoy/internal/dispatch/api/core/bridge_rest_testhooks.go
-index f0d0c1ff26e5df1b083838ba5cb9bea505df229d..beb9cf3ed0742b226563f53a9f69046691d97349 100644
+index 425f4c8d8cfea0e33a7e55d643e84e6d697af98d..26a6d00aaa9c634931361337e5da2d7d0ba6607a 100644
 --- a/packages/envoy/internal/dispatch/api/core/bridge_rest_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/core/bridge_rest_testhooks.go
-@@ -182,8 +182,6 @@ var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
+@@ -162,8 +162,6 @@ var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
  
  var RelatedRecordRetryableForTest = relatedRecordRetryable
  
 -func RelaySubscriptionWakeForTest(v *RelaySubscription) func() { return v.Wake }
 -
- var RequestSessionForTest = RequestSession
+ const ReplyChainQueryForTest = ReplyChainQuery
  
- var ReviewerActorForTest = ReviewerActor
+ var RequestSessionForTest = RequestSession
 diff --git a/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go b/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
-index f23497e766874702482ed90afe26fbb3731848a4..233f64156ef5e37f8d63949359f438a995d478d4 100644
+index c3055c682ba3bf1de4bbb2aa7ae5782e9bdaa556..3563b860857b4a086ecbcfcbd9f876237805b6fc 100644
 --- a/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
 +++ b/packages/envoy/internal/dispatch/api/core/bridge_shared_testhooks.go
-@@ -17,8 +17,6 @@ import (
- 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+@@ -16,8 +16,6 @@ import (
+ 
  	"github.com/sjawhar/envoy/internal/dispatch/asof"
  	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 -	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -648,7 +648,7 @@ index f23497e766874702482ed90afe26fbb3731848a4..233f64156ef5e37f8d63949359f438a9
  	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
  	"github.com/sjawhar/envoy/internal/dispatch/model"
  
-@@ -473,26 +471,6 @@ var EventDisplayTreesForTest = eventDisplayTrees
+@@ -427,26 +425,6 @@ var EventDisplayTreesForTest = eventDisplayTrees
  
  const EventSelectForTest = EventSelect
  
@@ -675,7 +675,7 @@ index f23497e766874702482ed90afe26fbb3731848a4..233f64156ef5e37f8d63949359f438a9
  var EveryReaderForTest = EveryReader
  
  var ExternalURLForTest = externalURL
-@@ -1091,20 +1069,8 @@ const RelatedTermLimitForTest = relatedTermLimit
+@@ -1023,20 +1001,8 @@ const RelatedTermLimitForTest = relatedTermLimit
  
  type RelatedTermsForTest = relatedTerms
  
@@ -743,10 +743,10 @@ index 64ea2d92064d3b642eca06f8ee983c1d8a4ab823..b40c09ab435bf9809042d6bfef9d86f7
  }
  
 diff --git a/packages/envoy/internal/dispatch/api/core/server.go b/packages/envoy/internal/dispatch/api/core/server.go
-index 2518e43c270225f4a03fd482f707d6712daed945..543d2cdf1ebf3ff97c8602d037850e336619dc09 100644
+index ff6f2e17da0c6eb739336764e0ab5ee4c10732c1..80e73271fb548cd320a2171427273814828379fe 100644
 --- a/packages/envoy/internal/dispatch/api/core/server.go
 +++ b/packages/envoy/internal/dispatch/api/core/server.go
-@@ -248,7 +248,7 @@ type Deps struct {
+@@ -249,7 +249,7 @@ type Deps struct {
  	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
  	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
  	// event stream relay's waits run on the relay's own clock
@@ -870,7 +870,7 @@ index b10c3d9937c6fa2353ddf2867f50f510da7d51eb..542989166c0e6330fe58d0a1eab4179a
  
  func (s *server) takeBootMark() {
 diff --git a/packages/envoy/internal/dispatch/api/events.go b/packages/envoy/internal/dispatch/api/events.go
-index 52ac7230785a69427a83eb60d26db2e74cbb1a2b..8190d8c1d8e750adf45ae433bb386c11bc27e5d9 100644
+index ccb0e9a6e0f775829c42de1b18fb60dce16b430f..f7c9b190eebf5db83fbd04762e4fc66e50cebca8 100644
 --- a/packages/envoy/internal/dispatch/api/events.go
 +++ b/packages/envoy/internal/dispatch/api/events.go
 @@ -324,7 +324,7 @@ var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: even
@@ -1022,10 +1022,10 @@ index 75f5c906ec68718abcf36edfd7c9ab3ff66735b8..95b0cb86cc27014725b326490394c89d
  // notifies that channel at its commit (migration 20261222175301_search_items_queue_notify), as
  // every commit that appends an event does, so the worker also wakes on events that queued nothing:
 diff --git a/packages/envoy/internal/dispatch/api/server.go b/packages/envoy/internal/dispatch/api/server.go
-index 75eaf015ec9eaed2267f9c2f5d96590f2553862b..1b46879a837bf0ccd03e2d1be8f0df59cbf0a3af 100644
+index 7434f711ab25cbd30f264a8628976434dbaa7280..dbb29b22ba0c87f5cbedeb86fe9f55ff0883ebe7 100644
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -466,7 +466,7 @@ type Background struct {
+@@ -467,7 +467,7 @@ type Background struct {
  	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
  	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
  	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
@@ -1034,7 +1034,7 @@ index 75eaf015ec9eaed2267f9c2f5d96590f2553862b..1b46879a837bf0ccd03e2d1be8f0df59
  	// built on the first call: the safe horizon every reader that pages the event log by a global
  	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
  	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
-@@ -587,11 +587,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
+@@ -588,11 +588,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
  		liveEventsView: {Resumes: true, Start: s.startEventsView},
  		liveAgentView:  {Start: s.startAgentView},
  	}
@@ -1072,7 +1072,7 @@ index 9ae458012afac808d8cdbdb11e3c814ccb7e2642..af90ab145dbd4983cef524b19212a40f
  	}
  	f.PublishOutbox(t)
 diff --git a/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
-index c2e850cf23149aac7609ad4c694af3cb75c94070..3e5ab66bdbd2cfb2bee49df5df7ec9b64b46e723 100644
+index 129a77bd42699cf80ec846d49c063f69395589d5..1dbec5f70e8720087b2aee28e92f24cb8ae3346d 100644
 --- a/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/tests/conversations/BUILD.bazel
 @@ -64,8 +64,7 @@ go_test(
@@ -1085,7 +1085,7 @@ index c2e850cf23149aac7609ad4c694af3cb75c94070..3e5ab66bdbd2cfb2bee49df5df7ec9b6
          "event_stream_relay_test.go",
          "first_message_mention_test.go",
          "interaction_credential_test.go",
-@@ -194,6 +193,7 @@ go_test(
+@@ -195,6 +194,7 @@ go_test(
          "//packages/envoy/internal/dispatch/docs/docstest",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -1093,7 +1093,7 @@ index c2e850cf23149aac7609ad4c694af3cb75c94070..3e5ab66bdbd2cfb2bee49df5df7ec9b6
          "//packages/envoy/internal/dispatch/files/filestest",
          "//packages/envoy/internal/dispatch/graphstore",
          "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
-@@ -220,7 +220,6 @@ go_test(
+@@ -224,7 +224,6 @@ go_test(
          "//packages/envoy/internal/legionclaim",
          "//packages/envoy/internal/logtest",
          "//packages/envoy/internal/metrics",
@@ -1298,7 +1298,7 @@ index 0000000000000000000000000000000000000000..ff35908ab1aa43d38a22dbed8d63f4ee
 +		fmt.Sprintf("the reset that overtook the relay's held read, after the events it published through %d", committed))
 +}
 diff --git a/packages/envoy/internal/dispatch/api/tests/conversations/event_stream_relay_test.go b/packages/envoy/internal/dispatch/api/tests/conversations/event_stream_relay_test.go
-index 6f0b199e609248be4a2accfbcf65396ec2d1ec32..db443e514ec06a4d55b15281fd88a7f5004436f2 100644
+index 3d883f22e8b1e11f6b1b615d0b616d9e4e47205f..d492556a62d4c70e11953ae2f2df01e9fd864280 100644
 --- a/packages/envoy/internal/dispatch/api/tests/conversations/event_stream_relay_test.go
 +++ b/packages/envoy/internal/dispatch/api/tests/conversations/event_stream_relay_test.go
 @@ -4,23 +4,18 @@ package conversations_test
@@ -1701,8 +1701,8 @@ index 6f0b199e609248be4a2accfbcf65396ec2d1ec32..db443e514ec06a4d55b15281fd88a7f5
 +		subscription.Cancel()
  		t.Fatal("a subscribe after the relay's wait began was served; want it refused SHUTTING_DOWN")
  	}
- 	var refusal *core.ApiErrorForTest
- 	if !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal) != apicode.ShuttingDown {
+ 	var refusal *apicode.Refused
+ 	if !errors.As(err, &refusal) || refusal.Code != apicode.ShuttingDown {
  		t.Fatalf("a subscribe after the relay's wait began answered %v; want SHUTTING_DOWN", err)
  	}
 -	core.EventStreamRelayMuForTest(relay).Lock()
@@ -2210,10 +2210,10 @@ diff --git a/packages/envoy/internal/dispatch/api/tests/conversations/no_databas
 deleted file mode 100644
 index e69de29bb2d1d6434b8b29ae775ad8c2e48c5391..0000000000000000000000000000000000000000
 diff --git a/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
-index c2deb588612c24cd4d44de398ecff9ff74c5ebbb..0a5b55c00a1250ff9b12997835fb9e31bc548acc 100644
+index b5d6e208168ba1a0047a71a77bb6178683f432f5..533d5c0dd5cfd4e2749d2cf102ce82dbc709a0ea 100644
 --- a/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
-@@ -147,6 +147,7 @@ go_test(
+@@ -149,6 +149,7 @@ go_test(
          "//packages/envoy/internal/dispatch/duty",
          "//packages/envoy/internal/dispatch/envoy",
          "//packages/envoy/internal/dispatch/events",
@@ -2388,18 +2388,18 @@ index e0d11e1c4a47d425aefecfe0a423080c40479113..bcfac37c121e504e849f7fd385e88963
 +	relay.EndHeldForTest()
  }
 diff --git a/packages/envoy/internal/dispatch/api/tests/documents/suggestion_outcomes_test.go b/packages/envoy/internal/dispatch/api/tests/documents/suggestion_outcomes_test.go
-index 5ac87e89e3c2ad4a4618b69d9d878d9d98cbb53f..13703b0d7415bda1f23b1d93aecf31f68fe995d5 100644
+index ded1a5076f1d2727faf308d9fed198a36ccb2208..a63616bb6d37e72b0f05f1dbb5244effc7bbc480 100644
 --- a/packages/envoy/internal/dispatch/api/tests/documents/suggestion_outcomes_test.go
 +++ b/packages/envoy/internal/dispatch/api/tests/documents/suggestion_outcomes_test.go
-@@ -18,6 +18,7 @@ import (
- 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+@@ -19,6 +19,7 @@ import (
  	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
  	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+ 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 +	"github.com/sjawhar/envoy/internal/dispatch/events"
  	"github.com/sjawhar/envoy/internal/dispatch/model"
  	"github.com/sjawhar/envoy/internal/dispatch/store"
  	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-@@ -134,7 +135,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
+@@ -135,7 +136,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
  	source := apitest.CreateOutcomeIssue(t, handler, project, "Source issue")
  
  	hub := &pglisten.Hub{Owner: "suggestion outcome test", Dial: database.Pool.Listener}
@@ -2451,10 +2451,10 @@ index 0dc3dd05a6fbd6fa3f9f7819d39290fa9dd4fa66..b8f0cd35baefe3f42e03738e1b81aad1
  					gate.armed.Store(true)
  					testserver.SendEventsSubscribe(t, socket, "events", &since)
 diff --git a/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel b/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
-index c7bc5474397dca0001f3b4cc44802cbb953684c5..a726ea9089854ed28c30eaa57bc1284462a6484d 100644
+index db188368c44e2bc742bb00801e09262def67eddf..e889fc295c1a8a3720246ed927bcaa7a43d20a9f 100644
 --- a/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/api/tests/legion/BUILD.bazel
-@@ -160,6 +160,8 @@ go_test(
+@@ -161,6 +161,8 @@ go_test(
          "//packages/envoy/internal/dispatch/displaymodel",
          "//packages/envoy/internal/dispatch/docs",
          "//packages/envoy/internal/dispatch/envoy",
@@ -4684,7 +4684,7 @@ index 346c3e1f41b27447ccc73a2a2d75e606dabcf125..be7c1cba361359b0eaef9c0f1b0c1a82
  		ask string
  		at  time.Time
 diff --git a/packages/envoy/internal/dispatch/textversions/run.go b/packages/envoy/internal/dispatch/textversions/run.go
-index bb1bfe6dcb42f1e84b4d6c0187f95bf04bac6d42..d2648062c20873330f6677b5b4e3dca873a692b8 100644
+index a12e28f6fa46598370ca8dbb69d538d8617d3478..5b218a40dcc15bb64dc8e197883fc8f0c8e8abe8 100644
 --- a/packages/envoy/internal/dispatch/textversions/run.go
 +++ b/packages/envoy/internal/dispatch/textversions/run.go
 @@ -91,7 +91,7 @@ type Config struct {
