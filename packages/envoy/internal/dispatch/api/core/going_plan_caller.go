@@ -332,7 +332,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
 	answer, wait := a.S.ServeGoingWrite(ctx, caller, calls[0], mutation)
-	if wait > 0 && !a.triesRowOnce {
+	if wait > 0 {
 		*busy = wait
 		return none, nil
 	}
