@@ -263,6 +263,7 @@ With the rights of the writer it misses each row that a row policy hides from th
 Such a function is `security definer`, has its `search_path` set to `pg_catalog, public, pg_temp`, and `PUBLIC` may not execute it.
 Add its name to `ownerRunFunctions` in `owner_run_functions_test.go`.
 Where a migration replaces such a function, write `security definer` and the `search_path` again, because `create or replace function` takes both back.
+Where the replacing migration can run before or after the one that turned the function over, give the rights again only if `schema_migrations` holds that one, as [`20261222230008`](migrations/20261222230008_meaning_vectors_hides_queue_no_repair.up.sql) does.
 
 **A migration that makes a trigger function should revoke `EXECUTE` on it from `PUBLIC`; one that runs as its owner must.**
 `create function` grants it, and a role that may execute the function can bind it to a table of its own.
