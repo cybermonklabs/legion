@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The command bar no longer offers its own first-line route, POST /api/v2/going-lines, as a write it may plan: the route writes nothing and is the bar's own, like the other going routes.
+  The route's description now says that the line costs one typed-decision call of three questions, not two calls.
+time: 2026-12-30T08:05:29Z
+custom:
+  Issue: INFRA-1588
