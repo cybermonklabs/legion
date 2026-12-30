@@ -54,7 +54,7 @@ func (s *server) serveGoingCall(ctx context.Context, caller resolvedCaller, call
 }
 
 func (s *server) sendGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, header http.Header) agentwire.CallAnswer {
-	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
+	ctx = context.WithValue(context.WithValue(ctx, requestViewerKey{}, nil), resolvedCallerKey{}, caller)
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}

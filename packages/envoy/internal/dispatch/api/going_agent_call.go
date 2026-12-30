@@ -299,7 +299,7 @@ func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, pa
 }
 
 func (s *server) serveAgentRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
-	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
+	ctx = context.WithValue(context.WithValue(ctx, requestViewerKey{}, nil), resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.deps.Origins.Canonical()+path, nil)
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
