@@ -2,10 +2,12 @@
 
 ci_selection_fixture_cache writes repository-cache/, laid out as Bazel lays out a repository cache
 (content_addressable/sha256/<sha256>/file): each registry file the fixture's MODULE.bazel.lock
-names, held to the SHA-256 the lock gives it, and the source archive of each module in `modules`,
-held to the integrity of the source.json the lock pins for it. A Bazel 8.9.0 given that cache, with
-its downloads off, resolves the fixture's module graph and fetches every repository the fixture's
-build and bazel-diff's queries read; the test fails where it needs a file the cache lacks.
+names, held to the SHA-256 the lock gives it, and the source archive, patches and overlay files of
+each module the lock selects, held to the integrity of the source.json the lock pins for it. A Bazel
+8.9.0 given that cache, with its downloads off and URLs as no canonical id, resolves the fixture's
+module graph and fetches every repository that the fixture's build and bazel-diff's queries read;
+the test fails where it needs a file the cache lacks. The cache is read through a copy, listed in
+repository-cache.txt (.github/scripts/ci-selection-e2e.test.sh).
 """
 
 _BCR = "https://bcr.bazel.build/"
@@ -51,9 +53,11 @@ def _ci_selection_fixture_cache_impl(rctx):
         fail("ci_selection_fixture_cache: find: %s" % listed.stderr)
     rctx.file("repository-cache.txt", "\n".join(sorted(listed.stdout.splitlines())) + "\n", executable = False)
     rctx.file("BUILD.bazel", """\
+exports_files(["repository-cache.txt"], visibility = ["//visibility:public"])
+
 filegroup(
     name = "repository_cache",
-    srcs = glob(["repository-cache/**"]) + ["repository-cache.txt"],
+    srcs = glob(["repository-cache/**"]),
     visibility = ["//visibility:public"],
 )
 """, executable = False)
@@ -61,9 +65,7 @@ filegroup(
 ci_selection_fixture_cache = repository_rule(
     implementation = _ci_selection_fixture_cache_impl,
     attrs = {
-        "archives": attr.string_dict(doc = "The other files the fixture's Bazel downloads, each URL with its SHA-256: those a module extension of bazel_tools fetches by a digest the lock does not hold."),
         "lock": attr.label(allow_single_file = True, mandatory = True, doc = "The fixture's MODULE.bazel.lock."),
-        "modules": attr.string_list(doc = "The modules whose source archive the fixture's Bazel extracts."),
     },
-    doc = "The repository cache of the ci selection fixture's nested Bazel: the registry files its lock pins and the archives of `modules`, and its listing, repository-cache.txt.",
+    doc = "The repository cache of the ci selection fixture's nested Bazel: the registry files its lock pins, the source archive, patches and overlay files of each module the lock selects, and its listing, repository-cache.txt.",
 )

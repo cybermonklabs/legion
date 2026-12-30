@@ -102,6 +102,20 @@ func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done states
 	if err != nil {
 		r.fail("lost-copy-raw", "open %s: %v", copies.stream, err)
 	}
+	first, err := copyStream.GetMsg(ctx, info.Delivered.Stream+1, jetstream.WithGetMsgSubject(cievidence.CopiesSubjects))
+	if err != nil {
+		r.fail("pause-ci-intake", "read the first stored copy after delivered #%d on %s: %v", info.Delivered.Stream, copies.stream, err)
+	}
+	if first.Sequence != lost.raw {
+		r.fail("pause-ci-intake", "%s has stored copy #%d before the intended unread copy #%d", copies.stream, first.Sequence, lost.raw)
+	}
+	next, err := copyStream.GetMsg(ctx, lost.raw+1, jetstream.WithGetMsgSubject(cievidence.CopiesSubjects))
+	if err == nil {
+		r.fail("pause-ci-intake", "%s has extra stored copy #%d after the intended unread copy #%d", copies.stream, next.Sequence, lost.raw)
+	}
+	if !errors.Is(err, jetstream.ErrMsgNotFound) {
+		r.fail("pause-ci-intake", "read past the intended unread copy #%d on %s: %v", lost.raw, copies.stream, err)
+	}
 	r.purgeCopiesBefore(ctx, copyStream, lost.epoch, lost.raw)
 	r.purgeCopiesBefore(ctx, copyStream, lost.epoch, lost.raw+1)
 	if _, err := r.bus.js.GetMsg(copies.stream, lost.raw, nats.Context(ctx)); !errors.Is(err, nats.ErrMsgNotFound) {

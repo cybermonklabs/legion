@@ -1,7 +1,8 @@
 # Envoy client architecture
 
-`@legion/envoy-client` is the TypeScript layer through which every agent host reaches the Envoy listener and Dispatch.
-pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts) build on it, so no host keeps its own envelope parser, delivery protocol or Dispatch client.
+`@legion/envoy-client` is the TypeScript layer through which every agent host reaches the Envoy listener.
+pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts) build on it, so no host keeps its own envelope parser, delivery protocol or registration lane.
+The `dispatch` command bundle is in `@legion/dispatch-client`; the source modules are here until a later map moves them.
 This package has no `AGENTS.md`.
 
 ## Parts
@@ -9,15 +10,19 @@ This package has no `AGENTS.md`.
 - Listener access: the client of the listener's `/v1` contracts, the role reads, and the NATS connection options every session plugin dials with.
 
 - Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, durable host records and the topic policy the hosts share.
-  A host keeps only how it shows a card, warns and persists.
-  No plugin keeps durable host records (`src/host/`) yet: each still answers a repeat from the delivery ledger.
+  A host keeps for itself only how it shows a card, warns and persists, but the Oh My Pi plugin holds more of the records than that (below).
+  The Oh My Pi plugin keeps durable host records (`src/host/`).
+  The Claude Code and Codex plugins do not yet: they still answer a repeat from the delivery ledger.
   With records, a host adapter stores them and finds or confirms exact conversation rows, shared policy decides whether a delivery is handled, and the ledger's saved file or entries are read only to take them over.
+  The running part of the records is in the Oh My Pi plugin and not in this package: `packages/pi-envoy/src/record-runtime.ts` joins the shared delivery, store hold and outage line to one session's journal, waits for a message's own line, and saves the follows, the relay position and each loss that the agent was told.
+  The same plugin holds a few rules on the records that are not about Oh My Pi, such as which hand-overs of an earlier process have no end yet (`packages/pi-envoy/src/host-records.ts` and `packages/pi-envoy/extensions/envoy.ts`).
 
 - Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
   "Role mail" below says how it is divided.
   Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
-- Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
+- Dispatch access: the HTTP client, the `dispatch` command and its settings, bundled by `@legion/dispatch-client`.
+  The source modules are here; this package holds the credentials, error types and the config file reader they use.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
@@ -32,7 +37,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - Every inbound envelope renders through `renderInbound`, which never throws on a frame: a throw would fail every delivery of it.
 
-- A host answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
+- A host without records answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
 
 - A frame that tells of a gap or a replaced stream moves the session's saved place at once only where the host answers that it stored the notice.
@@ -50,33 +55,41 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A row that changed or is gone is an answer of the store, so it holds only its own message.
 
 - One function, `sendDispatchAnswer` (`src/host/dispatch-answer.ts`), sends the answer to a side question and the outcome of a command on every host with records.
-  While Dispatch does not answer, or does not accept the session's sign-in, it sends the same text again until the session ends, and the message's frame stays open.
+  While Dispatch does not answer, does not accept the session's sign-in, or runs an older build that has no route for the answer, it sends the same text again until the session ends, and the message's frame stays open.
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
-  Two second requests are left to the client: one with a renewed sign-in, and one while Dispatch still works on a request with the same key.
+  Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
   Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
   Where Dispatch refuses the answer for good, the agent gets a notice with the text, and the host records the outcome only once a kill cannot lose that notice.
   If an earlier try may have stored the answer, the notice says so and tells the agent to read the conversation first.
+  After a restart the host no longer knows of that try, so its notice gives only the refusal.
+  Oh My Pi writes a notice's row only after it took the notice, so there the plugin first saves the notice as an entry of the journal that also holds the record.
   A notice names the attempt that it is about and its recipient, so a restart finds its row and shows it no second time.
-  The notice that an answer waits for the sign-in goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
+  Once the sign-in or the older build has kept an answer waiting for `WAIT_NOTICE_MS`, the agent is told so, one time; an outage is told to nobody.
+  That notice goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
   A host needs no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
 
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides whether a copy is a message that a host with records already holds: against the records, a delivery in work, a line whose record a crash lost, and a line of an earlier release.
   It compares the names of the two copies (`namesOf`), and an index only finds candidates for it.
-  Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and exact words.
+  Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and the SHA-256 of the exact words.
+  The words themselves stand in the card alone: a host's file can hold the record of a message that was meant for another agent.
   The names of a session's message leave its source out, since its card does not print one.
-  A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words, and so hides no event of the source.
+  A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words' digest, and so hides no event of the source.
   An attempt is named as Dispatch's own key names it, by the message, its recipient and the number, so a copy in another mode is the same attempt.
   The mode counts in one case: an attempt that was passed over, such as a late side question, hides only copies in its own mode, since nobody saw it and it started nothing.
-  A corrected text of an attempt is a message of its own, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
+  A corrected text of an attempt is a message of its own, also under the same key, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
   A different attempt repeats only within 72 hours of the time when the agent saw the first one, which is the line's own time and not the time of its record.
   A copy that only the 72 hours hide gets a record of its own, so that it stays hidden after them.
+  A release without records does not say in which mode a person's message came, so a Retry of it in the other mode is hidden too, and the host first tells its sender (`tellHidden`).
   A copy that shows to nobody by rule hides only copies that show to nobody too, since the same event can also come by a route that shows it.
   A card carries one mark for each name, a short hash under the store's secret, so a line alone answers as its record would, and a pasted or forged card answers nothing.
   The names are therefore a stored form: once a build has shipped, a changed name shows each message again that only its card remembers.
   A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.
   A Stop's not-known outcome replaces a withdrawal saved for the same attempt, since a withdrawal that the Stop could not save in time can still reach the records first.
-  A started or answered command never launches again, and no other text of its attempt launches either.
+  A command is decided where it starts (`begin`), by the id of its message alone: the records are read again there, one start at a time, and once any copy has started, no other one runs, whatever words, mode, attempt or recipient it names.
+  Before that, only a copy of the same attempt or key is kept from its start: a Retry with a key of its own is a message of its own, so the host asks Dispatch for it, and shows it as a card where Dispatch refuses.
+  A Stop that took back one copy of an attempt holds for each other copy of it, so the person who reads "not run" is not wrong a moment later.
+  A message stays open until its start is saved, and a Stop takes it back there (`takeBack`), whatever it waits for: a host keeps no list of its own that a message leaves earlier.
 
 - Record projection validates an append batch before exposing any of it.
   Adapters commit the bytes before publishing the prepared projection.
@@ -88,9 +101,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
-- A follow that was ended, as a host ends the topics of a role that it no longer holds, keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
-  `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an undrained topic; only an actual follow calls `resumeFollows`.
-  Same-stream `consumer_start` clears only refused debts below that start, never frames still in the host; stream recreation clears old debts and requires new-stream time evidence.
+- A follow that was ended, as Oh My Pi ends the topics of a role that it no longer holds, stays registered with its saved end: a post stored before the end still shows, and a later one is answered `done` without showing.
+  The client releases no ended topic by itself, since it cannot know that nothing is owed any more: a later message can arrive while an earlier one was lost on its way and comes again, and the listener names no message below which everything has come.
+  An owed frame whose saved time cannot be read counts as owed to each ended topic that its subject fits, until it comes again: a refusal would stop each start of the session, and leaving it out would let the resume point pass it.
+  `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an ended topic: only an actual follow calls `resumeFollows`, and only `unfollow` drops one.
+  An end holds for the main conversation alone: a host with subagents says with `isForSubagent` that later mail is for one of them, or the relay would answer it `done` before the host sees it.
+  Same-stream `consumer_start` clears only refused debts below that start, never frames still in the host; stream recreation clears old debts and keeps the end.
   The consumer asks only through `isForMainConversation` (`src/host/follows.ts`) whether mail is for the main conversation: one that asked only for today's follows would answer `done` to what an ended topic is still owed, and never show it.
 
 - A refusal's class (`refused:<class>`) goes just before the `nak` it explains, and a refusal episode's summary goes on a frame's reply subject while the relay still awaits that frame: at the frame's placement, or before the first `nak` of the close, since the listener forgets a reply subject once its frame is answered.
@@ -112,6 +128,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A host that waits before sending checks the lane's visit, DELETE fence and remaining send demand again after that wait.
   Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
 
+- Which token a session presents to the hub after each refusal, admission or end without an answer is one rule for this client and the Go one (`packages/envoy/natscred`), and `packages/envoy/natscred/testdata/refusals.json` holds both to it.
+
 ## Role mail
 
 `RoleMail` holds one `RoleActor` for each role of the session, and the session's heartbeat.
@@ -125,9 +143,9 @@ The lease imports nothing of the hand-over: `step` tells it in `Beside` whether 
 An event only changes what is known, and calls go out at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
 The target `native_lint` refuses them the usual globals and imports that would, by a rule in `biome.json`; its list is not complete, and it cannot name `Math.random`.
-`native-role-orders.test.ts` plays every order of two events after each of 28 starts on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
-Its judge sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library, so it does not follow a change of the lease.
-It ends the program with the same `endTimes` and `hasEnded` as `RoleMail`.
+`native-role-orders.test.ts` and `native-role-orders-later-starts.test.ts` play every order of two events after each of 28 starts, half of the starts each, on a real `RoleActor`, against a small role service (`test/native/role-orders/`).
+Their judge sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library, so it does not follow a change of the lease.
+They end the program with the same `endTimes` and `hasEnded` as `RoleMail`.
 `LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
 `native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
 It judges a run by what the host is called with, what goes out and what is left in the mailbox.
@@ -300,11 +318,16 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 ## Decisions
 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.
-  A new field or one-word command is a contracts change, not an edit here; multiword names come from `MULTI_WORD_COMMANDS` in `src/dispatch-command.ts`.
+  A new field or one-word command is a contracts change; multiword names come from `MULTI_WORD_COMMANDS` in `src/dispatch-command.ts`.
   `src/dispatch-execute.ts` carries the command table, so code bundled by either Oh My Pi plugin imports a Dispatch helper from its defining module to avoid pulling that table into the extension.
 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.
+
+- A canonical record interest remains stored in its public spelling when its project becomes private.
+  The consumer validates the private wrapper and the record's carried project, issue and type before matching that spelling.
+  The one other frame it matches there is the listener's notice that this record was too large to relay, which it knows by its key, its reason and the subject it names.
+  The shared renderer keeps quiet records out of ordinary conversations, while a controller's `skipNothing` option shows their payload through that same renderer.
 
 - NATS connections use nats.js v3: `@nats-io/transport-node` and `@nats-io/nats-core`.
   `@nats-io/jetstream` and `@nats-io/kv` are test-only dependencies, since a session reads its frames from the listener's relay and opens no stream or bucket itself.
@@ -312,8 +335,7 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 ## Build and deploy
 
 It has no release of its own: the plugins inline it in their bundles.
-`scripts/build-dispatch-cli.sh` bundles the `dispatch` command for pi-envoy, for pi-dispatch and for Envoy's Dispatch builds (`packages/envoy/scripts/build-dispatch-build.sh`); claude-envoy bundles it in its own build.
-The one Bazel label for the `dispatch` command is pi-dispatch's bundle (`//plugins/pi-dispatch:dispatch_cli_bundle`), so the Dispatch merge bot's targets and the tests under `scripts/` that run the command use the same build.
+The `dispatch` command bundle is in `@legion/dispatch-client` (`//packages/dispatch-client:dispatch_cli_bundle`).
 Run the suite through the package's `test` script, which sets the guard; the package's `bunfig.toml` loads the row-deadline preload for every `bun test` here.
 
 ## Where to start
@@ -322,7 +344,7 @@ Run the suite through the package's `test` script, which sets the guard; the pac
 
 - `src/transport.ts`: the listener client and the role reads.
 
-- `src/dispatch-command.ts`: how the `dispatch` command is derived.
+- `src/dispatch-command.ts`: how the `dispatch` command is derived (moves to `dispatch-client` with map 2).
 
 ## Component notes
 

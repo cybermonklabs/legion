@@ -14,7 +14,7 @@ func TestPersonPodSessionNamesAreReserved(t *testing.T) {
 	if _, err := exchange.ResolveSession(name, name, "caller"); err == nil {
 		t.Errorf("ResolveSession(%q, %q) succeeded; want a reserved-name refusal", name, name)
 	}
-	if err := exchange.CheckGrant("test entry", "", "", exchange.JobProjects{}, name, true); err == nil {
+	if err := exchange.CheckGrant("test entry", "", "", exchange.JobProjects{}, exchange.FixedSessions(name), true); err == nil {
 		t.Errorf("CheckGrant with fixed session %q succeeded; want a reserved-name refusal", name)
 	}
 	if !exchange.ValidSession("other/pod-uid-one") {

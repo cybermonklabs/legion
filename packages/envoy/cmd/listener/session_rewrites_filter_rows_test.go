@@ -352,7 +352,7 @@ func rewriteRowOrderedStop(t *testing.T) {
 	began := time.Now()
 	go func() {
 		defer close(stopped)
-		stopListener(r.writer.harness.config.logger, r.writer.parts(server.Config), listenerLoops{})
+		stopListener(r.writer.harness.config.logger, r.writer.parts(server.Config), listenerLoops{receiver: &durableReceiver{}})
 	}()
 	testwait.Until(t, "the stop to retry the pending rewrite or prematurely drain its client", func() (int, bool) {
 		n := warned()
@@ -387,6 +387,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	}
 	s.caller = &ciphertoken.Caller{Session: s.id, Person: "outside@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"PRIV"}, KeyThumbprint: edge.caller.JKT()}
 	c := newCauseCaseOn(t, url, causeRigConfig{})
+	c.register(t, s, "the first registration on the answering listener, which finds the consumer the edge listener created", wantFullPath)
 	c.keep(t, s)
 	r := &filterRewriteRow{causeCase: c, writer: writer, s: s, store: openSessionStore(t, url), standIn: startSessionStandIn(t, url, s.id, answerDone)}
 	r.window = writer.window(t, s.id)
@@ -427,6 +428,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	var waiting sync.Once
 	loops := listenerLoops{
 		stop:              cancelPass,
+		receiver:          &durableReceiver{},
 		kvLoopsDone:       []<-chan struct{}{passDone},
 		beforeKVLoopsWait: func() { waiting.Do(func() { close(waits) }) },
 	}

@@ -63,23 +63,17 @@ keeps none, and a go_test_part with shared runs the same inner, compiled and lin
 of its own (each wrapper names the inner in its args).
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
-  deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
-  -test.timeout from the wrapper: rules_go sets the inner's Go timeout from TEST_TIMEOUT, which
-  deadline.sh sets to its budget. wrapper.sh gives the inner the whole seconds left of that
-  budget less one, so t.Deadline() and each wait a test budgets from it count the time left.
-  Go's alarm starts inside (*M).Run, so later by
-  what a TestMain does before it; every TestMain runs its tests through testwait.Run
-  (packages/envoy/testwait/run.go), which first shortens the alarm to the budget's end
-  (LEGION_DEADLINE_END), and a check holds every TestMain of the repository to that. So the alarm,
-  which prints every goroutine's stack, comes about 5 s before deadline.sh's TERM, and a wait of
-  testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
-  ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
-  and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
+  deadline:<seconds>, and takes the shortest timeout category that covers it.
 - tagged (go_test) or go_tagged_test's tag: the inner compiles with the given build tag and the
   package's envoy_test_tags. The public test runs only the tag's tests: //tools/tagged-tests
   names them from the package's test files when the test runs.
 - check: an executable the public test runs once the inner has passed, over the inner's output.
 wrapper.sh runs every public Go test's cases and checks its target-local caps.
+
+The inner gets no -test.timeout from the wrapper: rules_go sets the inner's Go timeout from
+TEST_TIMEOUT, which wrapper.sh sets to what is left of a deadline's budget.
+docs/testing/bazel-test-deadlines.md has how the inner's test main cuts that timeout to
+LEGION_ACTION_DEADLINE_MS, every other bound and the order they come in.
 """
 
 load(
@@ -409,7 +403,7 @@ def _inherit(attrs, public, build, cacheable):
                 value = [tag for tag in value if not tag.startswith(IMAGE_TAG) and not (service and tag == "block-network") and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
 
-def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, case_caps = None, fixture_binary = False, **kwargs):
+def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, case_caps = None, fixture_binary = False, shards = None, **kwargs):
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
@@ -426,7 +420,10 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     under a public test of the part's own with the part's args, check, tools and images
     (_shared_part). A shared part or a part with deadline = 0 runs no memory cap.
     shared_inner, as go_test's, leaves the args off this part's own inner, on its public test
-    alone, so that parts shared with this part run its binary with their own args."""
+    alone, so that parts shared with this part run its binary with their own args.
+    A part with its own test binary can set shards, as in go_test."""
+    if shards != None and (shared or fixture_binary):
+        fail("%s: shared parts and fixture binaries cannot declare shards" % name)
     public, build = _of(name, of)
     if fixture_binary and (deadline != 0 or case_caps != None or shared or shared_inner or check or tools or race_memory_limit_kb != None):
         fail("%s: fixture_binary needs deadline = 0 and no test-run attributes" % name)
@@ -486,6 +483,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         services = given_services,
         images = given_images,
         inherited = inherited,
+        shards = shards,
         attrs = common,
         keep_inner_args = not shared_inner,
         race_memory_limit_kb = race_memory_limit_kb,
