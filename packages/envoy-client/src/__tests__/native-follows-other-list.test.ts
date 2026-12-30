@@ -358,9 +358,10 @@ test("rule 13: a sign-in for replaces_wanted takes the place of a list that is o
 
   const start = send(retryList(wanted));
   expect(start.call).toMatchObject({ start: true, add: [] });
-  expect(takeAnswer(start.state, first.call, stored(list(11, ["T"])), 0, () => 0)).toBe(
-    start.state
-  );
+  expect(takeAnswer(start.state, first.call, stored(list(11, ["T"])), 0, () => 0)).toEqual({
+    ...start.state,
+    newestList: { id: "list-11", call: first.call.call },
+  });
   const again = send(retryList(start.state));
   const done = saved(takeAnswer(again.state, start.call, stored(list(12)), 0, () => 0));
   expect(nextList(done, 0)).toMatchObject({ start: false, add: ["T"] });
@@ -428,8 +429,11 @@ test("LO7: the first list stored in the restored log takes the place of a higher
   expect(state.firstList).toEqual({ log_id: "l2", list_seq: 3n });
 });
 
-test("RI5: a list answer under the old rights changes nothing", () => {
+test("RI5: a list answer under the old rights leaves only its list for the end", () => {
   const old = send(signed([follow("a")]));
   const state = signIn(old.state, "rights");
-  expect(takeAnswer(state, old.call, stored(list(20, ["a"])), 0, () => 0)).toBe(state);
+  expect(takeAnswer(state, old.call, stored(list(20, ["a"])), 0, () => 0)).toEqual({
+    ...state,
+    newestList: { id: "list-20", call: old.call.call },
+  });
 });

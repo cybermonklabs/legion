@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { BROKEN } from "../../test/native/list-order-broken";
 import { REPAIRED_CALLS } from "../../test/native/list-order-calls-repaired";
 import { KNOWN } from "../../test/native/list-order-known";
 import { playOrder, searchLists } from "../../test/native/list-order-search";
@@ -22,6 +23,11 @@ test.each([...KNOWN, ...REPAIRED_CALLS, ...REPAIRED_TOPICS])(
     expect(playOrder(order)).toEqual({ order, faults: [] });
   }
 );
+
+test.each(BROKEN)("a library that $name is found: $statement", ({ order, Library, statement }) => {
+  expect(playOrder(order, Library).faults).toContain(statement);
+  expect(playOrder(order)).toEqual({ order, faults: [] });
+});
 
 test("an answer before its request does not happen, and the order goes on without it", () => {
   expect(playOrder(["the list is answered", "the list is asked"])).toEqual({

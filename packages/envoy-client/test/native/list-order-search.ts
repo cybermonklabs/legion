@@ -1,4 +1,5 @@
 import { EVENTS, type Event } from "./list-order-events";
+import type { ListLibrary } from "./list-order-library";
 import { ONWARD, THEMES, type Theme, WHILE_ASKED, WHILE_REMOVED } from "./list-order-themes";
 import { ListOrder } from "./list-orders";
 import { scatteredFrom } from "./random";
@@ -29,11 +30,14 @@ export interface Find {
   readonly order: readonly Event[];
 }
 
-export function playOrder(events: readonly Event[]): {
+export function playOrder(
+  events: readonly Event[],
+  Library?: typeof ListLibrary
+): {
   readonly order: readonly Event[];
   readonly faults: readonly string[];
 } {
-  const one = new ListOrder();
+  const one = new ListOrder(Library);
   const order = events.filter((event) => one.faults.length === 0 && one.play(EVENTS[event]));
   if (one.faults.length === 0) one.heals();
   return { order, faults: one.faults };

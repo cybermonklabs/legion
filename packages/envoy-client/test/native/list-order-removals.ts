@@ -103,7 +103,7 @@ export class RemovalJudge {
       } else {
         this.#heard.delete(topic);
         if (savedAt !== undefined && at > savedAt) this.#isNamedNoMore(topic, isCounted);
-        if (isCounted) this.#doubtsWord(topic, at);
+        this.#doubtsWord(topic, at);
       }
     }
   }

@@ -317,7 +317,10 @@ test("rule 13: a lost whole-list answer is repeated with the same base and snaps
     remove: [],
     changes: [],
   });
-  expect(takeAnswer(state, first.call, stored(list(11, ["T"])), 0, () => 0)).toBe(state);
+  expect(takeAnswer(state, first.call, stored(list(11, ["T"])), 0, () => 0)).toEqual({
+    ...state,
+    newestList: { id: "list-11", call: first.call.call },
+  });
 });
 
 test("rule 13: a known-base whole answered stored compares the service's merged list", () => {

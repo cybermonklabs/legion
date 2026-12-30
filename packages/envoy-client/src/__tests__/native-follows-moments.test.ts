@@ -24,6 +24,7 @@ import {
   heartbeat,
   isHostAsked,
   type ListCall,
+  retryList,
   signIn,
   underLog,
 } from "../native/follows";
@@ -279,4 +280,15 @@ test("rule 10: a heartbeat without a list number cannot erase the newest numbere
   expect(newer.news.flatMap(({ news }) => news.takenOn)).toEqual([
     { topic: "T", reason: "changed_elsewhere" },
   ]);
+});
+
+test("rule 14: the end names the list of an answer that a sign-in for another log has overtaken", () => {
+  const first = send(change(signed(), [follow("a", "A")]));
+  const second = send(retryList(first.state));
+  const state = underLog(second.state, "l2");
+  const named = takeAnswer(state, second.call, stored(list(12, ["A"])), 0, () => 0);
+  expect(named).toEqual({ ...state, newestList: { id: "list-12", call: second.call.call } });
+  expect(takeAnswer(named, first.call, changed(list(11)), 0, () => 0)).toEqual(named);
+  for (const word of ["list_too_large", { status: "no_list" }] as const)
+    expect(takeAnswer(state, second.call, word, 0, () => 0)).toEqual(state);
 });

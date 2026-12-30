@@ -248,7 +248,7 @@ export function callEnds(turn: Turn): void {
       later(turn, end.sendAt);
       return;
     }
-    const listId = turn.state.follows.newestList;
+    const listId = turn.state.follows.newestList?.id;
     end = { ...end, sent: true, listId, answered: !end.forever || listId === undefined };
     update(turn, {
       end,

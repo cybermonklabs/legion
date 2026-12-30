@@ -45,8 +45,8 @@ export function takeAnswer(
   random: () => number,
   saving: number | undefined
 ): Follows {
-  if (state.endIsOut || call.version !== state.version || call.call <= state.answeredCall)
-    return state;
+  if (state.endIsOut || call.call <= state.answeredCall) return state;
+  if (call.version !== state.version) return withNamed(state, call, answer);
   if (answer === "list_too_large") return takeTooLarge(state, call);
   if (answer.status === "ended") return state;
   const { otherList, ...rest } = counted(state, call);
@@ -55,13 +55,19 @@ export function takeAnswer(
     otherList === undefined ||
     call.call > otherList.after ||
     isReached(otherList.listSeq, state.base, answer.list);
-  const next = {
-    ...rest,
-    newestList: answer.list.list_id,
-    ...(isSettled ? {} : { otherList }),
-  };
+  const next = { ...withNamed(rest, call, answer), ...(isSettled ? {} : { otherList }) };
   if (answer.status === "stored") return takeStored(next, call, answer, now, random);
   return takeChanged(next, call, answer, saving);
+}
+
+function withNamed(
+  state: Follows,
+  { call }: ListCall,
+  answer: SessionListResult | "list_too_large"
+): Follows {
+  if (answer === "list_too_large" || !("list" in answer)) return state;
+  if (call < (state.newestList?.call ?? 0)) return state;
+  return { ...state, newestList: { id: answer.list.list_id, call } };
 }
 
 /** Whether the list settles the question about a number that a heartbeat named, which belongs to the log of the base. */

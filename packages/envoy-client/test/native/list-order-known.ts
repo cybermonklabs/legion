@@ -8,8 +8,8 @@ export interface KnownOrder {
 const OUT: readonly Event[] = ["the list is asked", "the list is judged"];
 const HEARD: readonly Event[] = ["the list is judged", "the list is answered"];
 const REMOVED: readonly Event[] = ["the service takes t off", ...BEAT];
-const BACK: Event = "t is open again, and another program follows it";
-const MARK_ENDS: readonly Event[] = [
+export const BACK: Event = "t is open again, and another program follows it";
+export const MARK_ENDS: readonly Event[] = [
   "the program starts with the mark of an open recovery",
   ...CALL,
   ...SAVE,
@@ -278,6 +278,20 @@ export const KNOWN: readonly KnownOrder[] = [
       ...BEAT,
       "five seconds pass",
       "the list is asked once more",
+    ],
+  },
+  {
+    name: "a heartbeat after the save of the notice and before the first list, which names the removal no more",
+    order: [
+      "the list is asked",
+      "the list is judged",
+      "the service takes t off",
+      ...BEAT,
+      "the save goes out",
+      "the save succeeds",
+      "a heartbeat goes out",
+      "a move adds t",
+      "the heartbeat is answered",
     ],
   },
   { name: "the end of the mark is saved while a list waits", order: MARK_ENDS },

@@ -152,7 +152,10 @@ describe("sign-in and recovery", () => {
     const first = send(state);
     state = reconnect(first.state);
     expect(nextList(state, 0)).toMatchObject({ start: true, new_session: true, add: [] });
-    expect(takeAnswer(state, first.call, stored(), 0, () => 0)).toBe(state);
+    expect(takeAnswer(state, first.call, stored(), 0, () => 0)).toEqual({
+      ...state,
+      newestList: { id: "list-10", call: first.call.call },
+    });
     state = signIn(state, "rights");
     expect(nextList(state, 0)).toMatchObject({ start: true, new_session: true });
     state = answer(state, { status: "no_list" });

@@ -15,10 +15,16 @@ export class ListOrder {
   readonly #judge = new ListJudge(this.#host);
   readonly #clock = new ListClock();
   readonly #wire = new ListWire();
-  #library = new ListLibrary(this.#host.disk);
+  readonly #Library: typeof ListLibrary;
+  #library: ListLibrary;
   #now = 0;
   #isBegun = false;
   #call?: OpenCall & { readonly adds: Set<string>; signInAt?: number; last?: Sent };
+
+  constructor(Library: typeof ListLibrary = ListLibrary) {
+    this.#Library = Library;
+    this.#library = new Library(this.#host.disk);
+  }
 
   get faults(): readonly string[] {
     return this.#judge.faults;
@@ -113,7 +119,7 @@ export class ListOrder {
   }
   #starts(disk: Disk): boolean {
     this.#host.starts(disk);
-    this.#library = new ListLibrary(disk);
+    this.#library = new this.#Library(disk);
     this.#wire.leaves(true);
     this.#call = undefined;
     this.#clock.answered();

@@ -341,7 +341,7 @@ test("FO12: a word whose heartbeat answer was lost comes once with a later list"
 
 test("EN3: the id by which the list ends is that of the newest sign-in", () => {
   const state = saved(answer(signIn(signed(), "start"), stored(list(11))));
-  expect(state.newestList).toBe("list-11");
+  expect(state.newestList?.id).toBe("list-11");
 });
 
 test("FO14: an end made while the generated follow is being saved stays the newer wish", () => {
