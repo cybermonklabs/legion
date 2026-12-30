@@ -132,6 +132,8 @@ func TestTheCopyRefusesAListThatNamesWhatTheSchemaLacks(t *testing.T) {
 				alter trigger workflow_step_node_insert on workflow_nodes rename to workflow_step_node_moved;
 				alter trigger pull_request_heads_base_observation on pull_request_heads rename to pull_request_heads_base_moved;
 				alter trigger asks_written_version on asks rename to asks_written_version_moved;
+				alter trigger search_upkeep_issues_insert on issues rename to search_upkeep_issues_moved;
+				alter trigger issues_embeddings_enqueue on issues rename to issues_embeddings_moved;
 				alter trigger comments_scope_marks on comments rename to comments_scope_marks_moved;
 				alter trigger comments_watermark on comments rename to comments_watermark_moved;
 				drop table block_refs cascade`); err != nil {
@@ -157,6 +159,8 @@ func TestTheCopyRefusesAListThatNamesWhatTheSchemaLacks(t *testing.T) {
 				`copyRules["comment_watermarks"].KeptBy names the trigger "comments_watermark", which the schema does not hold`,
 				`copyStepOrderTriggers names the trigger "workflow_step_node_insert", which the schema does not hold`,
 				`copyTextVectors names the trigger "artifact_versions_search", which the schema does not hold`,
+				`copyUpkeepTriggers names the trigger "search_upkeep_issues_insert", which the schema does not hold`,
+				`copyWaitingTextTriggers names the trigger "issues_embeddings_enqueue", which the schema does not hold`,
 				`copyWrittenVersionTriggers names the trigger "asks_written_version", which the schema does not hold`,
 			}
 			if slices.Sort(named); !slices.Equal(named, want) {

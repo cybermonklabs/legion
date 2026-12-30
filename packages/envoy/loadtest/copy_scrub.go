@@ -1315,6 +1315,14 @@ func truncateNonKeptTablesTx(ctx context.Context, tx pgx.Tx, keep ...string) err
 	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
 		return err
 	}
+	// The server refuses a truncate of its embedding queue. The delete fires triggers that write tables
+	// emptied below, so it comes first.
+	if i := slices.Index(tables, quoteIdent("embedding_queue")); i >= 0 {
+		if _, err := tx.Exec(ctx, "delete from "+tables[i]); err != nil {
+			return err
+		}
+		tables = slices.Delete(tables, i, i+1)
+	}
 	if len(tables) > 0 {
 		if _, err := tx.Exec(ctx, "truncate table "+strings.Join(tables, ", ")); err != nil {
 			return err

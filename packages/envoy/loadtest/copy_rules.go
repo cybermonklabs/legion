@@ -50,6 +50,8 @@ type copyTableRule struct {
 	KeptBy            string
 	FromSource        bool
 	OwnTimes          bool
+	// DroppedBy is the migration that drops the table, which an older server the copy supports still holds.
+	DroppedBy string
 }
 
 // replicated says that the copy writes a table's replicas from its source rows, whether or not a
@@ -388,6 +390,13 @@ var copyRules = map[string]copyTableRule{
 			"as the clone holds it, since the copy's server reads it at boot to decide whether a missing BM25 index " +
 			"makes a move to BM25 (store.SettleSearchRanking)",
 	},
+	"embedding_queue": {
+		Table: copyRuleOmit,
+		Why: "the texts that wait for a vector, private ones among them. While the trigger issues_embeddings_enqueue stands, the server's writers put each such text into " +
+			"embeddings too, and the server's first count of the search upkeep writes the queue again from there (upkeep's reconcile), so the copy keeps none. It deletes the rows, " +
+			"since the server refuses a truncate (truncateNonKeptTablesTx). Without that trigger the queue is the only place of these texts, and this rule would lose them: the copy " +
+			"refuses such a schema (copyWaitingTextTriggers) until the rule replicates the queue",
+	},
 	"embeddings_rate_limit": {
 		OwnTimes: true,
 		Table:    copyRuleGlobal,
@@ -500,8 +509,9 @@ var copyRules = map[string]copyTableRule{
 		Why:   "per-process queue state: the outbox's undelivered-role notes to production destinations",
 	},
 	"owner_lock_legacy_mark": {
-		Table: copyRuleOmit,
-		Why:   "one-time backfill marker of the fleet owner-lock rollout",
+		Table:     copyRuleOmit,
+		DroppedBy: "20261229070052_owner_lock_gate_contract",
+		Why:       "one-time backfill marker of the fleet owner-lock rollout",
 	},
 	"pull_request_attribution_moves": {
 		Table: copyRuleOmit,
@@ -1219,6 +1229,44 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"search"},
 		PKCols:       []string{"artifact_id"},
 		KeptBy:       "artifact_versions_document_search",
+	},
+	"search_upkeep_counts": {
+		Table: copyRuleOmit,
+		Why:   "the search upkeep's counts by kind and model, which the server's first count on the copy writes again (search_upkeep_state)",
+	},
+	"search_upkeep_enqueues": {
+		Table: copyRuleOmit,
+		Why:   "a log of seven days of the texts production queued for a vector, by issue key and hash, from which the server makes nothing",
+	},
+	"search_upkeep_issues": {
+		Table: copyRuleOmit,
+		Why:   "each issue's class in the search upkeep's counts, which the server's first count on the copy writes again (search_upkeep_state)",
+	},
+	"search_upkeep_mark_texts": {
+		Table: copyRuleOmit,
+		Why: "the whole old text of a document version that changed while a mark named it (search_upkeep_marks); the scrub's own rewrite of a private document puts its old text " +
+			"here, so the scrub empties the table at its end",
+	},
+	"search_upkeep_marks": {
+		Table: copyRuleOmit,
+		Why: "the changes that the search upkeep has still to apply, with the title of each changed issue; the server's first count on the copy reads the changed rows themselves " +
+			"(search_upkeep_state)",
+	},
+	"search_upkeep_state": {
+		Table:  copyRuleGlobal,
+		IDCols: []string{"ages_cursor"},
+		Why: "the search upkeep's one row, which only its migration inserts; the copy sets it back after the multiply (settleNewerTables), so that one server counts the copy's own rows, " +
+			"also where production's upkeep was active, and no process embeds a text until that count ends",
+	},
+	"search_upkeep_window_ages": {
+		Table: copyRuleOmit,
+		Why: "the age of each stored search window, which the server's first count on the copy writes again (search_upkeep_state); that count leaves the row of a window that is gone, " +
+			"so the copy empties the table",
+	},
+	"search_upkeep_window_slots": {
+		Table: copyRuleGlobal,
+		Why: "the 65,536 rows that writers of one issue or window owner lock to wait for each other, which only a migration inserts; where one is missing its writers do not wait, " +
+			"and nothing says so",
 	},
 	"search_coverage_deltas": {
 		Table:        copyRuleGlobal,
@@ -2923,6 +2971,10 @@ var copyRules = map[string]copyTableRule{
 	"server_process_rank_lock_order": {
 		Table: copyRuleOmit,
 		Why:   "process rows: each live server process's rank lock order",
+	},
+	"server_process_search_upkeep": {
+		Table: copyRuleOmit,
+		Why:   "process rows: which live server processes do the search upkeep",
 	},
 	"server_process_version_forms": {
 		Table: copyRuleOmit,
