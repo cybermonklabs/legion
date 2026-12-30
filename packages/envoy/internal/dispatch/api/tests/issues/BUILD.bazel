@@ -214,6 +214,7 @@ go_test(
         "project_exclusion_roster_test.go",
         "project_gated_steps_test.go",
         "project_labels_test.go",
+        "project_list_visibility_test.go",
         "project_privacy_state_test.go",
         "project_proven_sessions_test.go",
         "project_rank_order_create_test.go",
@@ -288,12 +289,10 @@ go_test(
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 5,  # keep
-    # Without the build service, CI runs these tests on a runner of 4 CPUs. There the five shards ran
-    # side by side, and each one ran out of its 300 s. cpu:4 runs one shard at a time on such a runner;
-    # a machine of more CPUs runs more of them at once.
+    shards = 4,  # keep
     tags = [
-        "cpu:4",
+        "cpu:16",
+        "exclusive-if-local",
         "resources:memory:9600",
     ],  # keep
     tools = [
@@ -305,9 +304,8 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going/agentwire",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/ciphertoken",
@@ -396,9 +394,13 @@ go_test(
 )
 
 test_parts(
-    capped_parts = ["alone_test"],
+    capped_parts = [
+        "alone_test",
+        "cut_bounds_test",
+    ],
     long_parts = [
         "alone_test",
+        "cut_bounds_test",
         "dispatch_cli_test",
         "issue_list_stream_test",
         "norace_test",
