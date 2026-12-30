@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // The routes are v2 only and must neither replay answers from the person-wide cache
@@ -18,7 +18,7 @@ func TestSessionMoveRoutesKeepOutOfTheResponseCache(t *testing.T) {
 		"/api/v2/session-moves/consume": false,
 		"/api/v2/session-moves/assign":  false,
 	}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		if _, wantedRoute := wanted[route.Pattern]; wantedRoute && route.Method == http.MethodPost && route.Version == core.ApiV2ForTest {
 			wanted[route.Pattern] = true
 			if core.KeyedMethodForTest(route) {

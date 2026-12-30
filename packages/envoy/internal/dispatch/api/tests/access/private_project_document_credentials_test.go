@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -161,7 +162,7 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 
 func throughChain(t *testing.T, served *api.ServerForTest, reads *projectReads, name string, request *http.Request) (answer *httptest.ResponseRecorder, ran int, read int64) {
 	t.Helper()
-	route := testserver.TableRoute(t, name)
+	route := apptest.TableRoute(t, name)
 	route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 		ran++
 		w.WriteHeader(http.StatusNoContent)

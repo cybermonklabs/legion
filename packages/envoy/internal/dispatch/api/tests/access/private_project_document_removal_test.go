@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type hiddenDocumentCase struct {
@@ -153,7 +154,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 
 	compared := 0
 	for _, c := range cases {
-		route := testserver.TableRoute(t, c.route)
+		route := apptest.TableRoute(t, c.route)
 		for index, caller := range callers {
 			hiddenKey := keyOf(caller, route, "hidden-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
 			missingKey := keyOf(caller, route, "absent-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
@@ -179,7 +180,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 		"GET /api/v1/artifacts/{id}", "GET /api/v1/artifacts/{id}/text", "DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}",
 		"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores",
 	} {
-		route := testserver.TableRoute(t, name)
+		route := apptest.TableRoute(t, name)
 		for index, caller := range callers {
 			if caller.Anonymous {
 				continue
@@ -222,7 +223,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	}
 
 	for index, c := range cases {
-		route := testserver.TableRoute(t, c.route)
+		route := apptest.TableRoute(t, c.route)
 		answer := rig.Answer(owner, route.Method, c.Path(c.document), "", keyOf(owner, route, "owner-"+strconv.Itoa(index)))
 		if c.code.IsZero() {
 			if answer.Code != c.status {

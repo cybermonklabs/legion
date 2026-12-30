@@ -49,10 +49,10 @@ import (
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
-func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
+func v2RouteTour(t *testing.T) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
 		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
@@ -72,7 +72,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		testserver.EnsureRelayBeside(t, tour.Database)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
@@ -115,7 +115,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
@@ -156,7 +156,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			for _, missing := range step.Missing {
@@ -233,7 +233,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
@@ -254,7 +254,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
@@ -297,7 +297,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 		steps := testserver.TourSteps()
 		held := 0
 		for _, step := range steps {

@@ -12,7 +12,7 @@ import (
 func (step TourStep) SetupMethod(t *testing.T, tour *RouteTour) (*RouteTour, TourRequest) {
 	t.Helper()
 	if step.SetupIsolated != nil {
-		return step.SetupIsolated(t)
+		return step.SetupIsolated(t, tour.register)
 	}
 	return tour, step.Setup(t, tour)
 }

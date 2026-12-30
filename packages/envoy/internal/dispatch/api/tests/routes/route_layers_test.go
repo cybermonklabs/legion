@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -41,10 +42,8 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		})
 	}
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
-	routes := api.ServerRoutesForTest(served)
-	if len(routes) == 0 {
-		t.Fatal("the table holds no route")
-	}
+	routes := apptest.Table(true)
+	visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
 	judge := func(*core.Server, context.Context, core.QueryerForTest, core.RuleCallerForTest, core.RuleStepForTest) (*core.RuleAtCallForTest, error) {
 		judged = append(judged, routesOwn)
 		return nil, nil
@@ -70,6 +69,7 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 			t.Errorf("%s: judgeRules answers %+v and %v after the judges of the rows %v (%d is the route's judge), want allowed after %v",
 				name, verdict, err, judged, routesOwn, want)
 		}
+		visits.Add(route)
 	}
 }
 
@@ -104,7 +104,7 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 		{"a service-account token whose subject is the Legion publisher's name, which the gate does not resolve", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1",
 			publisherNamedAccount, false, testserver.LayerVerdict{Passed: true}},
 	} {
-		route := testserver.TableRoute(t, row.route)
+		route := apptest.TableRoute(t, row.route)
 		request := httptest.NewRequest(route.Method, row.path, nil)
 		if row.broker {
 			request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: row.actor})))
@@ -147,9 +147,14 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 		{name: "the shared token naming another session", actor: model.Actor{Credential: core.ScopelessCredentialForTest}, viewer: member, names: &model.Actor{Kind: "session", ID: "s-other"}},
 	}
 	refused := map[core.CallerKindForTest]bool{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	hasJudge := func(route core.ApiRouteForTest) bool {
+		_, judged := core.JudgedRoutesForTest[apptest.RouteName(route)]
+		return judged
+	}
+	visits := apptest.VisitsOf(t, false, hasJudge)
+	for _, route := range apptest.Table(false) {
 		name := route.Method + " " + route.Pattern
-		if _, judged := core.JudgedRoutesForTest[name]; !judged {
+		if !hasJudge(route) {
 			continue
 		}
 		values := core.StepPathForTest{"key": project, "session_id": "s-path"}
@@ -187,6 +192,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 			}
 			refused[route.Caller.Kind] = refused[route.Caller.Kind] || !gate.Passed
 		}
+		visits.Add(route)
 	}
 	for _, kind := range []core.CallerKindForTest{core.CallerPersonForTest, core.CallerBearerForTest, core.CallerIssueCreatorForTest, core.CallerFollowerForTest} {
 		if !refused[kind] {

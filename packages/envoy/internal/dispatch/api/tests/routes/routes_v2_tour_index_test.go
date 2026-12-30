@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
@@ -57,7 +58,7 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 func TestTheV2IndexAndDocumentStateTheBoundsOfEveryList(t *testing.T) {
 	t.Parallel()
 	entries := map[string]core.RouteIndexV2EntryForTest{}
-	for _, entry := range api.RouteIndexV2EntriesForTest(api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))))) {
+	for _, entry := range api.RouteIndexV2EntriesForTest(api.ServedAtForTest(core.ApiV2ForTest, apptest.Table(true))) {
 		entries[entry.Method+" "+entry.Path] = entry
 	}
 	asks := entries["GET /api/v2/asks"].List
