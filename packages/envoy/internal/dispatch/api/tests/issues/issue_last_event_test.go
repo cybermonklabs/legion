@@ -169,7 +169,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					IssueKey: &key,
 					Type:     "issue.updated",
 					Actor:    alice,
-					Payload:  map[string]any{"title": "Broker append"},
+					Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Broker append"}},
 				})
 				if err := tx.Commit(ctx); err != nil {
 					t.Fatalf("commit: %v", err)
@@ -305,7 +305,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 						IssueKey: &key,
 						Type:     "issue.updated",
 						Actor:    alice,
-						Payload:  map[string]any{"step": i},
+						Payload:  model.IssueEventPayload{Issue: model.Issue{Number: i}},
 					})
 				}
 				if err := tx.Commit(ctx); err != nil {
@@ -330,7 +330,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					IssueKey: &key,
 					Type:     "issue.updated",
 					Actor:    alice,
-					Payload:  map[string]any{"rolled_back": true},
+					Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Rolled back"}},
 				})
 				if err := tx.Rollback(ctx); err != nil {
 					t.Fatalf("rollback: %v", err)
@@ -352,7 +352,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					IssueKey: &keyA,
 					Type:     "issue.updated",
 					Actor:    alice,
-					Payload:  map[string]any{"owner": "A"},
+					Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Owner A"}},
 				})
 
 				bDone := make(chan model.Event, 1)
@@ -369,7 +369,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 						IssueKey: &keyB,
 						Type:     "issue.updated",
 						Actor:    alice,
-						Payload:  map[string]any{"owner": "B"},
+						Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Owner B"}},
 					}
 					if err := deps.Events.LockOwners(ctx, txB, ev); err != nil {
 						bErr <- err

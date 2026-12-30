@@ -96,7 +96,7 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 			}
 			event = appendEvent(t, rig.database, rig.broker, event)
 			after := appendEvent(t, rig.database, rig.broker, model.Event{
-				IssueKey: new("T-1"), Type: "issue.updated", Actor: another, Payload: map[string]any{},
+				IssueKey: new("T-1"), Type: "issue.updated", Actor: another, Payload: model.IssueEventPayload{},
 			})
 			deps := rig.deps()
 			deps.Listen = rig.database.Pool.Listener

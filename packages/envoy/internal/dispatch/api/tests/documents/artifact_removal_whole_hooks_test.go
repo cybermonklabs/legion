@@ -149,6 +149,21 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			if types["artifact.created"] == 0 || types["artifact.restored"] != 0 {
 				t.Fatalf("the issue's log holds the event types %v, want artifact.created and no artifact.restored", types)
 			}
+			bare := document
+			bare.Versions, bare.Approval = nil, nil
+			want, err := json.Marshal(map[string]any{"artifact": bare})
+			if err != nil {
+				t.Fatalf("encode the removed document: %v", err)
+			}
+			var stored []byte
+			if err := database.Pool.QueryRow(ctx, `
+				select payload from events where issue_key = $1 and type = 'artifact.removed'
+			`, issue.Key).Scan(&stored); err != nil {
+				t.Fatalf("read the stored artifact.removed payload: %v", err)
+			}
+			if !apitest.SameJSON(t, stored, want) {
+				t.Fatalf("the stored artifact.removed payload = %s, want %s", stored, want)
+			}
 			var ownRows int
 			if err := database.Pool.QueryRow(ctx, `
 				select count(*)::int from events

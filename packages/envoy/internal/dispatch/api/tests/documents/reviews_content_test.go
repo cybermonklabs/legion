@@ -64,7 +64,7 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload.ContentSHA256 == nil || *payload.ContentSHA256 != h1 || payload.ContentSHA256Source == nil || *payload.ContentSHA256Source != "insert" {
+		if hash, source := payload.ContentSHA256.Value, payload.ContentSHA256Source.Value; hash == nil || *hash != h1 || source == nil || *source != "insert" {
 			t.Fatalf("event = %#v", payload)
 		}
 		found = true
@@ -90,7 +90,7 @@ func TestEveryApprovalReadNamesTheApprovedBytes(t *testing.T) {
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload.ContentSHA256 == nil || *payload.ContentSHA256 != h2 || payload.ContentSHA256Source == nil || *payload.ContentSHA256Source != "insert" {
+		if hash, source := payload.ContentSHA256.Value, payload.ContentSHA256Source.Value; hash == nil || *hash != h2 || source == nil || *source != "insert" {
 			t.Fatalf("changes event = %#v", payload)
 		}
 		return

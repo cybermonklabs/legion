@@ -269,9 +269,9 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 	})
 	claim := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "issue.claimed", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"key":            "T-1",
-			"previous_claim": map[string]any{"actor": map[string]any{"kind": "session", "id": "claimant"}},
+		Payload: model.IssueClaimEventPayload{
+			Key:      "T-1",
+			Previous: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "claimant"}},
 		},
 	})
 	failTopics := map[string]error{roleTopic: denial(roleTopic)}

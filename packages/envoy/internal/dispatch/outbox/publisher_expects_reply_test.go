@@ -26,9 +26,9 @@ func TestNoEventEnvelopeSaysAnythingAboutAReply(t *testing.T) {
 			name: "an approved artifact, the other one",
 			event: model.Event{
 				ID: 2, IssueKey: new("T-1"), Type: "artifact.approved", CreatedAt: fixtureTime,
-				Payload: map[string]any{
-					"artifact_id": "00000000-0000-0000-0000-000000000040",
-					"name":        "spec.md", "version": 3, "ask_id": ask,
+				Payload: model.ArtifactReviewEventPayload{
+					ArtifactID: "00000000-0000-0000-0000-000000000040",
+					Name:       "spec.md", Version: 3, AskID: new(ask),
 				},
 			},
 		},

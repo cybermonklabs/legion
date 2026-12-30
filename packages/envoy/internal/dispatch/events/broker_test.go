@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -123,12 +124,41 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		},
 		{
 			name:  "an unnamed version",
-			event: model.Event{Type: "artifact.version", Actor: agent, Payload: map[string]any{"version": map[string]any{"named": false}}},
+			event: model.ArtifactVersion.New(model.Event{}, agent, model.ArtifactVersionEventPayload{}),
 			quiet: true,
 		},
 		{
 			name:  "a named version",
-			event: model.Event{Type: "artifact.version", Actor: agent, Payload: map[string]any{"version": map[string]any{"named": true}}},
+			event: model.ArtifactVersion.New(model.Event{}, agent, model.ArtifactVersionEventPayload{Version: model.Version{Named: true}}),
+			quiet: false,
+		},
+		{
+			name:  "that named version as the outbox scanned it",
+			event: model.Event{Type: "artifact.version", Actor: agent, Payload: scannedPayload(t, "artifact.version", `{"version":{"named":true}}`)},
+			quiet: false,
+		},
+		{
+			name:  "a named version whose payload does not decode",
+			event: model.Event{Type: "artifact.version", Actor: agent, Payload: model.UndecodedEventPayload(`{"version":{"named":true,"number":"2"}}`)},
+			quiet: true,
+		},
+		{
+			name: "an issue update of a board move between equal neighbours",
+			event: model.IssueUpdated.New(model.Event{}, person, model.IssueEventPayload{
+				Changed: []string{"rank"}, Cause: &model.IssueEventCause{Kind: model.IssueEventCauseRank},
+			}),
+			quiet: true,
+		},
+		{
+			name: "that board move as the outbox scanned it",
+			event: model.Event{Type: "issue.updated", Actor: person, Payload: scannedPayload(t, "issue.updated",
+				`{"changed":["rank"],"cause":{"kind":"rank"}}`)},
+			quiet: true,
+		},
+		{
+			name: "an issue update that names only its resolved priority and does not decode",
+			event: model.Event{Type: "issue.updated", Actor: person, Payload: model.UndecodedEventPayload(
+				`{"changed":["resolved_priority"],"priority":"high"}`)},
 			quiet: false,
 		},
 		{
@@ -187,19 +217,18 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{nil, false},
 	} {
 		what := "an issue update with no changed"
-		mapped := map[string]any{"key": "T-2", "resolved_priority": 0, "priority_from": "T-1"}
 		if resolved.changed != nil {
 			what = fmt.Sprintf("an issue update whose changed is %q", resolved.changed)
-			names := make([]any, len(resolved.changed))
-			for i, field := range resolved.changed {
-				names[i] = field
-			}
-			mapped["changed"] = names
 		}
 		typed := model.IssueEventPayload{Issue: model.Issue{Key: "T-2", ResolvedPriority: new(0), PriorityFrom: new("T-1")}, Changed: resolved.changed}
+		stored, err := json.Marshal(typed)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cases = append(cases,
-			quietCase{name: what, event: model.Event{Type: "issue.updated", Actor: person, Payload: typed}, quiet: resolved.quiet},
-			quietCase{name: what + ", as the outbox scanned it", event: model.Event{Type: "issue.updated", Actor: person, Payload: mapped}, quiet: resolved.quiet},
+			quietCase{name: what, event: model.IssueUpdated.New(model.Event{}, person, typed), quiet: resolved.quiet},
+			quietCase{name: what + ", as the outbox scanned it", event: model.Event{Type: "issue.updated", Actor: person,
+				Payload: scannedPayload(t, "issue.updated", string(stored))}, quiet: resolved.quiet},
 		)
 	}
 	for _, tc := range cases {
@@ -281,7 +310,7 @@ func TestAppendSequencesArtifactOwnedEvents(t *testing.T) {
 		IssueKey: new("PP-1"),
 		Type:     "issue.updated",
 		Actor:    model.Actor{Kind: "user", ID: "alice"},
-		Payload:  map[string]any{},
+		Payload:  model.IssueEventPayload{},
 	})
 
 	if first.Seq != 1 || second.Seq != 2 {
@@ -537,13 +566,13 @@ func TestChildAndParentPatchesCompleteWithoutDeadlock(t *testing.T) {
 	ctx := testwait.Context(t)
 	broker := NewBroker()
 	childEvent := model.Event{
-		IssueKey: new("PP-2"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new("PP-2"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{},
 	}
 	childStatus := model.Event{
-		IssueKey: new("PP-1"), Type: "child.status", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new("PP-1"), Type: "child.status", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.ChildStatusEventPayload{},
 	}
 	parentEvent := model.Event{
-		IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{},
 	}
 	childTx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -780,7 +809,7 @@ func seedEventOwners(t *testing.T, database *store.Store) string {
 
 func issueUpdated(key string) model.Event {
 	return model.Event{
-		IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+		IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{},
 	}
 }
 

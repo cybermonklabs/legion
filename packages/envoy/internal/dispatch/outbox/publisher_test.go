@@ -371,8 +371,8 @@ func TestRunPublishesTheDeployedEventOnTheIssueSubject(t *testing.T) {
 		IssueKey: new("T-1"),
 		Type:     "issue.deployed",
 		Actor:    model.Actor{Kind: "system", ID: "delivery-timeline"},
-		Payload: map[string]any{
-			"repo": "acme/widgets", "number": 501, "run_id": 900, "completed_at": "2024-01-01T02:10:00Z",
+		Payload: model.IssueDeployedEventPayload{
+			Repo: "acme/widgets", Number: 501, RunID: 900, CompletedAt: time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC),
 		},
 	})
 	if event.Notify {
@@ -555,43 +555,43 @@ func TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly(t *testing.T) 
 
 func TestPublishPreviousClaimantTellsTheSessionThatLostTheClaim(t *testing.T) {
 	t.Parallel()
-	previous := map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "session-one"},
-		"at":    "2026-09-24T05:00:00Z",
+	previous := &model.IssueClaim{
+		Actor: model.Actor{Kind: "session", ID: "session-one"},
+		At:    time.Date(2026, 9, 24, 5, 0, 0, 0, time.UTC),
 	}
 	for _, tc := range []struct {
 		name      string
 		eventType string
 		actor     model.Actor
-		payload   map[string]any
+		payload   model.IssueClaimEventPayload
 		want      []string
 	}{
 		{
 			name:      "takeover",
 			eventType: "issue.claimed",
 			actor:     model.Actor{Kind: "session", ID: "session-two"},
-			payload:   map[string]any{"reason": "takeover", "previous_claim": previous},
+			payload:   model.IssueClaimEventPayload{Reason: "takeover", Previous: previous},
 			want:      []string{"notifications.agent.session-one"},
 		},
 		{
 			name:      "human release",
 			eventType: "issue.released",
 			actor:     model.Actor{Kind: "user", ID: "alice"},
-			payload:   map[string]any{"reason": "released", "previous_claim": previous},
+			payload:   model.IssueClaimEventPayload{Reason: "released", Previous: previous},
 			want:      []string{"notifications.agent.session-one"},
 		},
 		{
 			name:      "holder releases its own claim",
 			eventType: "issue.released",
 			actor:     model.Actor{Kind: "session", ID: "session-one"},
-			payload:   map[string]any{"reason": "released", "previous_claim": previous},
+			payload:   model.IssueClaimEventPayload{Reason: "released", Previous: previous},
 			want:      []string{},
 		},
 		{
 			name:      "first claim on an unclaimed issue",
 			eventType: "issue.claimed",
 			actor:     model.Actor{Kind: "session", ID: "session-one"},
-			payload:   map[string]any{"reason": "claimed"},
+			payload:   model.IssueClaimEventPayload{Reason: "claimed"},
 			want:      []string{},
 		},
 	} {
@@ -1635,10 +1635,8 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 			name: "a person's write to T-1 moving the resolved priority of T-2, as the outbox scanned it",
 			event: model.Event{
 				ID: 3, IssueKey: new("T-2"), Type: "issue.updated", Actor: person,
-				Payload: map[string]any{
-					"key": "T-2", "priority": nil, "resolved_priority": 0, "priority_from": "T-1",
-					"changed": []any{"resolved_priority", "priority_from"},
-				},
+				Payload: readBack(t, "issue.updated",
+					`{"key":"T-2","priority":null,"resolved_priority":0,"priority_from":"T-1","changed":["resolved_priority","priority_from"]}`),
 			},
 			quiet: true,
 		},

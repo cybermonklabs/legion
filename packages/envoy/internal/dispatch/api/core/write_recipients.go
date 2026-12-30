@@ -518,6 +518,8 @@ func writtenPostOf(event model.Event) writtenPost {
 		return writtenPost{askID: Deref(payload.AskID)}
 	case model.MessageEventPayload:
 		return writtenPost{id: payload.ID}
+	case model.ArtifactReviewEventPayload:
+		return writtenPost{askID: Deref(payload.AskID)}
 	case map[string]any:
 		var post writtenPost
 		post.id, _ = payload["id"].(string)

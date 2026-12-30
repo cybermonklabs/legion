@@ -1585,40 +1585,18 @@ func (c ReferenceChanges) Truncated() bool {
 	return len(c.TruncatedKinds) > 0
 }
 
-// The three wire keys every event that reports reference changes carries. A typed payload spells
-// them in its struct tags through ReferenceChangesPayload and a map payload through
-// NameReferenceChanges, and model_test.go pins the two spellings together.
-// ReferencesChangedTruncatedKey stays beside the kinds for a reader written before them, which
-// falls back for every kind.
-const (
-	ReferencesChangedKey               = "references_changed"
-	ReferencesChangedTruncatedKey      = "references_changed_truncated"
-	ReferencesChangedTruncatedKindsKey = "references_changed_truncated_kinds"
-)
-
 // ReferencedByCountKey is the wire key carrying how many graph_edges rows point at an ask. Ask
 // struct tag, the issue detail's ask rows and the map-shaped event payloads all spell it here,
 // and model/reference_changes_test.go pins the spelling against the struct.
 const ReferencedByCountKey = "referenced_by_count"
 
-// ReferenceChangesPayload is the fields a typed event payload carries, embedded so every payload
-// spells them once.
+// ReferenceChangesPayload is the fields an event payload that reports reference changes carries,
+// embedded so every payload spells them once. ReferencesChangedTruncated stays beside the kinds for a
+// reader written before them, which falls back for every kind.
 type ReferenceChangesPayload struct {
 	ReferencesChanged               []ChangedReference `json:"references_changed,omitempty"`
 	ReferencesChangedTruncated      bool               `json:"references_changed_truncated,omitempty"`
 	ReferencesChangedTruncatedKinds []string           `json:"references_changed_truncated_kinds,omitempty"`
-}
-
-// NameReferenceChanges records what a write moved on a map-shaped event payload, in the same
-// keys the typed payloads carry.
-func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
-	if len(changes.Targets) > 0 {
-		payload[ReferencesChangedKey] = changes.Targets
-	}
-	if changes.Truncated() {
-		payload[ReferencesChangedTruncatedKey] = true
-		payload[ReferencesChangedTruncatedKindsKey] = changes.TruncatedKinds
-	}
 }
 
 // ChangedReference is a node whose inbound reference edges one write moved, addressed the way

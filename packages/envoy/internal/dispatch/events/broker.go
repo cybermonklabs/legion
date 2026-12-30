@@ -63,8 +63,8 @@ func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []s
 		if err := row.Scan(&key); err != nil {
 			return model.Event{}, err
 		}
-		return model.Event{IssueKey: &key, Type: model.IssueEligibilityChangedEventType, Actor: actor,
-			Payload: model.IssueEligibilityChangedEventPayload{Key: key}}, nil
+		return model.IssueEligibilityChanged.New(model.Event{IssueKey: &key}, actor,
+			model.IssueEligibilityChangedEventPayload{Key: key}), nil
 	})
 }
 
@@ -431,12 +431,8 @@ func Quiet(e model.Event) bool {
 	case "references.published":
 		return true
 	case "issue.updated":
-		if resolvedPriorityOnly(e.Payload) {
-			return true
-		}
-		if rankCaused(e.Payload) {
-			return true
-		}
+		update, err := model.IssueUpdated.Payload(e)
+		return err == nil && (resolvedPriorityOnly(update) || rankCaused(update))
 	case "project.updated":
 		return rankOrderOnly(e.Payload)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
@@ -464,7 +460,8 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case "artifact.version":
-		return !namedVersion(e.Payload)
+		added, err := model.ArtifactVersion.Payload(e)
+		return err != nil || !added.Version.Named
 	}
 	return false
 }
@@ -480,24 +477,6 @@ func (b *Broker) Notify(e model.Event) bool {
 		return true
 	}
 	return e.Actor.Kind == "user"
-}
-
-func namedVersion(payload any) bool {
-	values, ok := payload.(map[string]any)
-	if !ok {
-		return false
-	}
-	switch version := values["version"].(type) {
-	case model.Version:
-		return version.Named
-	case *model.Version:
-		return version != nil && version.Named
-	case map[string]any:
-		named, _ := version["named"].(bool)
-		return named
-	default:
-		return false
-	}
 }
 
 func targetedMessage(payload any) bool {
@@ -547,45 +526,17 @@ func quietCheckState(payload any) bool {
 	}
 }
 
-func resolvedPriorityOnly(payload any) bool {
-	switch update := payload.(type) {
-	case model.IssueEventPayload:
-		if len(update.Changed) == 0 {
+func resolvedPriorityOnly(update model.IssueEventPayload) bool {
+	for _, field := range update.Changed {
+		if !resolvedPriorityField(field) {
 			return false
 		}
-		for _, field := range update.Changed {
-			if !resolvedPriorityField(field) {
-				return false
-			}
-		}
-		return true
-	case map[string]any:
-		names, _ := update["changed"].([]any)
-		if len(names) == 0 {
-			return false
-		}
-		for _, name := range names {
-			if field, _ := name.(string); !resolvedPriorityField(field) {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
 	}
+	return len(update.Changed) > 0
 }
 
-func rankCaused(payload any) bool {
-	switch update := payload.(type) {
-	case model.IssueEventPayload:
-		return update.Cause != nil && update.Cause.Kind == model.IssueEventCauseRank
-	case map[string]any:
-		cause, _ := update["cause"].(map[string]any)
-		kind, _ := cause["kind"].(string)
-		return kind == model.IssueEventCauseRank
-	default:
-		return false
-	}
+func rankCaused(update model.IssueEventPayload) bool {
+	return update.Cause != nil && update.Cause.Kind == model.IssueEventCauseRank
 }
 
 func rankOrderOnly(payload any) bool {

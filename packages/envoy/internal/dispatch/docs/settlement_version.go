@@ -113,15 +113,8 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {
 			return settleDone, st.abandon(err)
 		}
-		versionEvent := model.Event{
-			IssueKey: st.owner.IssueKey,
-			Type:     "artifact.version",
-			Actor:    st.credit.versionActor(),
-			Payload:  ArtifactVersionEventPayload(room, st.owner.Name, result.version, nil, result.changes),
-		}
-		if st.owner.IssueKey == nil {
-			versionEvent.ArtifactID = &room
-		}
+		versionEvent := documentOwnerEvent(model.ArtifactVersion, st.owner, room, st.credit.versionActor(),
+			ArtifactVersionEventPayload(room, st.owner.Name, result.version, nil, result.changes))
 		if err := st.appendEvents(ctx, settlementEvent{event: versionEvent, facts: []*graphstore.Uncaused{&result.blocks}}); err != nil {
 			return settleDone, st.abandon(err)
 		}

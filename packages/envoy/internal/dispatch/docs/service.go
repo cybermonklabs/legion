@@ -1259,13 +1259,11 @@ func ArtifactVersionEventPayload(
 	version model.Version,
 	diff *string,
 	changes model.ReferenceChanges,
-) map[string]any {
-	payload := map[string]any{"artifact_id": artifactID, "name": name, "version": version}
-	if diff != nil {
-		payload["diff"] = *diff
+) model.ArtifactVersionEventPayload {
+	return model.ArtifactVersionEventPayload{
+		ArtifactID: artifactID, Name: name, Version: version, Diff: diff,
+		ReferenceChangesPayload: model.NewReferenceChangesPayload(changes),
 	}
-	model.NameReferenceChanges(payload, changes)
-	return payload
 }
 
 func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {

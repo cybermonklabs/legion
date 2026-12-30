@@ -387,8 +387,6 @@ var StatusGroupForTest = StatusGroup
 
 var StopCauseOfForTest = stopCauseOf
 
-type StopNoticeForTest = stopNotice
-
 func TitleWordMarkedForTest(v *titleWord) bool { return v.marked }
 
 func TitleWordTextForTest(v *titleWord) string { return v.text }

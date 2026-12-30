@@ -271,7 +271,8 @@ func addressedRoles(event model.Event) []string {
 	}
 	switch event.Type {
 	case "issue.created", "issue.updated", "issue.closed":
-		add(payloadString(event.Payload, "route"))
+		issue, _ := issueOf(event)
+		add(textOf(issue.Route))
 	case "message.created", "message.answered":
 		message, _ := messageOf(event)
 		add(textOf(message.Target))

@@ -97,6 +97,19 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 			t.Fatalf("the artifact.renamed event = %#v with previous name %q, want both titles of %s",
 				renamed[0].Artifact, renamed[0].PreviousName, document.ID)
 		}
+		want, err := json.Marshal(map[string]any{"artifact": corrected, "previous_name": "Lauch notes"})
+		if err != nil {
+			t.Fatalf("encode the corrected document: %v", err)
+		}
+		var stored []byte
+		if err := database.Pool.QueryRow(t.Context(), `
+			select payload from events where issue_key = $1 and type = 'artifact.renamed'
+		`, issue.Key).Scan(&stored); err != nil {
+			t.Fatalf("read the stored artifact.renamed payload: %v", err)
+		}
+		if !apitest.SameJSON(t, stored, want) {
+			t.Fatalf("the stored artifact.renamed payload = %s, want %s", stored, want)
+		}
 	})
 
 	t.Run("the role does not move, and the role's own name is this document's to take", func(t *testing.T) {

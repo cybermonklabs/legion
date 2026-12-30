@@ -76,10 +76,7 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 
 // ReadOpeningGitHubReference reads the immutable opening subject and any later verification of that subject.
 func ReadOpeningGitHubReference(ctx context.Context, q store.Queryer, issue string, repository *string) (*model.OpeningGitHubReference, error) {
-	var opened struct {
-		ExternalLinks          []model.ExternalLink          `json:"external_links"`
-		OpeningGitHubReference *model.OpeningGitHubReference `json:"opening_github_reference"`
-	}
+	var opened model.IssueEventPayload
 	var createdAt time.Time
 	err := q.QueryRow(ctx, `select payload, created_at from events where issue_key = $1 and type = 'issue.created' order by seq limit 1`, issue).Scan(&opened, &createdAt)
 	if errors.Is(err, pgx.ErrNoRows) {

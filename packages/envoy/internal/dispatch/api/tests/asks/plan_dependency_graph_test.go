@@ -748,7 +748,7 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 	replay := func(evidence string) {
 		t.Helper()
 		ctx := t.Context()
-		var payload json.RawMessage
+		var payload model.IssueEventPayload
 		if err := tour.Database.Pool.QueryRow(ctx, `select payload from events where id = $1::text::bigint`,
 			evidence).Scan(&payload); err != nil {
 			t.Fatal(err)

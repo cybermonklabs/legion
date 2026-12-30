@@ -1131,9 +1131,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	eventType := "issue.updated"
+	kind := model.IssueUpdated
 	if statusChanged && after.Status == "done" {
-		eventType = "issue.closed"
+		kind = model.IssueClosed
 	}
 	changedFields := IssueChangedFields(before, after)
 	payload, err := buildIssueWriteEventPayload(ctx, tx, before, after, changedFields)
@@ -1154,7 +1154,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	payload.WriteID = call.WriteID
 	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
 	payload.ClosedByPerson = closing && call.Writer.Credential.IsPerson()
-	if eventType == "issue.closed" {
+	if kind == model.IssueClosed {
 		if fold != nil {
 			if err := workflowstore.RevokeFoldedTaskAttempts(ctx, tx, key); err != nil {
 				return IssueWriteResult{}, err
@@ -1217,7 +1217,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			return IssueWriteResult{}, err
 		}
 	}
-	event, err := s.queueIssueChangeEvent(ledger, eventType, actor, payload, logins)
+	event, err := s.queueIssueChangeEvent(ledger, kind, actor, payload, logins)
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
@@ -1280,7 +1280,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 		appended = append(appended, stopEvents...)
 	}
 	if previousClaim != nil {
-		released, err := s.QueueEvent(ledger, ClaimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
+		released, err := s.QueueEvent(ledger, ClaimEvent(model.IssueReleased, key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -1310,8 +1310,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 	if parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := s.QueueEvent(ledger, IssueOwner(*before.Parent).Event(
-				contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
+			removedEvent, err := s.QueueEvent(ledger, model.ChildRemoved.New(
+				IssueOwner(*before.Parent).Event("", actor, nil), actor, model.ChildEventPayload{ChildKey: after.Key},
 			))
 			if err != nil {
 				return IssueWriteResult{}, err
@@ -1319,8 +1319,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			appended = append(appended, removedEvent)
 		}
 		if after.Parent != nil {
-			addedEvent, err := s.QueueEvent(ledger, IssueOwner(*after.Parent).Event(
-				contracts.DispatchChildAdded, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
+			addedEvent, err := s.QueueEvent(ledger, model.ChildAdded.New(
+				IssueOwner(*after.Parent).Event("", actor, nil), actor, model.ChildEventPayload{ChildKey: after.Key},
 			))
 			if err != nil {
 				return IssueWriteResult{}, err
@@ -1605,7 +1605,7 @@ func (s *Server) queueInheritedPriorityEvents(
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
 		markParkUnchanged(&payload)
-		event, err := s.QueueEvent(ledger, IssueOwner(key).Event("issue.updated", actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
 		if err != nil {
 			return nil, err
 		}
