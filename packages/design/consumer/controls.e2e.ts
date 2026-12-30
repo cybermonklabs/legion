@@ -265,6 +265,21 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
+  test("a checkbox with a hidden label and a touch slot keeps 44 px free, and takes a tap in all of it", async ({
+    page,
+  }) => {
+    await open(page, 1440);
+    const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
+    const other = page.getByRole("checkbox", { name: "Select INFRA-2" });
+    expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    expect(await box.locator("..").boundingBox()).toMatchObject({ height: 44, width: 44 });
+    await box.tap({ position: { x: 28, y: 28 } });
+    await expect(box).toBeChecked();
+    await box.tap({ position: { x: -14, y: -14 } });
+    await expect(box).not.toBeChecked();
+    await expect(other).not.toBeChecked();
+  });
+
   test("under an app's 44 px floor on every button, a checkbox, radio and switch keep their own size in a 44 px label", async ({
     page,
   }) => {

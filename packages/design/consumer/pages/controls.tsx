@@ -182,7 +182,7 @@ export function Page() {
             {["INFRA-1", "INFRA-2"].map((name) => (
               <tr data-table-row={name} key={name}>
                 <td className="px-2 py-2">
-                  <Checkbox label={`Select ${name}`} labelHidden />
+                  <Checkbox label={`Select ${name}`} labelHidden touchSlot />
                 </td>
                 <td className="px-2 py-2">
                   {name}
