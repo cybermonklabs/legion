@@ -19,11 +19,14 @@ const (
 	ActingTokenName = "architect"
 )
 
-func MintPersonalToken(t *testing.T, handler http.Handler, login, name string, scopes []string) AgentTokenResponse {
+func MintPersonalToken(t *testing.T, handler http.Handler, login, name string, scopes []string, projects ...string) AgentTokenResponse {
 	t.Helper()
 	body := map[string]any{"name": name}
 	if scopes != nil {
 		body["scopes"] = scopes
+	}
+	if len(projects) > 0 {
+		body["projects"] = projects
 	}
 	minted := DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", body, login)
 	if minted.Code != http.StatusCreated {
