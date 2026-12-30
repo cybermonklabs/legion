@@ -217,7 +217,7 @@ func TestLegacyPodAdmissionRefusesDeletingOriginalPod(t *testing.T) {
 		OwnerIssuer: "https://accounts.example.com", LauncherAnnotation: "example.com/launcher",
 		SessionLabel: "example.com/reservation", LegacyOwnerLabelCutover: &cutover,
 	}
-	for _, name := range []string{"launch", "session", "stream"} {
+	for _, name := range []string{"launch", "session", "stream", "service-proxy"} {
 		settings.Protection = append(settings.Protection, podperson.ProtectionPin{
 			Policy:  podperson.ResourcePin{Name: name, UID: name + "-uid", Generation: 1},
 			Binding: podperson.ResourcePin{Name: name + "-binding", UID: name + "-binding-uid", Generation: 1},

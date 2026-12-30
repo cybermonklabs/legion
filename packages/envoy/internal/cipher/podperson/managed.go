@@ -272,7 +272,7 @@ func (s ManagedSettings) MissingVerificationSettings() []string {
 		{"owner_issuer", s.OwnerIssuer != ""},
 		{"launcher_annotation", s.LauncherAnnotation != ""},
 		{"session_label", s.SessionLabel != ""},
-		{"protection with three policy and binding pins of distinct resource names, each with a uid and a generation of 1 or more", pinnedProtection(s.Protection)},
+		{"protection with four policy and binding pins of distinct resource names, each with a uid and a generation of 1 or more", pinnedProtection(s.Protection)},
 	} {
 		if !field.set {
 			missing = append(missing, field.name)
@@ -491,7 +491,7 @@ func (a *APIServer) admission(ctx context.Context, resource, kind string, pin Re
 }
 
 func pinnedProtection(pins []ProtectionPin) bool {
-	if len(pins) != 3 {
+	if len(pins) != 4 {
 		return false
 	}
 	policies, bindings := map[string]bool{}, map[string]bool{}

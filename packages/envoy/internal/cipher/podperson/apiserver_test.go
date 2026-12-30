@@ -311,7 +311,7 @@ func managedPersonalFixture(t *testing.T, podRecord, sandboxRecord, marker, valu
 		},
 	}
 	var protection []podperson.ProtectionPin
-	for _, policy := range []string{"launch", "session", "stream"} {
+	for _, policy := range []string{"launch", "session", "stream", "service-proxy"} {
 		binding := policy + "-binding"
 		pin := func(name string) podperson.ResourcePin { return podperson.ResourcePin{Name: name, UID: name + "-uid", Generation: 1} }
 		protection = append(protection, podperson.ProtectionPin{Policy: pin(policy), Binding: pin(binding)})

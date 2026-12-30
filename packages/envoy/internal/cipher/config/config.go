@@ -973,7 +973,7 @@ type Config struct {
 	// BROKER_MANAGED_PERSON_PODS: a JSON object keyed by worker issuer. Its settings govern
 	// verification of protected personal Pods and, on at most one worker, Engineering launches.
 	// A worker without engineering_role needs api and every setting
-	// podperson.ManagedSettings.MissingVerificationSettings names, three protection pins among
+	// podperson.ManagedSettings.MissingVerificationSettings names, four protection pins among
 	// them, since the broker refuses its namespaces' Pods without them.
 	ManagedPersonPods map[string]podperson.ManagedSettings
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for

@@ -73,10 +73,12 @@ func validEnv() map[string]string {
 
 func TestLoadManagedPodWorkerProtection(t *testing.T) {
 	const worker = `{"fixture":{"api":"https://kubernetes.example.com","audience":"fixture-cipher","namespaces":["engineering"],"name_prefix":"personal-","class_annotation":"example.com/class","class_value":"personal","owner_annotation":"example.com/owner","owner_issuer":"https://accounts.example.com","launcher_annotation":"example.com/launcher","session_label":"example.com/session"`
-	const protection = `,"protection":[
+	const pins = `
 		{"policy":{"name":"protected-pod-v1-write","uid":"write-policy","generation":2},"binding":{"name":"protected-pod-v1-write","uid":"write-binding","generation":4}},
 		{"policy":{"name":"protected-pod-v1-scheduling","uid":"scheduling-policy","generation":4},"binding":{"name":"protected-pod-v1-scheduling","uid":"scheduling-binding","generation":3}},
-		{"policy":{"name":"protected-pod-v1-stream","uid":"stream-policy","generation":3},"binding":{"name":"protected-pod-v1-stream","uid":"stream-binding","generation":2}}]`
+		{"policy":{"name":"protected-pod-v1-stream","uid":"stream-policy","generation":3},"binding":{"name":"protected-pod-v1-stream","uid":"stream-binding","generation":2}}`
+	const protection = `,"protection":[` + pins + `,
+		{"policy":{"name":"protected-pod-v1-service-proxy","uid":"service-proxy-policy","generation":2},"binding":{"name":"protected-pod-v1-service-proxy","uid":"service-proxy-binding","generation":5}}]`
 	for _, tc := range []struct {
 		name, settings string
 		refused        bool
@@ -87,6 +89,7 @@ func TestLoadManagedPodWorkerProtection(t *testing.T) {
 		{"with a pin of generation 0", worker + strings.Replace(protection, `"uid":"stream-binding","generation":2`, `"uid":"stream-binding","generation":0`, 1) + `}}`, true},
 		{"with a policy named twice", worker + strings.Replace(protection, `{"policy":{"name":"protected-pod-v1-stream"`, `{"policy":{"name":"protected-pod-v1-write"`, 1) + `}}`, true},
 		{"with a binding named twice", worker + strings.Replace(protection, `"binding":{"name":"protected-pod-v1-stream"`, `"binding":{"name":"protected-pod-v1-write"`, 1) + `}}`, true},
+		{"with no service proxy pin", worker + `,"protection":[` + pins + `]}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := validEnv()
@@ -114,10 +117,12 @@ func TestLoadManagedPodWorkerProtection(t *testing.T) {
 func TestLoadManagedPodEngineeringWorkerProtection(t *testing.T) {
 	const engineering = `{"fixture":{"api":"https://kubernetes.example.com","audience":"fixture-cipher","namespaces":["engineering"],"name_prefix":"personal-","class_annotation":"example.com/class","owner_annotation":"example.com/owner","launcher_annotation":"example.com/launcher","engineering_role":{"launch_api":"launch.example.com/v1","release_config_map":"engineering-session-launch","exchange_audience":"fixture-exchange","service_account_uid":"fixture-engineering-uid"}`
 	const personal = `,"class_value":"personal","owner_issuer":"https://accounts.example.com","session_label":"example.com/session"`
-	const protection = `,"protection":[
+	const pins = `
 		{"policy":{"name":"protected-pod-v1-write","uid":"write-policy","generation":2},"binding":{"name":"protected-pod-v1-write","uid":"write-binding","generation":4}},
 		{"policy":{"name":"protected-pod-v1-scheduling","uid":"scheduling-policy","generation":4},"binding":{"name":"protected-pod-v1-scheduling","uid":"scheduling-binding","generation":3}},
-		{"policy":{"name":"protected-pod-v1-stream","uid":"stream-policy","generation":3},"binding":{"name":"protected-pod-v1-stream","uid":"stream-binding","generation":2}}]`
+		{"policy":{"name":"protected-pod-v1-stream","uid":"stream-policy","generation":3},"binding":{"name":"protected-pod-v1-stream","uid":"stream-binding","generation":2}}`
+	const protection = `,"protection":[` + pins + `,
+		{"policy":{"name":"protected-pod-v1-service-proxy","uid":"service-proxy-policy","generation":2},"binding":{"name":"protected-pod-v1-service-proxy","uid":"service-proxy-binding","generation":5}}]`
 	for _, tc := range []struct {
 		name, settings string
 		refused        bool
@@ -126,6 +131,7 @@ func TestLoadManagedPodEngineeringWorkerProtection(t *testing.T) {
 		{"Engineering with personal settings", engineering + personal + protection + `}}`, false},
 		{"Engineering with personal settings and a pin of no uid", engineering + personal + strings.Replace(protection, `"uid":"stream-binding"`, `"uid":""`, 1) + `}}`, true},
 		{"Engineering with personal settings and a binding named twice", engineering + personal + strings.Replace(protection, `"binding":{"name":"protected-pod-v1-stream"`, `"binding":{"name":"protected-pod-v1-write"`, 1) + `}}`, true},
+		{"Engineering with personal settings and no service proxy pin", engineering + personal + `,"protection":[` + pins + `]}}`, true},
 		{"Engineering with an empty protection list", engineering + `,"protection":[]}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
