@@ -9,6 +9,7 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, drive};
+use incremental::engine::Engine;
 use incremental::message::{Answer, Asked, Given, Group, Output, Question, Ran, Seen, Two, Unit, Used, Why};
 use incremental::store::Limits;
 use serde_json::json;
@@ -635,6 +636,116 @@ fn what_records_name_outlives_the_cleaning_of_the_store() {
     store.collect(std::time::Duration::from_secs(1000), incremental::store::LOOKED_AT).unwrap();
     assert_eq!(views(), before);
     scratch.write("a.in", "x 1\ny 3\n");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+}
+
+/// The lists of a record go with it, but only a day after they were written: the record that names one may still be written.
+#[test]
+fn a_list_goes_with_the_last_record_that_names_it() {
+    let (scratch, language) = (three(), Language::default());
+    let mut plugin = language.plugin(&scratch);
+    runs_then_keeps(&scratch, &mut plugin);
+    let dir = scratch.store_dir().join("views");
+    let before = names(&dir);
+    let left_where = |is_lost: bool| {
+        scratch.store().drop_lost(&mut |_, _| is_lost).unwrap();
+        names(&dir)
+    };
+    let all: Vec<_> = before.iter().map(|name| dir.join(name)).collect();
+    let now = std::time::SystemTime::now();
+    long_ago(&all.iter().collect::<Vec<_>>());
+    assert_eq!((left_where(false), before.is_empty()), (before.clone(), false));
+    for list in &all {
+        std::fs::File::options().append(true).open(list).unwrap().set_modified(now).unwrap();
+    }
+    assert_eq!(left_where(true), before);
+    assert!(names(&scratch.store_dir().join("records")).is_empty());
+    long_ago(&all.iter().collect::<Vec<_>>());
+    assert_eq!(left_where(true), [""; 0]);
+}
+
+const OLD: [&str; 2] = ["records", "views"];
+
+/// Settles all units with an engine that keeps one result of each. What is in these parts of its store was used last 40 days ago.
+fn drive_small(scratch: &Scratch, engine: &mut Engine, old: &[&str]) -> BTreeMap<String, End> {
+    engine.keep_within(Limits { newest: 1, days: 90 });
+    for part in old {
+        let dir = scratch.store_dir().join(part);
+        let all: Vec<_> = names(&dir).iter().map(|name| dir.join(name)).collect();
+        long_ago(&all.iter().collect::<Vec<_>>());
+    }
+    drive(engine, &[], 4).unwrap()
+}
+
+/// The first result of `u` goes, and its list with it. That stands in one file with the list of `b`, which the second result
+/// still sees.
+#[test]
+fn a_list_stays_that_one_which_is_in_use_names() {
+    let (scratch, language) = (three(), Language::default());
+    let mut plugin = language.plugin(&scratch);
+    scratch.drive(&mut plugin);
+    scratch.write("c.in", "w 1\nx 7\n");
+    let ends = drive_small(&scratch, &mut scratch.engine(&mut plugin), &OLD);
+    assert!(matches!(ends["u"], End::Ran(..)), "{ends:?}");
+    assert_eq!(scratch.store().older("u").len(), 0);
+    scratch.write("a.in", "x 1\ny 2\n");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+}
+
+/// `u` is kept over another list, which only the file of findings names. It stays while a result of another unit goes.
+#[test]
+fn a_list_stays_that_a_finding_names() {
+    let (scratch, language) = (three(), Language::default());
+    scratch.write("v.use", "import c\nw\n");
+    let mut plugin = language.plugin(&scratch);
+    scratch.drive(&mut plugin);
+    scratch.write("a.in", "x 1\ny 2\n");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    let views = || names(&scratch.store_dir().join("views"));
+    let before = views();
+    scratch.write("v.use", "import c\nw\nx\n");
+    let ends = drive_small(&scratch, &mut scratch.engine(&mut plugin), &OLD);
+    assert!(matches!(ends["v"], End::Ran(..)), "{ends:?}");
+    assert_eq!(scratch.store().older("v").len(), 0);
+    assert!(before.len() > 1 && before.iter().all(|name| views().contains(name)), "{before:?} {:?}", views());
+}
+
+/// The result that names a list can be written after it. So a list of today stays, though no result names it.
+#[test]
+fn a_new_list_stays() {
+    let (scratch, language) = (three(), Language::default());
+    let mut plugin = language.plugin(&scratch);
+    scratch.drive(&mut plugin);
+    let before = names(&scratch.store_dir().join("views"));
+    scratch.write("a.in", "x 2\ny 1\n");
+    scratch.write("c.in", "w 2\n");
+    drive_small(&scratch, &mut scratch.engine(&mut plugin), &["records"]);
+    assert_eq!(scratch.store().older("u").len(), 0);
+    let after = names(&scratch.store_dir().join("views"));
+    assert!(!before.is_empty() && before.iter().all(|name| after.contains(name)), "{before:?} {after:?}");
+}
+
+/// All lists of the first result go. Then the same engine sees them again, and writes them again.
+#[test]
+fn a_list_that_went_is_written_again() {
+    let (scratch, language) = (three(), Language::default());
+    let mut plugin = language.plugin(&scratch);
+    let mut engine = scratch.engine(&mut plugin);
+    drive_small(&scratch, &mut engine, &OLD);
+    let first = names(&scratch.store_dir().join("views"));
+    let write = |a: &str, c: &str| {
+        scratch.write("a.in", a);
+        scratch.write("c.in", c);
+    };
+    write("x 2\ny 1\n", "w 2\n");
+    drive_small(&scratch, &mut engine, &OLD);
+    let second = names(&scratch.store_dir().join("views"));
+    assert!(first.iter().all(|name| !second.contains(name)), "{first:?} {second:?}");
+    write("x 1\ny 1\n", "w 1\n");
+    let ends = drive_small(&scratch, &mut engine, &OLD);
+    assert!(matches!(ends["u"], End::Ran(..)), "{ends:?}");
+    drop(engine);
+    scratch.write("a.in", "x 1\ny 2\n");
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
 }
 

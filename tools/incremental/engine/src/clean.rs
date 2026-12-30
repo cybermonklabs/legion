@@ -2,9 +2,10 @@
 //! grows without end. A removal can lead to one more run of a unit, and never to a result that is kept and was not before.
 
 use super::{DAY, LOOKED_AT, Maker, Record, Store, Waiting, file_of, remove};
-use crate::message::Complete;
+use crate::message::{Complete, Kept};
 use crate::profile::{Class, Span};
 use crate::views::Digest;
+use crate::world::{self, Kind};
 use crate::{On, Result, file};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -96,6 +97,75 @@ impl Store {
         };
         self.take_out(&goes, Some(&mut may))?;
         Ok(cleaned)
+    }
+
+    /// Removes each record of a run whose outputs nobody can give back, and then the files of lists that no record names. That is
+    /// for a host that removes outputs by a rule of its own, and forgets no run before. `is_lost` says of a record whether what
+    /// its outputs name in a place of the host is gone. What is gone from this store itself is found here. Gives how many files
+    /// of records went with all that was in them.
+    ///
+    /// Where that takes one of the last runs on which a unit rests ([`Store::rests_on_runs`]), all that the unit has goes, because
+    /// an earlier one could hold without it.
+    ///
+    /// It removes no object, and it fails where a file of records was refused, as [`Store::collect`] does.
+    pub fn drop_lost(&mut self, is_lost: &mut dyn FnMut(&Self, &Record) -> bool) -> Result<usize> {
+        let _lock = self.take_all_in()?;
+        self.runs.set(None);
+        let runs = self.most_runs()?;
+        let (mut goes, mut known) = (HashSet::new(), HashMap::new());
+        for all in self.records.values() {
+            let mut counted: HashMap<(&str, &str), usize> = HashMap::new();
+            let mut without: HashSet<(&str, &str)> = HashSet::new();
+            for record in all {
+                let count = counted.entry(of_maker(&record.maker)).or_default();
+                let is_last = record.complete == Complete::Yes && *count < runs;
+                *count += usize::from(record.complete == Complete::Yes);
+                if !self.has_outputs(record, &mut known)? || is_lost(self, record) {
+                    goes.insert(record.id.clone());
+                    without.extend(is_last.then_some(of_maker(&record.maker)));
+                }
+            }
+            let of_these = all.iter().filter(|record| without.contains(&of_maker(&record.maker)));
+            goes.extend(of_these.map(|record| record.id.clone()));
+        }
+        let count = self.take_out(&goes, None)?;
+        let day = SystemTime::now().checked_sub(DAY).unwrap_or(SystemTime::UNIX_EPOCH);
+        let live = self.name_views(&HashSet::new(), SystemTime::UNIX_EPOCH, &mut HashSet::new())?;
+        self.sweep("views", |name, written| !live.contains(name) && written < day)?;
+        Ok(count)
+    }
+
+    /// Whether this store has all outputs of a record. `known` has what was found of a digest before.
+    fn has_outputs(&self, record: &Record, known: &mut HashMap<String, bool>) -> Result<bool> {
+        for kept in record.outputs.values() {
+            if let Kept::Path(_, content) = kept
+                && !self.has_all(content, known)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn has_all(&self, content: &str, known: &mut HashMap<String, bool>) -> Result<bool> {
+        let (kind, digest) = world::kind_of(content);
+        if kind == Kind::Link {
+            return Ok(true);
+        }
+        if let Some(is_there) = known.get(digest) {
+            return Ok(*is_there);
+        }
+        let object = self.object(digest);
+        let mut is_there = object.try_exists().on(object.display())?;
+        if is_there && kind == Kind::Tree {
+            let entries = world::read_list(&fs::read(&object).on(object.display())?);
+            is_there = entries.is_some();
+            for (_, content) in entries.unwrap_or_default() {
+                is_there = is_there && self.has_all(&String::from_utf8_lossy(&content), known)?;
+            }
+        }
+        known.insert(digest.to_owned(), is_there);
+        Ok(is_there)
     }
 
     fn marks(&self) -> Result<Marks> {

@@ -1274,7 +1274,8 @@ fn remove_refused(path: &Path) -> std::result::Result<(), Refused> {
     }
 }
 
-impl Store {}
+/// Says of a file of records whether it is done ([`Store::take_out`]).
+type May<'m> = &'m mut dyn FnMut(&str, usize, usize) -> bool;
 
 /// What [`Store::collect`] removed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1324,15 +1325,7 @@ impl Store {
     ///
     /// So `collect(Duration::ZERO, _)` still empties the store, and a unit that lives keeps the results the caller promised.
     pub fn collect(&mut self, age: Duration, newest: usize) -> Result<Collected> {
-        let dir = self.dir.join("records");
-        // Who takes records out goes by what is there, and nobody else does it meanwhile ([`Store::take_out`]).
-        let _lock = fs::File::open(&dir).and_then(|dir| dir.lock().map(|()| dir)).on(dir.display())?;
-        self.refresh()?;
-        self.take_waiting(true);
-        if let Some(refused) = self.refused.first() {
-            let what = "nothing is removed, because a file cannot be read and may name what is in use";
-            return Err(Error::new(format!("{what}; --drop-refused removes that file: {refused}")));
-        }
+        let _lock = self.take_all_in()?;
         let newest = newest.max(self.most_runs()?);
         let since = |age| SystemTime::now().checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
         let oldest = since(age);
@@ -1384,6 +1377,20 @@ impl Store {
         Ok(Collected { records, objects })
     }
 
+    /// Takes all records of the store in, and fails where a file of them was refused. While the lock is held nobody else takes
+    /// records out: who does that goes by what is there ([`Store::take_out`]).
+    fn take_all_in(&mut self) -> Result<fs::File> {
+        let dir = self.dir.join("records");
+        let lock = fs::File::open(&dir).and_then(|dir| dir.lock().map(|()| dir)).on(dir.display())?;
+        self.refresh()?;
+        self.take_waiting(true);
+        if let Some(refused) = self.refused.first() {
+            let what = "nothing is removed, because a file cannot be read and may name what is in use";
+            return Err(Error::new(format!("{what}; --drop-refused removes that file: {refused}")));
+        }
+        Ok(lock)
+    }
+
     /// Removes the records with these names. A file goes when none of its records stays. Else those that stay are written into a
     /// new file, and then the old one goes. Gives how many files went with all that was in them.
     ///
@@ -1394,11 +1401,7 @@ impl Store {
     /// The oldest go first. So one that reads the store meanwhile ([`Store::read_all`]), or after this process was stopped,
     /// never has an earlier record of a unit without a later one that was there. A record that two files have counts once
     /// ([`Store::add`]), and goes from both. A file that another engine wrote since this store was read stays.
-    fn take_out(
-        &mut self,
-        goes: &HashSet<String>,
-        mut may: Option<&mut dyn FnMut(&str, usize, usize) -> bool>,
-    ) -> Result<usize> {
+    fn take_out(&mut self, goes: &HashSet<String>, mut may: Option<May<'_>>) -> Result<usize> {
         // Nobody knows here what is in a file that was not taken in.
         let waits: HashSet<&String> = self.waiting.iter().map(|one| &one.file.name).collect();
         let known = self.files.iter().filter(|name| !waits.contains(*name));

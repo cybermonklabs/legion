@@ -8,7 +8,7 @@ use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Ran, Unit, Verdict, Why};
 use incremental::store::{Cleaned, LOOKED_AT, Limits, Maker, Store};
-use incremental::world::World;
+use incremental::world::{World, digest};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -430,6 +430,120 @@ fn the_last_runs_that_a_unit_rests_on_stay() {
     scratch.write("b", "2");
     let ends = scratch.drive(&mut plugin);
     assert!(matches!(ends["u"], End::Ran(..)), "one of its last two runs asked b: {ends:?}");
+}
+
+/// Another version was taken in, because this one has no record. Then a third run of the other one is written, on which its unit
+/// rests too, and nobody used that for long. It does not go alone: without it the unit would be kept when `c` changes.
+#[test]
+fn of_a_version_all_is_known_or_nothing() {
+    let scratch = Scratch::new();
+    ["a", "b", "c"].iter().for_each(|name| scratch.write(name, "1"));
+    let asks = Cell::new("a");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => value(json!([{"unit": "u", "older": 2}])),
+        _ => yes(asked),
+    };
+    let run = |name: &str| done(name, vec![Asked::Alone(file(asks.get()))]);
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    scratch.drive(&mut plugin);
+    for (path, store) in ["b", "c"].into_iter().zip([scratch.store(), scratch.store()]) {
+        asks.set(path);
+        plugin.root = Some(scratch.path(""));
+        let mut engine = Engine::new(World::new(scratch.path("")), store, Some(&mut plugin), Maker::default()).unwrap();
+        engine.force(vec!["u".to_owned()]);
+        drive(&mut engine, &[], 1).unwrap();
+    }
+    let last = files_of(&scratch, "u").remove(0);
+    let aside = scratch.path("aside");
+    fs::rename(&last, &aside).unwrap();
+    let mut store = Store::open_to_run(&scratch.store_dir()).unwrap();
+    store.serve(&Maker { plugin: "closures".into(), version: "2".into(), ..Maker::default() });
+    assert_eq!(store.records("u").len() + store.older("u").len(), 2);
+    ago(&aside, 40 * DAY);
+    fs::rename(&aside, &last).unwrap();
+    store.clean_up(LIMITS, SECOND).unwrap();
+    scratch.write("c", "2");
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Ran(..)), "its last run asked c: {ends:?}");
+}
+
+/// The store lost a file of the second result, which is inside a directory. The first and the third can be given back.
+#[test]
+fn a_record_of_which_an_output_is_gone_goes_alone() {
+    let scratch = Scratch::new();
+    ["u", "w"].iter().for_each(|name| scratch.write(name, "0"));
+    let run = |name: &str| {
+        let text = scratch.read(name);
+        scratch.write(&format!("{name}.dir/part"), &format!("a part of {text}"));
+        scratch.write(&format!("{name}.dir/same"), "same");
+        let link = scratch.path(&format!("{name}.link"));
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink("nowhere", &link).unwrap();
+        let ran = with_path(done(name, vec![Asked::Alone(file(name))]), "dir", &format!("{name}.dir"));
+        with_path(ran, "link", &format!("{name}.link"))
+    };
+    let mut plugin = Closures::new(vec![unit("u"), unit("w")], |_, asked| yes(asked), run);
+    for text in ["0", "1", "2"] {
+        scratch.write("u", text);
+        scratch.drive(&mut plugin);
+    }
+    assert_eq!(scratch.store().drop_lost(&mut |_, _| false).unwrap(), 0);
+    assert_eq!((count(&scratch, "u"), count(&scratch, "w")), (3, 1));
+    let object = |text: &str| scratch.store_dir().join("objects").join(digest(text.as_bytes()));
+    fs::remove_file(object("a part of 1")).unwrap();
+    assert_eq!(scratch.store().drop_lost(&mut |_, _| false).unwrap(), 1);
+    assert_eq!((count(&scratch, "u"), count(&scratch, "w")), (2, 1));
+    for (text, is_there) in [("0", true), ("1", false), ("2", true)] {
+        scratch.write("u", text);
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!((ends["u"] == RESTORED, ends["w"] == KEPT), (is_there, true), "{text}: {ends:?}");
+        assert_eq!(scratch.read("u.dir/part"), format!("a part of {text}"));
+    }
+    // The first result shares its file of records with that of `w`, which stays.
+    fs::remove_file(object("a part of 0")).unwrap();
+    scratch.store().drop_lost(&mut |_, _| false).unwrap();
+    assert_eq!((count(&scratch, "u"), count(&scratch, "w")), (2, 1));
+}
+
+/// A unit rests on its last two runs. Where one of them goes, the earlier one could hold without it, so all go. An older one goes
+/// alone.
+#[test]
+fn a_unit_does_not_lose_a_part_of_what_it_rests_on() {
+    for (lost, left) in [(0, 0), (1, 0), (2, 2)] {
+        let scratch = Scratch::new();
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Units(None) => value(json!([{"unit": "u", "older": 2}, {"unit": "w"}])),
+            _ => yes(asked),
+        };
+        let run = |name: &str| done(name, vec![Asked::Alone(file(name))]);
+        let mut plugin = Closures::new(Vec::new(), answer, run);
+        for text in ["0", "1", "2"] {
+            ["u", "w"].iter().for_each(|name| scratch.write(name, text));
+            scratch.drive(&mut plugin);
+        }
+        let mut store = scratch.store();
+        let all = store.records("u").iter().chain(store.older("u"));
+        let name = all.map(|record| record.first().to_owned()).nth(lost).unwrap();
+        store.drop_lost(&mut |_, record| record.first() == name).unwrap();
+        assert_eq!((count(&scratch, "u"), count(&scratch, "w")), (left, 3), "without the record at {lost}");
+    }
+}
+
+/// Nobody knows what a damaged file names, so nothing goes, and who asked for it hears why.
+#[test]
+fn nothing_that_is_lost_goes_beside_a_damaged_file() {
+    let scratch = Scratch::new();
+    let mut plugin = readers(&["m"]);
+    for text in 0..3 {
+        scratch.write("m", &text.to_string());
+        scratch.drive(&mut plugin);
+    }
+    let all = files_of(&scratch, "m");
+    let bytes = fs::read(&all[1]).unwrap();
+    fs::write(&all[1], &bytes[..bytes.len() / 2]).unwrap();
+    let error = scratch.store().drop_lost(&mut |_, _| true).unwrap_err().to_string();
+    assert!(error.contains("nothing is removed"), "{error}");
+    assert_eq!(files(&scratch, "records").len(), 3);
 }
 
 /// A small generator of numbers that is the same in each run.
