@@ -115,7 +115,7 @@ const issueDocumentColumns = `a.id::text, a.ref_key, a.issue_key, coalesce(a.pro
 // kept for one release: decisions-step
 type restoredBlock struct {
 	work     graphcensus.RestoreWork
-	row      model.Ask
+	row      asks.Ask
 	rowless  bool
 	joins    bool
 	id       string
@@ -187,7 +187,7 @@ type issueRestore struct {
 	at                time.Time
 	spec              issueDocument
 	decisions         *issueDocument
-	rows              map[string]model.Ask
+	rows              map[string]asks.Ask
 	answered          map[string]bool
 	specBlocks        map[string]bool
 	documents         map[string]issueDocument
@@ -372,7 +372,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	if err != nil {
 		return fmt.Errorf("read the asks of %s: %w", r.issue, err)
 	}
-	r.rows = map[string]model.Ask{}
+	r.rows = map[string]asks.Ask{}
 	for rows.Next() {
 		ask, err := asks.Scan(rows)
 		if err != nil {

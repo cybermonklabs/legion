@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,7 +39,7 @@ func TestTheCopiesOfABlockOfEachWaitingTypeAreFound(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			issue := "DOC-1"
-			found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &id}}})
+			found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []asks.Ask{{BlockID: &id}}})
 			if err != nil {
 				t.Fatalf("copiesOf: %v", err)
 			}
