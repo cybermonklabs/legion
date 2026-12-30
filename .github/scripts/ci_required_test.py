@@ -337,6 +337,10 @@ class RequiredTest(RequiredFixture):
             self.results('source file //scripts:BUILD\nbun_test rule //scripts:other', path=path)
         result = self.select(changed, root, fails=True)
         self.assertIn(f'Bazel lists no small nonmanual test at {target}', result.stderr)
+        self.write('CONTRIBUTING.md', 'changed again')
+        (self.root / 'scripts/BUILD').unlink()
+        removed = self.commit()
+        self.assertIn(target, self.select(removed, root, fails=True).stderr)
 
     def test_rename_deletion_and_root(self):
         (self.root / 'pkg/old').rename(self.root / 'scripts/new\n-file')

@@ -359,10 +359,12 @@ def select(base, head, mode='required'):
     if mode == 'required':
         changed = before | packages
         census = census_inputs(base)
-        if CENSUS in old_tree and CENSUS not in new_tree:
-            sys.exit(f'No BUILD file for test package {CENSUS!r}')
+        old_related = related_targets(changed, old_tree, script_tests, census)
+        gone = sorted(label for label in old_related if label[2:].partition(':')[0] not in new_tree)
+        if gone:
+            sys.exit(f'The change removes the package of {", ".join(gone)}')
         related = related_targets(changed, new_tree, script_tests, census)
-        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests, census), gazelle)
+        previous = base_tests(base, before, old_related, gazelle)
     guard = None
     if workspace_changed(base, head):
         guard = '//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum'
