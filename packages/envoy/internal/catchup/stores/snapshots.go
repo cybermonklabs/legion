@@ -138,8 +138,9 @@ func (p *Places) runSnapshots(stream string, state *storeSnapshots) {
 		}
 		p.snapshotMu.Unlock()
 		ctx, cancel := context.WithTimeout(flight.ctx, flight.wait)
+		deadline, _ := ctx.Deadline()
 		info, err := bus.ReadStreamInfo(ctx, flight.store.infoAPI, stream)
-		unanswered := err != nil && ctx.Err() != nil
+		unanswered := silent(err, deadline)
 		cancel()
 		p.snapshotMu.Lock()
 		flight.info, flight.err, flight.unanswered = info, err, unanswered
@@ -186,15 +187,27 @@ func (s *Store) request(ctx context.Context, subject string, body []byte) (*nats
 	if !strings.Contains(subject, infoRequest) {
 		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
 	}
+	return askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
+		return s.requestInfo(question, subject, body)
+	})
+}
+
+func askInfo(ctx context.Context, ask func(context.Context) (*nats.Msg, error)) (*nats.Msg, error) {
+	limit, limited := ctx.Deadline()
 	for wait := infoWait; ; wait = infoAgainWait {
 		question, cancel := context.WithTimeout(ctx, wait)
-		reply, err := s.requestInfo(question, subject, body)
-		unanswered := err != nil && question.Err() != nil && ctx.Err() == nil
+		deadline, _ := question.Deadline()
+		reply, err := ask(question)
 		cancel()
-		if !unanswered {
+		last := limited && !deadline.Before(limit)
+		if last || ctx.Err() != nil || !silent(err, deadline) {
 			return reply, err
 		}
 	}
+}
+
+func silent(err error, deadline time.Time) bool {
+	return err != nil && !time.Now().Before(deadline)
 }
 
 func (s *Store) requestInfo(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {

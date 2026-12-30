@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -412,5 +413,90 @@ func TestAnUnansweredSnapshotStopsAfterItsLastWaiterLeaves(t *testing.T) {
 		time.Sleep(2 * bus.RequestTimeout)
 		synctest.Wait()
 		require.Len(t, api.infos, asked)
+	})
+}
+
+type infoAsk func(context.Context) (*nats.Msg, error)
+
+func (a infoAsk) RequestWithContext(ctx context.Context, _ string, _ []byte) (*nats.Msg, error) {
+	return a(ctx)
+}
+
+func TestAnInfoWhoseTimeIsUpIsAskedAgain(t *testing.T) {
+	timeIsUp := errors.New("the window elapsed")
+	for _, row := range []struct {
+		name string
+		read func(context.Context, infoAsk) error
+	}{
+		{"in the shared reading", func(ctx context.Context, ask infoAsk) error {
+			store := &Store{places: NewPlaces(), infoAPI: bus.JetStreamAPI{Requests: ask}}
+			_, err := store.afterInfo(ctx, "ENVOY_MAILBOXES")
+			return err
+		}},
+		{"in a request of its own", func(ctx context.Context, ask infoAsk) error {
+			_, err := askInfo(ctx, ask)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var asked, beforeItsContext atomic.Int32
+				read := func(unheard int32, early time.Duration) (int32, time.Duration, error) {
+					asked.Store(0)
+					ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+					defer cancel()
+					began := time.Now()
+					err := row.read(ctx, func(question context.Context) (*nats.Msg, error) {
+						if asked.Add(1) > unheard {
+							return &nats.Msg{Data: snapshotInfo("mail-a", 9)}, nil
+						}
+						deadline, _ := question.Deadline()
+						time.Sleep(time.Until(deadline) - early)
+						if question.Err() == nil {
+							beforeItsContext.Add(1)
+						}
+						return nil, timeIsUp
+					})
+					return asked.Load(), time.Since(began), err
+				}
+				times, took, err := read(1, time.Nanosecond)
+				require.ErrorIs(t, err, timeIsUp)
+				require.Equal(t, int32(1), times)
+				require.Equal(t, infoWait-time.Nanosecond, took)
+				beforeItsContext.Store(0)
+				for range 100 {
+					times, took, err := read(1, 0)
+					require.NoError(t, err)
+					require.Equal(t, int32(2), times)
+					require.Equal(t, infoWait, took)
+				}
+				require.NotZero(t, beforeItsContext.Load(), "no question ended before its context had an error")
+			})
+		})
+	}
+}
+
+func TestTheQuestionThatTheCallersLimitCutsIsTheLast(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		timeIsUp := errors.New("the window elapsed")
+		beforeItsContext := 0
+		for range 100 {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			began, asked := time.Now(), 0
+			_, err := askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
+				asked++
+				deadline, _ := question.Deadline()
+				time.Sleep(time.Until(deadline))
+				if asked == 2 && ctx.Err() == nil {
+					beforeItsContext++
+				}
+				return nil, timeIsUp
+			})
+			cancel()
+			require.ErrorIs(t, err, timeIsUp)
+			require.Equal(t, 2, asked)
+			require.Equal(t, 5*time.Second, time.Since(began))
+		}
+		require.NotZero(t, beforeItsContext, "no question ended before the caller's context had an error")
 	})
 }
