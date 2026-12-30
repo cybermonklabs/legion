@@ -994,7 +994,7 @@ func TestNothingGoesOutBeforeTheTimeThatTheRoleServiceNames(t *testing.T) {
 			r.run(t, 0)
 			enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: r.role, Body: "another message"}, r.runner.now()))
 			ids := outboxIDs(t, r.runner.pool)
-			if err := r.runner.finish(t.Context(), claimedRow(t, r.runner, ids[len(ids)-1])); err != nil {
+			if err := r.runner.finish(t.Context(), claimedRow(t, r.runner, ids[len(ids)-1]), nil); err != nil {
 				t.Fatal(err)
 			}
 		}},

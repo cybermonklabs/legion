@@ -92,7 +92,7 @@ func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 			if err := c.runner.notice(c.t.Context(), row, notice); err != nil {
 				c.t.Fatalf("send the catch-up to a holder that takes none: %v", err)
 			}
-			return func() error { return c.runner.finish(c.t.Context(), row) }
+			return func() error { return c.runner.finish(c.t.Context(), row, nil) }
 		},
 		"the end of a catch-up that is refused for what it holds": func(c *publishedCatchUp) func() error {
 			row, _ := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
@@ -114,7 +114,7 @@ func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 				return tx.QueryRow(ctx, "select max(id) from outbox where kind = 'supervise'").Scan(&start)
 			})
 			row := claimedRow(c.t, c.runner, start)
-			return func() error { return c.runner.finish(c.t.Context(), row) }
+			return func() error { return c.runner.finish(c.t.Context(), row, nil) }
 		},
 	} {
 		for held, pass := range longPasses {
@@ -130,7 +130,7 @@ func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 		}
 	}
 	for name, end := range map[string]func(context.Context, *outbox, record.OutboxRow) error{
-		"the end of a catch-up that names only an approval": func(ctx context.Context, r *outbox, row record.OutboxRow) error { return r.finish(ctx, row) },
+		"the end of a catch-up that names only an approval": func(ctx context.Context, r *outbox, row record.OutboxRow) error { return r.finish(ctx, row, nil) },
 		"the end of a catch-up that names only an approval and is refused for what it holds": func(ctx context.Context, r *outbox, row record.OutboxRow) error {
 			return r.finishRefused(ctx, row, notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "too_large"})
 		},
@@ -164,7 +164,7 @@ func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 func TestTheEndOfARowThatNamesNoDecisionWaitsForNoPass(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(context.Context, *outbox, record.OutboxRow) error{
-		"a finish": func(ctx context.Context, r *outbox, row record.OutboxRow) error { return r.finish(ctx, row) },
+		"a finish": func(ctx context.Context, r *outbox, row record.OutboxRow) error { return r.finish(ctx, row, nil) },
 		"a refusal for what it holds": func(ctx context.Context, r *outbox, row record.OutboxRow) error {
 			return r.finishRefused(ctx, row, notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "too_large"})
 		},
