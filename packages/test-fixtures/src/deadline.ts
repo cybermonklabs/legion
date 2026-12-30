@@ -238,56 +238,24 @@ export function useBazelDeadline(caller: string, marginMs = 0): void {
   process.env["LEGION_PROOF_DEADLINE_MS"] = String(end - marginMs);
 }
 
-const endFromText = new Map([
-  ["wrapper", ", at least 5 s before its TERM"],
-  ["own", ", at least 5 s before the TERM deadline.sh sends"],
-  [
-    "short",
-    ", 1 s after the test's start, as its limit is 5 s or less, so it can be less than 5 s before its TERM",
-  ],
-  [
-    "parent",
-    ", counted from the oldest process below a parent that gave it a TEST_TIMEOUT of its own (as rules_itest's svcinit does, counting from its own start), not from Bazel's start, so it can come after the TERM",
-  ],
-  [
-    "oldest",
-    ", counted from the oldest process of the test that could be read, not from Bazel's start, so it can come after the TERM",
-  ],
-  ["now", ", counted from when it was set, not from Bazel's start, so it can come after the TERM"],
-  [
-    "action",
-    ", at LEGION_ACTION_DEADLINE_MS, which test-path.sh counts from Bazel's start, about 1 s before its TERM",
-  ],
-]);
-
 export interface BudgetLeft {
-  /** the milliseconds left before the end, on the clock a row's marks and waits are read on */
   readonly leftMs: number;
-  /** the end, named as a wait's failure names it */
   readonly source: string;
 }
 
-/**
- * The time left before the target's budget ends (LEGION_DEADLINE_END), counted from `start` on
- * `performance.now()`'s scale, or undefined where the target set no end. A child a row starts is
- * bounded by this too, so a child that outlives the budget is named by the row instead of reaching
- * Bazel's TERM unnamed (row-clock.ts).
- */
 export function bazelBudgetLeft(start: number, caller: string): BudgetLeft | undefined {
   const end = bazelDeadlineEndMs(caller);
   if (end === undefined) return undefined;
-  const from = endFromText.get(process.env["LEGION_DEADLINE_FROM"] ?? "") ?? "";
   return {
     leftMs: end - (start + monotonicNow() - performance.now()),
-    source: `the target's budget (LEGION_DEADLINE_END)${from}`,
+    source: "the target's budget (LEGION_DEADLINE_END)",
   };
 }
 
 function rowDeadline(start: number, caller: string): Deadline {
   runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   const end = bazelDeadlineEndMs(caller);
-  const from = endFromText.get(process.env["LEGION_DEADLINE_FROM"] ?? "") ?? "";
-  const endSource = `at the end of the target's budget (LEGION_DEADLINE_END)${from}`;
+  const endSource = "at the end of the target's budget (LEGION_DEADLINE_END)";
   const guard = rowGuardMs ?? runner.guardMs;
   if (guard === 0) {
     if (end === undefined) {

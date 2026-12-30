@@ -17,15 +17,21 @@ interface Clock {
 
 type ClockScope = {
   readonly parent: ClockScope | undefined;
+  readonly hook: boolean;
   ended: boolean;
 } & ((Clock & { readonly bounded: true }) | { readonly bounded: false });
 
 const callbackClocks = new AsyncLocalStorage<ClockScope>();
 let fileClock: Clock | undefined;
 
-function currentClock(): Clock | undefined {
+function currentScope(): ClockScope | undefined {
   let scope = callbackClocks.getStore();
   while (scope?.ended) scope = scope.parent;
+  return scope;
+}
+
+function currentClock(): Clock | undefined {
+  const scope = currentScope();
   if (scope === undefined) return fileClock;
   return scope.bounded ? scope : undefined;
 }
@@ -52,6 +58,7 @@ export async function onRowClock<T>(limitMs: number, run: () => T | Promise<T>):
     limitMs,
     of: `its row's limit of ${limitMs} ms`,
     parent: callbackClocks.getStore(),
+    hook: false,
     ended: false,
   };
   try {
@@ -66,13 +73,14 @@ export async function onHookClock<T>(run: () => Promise<T>): Promise<T> {
   const limitMs = stated.get(Bun.main);
   const scope: ClockScope =
     limitMs === undefined
-      ? { bounded: false, parent, ended: false }
+      ? { bounded: false, parent, hook: true, ended: false }
       : {
           bounded: true,
           started: performance.now(),
           limitMs,
           of: `the file's limit of ${limitMs} ms`,
           parent,
+          hook: true,
           ended: false,
         };
   try {
@@ -142,9 +150,6 @@ export async function spawnWithinAsync(
     : undefined;
   let exitCode: number | null;
   try {
-    // A process the child started can hold standard error open after the child ends, so once the
-    // bound kills the child the wait stops reading instead of waiting for that pipe to close: the
-    // row names its fact with the standard error read so far.
     const ended = await Promise.race([
       Promise.all([child.exited, read]).then(() => "ended" as const),
       due.promise,
@@ -160,20 +165,11 @@ export async function spawnWithinAsync(
 }
 
 interface Bound {
-  /** the milliseconds the child is given, at least 1 */
   readonly timeout: number;
-  /** the row clock that left it that time, where the clock is shorter than the child's bound */
   readonly of: string | undefined;
-  /** the target's budget, where that end is sooner than both */
   readonly budget: string | undefined;
 }
 
-/**
- * The time a child is given: the shortest of its own bound, the time its row clock leaves it (less
- * ROW_MARGIN_MS), and the time left before the target's budget ends. The last is what makes a child
- * of a row that started late end before Bazel's TERM, so the row names the fact it waited for
- * instead of the wrapper exiting 124 with nothing named.
- */
 function timeoutOf(wait: Wait, running: Clock | undefined): Bound {
   const now = performance.now();
   let timeout = wait.boundMs;
@@ -186,7 +182,7 @@ function timeoutOf(wait: Wait, running: Clock | undefined): Bound {
       of = running.of;
     }
   }
-  const end = bazelBudgetLeft(now, `the child of ${wait.part}`);
+  const end = currentScope()?.hook ? undefined : bazelBudgetLeft(now, `the child of ${wait.part}`);
   if (end !== undefined) {
     const left = Math.floor(end.leftMs);
     if (left < timeout) {

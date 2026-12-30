@@ -1,56 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
+if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${LEGION_ACTION_DEADLINE_MS:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
+  stamp=$LEGION_ACTION_DEADLINE_MS
+  if ! [[ $stamp =~ ^[1-9][0-9]*$ && $((stamp)) == "$stamp" ]]; then
+    echo "runner.sh: LEGION_ACTION_DEADLINE_MS='$stamp' is not epoch milliseconds: decimal digits with no sign and no leading zero" >&2
+    exit 2
+  fi
   [[ $TEST_TIMEOUT =~ ^-?(0|[1-9][0-9]*)$ ]] ||
     { printf 'runner.sh: TEST_TIMEOUT is %s, not whole seconds\n' "$TEST_TIMEOUT" >&2; exit 2; }
-  now=$(date +%s)
-  started=$now
-  from=now
-  if [ -r /proc/stat ] && { read -r stat </proc/self/stat; } 2>/dev/null; then
-    btime=
-    while read -r key value _; do
-      if [ "$key" = btime ]; then btime=$value; break; fi
-    done </proc/stat
-    hz=$(getconf CLK_TCK 2>/dev/null) || hz=100
-    hops=0
-    root=
-    while [[ $btime =~ ^[0-9]+$ && $hz =~ ^[1-9][0-9]*$ ]]; do
-      read -ra fields <<<"${stat##*) }"
-      [[ ${fields[1]:-} =~ ^[0-9]+$ && ${fields[19]:-} =~ ^[0-9]+$ ]] || break
-      started=$((btime + fields[19] / hz))
-      from=${root:+wrapper}
-      from=${from:-oldest}
-      parent=${fields[1]}
-      [ -z "$root" ] && [ -n "${TEST_TIMEOUT:-}" ] && [ -n "${TEST_TMPDIR:-}" ] && ((parent >= 1 && ++hops <= 64)) || break
-      { read -r stat <"/proc/$parent/stat"; } 2>/dev/null || break
-      comm=${stat#*(}
-      comm=${comm%)*}
-      if [[ $comm == linux-sandbox* ]] && ! { : <"/proc/$parent/environ"; } 2>/dev/null; then
-        root=$parent
-        continue
-      fi
-      parent_timeout=''
-      parent_tmpdir=''
-      while IFS= read -r -d '' kv; do
-        case $kv in
-          TEST_TIMEOUT=*) parent_timeout=${kv#*=} ;;
-          TEST_TMPDIR=*) parent_tmpdir=${kv#*=} ;;
-        esac
-      done < <(grep -zE '^TEST_(TIMEOUT|TMPDIR)=' "/proc/$parent/environ" 2>/dev/null)
-      [ -z "$parent_timeout" ] || [ "$parent_timeout" = "$TEST_TIMEOUT" ] || { from=parent; break; }
-      [ "$parent_timeout" = "$TEST_TIMEOUT" ] && [ -n "$parent_tmpdir" ] && [[ $TEST_TMPDIR == "$parent_tmpdir" || $TEST_TMPDIR == */"$parent_tmpdir" ]] || break
-      case $comm in
-        linux-sandbox*) root=$parent ;;
-        process-wrapper) ((parent > 1)) && root=$parent || break ;;
-        *) ((parent > 1)) || break ;;
-      esac
-    done
-    ((started <= now)) || { started=$now; from=now; }
-  fi
-  ((TEST_TIMEOUT > 5)) || [ "$from" != wrapper ] || from=short
-  LEGION_DEADLINE_END=$((started + (TEST_TIMEOUT > 5 ? TEST_TIMEOUT - 5 : 1)))
-  export LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET=$((TEST_TIMEOUT > 0 ? TEST_TIMEOUT : 0)) LEGION_DEADLINE_FROM=$from
+  export LEGION_DEADLINE_END=$((stamp / 1000 - 4)) LEGION_DEADLINE_BUDGET=$((TEST_TIMEOUT > 0 ? TEST_TIMEOUT : 0))
 fi
 
 bun="$TEST_SRCDIR/$1"

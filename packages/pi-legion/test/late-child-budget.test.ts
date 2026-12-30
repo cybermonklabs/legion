@@ -1,18 +1,18 @@
 import { expect, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import {
+  onHookClock,
   onRowClock,
   ROW_MARGIN_MS,
   spawnWithin,
   spawnWithinAsync,
 } from "@legion/test-fixtures/row-clock";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-/**
- * Runs `row` with the target's budget ending `seconds` from now, as a row that starts late reaches
- * it, and gives it the milliseconds left until that end, read from the wall clock apart from the
- * code under test. The end never moves past the end the target already holds, so the child cannot
- * outlive the target's own budget either.
- */
+const makeDirectory = temporaryDirectories("late-child-budget");
+
 async function endingIn(seconds: number, row: (leftMs: () => number) => Promise<void>) {
   const before = process.env.LEGION_DEADLINE_END;
   const soon = Math.floor(Date.now() / 1_000) + seconds;
@@ -26,33 +26,34 @@ async function endingIn(seconds: number, row: (leftMs: () => number) => Promise<
   }
 }
 
-/** Outlives every deadline these rows give a child: 2 s of budget, 1.5 s of row clock, 600 ms. */
-const SLEEPS_PAST_EVERY_DEADLINE_HERE = ["/bin/sleep", "10"];
+const SLEEPS_PAST_EVERY_DEADLINE_HERE = "exec /bin/sleep 10";
 
-/** The same sleep in a process the child starts, which holds the child's standard error open. */
-const GRANDCHILD_HOLDS_STDERR = ["/bin/sh", "-c", "sleep 10 & wait"];
+const GRANDCHILD_HOLDS_STDERR = "sleep 10 & wait";
 
-/** Ends well inside every budget these rows give a child. */
 const ENDS_INSIDE_ITS_BUDGET = ["/bin/sleep", "0.5"];
 
-/** How late a kill may be seen after its bound: far less than the 10 s a missed kill takes. */
 const SEEN_WITHIN_MS = 2_000;
 
-/**
- * Times `run`, which must fail naming `pattern`, against `givenMs`, the time it was given: it must
- * not fail before that time (less half of it, at most 250 ms), so a bound that gave the child less
- * fails here, and it must fail within SEEN_WITHIN_MS of it, so a wait that outlived its bound fails
- * too. The bound the failure names must be that time as well.
- */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 async function killedAfter(
   givenMs: number,
   pattern: RegExp,
-  run: () => Promise<unknown>
+  script: string,
+  run: (command: string[]) => Promise<unknown>
 ): Promise<void> {
+  const pidFile = join(makeDirectory(), "pid");
   const started = performance.now();
   let failure: unknown;
   try {
-    await run();
+    await run(["/bin/sh", "-c", `echo $$ > "$0"; ${script}`, pidFile]);
   } catch (error) {
     failure = error;
   }
@@ -65,6 +66,9 @@ async function killedAfter(
   expect(named).toBeLessThanOrEqual(givenMs + 250);
   expect(took).toBeGreaterThanOrEqual(givenMs - Math.min(250, givenMs / 2));
   expect(took).toBeLessThanOrEqual(givenMs + SEEN_WITHIN_MS);
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  expect(pid).toBeGreaterThan(1);
+  expect(alive(pid)).toBe(false);
 }
 
 const AT_THE_BUDGET =
@@ -74,11 +78,8 @@ test("a child of a row that started late is named at the end of the target's bud
   useRowGuard(60_000);
   await endingIn(2, async (leftMs) => {
     await onRowClock(60_000, async () => {
-      await killedAfter(leftMs(), AT_THE_BUDGET, () =>
-        spawnWithinAsync(
-          { part: "awaited child fact", boundMs: 30_000 },
-          SLEEPS_PAST_EVERY_DEADLINE_HERE
-        )
+      await killedAfter(leftMs(), AT_THE_BUDGET, SLEEPS_PAST_EVERY_DEADLINE_HERE, (command) =>
+        spawnWithinAsync({ part: "awaited child fact", boundMs: 30_000 }, command)
       );
     });
   });
@@ -88,8 +89,8 @@ test("a child whose own child holds its standard error is named at the end of th
   useRowGuard(60_000);
   await endingIn(2, async (leftMs) => {
     await onRowClock(60_000, async () => {
-      await killedAfter(leftMs(), AT_THE_BUDGET, () =>
-        spawnWithinAsync({ part: "awaited child fact", boundMs: 30_000 }, GRANDCHILD_HOLDS_STDERR)
+      await killedAfter(leftMs(), AT_THE_BUDGET, GRANDCHILD_HOLDS_STDERR, (command) =>
+        spawnWithinAsync({ part: "awaited child fact", boundMs: 30_000 }, command)
       );
     });
   });
@@ -99,8 +100,8 @@ test("a child a row runs to its end is named at the end of the target's budget t
   useRowGuard(60_000);
   await endingIn(2, async (leftMs) => {
     await onRowClock(60_000, async () => {
-      await killedAfter(leftMs(), AT_THE_BUDGET, async () =>
-        spawnWithin({ part: "the child's fact", boundMs: 30_000 }, SLEEPS_PAST_EVERY_DEADLINE_HERE)
+      await killedAfter(leftMs(), AT_THE_BUDGET, SLEEPS_PAST_EVERY_DEADLINE_HERE, async (command) =>
+        spawnWithin({ part: "the child's fact", boundMs: 30_000 }, command)
       );
     });
   });
@@ -110,8 +111,8 @@ test("a child a row runs to its end, whose own child holds its pipes, is named a
   useRowGuard(60_000);
   await endingIn(2, async (leftMs) => {
     await onRowClock(60_000, async () => {
-      await killedAfter(leftMs(), AT_THE_BUDGET, async () =>
-        spawnWithin({ part: "the child's fact", boundMs: 30_000 }, GRANDCHILD_HOLDS_STDERR)
+      await killedAfter(leftMs(), AT_THE_BUDGET, GRANDCHILD_HOLDS_STDERR, async (command) =>
+        spawnWithin({ part: "the child's fact", boundMs: 30_000 }, command)
       );
     });
   });
@@ -140,11 +141,11 @@ test("a child bound shorter than the budget still names its own bound", async ()
   useRowGuard(60_000);
   await endingIn(2, async () => {
     await onRowClock(60_000, async () => {
-      await killedAfter(600, /^a short child fact did not end within its bound of 600 ms/, () =>
-        spawnWithinAsync(
-          { part: "a short child fact", boundMs: 600 },
-          SLEEPS_PAST_EVERY_DEADLINE_HERE
-        )
+      await killedAfter(
+        600,
+        /^a short child fact did not end within its bound of 600 ms/,
+        SLEEPS_PAST_EVERY_DEADLINE_HERE,
+        (command) => spawnWithinAsync({ part: "a short child fact", boundMs: 600 }, command)
       );
     });
   });
@@ -158,11 +159,41 @@ test("a row clock shorter than the budget still names the row's limit", async ()
     await killedAfter(
       leftMs,
       /^a bounded row's child fact did not end within the \d+ ms its row's limit of 6500 ms left it/,
-      () =>
-        spawnWithinAsync(
-          { part: "a bounded row's child fact", boundMs: 30_000 },
-          SLEEPS_PAST_EVERY_DEADLINE_HERE
-        )
+      SLEEPS_PAST_EVERY_DEADLINE_HERE,
+      (command) =>
+        spawnWithinAsync({ part: "a bounded row's child fact", boundMs: 30_000 }, command)
     );
+  });
+}, 60_000);
+
+test("a hook's cleanup after the end of the target's budget still runs to its end", async () => {
+  useRowGuard(60_000);
+  const directory = makeDirectory();
+  writeFileSync(join(directory, "left"), "");
+  await endingIn(-5, async (leftMs) => {
+    expect(leftMs()).toBeLessThan(0);
+    await expect(
+      spawnWithinAsync(
+        { part: "a row's child after the end", boundMs: 30_000 },
+        ENDS_INSIDE_ITS_BUDGET
+      )
+    ).rejects.toThrow(AT_THE_BUDGET);
+    const removed = await onHookClock(() =>
+      spawnWithinAsync({ part: "a hook's /bin/rm", boundMs: Number.POSITIVE_INFINITY }, [
+        "/bin/sh",
+        "-c",
+        'sleep 0.3; exec /bin/rm -rf -- "$0"',
+        directory,
+      ])
+    );
+    expect(removed.exitCode).toBe(0);
+    expect(existsSync(directory)).toBe(false);
+    const ran = await onHookClock(async () =>
+      spawnWithin(
+        { part: "a hook's child run to its end", boundMs: Number.POSITIVE_INFINITY },
+        ENDS_INSIDE_ITS_BUDGET
+      )
+    );
+    expect(ran.exitCode).toBe(0);
   });
 }, 60_000);
