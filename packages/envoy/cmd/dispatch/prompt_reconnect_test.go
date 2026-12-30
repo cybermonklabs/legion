@@ -26,8 +26,7 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 			client, err := envoybustest.Connect([]string{hub.URL()}, append(options(hub.Environment), envoybustest.WithReconnectWait(time.Hour))...)
 			require.NoError(t, err)
 			t.Cleanup(client.Close)
-			hub.RequireBackAfterTwoCuts(t, client.Connected)
-			require.True(t, hub.Holds(name), "the hub lists the connection under its own name")
+			hub.RequireBackAfterTwoCuts(t, name, client.Connected)
 		})
 	}
 	t.Run("agent stream", func(t *testing.T) {
@@ -36,7 +35,7 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		conn, err := envoybustest.Dial("dispatch-agent-stream", []string{hub.URL()}, hub.Environment, append(serverBus(), envoybustest.WithReconnectWait(time.Hour))...)
 		require.NoError(t, err)
 		t.Cleanup(conn.Close)
-		hub.RequireBackAfterTwoCuts(t, conn.IsConnected)
+		hub.RequireBackAfterTwoCuts(t, "dispatch-agent-stream", conn.IsConnected)
 	})
 	t.Run("outbox", func(t *testing.T) {
 		t.Parallel()
@@ -44,6 +43,6 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		path, err := dialOutbox([]string{hub.URL()}, hub.Environment, natsgrant.DispatchOutboxInbox("example-dispatch"), nil, envoybustest.WithReconnectWait(time.Hour))
 		require.NoError(t, err)
 		t.Cleanup(path.Close)
-		hub.RequireBackAfterTwoCuts(t, path.Connected)
+		hub.RequireBackAfterTwoCuts(t, "dispatch-outbox", path.Connected)
 	})
 }
