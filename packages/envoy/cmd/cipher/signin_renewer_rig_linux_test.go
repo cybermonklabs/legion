@@ -71,7 +71,12 @@ func newRenewalRig(t *testing.T, lease time.Duration, options ...ciphertest.Opti
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.renewalPath = renewalFor(store, record, cipheraddr.New(broker.URL)).dir
+	person := bindingFixtureDigest(strings.ToLower(strings.TrimSpace(broker.Operator)))
+	scope := bindingFixtureDigest(broker.URL + "\x00" + record.Binding().Lineage)
+	rig.renewalPath = filepath.Join(machine.state, "agent-secrets", "signins", person+".renewal", scope)
+	if got := renewalFor(store, record, cipheraddr.New(broker.URL)).dir; got != rig.renewalPath {
+		t.Fatalf("sign-in renewal directory = %q, want %q", got, rig.renewalPath)
+	}
 	t.Cleanup(rig.stopRenewers)
 	return rig
 }

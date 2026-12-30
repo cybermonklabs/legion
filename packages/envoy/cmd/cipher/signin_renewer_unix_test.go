@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -1120,12 +1119,7 @@ func TestABoundGrantKeepsItsBrokerWhenTheRenewerStarts(t *testing.T) {
 		}
 	}
 
-	code, stdout, stderr := rig.run("identity", "--source", "--binding")
-	var selected identityBindingReport
-	if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil || selected.SignIn == nil {
-		t.Fatalf("identity --source --binding exited %d: %s", code, stderr)
-	}
-	binding := strings.Join([]string{selected.Broker, selected.Source, selected.SignIn.Revision}, ":")
+	binding, _ := rig.requireBindingReport(a.URL, "sign-in", enrollment)
 	swapOnUse.Store(true)
 	if code, stdout, _ := rig.run("TEST_KEY", "--identity-binding", binding, "--", "true"); code == 0 || stdout != "" {
 		t.Fatalf("the refused grant exited %d and wrote %d bytes", code, len(stdout))

@@ -83,7 +83,7 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 				if tc.replaces == "" {
 					request, _, err = c.CreateRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil)
 				} else {
-					request, _, err = c.createRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil, tc.replaces)
+					request, _, err = c.createRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil, createRequestBody{Replaces: tc.replaces})
 				}
 				if err != nil || request.GrantID == nil {
 					t.Fatalf("create during a 130 s rollout: %v, want a grant", err)

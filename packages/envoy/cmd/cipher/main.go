@@ -881,6 +881,12 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 		refuse(stderr, "agent-secrets request", c.source(ctx), err)
 		return 1
 	}
+	switch result.State {
+	case "granted", "pending", "denied":
+	default:
+		fmt.Fprintln(stderr, "agent-secrets request: the broker returned an unexpected request state")
+		return 1
+	}
 	if err := grantedLifetime(ctx, c, signer, result, ttl); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets request: %s\n", refusalText(c.source(ctx), err))
 		return 1
@@ -1173,7 +1179,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was asked\n", err)
 		return exitUsageError
 	}
-	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, *wait, src, stderr)
+	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, *wait, *binding != "", src, stderr)
 	switch end {
 	case askRefused:
 		return 1

@@ -267,6 +267,7 @@ type Request struct {
 	DecidedBy       *string          `json:"decided_by"`
 	Detail          *string          `json:"detail"`
 	Coalesced       bool             `json:"coalesced,omitempty"`
+	FreshGrant      bool             `json:"-"`
 	// JudgeDeciding is whether the model judge holds the request now: it is pending, and its
 	// judge_until lies ahead. The broker's answer then names no approval page, since no person
 	// may decide it until the judge has given it up.
@@ -996,6 +997,12 @@ func (m *Machine) Create(ctx context.Context, principal SessionPrincipal, compac
 	return m.create(ctx, principal, compactRequest, sessionID, nil, "")
 }
 
+// CreateFresh applies Create's policy to a new request and does not reuse a live grant or join a
+// pending request. A new pending request must still fit the enrollment's per-name cap.
+func (m *Machine) CreateFresh(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string) (Request, error) {
+	return m.createRequest(ctx, principal, compactRequest, sessionID, nil, "", true)
+}
+
 // CreateReplacing is Create for a successor request: one that asks for the names, the target and
 // the lifetime of replaces, a live grant of the caller's own, before that grant ends. It is
 // decided under the policy in force now, exactly as a new request of those names, with one
@@ -1018,6 +1025,10 @@ func (m *Machine) CreateReplacing(ctx context.Context, principal SessionPrincipa
 // create is Create, and with narrowing, a body's github_app field, CreateNarrowed (github_app.go),
 // and with replaces, CreateReplacing.
 func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
+	return m.createRequest(ctx, principal, compactRequest, sessionID, narrowing, replaces, false)
+}
+
+func (m *Machine) createRequest(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string, narrowing *GitHubAppNarrowing, replaces string, freshGrant bool) (Request, error) {
 	enrollmentID := principal.Enrollment
 	enr, err := m.enrollment(ctx, enrollmentID)
 	if err != nil {
@@ -1067,6 +1078,9 @@ func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compac
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
 	req, err := fenced(ctx, m, func(ctx context.Context) (Request, error) {
+		if freshGrant {
+			return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, createDecisionOptions{freshGrant: true})
+		}
 		return m.createChecked(ctx, principal, enr, sessionID, obj, names, narrowing, replaces)
 	})
 	if narrowing != nil && err == nil {
@@ -1082,6 +1096,7 @@ func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compac
 type requestScope struct {
 	enrollmentID string
 	session      Session
+	freshGrant   bool
 }
 
 // createChecked is Create past the rules a new request object alone is held to — its issuer, no
@@ -1094,14 +1109,19 @@ type requestScope struct {
 // judge is refused before it is written. With replaces, the grant a successor request replaces
 // (CreateReplacing), it reads for its reuse as that method says.
 func (m *Machine) createChecked(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
-	return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, false)
+	return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, createDecisionOptions{})
 }
 
-// createDeciding is createChecked's work. With checkAlways the profile check before a person is
-// asked (checkProfiles) runs whatever is pending; without it, that check makes no mint while a
-// pending request already holds one of the names, and createDeciding starts again with
-// checkAlways where that request turns out to be gone once it holds its locks.
-func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, checkAlways bool) (Request, error) {
+type createDecisionOptions struct {
+	freshGrant  bool
+	checkAlways bool
+}
+
+// createDeciding evaluates and stores a verified request. The profile check before a person is
+// asked runs even with pending overlap for a fresh request. An ordinary request first skips the
+// check if it expects to join or refuse over an overlapping request, and retries with checkAlways
+// if it finds that request gone after locking.
+func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, options createDecisionOptions) (Request, error) {
 	enrollmentID := principal.Enrollment
 	var err error
 	if enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
@@ -1171,7 +1191,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		}
 	}
 	named := obj.LifetimeSeconds != nil
-	scope := requestScope{enrollmentID: enr.ID, session: Session{Request: sessionID, Enrollment: enr.SessionID}}
+	scope := requestScope{enrollmentID: enr.ID, session: Session{Request: sessionID, Enrollment: enr.SessionID}, freshGrant: options.freshGrant}
 	blocked := false
 	var tx *fencedTx
 	assignee := ""
@@ -1183,18 +1203,23 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 			}
 			return Request{}, err
 		}
-		existing, ok, read, err := m.reuseLiveGrant(ctx, principal, enr, scope, sorted, lifetime, named, set, target, facts, narrowing, replaces)
-		if err != nil {
-			return Request{}, err
-		} else if ok {
-			if err := m.endBesideReusedGrant(ctx, scope, sorted, existing.ID); err != nil {
+		var read []liveMatch
+		if !options.freshGrant {
+			existing, ok, matches, err := m.reuseLiveGrant(ctx, principal, enr, scope, sorted, lifetime, named, set, target, facts, narrowing, replaces)
+			if err != nil {
 				return Request{}, err
 			}
-			return existing, nil
+			if ok {
+				if err := m.endBesideReusedGrant(ctx, scope, sorted, existing.ID); err != nil {
+					return Request{}, err
+				}
+				return existing, nil
+			}
+			read = matches
 		}
 		if attempt == 1 {
 			if narrowing == nil {
-				if blocked, err = m.checkProfiles(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
+				if blocked, err = m.checkProfiles(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, options.checkAlways || options.freshGrant); err != nil {
 					return Request{}, err
 				}
 			}
@@ -1242,14 +1267,15 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		return Request{}, err
 	}
 	index := -1
-	if e.state == "pending" {
+	if e.state == "pending" && !options.freshGrant {
 		sameSession := scope.session.id()
 		index = slices.IndexFunc(pending, func(p pendingRequestRow) bool { return p.SessionID == sameSession })
 		if blocked && index < 0 {
 			if err := tx.Rollback(ctx); err != nil {
 				return Request{}, err
 			}
-			return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, true)
+			options.checkAlways = true
+			return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, options)
 		}
 	}
 	var refused error
@@ -1329,6 +1355,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 	if err := tx.Commit(ctx); err != nil {
 		return Request{}, err
 	}
+	req.FreshGrant = options.freshGrant
 	m.logBrokerMoved(ended, r.id, enrollmentID)
 	store.LogGrantEvent(m.logger(), r.createdRequestLogEvent(enr, created))
 	if judgeHolds {

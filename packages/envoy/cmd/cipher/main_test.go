@@ -276,6 +276,10 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 		case "NONEWLINE_ME":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"request_id":"req-nonewline","state":"granted","secrets":[{"name":"NONEWLINE_ME","decision":"automatic"}],"grant_id":"grant-nonewline","record_id":null,"approver":null}`))
+		case "MISSING_STATE":
+			writeJSON(w, map[string]any{})
+		case "UNKNOWN_STATE":
+			writeJSON(w, map[string]any{"state": "unrecognized"})
 		case "WAITING_ME":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -1337,6 +1341,26 @@ func TestRequestJSONPrintsExactlyOneContractObject(t *testing.T) {
 	}
 	if obj["request_id"] != "req-granted" || obj["state"] != "granted" {
 		t.Fatalf("request/state = %v/%v, want req-granted/granted", obj["request_id"], obj["state"])
+	}
+}
+
+func TestRequestRefusesAnAnswerWithoutAKnownState(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	broker, counters := fakeBroker(t)
+	defer broker.Close()
+	keyDir := newKeyDir(t)
+
+	for _, name := range []string{"MISSING_STATE", "UNKNOWN_STATE"} {
+		t.Run(name, func(t *testing.T) {
+			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil, "request", name, "--json")
+			if exit != 1 || stdout != "" || !strings.Contains(stderr, "unexpected request state") {
+				t.Fatalf("request exited %d, stdout %q, stderr %q", exit, stdout, stderr)
+			}
+		})
+	}
+	if got := atomic.LoadInt32(&counters.createRequest); got != 2 {
+		t.Fatalf("broker got %d request calls, want 2", got)
 	}
 }
 

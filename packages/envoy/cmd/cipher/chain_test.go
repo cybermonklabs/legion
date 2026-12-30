@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +51,8 @@ type chainBroker struct {
 	mu           sync.Mutex
 	settings     map[string]any
 	refuse       bool
+	oldRequests  bool
+	pending      bool
 	exchanges    []url.Values
 	enrollments  int
 	thumbprints  map[string]string
@@ -57,6 +61,8 @@ type chainBroker struct {
 	calls        int
 	proofInvalid bool
 	selfReads    int
+	polledBy     []string
+	releasedTo   []string
 }
 
 func (b *chainBroker) writeNotLive(w http.ResponseWriter) {
@@ -194,12 +200,15 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 	mux.HandleFunc("POST /v1/requests", func(w http.ResponseWriter, r *http.Request) {
 		eid := proofEID(r)
 		var body struct {
-			Request string `json:"request"`
+			Request    string `json:"request"`
+			FreshGrant bool   `json:"fresh_grant"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		b.mu.Lock()
 		b.signedBy = append(b.signedBy, eid)
 		ended, thumbprint := b.ended[eid], b.thumbprints[eid]
+		freshGrant := body.FreshGrant && !b.oldRequests
+		pending := b.pending
 		b.mu.Unlock()
 		if ended {
 			b.writeNotLive(w)
@@ -214,13 +223,30 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 				return
 			}
 		}
-		writeJSON(w, map[string]any{
+		answer := map[string]any{
 			"request_id": "req-chain", "state": "granted",
 			"secrets":  []map[string]string{{"name": "TEST_KEY", "decision": "automatic"}},
 			"grant_id": "grant-chain", "record_id": nil, "approver": nil,
-		})
+		}
+		if pending {
+			answer["state"] = "pending"
+			answer["grant_id"] = nil
+		}
+		if freshGrant {
+			answer["fresh_grant"] = true
+		}
+		writeJSON(w, answer)
 	})
-	mux.HandleFunc("POST /v1/grants/grant-chain/values", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/requests/req-chain", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		b.polledBy = append(b.polledBy, proofEID(r))
+		b.mu.Unlock()
+		writeJSON(w, map[string]any{"request_id": "req-chain", "state": "granted", "grant_id": "grant-chain"})
+	})
+	mux.HandleFunc("POST /v1/grants/grant-chain/values", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		b.releasedTo = append(b.releasedTo, proofEID(r))
+		b.mu.Unlock()
 		writeJSON(w, map[string]any{"values": map[string]string{"TEST_KEY": chainValue}, "expires_at": time.Now().Add(time.Hour)})
 	})
 	b.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -406,12 +432,7 @@ func TestABoundGrantRejectsAReplacedKeyDirectory(t *testing.T) {
 	writeSessionFiles(t, first, "original-enrollment")
 	writeSessionFiles(t, second, "replacement-enrollment")
 	rig.env["AGENT_SECRETS_KEY_DIR"] = first
-	code, stdout, _ := rig.run("identity", "--source", "--binding")
-	var selected identityBindingReport
-	if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil || selected.Source != "key-dir" {
-		t.Fatalf("the identity probe did not select the launcher: exit %d", code)
-	}
-	binding := strings.Join([]string{selected.Broker, selected.Source, selected.Revision}, ":")
+	binding, _ := rig.requireBindingReport(original.URL(), "key-dir", "")
 	use := append([]string{"TEST_KEY", "--identity-binding", binding}, useArgs[1:]...)
 	if code, stdout, _ := rig.run(use...); code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) {
 		t.Fatalf("the matching launcher did not run the command: exit %d", code)
@@ -452,11 +473,7 @@ func TestABoundGrantRejectsAReplacedKeyDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.env["AGENT_SECRETS_KEY_DIR"] = link
-	code, stdout, _ = rig.run("identity", "--source", "--binding")
-	if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil || selected.Source != "key-dir" {
-		t.Fatalf("identity did not bind the linked key directory: exit %d", code)
-	}
-	use[2] = strings.Join([]string{selected.Broker, selected.Source, selected.Revision}, ":")
+	use[2], _ = rig.requireBindingReport(original.URL(), "key-dir", "")
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
@@ -469,18 +486,57 @@ func TestABoundGrantRejectsAReplacedKeyDirectory(t *testing.T) {
 	}
 }
 
+func TestABoundGrantRefusesAnOlderBrokersExistingGrant(t *testing.T) {
+	t.Parallel()
+	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	broker.mu.Lock()
+	broker.oldRequests = true
+	broker.mu.Unlock()
+	rig := newChainRig(t, chainBinary(t), broker)
+	writeSessionFiles(t, rig.keyDir(), "launcher-enrollment")
+	rig.mustUse()
+
+	binding, _ := rig.requireBindingReport(broker.URL(), "key-dir", "")
+	use := append([]string{"TEST_KEY", "--identity-binding", binding}, useArgs[1:]...)
+	code, stdout, stderr := rig.run(use...)
+	broker.mu.Lock()
+	defer broker.mu.Unlock()
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "broker did not confirm a fresh grant") {
+		t.Errorf("bound request exited %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if !slices.Equal(broker.releasedTo, []string{"launcher-enrollment"}) || len(broker.polledBy) != 0 ||
+		!slices.Equal(broker.signedBy, []string{"launcher-enrollment", "launcher-enrollment"}) {
+		t.Errorf("created as %v, polled as %v, and released to %v; only the unbound call may release values", broker.signedBy, broker.polledBy, broker.releasedTo)
+	}
+}
+
+func TestABoundGrantPollsAndReleasesWithTheSelectedSignIn(t *testing.T) {
+	t.Parallel()
+	rig, broker := signInRig(t, chainBinary(t))
+	broker.mu.Lock()
+	broker.pending = true
+	broker.mu.Unlock()
+	const enrollment = "signin-enrollment"
+	binding, _ := rig.requireBindingReport(broker.URL(), "sign-in", enrollment)
+	code, stdout, stderr := rig.run("TEST_KEY", "--identity-binding", binding, "--wait", "10s", "--", "sh", "-c", "echo ${#TEST_KEY}")
+	if code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) {
+		t.Fatalf("bound pending request exited %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	broker.mu.Lock()
+	defer broker.mu.Unlock()
+	want := []string{enrollment}
+	if !slices.Equal(broker.signedBy, want) || !slices.Equal(broker.polledBy, want) || !slices.Equal(broker.releasedTo, want) {
+		t.Errorf("created as %v, polled as %v, and released to %v; want %v for each", broker.signedBy, broker.polledBy, broker.releasedTo, want)
+	}
+}
+
 func TestABoundGrantRejectsAReplacedMachineEnrollment(t *testing.T) {
 	t.Parallel()
 	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
 	rig := newChainRig(t, chainBinary(t), broker)
 	metadata := rig.withMetadata()
 	rig.writeMachineCacheFixture("original-machine")
-	code, stdout, _ := rig.run("identity", "--source", "--binding")
-	var selected identityBindingReport
-	if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil || selected.Source != "machine" {
-		t.Fatalf("the identity probe did not select the cached machine: exit %d", code)
-	}
-	binding := strings.Join([]string{selected.Broker, selected.Source, selected.Revision}, ":")
+	binding, _ := rig.requireBindingReport(broker.URL(), "machine", "")
 	use := append([]string{"TEST_KEY", "--identity-binding", binding}, useArgs[1:]...)
 	if code, stdout, _ := rig.run(use...); code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) {
 		t.Fatalf("the matching machine did not run the command: exit %d", code)
@@ -551,12 +607,7 @@ func TestABoundGrantChecksTheHelperThatSignsIt(t *testing.T) {
 				}
 			})
 			rig.env["AGENT_SECRETS_HELPER_SOCK"] = socket
-			code, stdout, _ := rig.run("identity", "--source", "--binding")
-			var selected identityBindingReport
-			if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil || selected.Source != "helper" {
-				t.Fatalf("the identity probe did not select the helper: exit %d", code)
-			}
-			binding := strings.Join([]string{selected.Broker, selected.Source, selected.Revision}, ":")
+			binding, _ := rig.requireBindingReport(broker.URL(), "helper", "")
 			use := append([]string{"TEST_KEY", "--identity-binding", binding}, useArgs[1:]...)
 			code, stdout, stderr := rig.run(use...)
 			signed := broker.requestsSignedBy()
@@ -570,6 +621,75 @@ func TestABoundGrantChecksTheHelperThatSignsIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+var bindingReportDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func bindingFixtureDigest(value string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
+}
+
+func requireBindingString(t *testing.T, fields map[string]any, name string) string {
+	t.Helper()
+	value, exists := fields[name]
+	if !exists {
+		t.Fatalf("identity binding report is missing %q", name)
+	}
+	text, ok := value.(string)
+	if !ok {
+		t.Fatalf("identity binding report field %q has type %T, want string", name, value)
+	}
+	return text
+}
+
+func (r *chainRig) requireBindingReport(wantBrokerURL, wantSource, enrollment string) (binding, stderr string) {
+	t := r.t
+	t.Helper()
+	code, stdout, stderr := r.run("identity", "--source", "--binding")
+	if code != 0 {
+		t.Fatalf("identity --source --binding for %s exited %d: %s", wantSource, code, stderr)
+	}
+	var report map[string]any
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("decode identity binding report: %v", err)
+	}
+	if report == nil {
+		t.Fatal("identity binding report must be an object")
+	}
+	broker := requireBindingString(t, report, "broker")
+	if want := bindingFixtureDigest(wantBrokerURL); broker != want {
+		t.Fatalf("identity binding broker = %q, want %q", broker, want)
+	}
+	source := requireBindingString(t, report, "source")
+	if source != wantSource {
+		t.Fatalf("identity binding source = %q, want %q", source, wantSource)
+	}
+
+	revisionFields := report
+	if source == "sign-in" {
+		signIn, ok := report["sign_in"].(map[string]any)
+		if !ok {
+			t.Fatal("identity binding report must contain a sign_in object")
+		}
+		if lineage := requireBindingString(t, signIn, "lineage"); !bindingReportDigest.MatchString(lineage) {
+			t.Fatalf("identity binding sign_in.lineage = %q, want 64 lowercase hexadecimal characters", lineage)
+		}
+		wantEnrollment := ""
+		if enrollment != "" {
+			wantEnrollment = bindingFixtureDigest(enrollment)
+		}
+		if got := requireBindingString(t, signIn, "enrollment"); got != wantEnrollment {
+			t.Fatalf("identity binding sign_in.enrollment = %q, want %q", got, wantEnrollment)
+		}
+		revisionFields = signIn
+	} else if report["sign_in"] != nil {
+		t.Fatalf("identity binding for %s must have no sign_in object", source)
+	}
+	revision := requireBindingString(t, revisionFields, "revision")
+	if !bindingReportDigest.MatchString(revision) {
+		t.Fatalf("identity binding revision for %s = %q, want 64 lowercase hexadecimal characters", source, revision)
+	}
+	return strings.Join([]string{broker, source, revision}, ":"), stderr
 }
 
 var useArgs = []string{"TEST_KEY", "--wait", "0s", "--", "sh", "-c", "echo ${#TEST_KEY}"}

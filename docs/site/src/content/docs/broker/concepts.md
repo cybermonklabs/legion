@@ -579,9 +579,18 @@ after an upgrade until the helper restarts. A helper from before that report ans
 For `sign-in`, the revision is `sign_in.revision` and the report also identifies the login and enrollment.
 For the other sources, use the top-level `revision`.
 Pass those three fields joined by colons as `--identity-binding` to `agent-secrets NAME --identity-binding VALUE -- COMMAND`.
-The command checks the broker and uses the source named in the report without falling through to another source.
+The command checks the broker, uses the named identity source, and requires the broker to acknowledge a fresh request under that identity.
+An earlier grant or pending request cannot satisfy the bound request.
+A bound request requires a broker release that supports `fresh_grant`.
+Callers that have selected an identity with `--binding` must pass `--identity-binding` on the exec form.
+Callers without a selected identity can continue to use the ordinary exec form.
+The developer-box AWS credential program uses only the binding report and the bound exec form (`box-identity/setup/first-boot.sh:3175` and `:3356` in the installer).
+Its exec form polls its own request with the selected signer.
+Standalone `request`, standalone `status`, and `github-session` serve other callers.
 A cached machine enrollment and a helper that confirms its own enrollment can be bound.
 A direct sign-in can re-enroll under the same login while the selected record is current.
+The command checks a direct sign-in after values arrive, before running the child.
+For a helper, the command checks the confirmed enrollment in each signing reply, including the reply used to release the grant.
 
 ## Machine login
 

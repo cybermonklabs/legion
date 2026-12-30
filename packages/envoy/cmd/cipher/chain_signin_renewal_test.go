@@ -147,14 +147,8 @@ func TestBoundDiscoverySkipsAnEndedSignInThatCannotRenew(t *testing.T) {
 	})
 	r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
 
-	code, stdout, stderr := r.run("identity", "--source", "--binding")
-	var selected identityBindingReport
-	if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil ||
-		selected.Source != "helper" || selected.Revision == "" || selected.SignIn != nil {
-		t.Fatalf("bound discovery did not select the helper after the ended sign-in: exit %d, source %q", code, selected.Source)
-	}
+	binding, stderr := r.requireBindingReport(broker.URL(), "helper", "")
 	assertPassedOver(t, stderr, "; using the helper source")
-	binding := strings.Join([]string{selected.Broker, selected.Source, selected.Revision}, ":")
 	use := append([]string{"TEST_KEY", "--identity-binding", binding}, useArgs[1:]...)
 	if code, stdout, _ := r.run(use...); code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) ||
 		!slices.Equal(broker.requestsSignedBy(), []string{helperEnrollment}) || broker.selfReadCount() != 1 {
@@ -163,11 +157,14 @@ func TestBoundDiscoverySkipsAnEndedSignInThatCannotRenew(t *testing.T) {
 
 	withTheSignInsOwnClient(t, r)
 	brokerCalls := broker.callCount()
-	code, stdout, _ = r.run("identity", "--source", "--binding")
-	selected = identityBindingReport{}
-	if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil ||
-		selected.Source != "sign-in" || selected.SignIn == nil || broker.callCount() != brokerCalls {
-		t.Fatalf("discovery with a configured sign-in client did not stay local: exit %d, source %q", code, selected.Source)
+	for _, enrollment := range []string{"signin-enrollment", ""} {
+		if enrollment == "" {
+			rewriteSignInFixture(t, r, func(record map[string]any) { delete(record, "enrollment_id") })
+		}
+		r.requireBindingReport(broker.URL(), "sign-in", enrollment)
+		if calls := broker.callCount() - brokerCalls; calls != 0 {
+			t.Fatalf("discovery with a configured sign-in client and enrollment %q made %d broker calls, want none", enrollment, calls)
+		}
 	}
 }
 
