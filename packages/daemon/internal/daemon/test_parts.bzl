@@ -79,7 +79,25 @@ _SESSION_PARK_PROTECTED_RESUMES = [
     "TestAProtectedProjectsStoppedRootDoesNotResumeOnTheControllersTodo",
 ]
 
-_SESSION_PARK = _SESSION_PARK_WRITERS + _SESSION_PARK_PROTECTED_REFUSALS + _SESSION_PARK_PROTECTED_RESUMES
+_SESSION_PARK_ADMITTED_TREES = [
+    "TestACompatibilityModeSessionParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcessAndReplaysOnce",
+    "TestAParkReplayedAfterALawfulResumeStopsNothing",
+    "TestAPersonsParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess",
+    "TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess",
+    "TestASessionsParkWhoseChildNoticeArrivesFirstEndsTheChildOnce",
+    "TestATaskAddedAfterItsIssuePodWasBuiltStartsAfterThePodsUpdateRound",
+]
+
+_SESSION_PARK_KEPT_STOPS = [
+    "TestAMoveBetweenParkedStatesKeepsTheStop",
+    "TestAPersonsRetitleOfAParkedRootKeepsItsStop",
+    "TestASessionsParkIsRefusedWhereTheProjectHasProvenSessions",
+    "TestASessionsRetitleOfAParkedRootKeepsItsStop",
+    "TestASessionsTitleEditOfAnAdmittedRootStopsNothing",
+    "TestAWithheldParkIsRecoveredFromDispatchHistoryAcrossARestart",
+]
+
+_SESSION_PARK = _SESSION_PARK_WRITERS + _SESSION_PARK_PROTECTED_REFUSALS + _SESSION_PARK_PROTECTED_RESUMES + _SESSION_PARK_ADMITTED_TREES + _SESSION_PARK_KEPT_STOPS
 
 PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _WORKER_STREAM_TLS + _STATE_EVENT_WIRE + _SESSION_PARK
 
@@ -129,6 +147,8 @@ def daemon_test_parts(daemon_test_env):
         ("daemon_session_park_writers_test", _SESSION_PARK_WRITERS),
         ("daemon_session_park_protected_refusals_test", _SESSION_PARK_PROTECTED_REFUSALS),
         ("daemon_session_park_protected_resumes_test", _SESSION_PARK_PROTECTED_RESUMES),
+        ("daemon_session_park_admitted_trees_test", _SESSION_PARK_ADMITTED_TREES),
+        ("daemon_session_park_kept_stops_test", _SESSION_PARK_KEPT_STOPS),
     ]:
         go_test_part(
             name = part,
