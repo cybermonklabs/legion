@@ -1798,7 +1798,7 @@ The listener writes no mark and counts no delivery outcome before that warm-up r
 | `envoy.deregistration` | listener | `result` (`deleted`, `kept_another_instance`, `kept_later_registration`, `kept_lost_race`, `refused` or `unavailable`), `caller` (`daemon_clean_stop` or `session`), `caller_gone` (`true` where the caller had gone before the answer) |
 | `envoy.session_start` | listener | `session`, `how` (`registered`) |
 | `envoy.session_end` | listener | `session`, `how` (`clean_stop`, `reaped` or `lapsed`) |
-| `envoy.role_send` | listener, Dispatch | `path` (`publish`, `send`, `core_lane` or `outbox`), `role`, `caller_class`, `caller`; for `outbox` also `event_id`, `role_route` and `actor` |
+| `envoy.role_send` | listener, Dispatch | `path` (`publish`, `send`, `core_lane`, `role_service` or `outbox`), `role`, `caller_class`, `caller`; for `outbox` also `event_id`, `role_route` and `actor` |
 | `envoy.jetstream_api_error` | all four | `family`, `code`, `caller` |
 
 ### Delivery outcomes
@@ -1949,12 +1949,17 @@ Each line's `path` names its place:
 
 - `core_lane`: the role lane of core NATS (`writeCoreLaneRoleSend`), before the listener ends a message whose subject is malformed or holds a wildcard (`endsUnlessConcrete`).
 
+- `role_service`: a send that the role service hands over to the listener on NATS (`rolePass.publish`), after the listener has read its caller and its role topic and before it checks the rest.
+  A hand-over that names no role topic or no caller that may send writes no line, and neither does one that the listener answers as busy.
+  Two hand-overs of Dispatch's write none here, since another line counts them (`countedElsewhere`): an event of its outbox has the `outbox` line, and a later attempt of a post that Dispatch keeps again has the line of its first send.
+
 - `outbox`: Dispatch's outbox (`internal/dispatch/outbox`), for each role route it works out for an event.
 
 The line names the role, the caller class and the caller.
-On the publish route and the core lane, the role is the one that the message's topic names; a topic that is malformed or holds a wildcard names none, and the line holds the claim key of the topic's text after `notifications.role.`.
+On the publish route, the core lane and a hand-over, the role is the one that the message's topic names; a topic that is malformed or holds a wildcard names none, and the line holds the claim key of the topic's text after `notifications.role.`.
 That key leaves out the default project's `_.` before a single token, as a role's own name does, so `_.*` is `*`, and keeps it before more than one, as in `_.foo.bar`.
 The listener takes the class from the credential (`roleSendCaller`): a Legion daemon's broker token is `daemon` and any other broker token `session`, each naming its session; Dispatch's verified principal is `dispatch` and any other verified principal `service`, each naming itself; the shared token is `shared_token`; any other credential is `other`; and a send on the core lane, which proves no caller, is `core_unverified`.
+A hand-over has the caller that the role service verified: a session is `session`, a Legion daemon `daemon` and Dispatch `dispatch`.
 Where the class is `shared_token`, `core_unverified` or `other`, the caller is the envelope's unverified source session.
 A request that the route refuses before it reads a topic, such as an unreadable body or a wrong method, is no role send, and neither is a marked send to the role's holder, which goes on as an ordinary send.
 A kept lane's later walk of the send (`walkKeptRole`) writes no second line.
