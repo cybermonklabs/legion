@@ -2,8 +2,9 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"net/http"
-	"runtime"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"testing"
@@ -15,77 +16,131 @@ import (
 // TestAHandoffChecksTheLegacyEndAgainAfterItsLastReadWaitsForTheDatabase: a call on a legacy
 // owner's connection that presented a Pod proof, whose handoff, once the transport holds the
 // connection to the origin, has checked the recipient when a holder takes every connection of the
-// broker's pool, so the handoff's last read of the grants waits for one. The legacy owner's hard
-// end passes while it waits; then the holder lets the pool go. The call must send nothing to the
-// origin and answer 407 GRANT_NOT_LIVE: the last read comes after the recipient check, and the hard
-// end is the proxy's own clock, which no read of the database checks.
+// broker's pool, so the handoff's last read of the grants finds none (handoffPastAFullPool). The
+// legacy owner's hard end passes while the handoff waits for a connection; then the holder lets the
+// pool go. The call must send nothing to the origin and answer 407 GRANT_NOT_LIVE: the hard end is
+// the proxy's own clock, which no read of the database checks.
 func TestAHandoffChecksTheLegacyEndAgainAfterItsLastReadWaitsForTheDatabase(t *testing.T) {
-	grants := &handoffGrants{}
-	b := newHandoffBroker(t, grants, "h2", "pool_max_conns=3")
-	grants.until = b.clock.Now().Add(time.Second)
-	_, password, held := b.grantOf(t, heldName)
-	client := clientWithProxyProof(t, b.rig, listenForProxyProof(t, b.rig), password, fixturePodProof)
-	t.Cleanup(client.CloseIdleConnections)
-	var mu sync.Mutex
-	var releases []func()
-	letGo := func() {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, release := range releases {
-			release()
-		}
-		releases = nil
-	}
-	t.Cleanup(letGo)
-	took := make(chan error, 1)
-	done := b.heldAtTheDial(t, client, held, func() {
-		takeThePool := func() {
-			pool := b.st.Pool
-			for pool.Stat().AcquiredConns() < pool.Stat().MaxConns() {
-				conn, err := pool.Acquire(t.Context())
-				if err != nil {
-					took <- err
-					return
-				}
-				mu.Lock()
-				releases = append(releases, conn.Release)
-				mu.Unlock()
-			}
-			took <- nil
-		}
-		grants.afterRead.Store(&takeThePool)
-	})
-	var early called
-	var err error
-	if read := testwait.Until(t, "the handoff to check the recipient after the dial, or the call to answer", func() (bool, bool) {
-		select {
-		case err = <-took:
-			return true, true
-		case early = <-done:
-			return false, true
-		default:
-			return false, false
-		}
-	}); !read {
-		t.Fatalf("the call answered %s before its handoff checked the recipient after the dial; want it checked there", outcomeOf(early))
-	}
-	if err != nil {
-		t.Fatalf("take every connection of the broker's pool: %v", err)
-	}
-	if waiting := testwait.Until(t, "the handoff's last read to wait for a connection of the pool, or the call to answer", func() (bool, bool) {
-		select {
-		case early = <-done:
-			return false, true
-		default:
-		}
-		return true, aGoroutineIn("requests.(*Machine).grantsUnheldLive(", "pgxpool.(*Pool).Acquire(")
-	}); !waiting {
-		t.Fatalf("the call answered %s while the broker's pool had no connection for the handoff's last read; want that read to wait for one", outcomeOf(early))
-	}
-	b.clock.Advance(time.Second)
-	letGo()
-	outcome := testwait.Receive(t, "the call whose handoff waited for the pool", done)
+	b, outcome := handoffPastAFullPool(t, true)
 	b.requireHandoff(t, outcome, 0, "h2", heldRealValue, http.StatusProxyAuthRequired, codeGrantNotLive)
+}
+
+// TestAHandoffChecksTheManagedPodAgainAfterItWaitsForThePool: a managed Pod's call whose handoff,
+// once the transport holds the connection to the origin, has checked the recipient when a holder
+// takes every connection of the broker's pool, so the handoff's last read of the grants finds none
+// (handoffPastAFullPool). The Pod is replaced while the handoff waits for a connection; then the
+// holder lets the pool go. The call must send nothing to the origin and answer 403
+// MANAGED_POD_UNVERIFIED: the handoff waits for the connection outside its last read and checks the
+// recipient again once it has one.
+func TestAHandoffChecksTheManagedPodAgainAfterItWaitsForThePool(t *testing.T) {
+	b, outcome := handoffPastAFullPool(t, false)
+	b.requireHandoff(t, outcome, 0, "h2", heldRealValue, http.StatusForbidden, "MANAGED_POD_UNVERIFIED")
+}
+
+const handoffPoolLabel = "handoff"
+
+func handoffPastAFullPool(t *testing.T, legacy bool) (*handoffBroker, called) {
+	var b *handoffBroker
+	var outcome called
+	pprof.Do(t.Context(), pprof.Labels(handoffPoolLabel, t.Name()), func(context.Context) {
+		grants := &handoffGrants{managed: !legacy}
+		b = newHandoffBroker(t, grants, "h2", "pool_max_conns=3")
+		if legacy {
+			grants.until = b.clock.Now().Add(time.Second)
+		}
+		_, password, held := b.grantOf(t, heldName)
+		client := clientWithProxyProof(t, b.rig, listenForProxyProof(t, b.rig), password, fixturePodProof)
+		t.Cleanup(client.CloseIdleConnections)
+		var mu sync.Mutex
+		var releases []func()
+		letGo := func() {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, release := range releases {
+				release()
+			}
+			releases = nil
+		}
+		t.Cleanup(letGo)
+		took := make(chan error, 1)
+		done := b.heldAtTheDial(t, client, held, func() {
+			takeThePool := func() {
+				pool := b.st.Pool
+				for pool.Stat().AcquiredConns() < pool.Stat().MaxConns() {
+					conn, err := pool.Acquire(t.Context())
+					if err != nil {
+						took <- err
+						return
+					}
+					mu.Lock()
+					releases = append(releases, conn.Release)
+					mu.Unlock()
+				}
+				took <- nil
+			}
+			grants.afterRead.Store(&takeThePool)
+		})
+		var early called
+		var err error
+		if read := testwait.Until(t, "the handoff to check the recipient after the dial, or the call to answer", func() (bool, bool) {
+			select {
+			case err = <-took:
+				return true, true
+			case early = <-done:
+				return false, true
+			default:
+				return false, false
+			}
+		}); !read {
+			t.Fatalf("the call answered %s before its handoff checked the recipient after the dial; want it checked there", outcomeOf(early))
+		}
+		if err != nil {
+			t.Fatalf("take every connection of the broker's pool: %v", err)
+		}
+		if waiting := testwait.Until(t, "the handoff to wait for a connection of the pool, or the call to answer", func() (bool, bool) {
+			select {
+			case early = <-done:
+				return false, true
+			default:
+			}
+			return true, handoffWaitsForThePool(t, false)
+		}); !waiting {
+			t.Fatalf("the call answered %s while the broker's pool had no connection for its handoff; want the handoff to wait for one", outcomeOf(early))
+		}
+		outside := false
+		for until := testwait.Now().Add(5 * time.Second); !outside && testwait.Now().Before(until); {
+			if outside = handoffWaitsForThePool(t, true); !outside {
+				testwait.Pause(10 * time.Millisecond)
+			}
+		}
+		if !outside {
+			t.Errorf("the handoff waited for a connection of the broker's pool inside its last read of the grants; want it to wait outside that read, so it checks the recipient again once it has one")
+		}
+		if legacy {
+			b.clock.Advance(time.Second)
+		} else {
+			grants.replaced.Store(true)
+		}
+		letGo()
+		outcome = testwait.Receive(t, "the call whose handoff waited for the pool", done)
+	})
+	return b, outcome
+}
+
+func handoffWaitsForThePool(t *testing.T, outside bool) bool {
+	t.Helper()
+	var profile strings.Builder
+	if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+		t.Fatalf("read the goroutines' stacks: %v", err)
+	}
+	label := fmt.Sprintf("%q:%q", handoffPoolLabel, t.Name())
+	for _, goroutines := range strings.Split(profile.String(), "\n\n") {
+		if strings.Contains(goroutines, label) && strings.Contains(goroutines, "requests.(*Machine).AirlockHandoffLive+") &&
+			strings.Contains(goroutines, "pgxpool.(*Pool).Acquire+") && !(outside && strings.Contains(goroutines, "requests.(*Machine).grantsUnheldLive+")) {
+			return true
+		}
+	}
+	return false
 }
 
 // TestAHandoffWaitsForNoLockInItsLastReadOfTheGrants: a call on a legacy owner's connection that
@@ -169,24 +224,4 @@ func TestAHandoffWaitsForNoLockInItsLastReadOfTheGrants(t *testing.T) {
 	}
 	outcome := testwait.Receive(t, "the call whose handoff waited for the lock", done)
 	b.requireHandoff(t, outcome, 0, "h2", heldRealValue, http.StatusProxyAuthRequired, codeGrantNotLive)
-}
-
-// aGoroutineIn reports whether one goroutine of this process is inside both named functions: how
-// a row reads where a call it cannot see waits.
-func aGoroutineIn(inner, outer string) bool {
-	buf := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-	for _, stack := range strings.Split(string(buf), "\n\n") {
-		if strings.Contains(stack, inner) && strings.Contains(stack, outer) {
-			return true
-		}
-	}
-	return false
 }

@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -1157,9 +1158,12 @@ type legacyTokenScene struct {
 	reads                    atomic.Int32
 	givenBack, wrongGiveBack atomic.Int32
 	afterRead                atomic.Pointer[func()]
+	hardEndPassed            atomic.Pointer[func() bool]
 	capture                  *logtest.Recorder
 	enrollment, grant        string
 }
+
+const legacyTokenReleaseLabel = "release"
 
 type legacyTokenAnswer struct {
 	release Release
@@ -1237,7 +1241,7 @@ func newLegacyTokenScene(t *testing.T, beforeAnswer func(int32), params ...strin
 	})
 	m.Persons.Persons = &podperson.Persons{
 		Issuer: "central", Audiences: []string{audience}, Rosters: map[string]string{"engineering": roster},
-		Domain: "example.com", Groups: groups, Now: s.fixed.Now,
+		Domain: "example.com", Groups: groups, Now: s.now,
 		Workers: map[string]podperson.ManagedWorker{"central": {
 			Settings: podperson.ManagedSettings{Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutover},
 			Worker:   &podperson.APIServer{URL: worker.URL, HTTP: worker.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: workerReader})},
@@ -1253,13 +1257,30 @@ func newLegacyTokenScene(t *testing.T, beforeAnswer func(int32), params ...strin
 	return s
 }
 
+func (s *legacyTokenScene) now() time.Time {
+	if passed := s.hardEndPassed.Load(); passed != nil && (*passed)() {
+		return s.hardEnd
+	}
+	return s.fixed.Now()
+}
+
 func (s *legacyTokenScene) release(t *testing.T) <-chan legacyTokenAnswer {
 	done := make(chan legacyTokenAnswer, 1)
-	go func() {
-		release, err := s.m.Values(t.Context(), s.grant, s.enrollment, ReleaseCall{PodToken: legacyTokenPodProof})
+	go pprof.Do(t.Context(), pprof.Labels(legacyTokenReleaseLabel, t.Name()), func(ctx context.Context) {
+		release, err := s.m.Values(ctx, s.grant, s.enrollment, ReleaseCall{PodToken: legacyTokenPodProof})
 		done <- legacyTokenAnswer{release, err}
-	}()
+	})
 	return done
+}
+
+func (s *legacyTokenScene) conn(t *testing.T) *pgx.Conn {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(t.Context(), s.m.Store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("open a connection outside the broker's pool: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
 }
 
 func (s *legacyTokenScene) waitsBehind(t *testing.T, held <-chan pgx.Tx, done <-chan legacyTokenAnswer, what string) pgx.Tx {
@@ -1397,19 +1418,25 @@ func TestATokenConfirmWaitChecksTheLegacyPodAgain(t *testing.T) {
 // ErrGrantNotLive, writes no grant.used row, logs no released line, gives the token back and
 // clears the reservation. In the fifth row no lock is held: the token's confirmation runs on until
 // the grant has ended, and the release refuses the same way, since grant.used is written only while
-// the grant is live. In the last row the broker's pool has no free connection once the release has
-// read the Pod for the last time, so its audit transaction waits for one while the legacy owner's
-// hard deadline passes, and the release refuses the same way, since its audit transaction reads that
-// deadline again once it holds a connection.
+// the grant is live. In the two pool rows the broker's pool has no free connection once the release
+// has read the Pod for the last time, while the legacy owner's hard deadline passes or the Pod is
+// replaced by one of the same name: the release waits for a connection outside its audit
+// transaction, checks the recipient again once it has one, and refuses the same way. In the short
+// lock row a SHARE lock of the audit table holds the grant.used insert for less than the audit
+// transaction's lock_timeout, and the legacy owner's hard deadline passes while it waits: the
+// release refuses the same way, since it reads the deadline again after that insert. In the last
+// row an open ALTER SEQUENCE of the audit ids holds the insert's id: the release tries its audit no
+// more while it waits for the ids, and hands the token over once they are free.
 func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 	t.Parallel()
 	const (
 		tokenTable = `lock table google_account_live_tokens in share mode`
 		auditTable = `lock table audit in share mode`
+		auditIDs   = `alter sequence audit_id_seq increment by 1`
 	)
 	for _, c := range []struct {
-		name, hold                         string
-		end, replace, deadline, slow, pool bool
+		name, hold                                          string
+		end, replace, deadline, slow, pool, short, sequence bool
 	}{
 		{name: "token update, grant end", hold: tokenTable, end: true},
 		{name: "audit insert, original pod", hold: auditTable},
@@ -1417,11 +1444,17 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 		{name: "audit insert, legacy hard deadline", hold: auditTable, deadline: true},
 		{name: "slow token update, grant end", end: true, slow: true},
 		{name: "pool checkout, legacy hard deadline", deadline: true, pool: true},
+		{name: "pool checkout, same name replacement", replace: true, pool: true},
+		{name: "short audit lock, legacy hard deadline", deadline: true, short: true},
+		{name: "audit id sequence, original pod", hold: auditIDs, sequence: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			var s *legacyTokenScene
 			var minted atomic.Bool
+			var readsAtMint atomic.Int32
+			var shortHolder *pgx.Conn
+			shortHeld := make(chan error, 1)
 			held := make(chan pgx.Tx, 1)
 			var params []string
 			if c.pool {
@@ -1432,7 +1465,21 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 					return
 				}
 				minted.Store(true)
+				readsAtMint.Store(s.reads.Load())
 				ctx := context.Background()
+				if c.short {
+					for _, statement := range []string{`begin`, auditTable} {
+						if _, err := shortHolder.Exec(ctx, statement); err != nil {
+							t.Errorf("hold the audit table for the release's insert: %v", err)
+							return
+						}
+					}
+					go func() {
+						_, err := shortHolder.Exec(context.Background(), passTheHardEndInTheWait, pgx.QueryExecModeSimpleProtocol)
+						shortHeld <- err
+					}()
+					return
+				}
 				if c.end {
 					if _, err := s.m.Store.Pool.Exec(ctx, `update grants set expires_at=clock_timestamp()+interval '3 seconds' where id=$1`, s.grant); err != nil {
 						t.Errorf("shorten the grant: %v", err)
@@ -1487,6 +1534,24 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 				}
 				s.afterRead.Store(&takeThePool)
 			}
+			if c.short {
+				if _, err := s.m.Store.Pool.Exec(t.Context(), `create sequence hard_end_passed`); err != nil {
+					t.Fatalf("make the mark of the legacy owner's hard end: %v", err)
+				}
+				gate := s.conn(t)
+				var gateMu sync.Mutex
+				passed := func() bool {
+					gateMu.Lock()
+					defer gateMu.Unlock()
+					var called bool
+					if err := gate.QueryRow(context.Background(), `select is_called from hard_end_passed`).Scan(&called); err != nil {
+						t.Errorf("read whether the legacy owner's hard end has passed: %v", err)
+					}
+					return called
+				}
+				s.hardEndPassed.Store(&passed)
+				shortHolder = s.conn(t)
+			}
 			if c.slow {
 				for _, statement := range []string{
 					`create sequence slow_confirm_done`,
@@ -1507,6 +1572,7 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 				}
 			}
 			done := s.release(t)
+			var lookups int32
 			if c.pool {
 				var early *legacyTokenAnswer
 				var err error
@@ -1526,22 +1592,45 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 				if err != nil {
 					t.Fatalf("take every connection of the broker's pool: %v", err)
 				}
-				if waiting := testwait.Until(t, "the release audit to wait for a connection of the pool, or the release to answer", func() (bool, bool) {
+				if waiting := testwait.Until(t, "the release to wait for a connection of the pool, or answer", func() (bool, bool) {
 					select {
 					case a := <-done:
 						early = &a
 						return false, true
 					default:
 					}
-					return true, aGoroutineWaitsIn("requests.(*Machine).auditGrantUsed(", "pgxpool.(*Pool).Acquire(")
+					return true, releaseWaitsForThePool(t, false)
 				}); !waiting {
-					t.Fatalf("the release answered %v while the pool had no connection for its audit; want the audit to wait for one", early.err)
+					t.Fatalf("the release answered %v while the pool had no connection for it; want it to wait for one", early.err)
 				}
-				s.fixed.Set(s.hardEnd)
+				outside := false
+				for until := testwait.Now().Add(5 * time.Second); !outside && testwait.Now().Before(until); {
+					if outside = releaseWaitsForThePool(t, true); !outside {
+						testwait.Pause(10 * time.Millisecond)
+					}
+				}
+				if !outside {
+					t.Errorf("the release waited for a connection of the pool inside its audit transaction")
+				}
+				lookups = s.reads.Load()
+				if c.replace {
+					s.replaced.Store(true)
+				} else {
+					s.fixed.Set(s.hardEnd)
+				}
 				letGo()
 			}
-			var lookups int32
-			if c.hold != "" {
+			if c.sequence {
+				tx := s.waitsBehind(t, held, done, "the held audit ids")
+				tries := s.reads.Load()
+				testwait.Span(t, time.Second, "no event marks a release's next try of its audit, so the row counts the recipient checks each try begins with over a span")
+				if more := s.reads.Load() - tries; more != 0 {
+					t.Errorf("the release checked its recipient %d more times while ALTER SEQUENCE held the audit ids; want it to wait for them once, outside its audit transaction", more)
+				}
+				if err := tx.Commit(t.Context()); err != nil {
+					t.Fatalf("free the audit ids: %v", err)
+				}
+			} else if c.hold != "" {
 				tx := s.waitsBehind(t, held, done, "the held table lock")
 				pid := tx.Conn().PgConn().PID()
 				outside := false
@@ -1579,6 +1668,14 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 				}
 			}
 			got := testwait.Receive(t, "the release to answer", done)
+			if c.short {
+				if err := testwait.Receive(t, "the short hold of the audit table to end", shortHeld); err != nil {
+					t.Fatalf("hold the audit table until the release's insert waits for it: %v", err)
+				}
+				if checks := s.reads.Load() - readsAtMint.Load(); checks != 2 {
+					t.Fatalf("the release checked its recipient %d times after its mint; want 2, so its grant.used insert waited for the short hold of the audit table for less than its lock_timeout and was tried once", checks)
+				}
+			}
 			if c.slow {
 				var ran bool
 				if err := s.m.Store.Pool.QueryRow(t.Context(), `select is_called from slow_confirm_done`).Scan(&ran); err != nil {
@@ -1596,18 +1693,28 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 	}
 }
 
-func aGoroutineWaitsIn(inner, outer string) bool {
-	buf := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
-		}
-		buf = make([]byte, 2*len(buf))
+const passTheHardEndInTheWait = `do $$
+begin
+	loop
+		if exists (select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))) then
+			perform nextval('hard_end_passed');
+			return;
+		end if;
+		exit when clock_timestamp() > statement_timestamp() + interval '1 minute';
+		perform pg_sleep(0.0005);
+	end loop;
+end $$; commit`
+
+func releaseWaitsForThePool(t *testing.T, outside bool) bool {
+	t.Helper()
+	var profile strings.Builder
+	if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+		t.Fatalf("read the goroutines' stacks: %v", err)
 	}
-	for _, stack := range strings.Split(string(buf), "\n\n") {
-		if strings.Contains(stack, inner) && strings.Contains(stack, outer) {
+	label := fmt.Sprintf("%q:%q", legacyTokenReleaseLabel, t.Name())
+	for _, goroutines := range strings.Split(profile.String(), "\n\n") {
+		if strings.Contains(goroutines, label) && strings.Contains(goroutines, "requests.(*Machine).auditRelease+") &&
+			strings.Contains(goroutines, "pgxpool.(*Pool).Acquire+") && !(outside && strings.Contains(goroutines, "requests.(*Machine).auditGrantUsed+")) {
 			return true
 		}
 	}
