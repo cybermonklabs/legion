@@ -1,6 +1,6 @@
 # nats-session-path-login-ready-before-it-joined: a copy that waits for its tables says that it is ready 10 seconds after its start, so the rollout ends the copies that serve.
 # package: ./cmd/cipherd/
-# must fail: TestAChangeOfTheTablesKeepsNoSessionOut/1-silent-before-the-change-is-sent
+# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase/1-silent-before-the-change-is-sent
 --- a/packages/envoy/cmd/cipherd/natscallout_boot.go
 +++ b/packages/envoy/cmd/cipherd/natscallout_boot.go
 @@ -6,6 +6,7 @@
