@@ -503,9 +503,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			if !current.RunsNothing() {
 				return nil
 			}
-			if err := m.Retree(ctx, tree); err != nil {
-				return err
-			}
 		}
 	}
 	held, err := w.bootStore.TaskClaimLaunches(ctx, worker)
