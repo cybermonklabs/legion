@@ -68,7 +68,7 @@ func login(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
 		return fmt.Errorf("this machine is told of no sign-in client: set %s and %s to the device-flow client a person signs in with",
 			cipherclient.SignInClientIDVar, cipherclient.SignInClientSecretFileVar)
 	}
-	machine, skipped, err := machineSource(ctx, true)
+	machine, skipped, err := machineSourceAt(ctx, base, true)
 	if err != nil {
 		return err
 	}
@@ -290,8 +290,7 @@ func enrollUnderCredential(ctx context.Context, base cipheraddr.Address, key *ec
 	return answer.EnrollmentID, nil
 }
 
-func registerSignInSession(ctx context.Context, record cipherclient.SignInRecord, boxKey *ecdsa.PrivateKey) (cipherclient.SignInRecord, error) {
-	base := brokerBaseURL()
+func registerSignInSession(ctx context.Context, base cipheraddr.Address, store cipherclient.SignInStore, record cipherclient.SignInRecord, boxKey *ecdsa.PrivateKey, bound bool) (cipherclient.SignInRecord, error) {
 	if base.Empty() {
 		return record, fmt.Errorf("%s is required: it names the secrets broker %s's session registers at", brokerURLVar, record.Person)
 	}
@@ -299,10 +298,14 @@ func registerSignInSession(ctx context.Context, record cipherclient.SignInRecord
 	if err != nil {
 		return record, err
 	}
-	if record.EnrollmentID, err = enrollUnderCredential(ctx, base, boxKey, record.Thumbprint, token.CredentialID, record.Person); err != nil {
+	enrollment, err := enrollUnderCredential(ctx, base, boxKey, record.Thumbprint, token.CredentialID, record.Person)
+	if err != nil {
 		return record, err
 	}
-	return record, cipherclient.SignIns(homeGetenv).Write(record)
+	if bound {
+		return store.UpdateBoundEnrollment(record, enrollment)
+	}
+	return store.UpdateEnrollment(record, enrollment)
 }
 
 func tradeSignIn(ctx context.Context, base cipheraddr.Address, record cipherclient.SignInRecord, boxKey *ecdsa.PrivateKey) (*cipherclient.Token, error) {
@@ -313,7 +316,7 @@ func tradeSignIn(ctx context.Context, base cipheraddr.Address, record cipherclie
 	if err != nil {
 		return nil, err
 	}
-	machine, skipped, err := machineSource(ctx, true)
+	machine, skipped, err := machineSourceAt(ctx, base, true)
 	if err != nil {
 		return nil, err
 	}

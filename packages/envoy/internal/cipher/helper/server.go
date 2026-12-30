@@ -5,6 +5,7 @@ package helper
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -602,6 +603,13 @@ func (s *Server) resolveDescendant(peer *Peer, pid int, notASession string) (*Se
 	return sess, Response{}, true
 }
 
+func (s *Server) signerBinding(cur identity) string {
+	if !cur.Confirmed {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(s.Broker.URL.Raw()+"\x00"+cur.RuntimeID+"\x00"+cur.Thumbprint+"\x00"+cur.EnrollmentID)))
+}
+
 func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
 	if method == "" || url == "" {
 		peer.Close()
@@ -621,7 +629,7 @@ func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
 	if err != nil {
 		return Response{Code: CodeSign, Error: err.Error()}
 	}
-	return Response{OK: true, Proof: compact, EnrollmentID: id, RuntimeID: cur.RuntimeID}
+	return Response{OK: true, Proof: compact, EnrollmentID: id, RuntimeID: cur.RuntimeID, SignerBinding: s.signerBinding(cur)}
 }
 
 func (s *Server) signRequest(peer *Peer, pid int, req Request) Response {
@@ -633,14 +641,16 @@ func (s *Server) signRequest(peer *Peer, pid int, req Request) Response {
 	if !ok {
 		return resp
 	}
-	if st := sess.snapshot(); st.EnrollmentID == "" {
+	cur := sess.identity()
+	st := sess.snapshot()
+	if cur.EnrollmentID == "" || st.EnrollmentID != cur.EnrollmentID {
 		return s.notEnrolled(st)
 	}
-	compact, err := record.SignAgentRequest(sess.identity().Key, s.Broker.URL.Raw(), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations, time.Now(), req.SessionLabel)
+	compact, err := record.SignAgentRequest(cur.Key, s.Broker.URL.Raw(), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations, time.Now(), req.SessionLabel)
 	if err != nil {
 		return Response{Code: CodeSign, Error: err.Error()}
 	}
-	return Response{OK: true, RequestObject: compact}
+	return Response{OK: true, RequestObject: compact, SignerBinding: s.signerBinding(cur)}
 }
 
 func (s *Server) signLauncher(peer *Peer, pid int, method, url string) Response {

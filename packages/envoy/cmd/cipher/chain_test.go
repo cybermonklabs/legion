@@ -397,6 +397,181 @@ func TestTheCLIKeepsItsKeyDirSigner(t *testing.T) {
 	}
 }
 
+func TestABoundGrantRejectsAReplacedKeyDirectory(t *testing.T) {
+	t.Parallel()
+	original := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	alternate := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	rig := newChainRig(t, chainBinary(t), original)
+	first, second := t.TempDir(), t.TempDir()
+	writeSessionFiles(t, first, "original-enrollment")
+	writeSessionFiles(t, second, "replacement-enrollment")
+	rig.env["AGENT_SECRETS_KEY_DIR"] = first
+	code, stdout, _ := rig.run("identity", "--source", "--binding")
+	var selected identityBindingReport
+	if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil || selected.Source != "key-dir" {
+		t.Fatalf("the identity probe did not select the launcher: exit %d", code)
+	}
+	binding := strings.Join([]string{selected.Broker, selected.Source, selected.Revision}, ":")
+	use := append([]string{"TEST_KEY", "--identity-binding", binding}, useArgs[1:]...)
+	if code, stdout, _ := rig.run(use...); code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) {
+		t.Fatalf("the matching launcher did not run the command: exit %d", code)
+	}
+	onlyOriginal := func() bool {
+		return slices.Equal(original.requestsSignedBy(), []string{"original-enrollment"}) && len(alternate.requestsSignedBy()) == 0
+	}
+	rig.env["AGENT_SECRETS_KEY_DIR"] = second
+	for _, fixture := range []struct{ broker, reason string }{
+		{alternate.URL(), "the selected broker changed before the broker request"},
+		{original.URL(), "the selected key directory changed before the broker request"},
+	} {
+		rig.env["AGENT_SECRETS_URL"] = fixture.broker
+		code, stdout, stderr := rig.run(use...)
+		if code == 0 || stdout != "" || !strings.Contains(stderr, fixture.reason) || !onlyOriginal() {
+			t.Fatalf("replacement did not refuse with %q before requesting a grant: exit %d", fixture.reason, code)
+		}
+	}
+	rig.env["AGENT_SECRETS_KEY_DIR"] = first
+	writeSessionFiles(t, first, "replacement-enrollment")
+	code, stdout, stderr := rig.run(use...)
+	if code == 0 || stdout != "" || !strings.Contains(stderr, "the selected key directory changed") || !onlyOriginal() {
+		t.Fatalf("replacing the signer at the same path did not refuse before requesting a grant: exit %d", code)
+	}
+
+	writeSessionFiles(t, first, "aliased-enrollment")
+	for _, name := range []string{keyFile, enrollmentFile} {
+		data, err := os.ReadFile(filepath.Join(first, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(second, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "key-dir")
+	if err := os.Symlink(first, link); err != nil {
+		t.Fatal(err)
+	}
+	rig.env["AGENT_SECRETS_KEY_DIR"] = link
+	code, stdout, _ = rig.run("identity", "--source", "--binding")
+	if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil || selected.Source != "key-dir" {
+		t.Fatalf("identity did not bind the linked key directory: exit %d", code)
+	}
+	use[2] = strings.Join([]string{selected.Broker, selected.Source, selected.Revision}, ":")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(second, link); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = rig.run(use...)
+	if code == 0 || stdout != "" || !strings.Contains(stderr, "the selected key directory changed") || !onlyOriginal() {
+		t.Fatalf("repointing the directory link did not refuse before requesting a grant: exit %d", code)
+	}
+}
+
+func TestABoundGrantRejectsAReplacedMachineEnrollment(t *testing.T) {
+	t.Parallel()
+	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	rig := newChainRig(t, chainBinary(t), broker)
+	metadata := rig.withMetadata()
+	rig.writeMachineCacheFixture("original-machine")
+	code, stdout, _ := rig.run("identity", "--source", "--binding")
+	var selected identityBindingReport
+	if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil || selected.Source != "machine" {
+		t.Fatalf("the identity probe did not select the cached machine: exit %d", code)
+	}
+	binding := strings.Join([]string{selected.Broker, selected.Source, selected.Revision}, ":")
+	use := append([]string{"TEST_KEY", "--identity-binding", binding}, useArgs[1:]...)
+	if code, stdout, _ := rig.run(use...); code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) {
+		t.Fatalf("the matching machine did not run the command: exit %d", code)
+	}
+	broker.endEnrollment("original-machine")
+	if code, stdout, stderr := rig.run(use...); code == 0 || stdout != "" ||
+		!strings.Contains(stderr, "the selected machine enrollment is no longer live") {
+		t.Fatalf("the lapsed binding enrolled a new signer or ran the command: exit %d", code)
+	}
+	rig.writeMachineCacheFixture("replacement-machine")
+	code, stdout, stderr := rig.run(use...)
+	signed := broker.requestsSignedBy()
+	if code == 0 || stdout != "" || !strings.Contains(stderr, "the selected machine enrollment changed") ||
+		!slices.Equal(signed, []string{"original-machine", "original-machine"}) {
+		t.Fatalf("the replacement machine did not refuse before the grant: exit %d, request signers %v", code, signed)
+	}
+	if err := os.Remove(filepath.Join(rig.machineCache(), "enrollment")); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := rig.run(use...); code == 0 || stdout != "" ||
+		!strings.Contains(stderr, "the selected machine enrollment changed") ||
+		broker.enrolled() != 0 || len(broker.exchanged()) != 0 || metadata.IdentityRequests() != 0 ||
+		!slices.Equal(broker.requestsSignedBy(), signed) {
+		t.Fatalf("a bound machine enrolled, traded, or contacted the grant endpoint using an unbound signer: exit %d", code)
+	}
+}
+
+func TestAColdMachineCanEnrollWithoutABoundGrant(t *testing.T) {
+	t.Parallel()
+	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+	rig := newChainRig(t, chainBinary(t), broker)
+	metadata := rig.withMetadata()
+	code, stdout, stderr := rig.run("identity", "--source", "--binding")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "there is no machine enrollment to bind") ||
+		broker.enrolled() != 0 || len(broker.exchanged()) != 0 || metadata.IdentityRequests() != 0 {
+		t.Fatalf("the cold identity probe did not refuse without enrollment: exit %d", code)
+	}
+	rig.mustUse()
+	if signed := broker.requestsSignedBy(); broker.enrolled() != 1 ||
+		!slices.Equal(signed, []string{"machine-enrollment-1"}) {
+		t.Fatalf("the ordinary command did not perform first enrollment: grant signers %v", signed)
+	}
+}
+
+func TestABoundGrantChecksTheHelperThatSignsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		changedCall int
+	}{
+		{name: "same-signer", changedCall: -1},
+		{name: "request-object-signer-changes", changedCall: 2},
+		{name: "proof-signer-changes", changedCall: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+			rig := newChainRig(t, chainBinary(t), broker)
+			socket := filepath.Join(shortTempDir(t), "helper.sock")
+			fakeHelperAnswering(t, socket, func(call int) helper.Response {
+				enrollment, binding := "original-helper", "fixture-original"
+				if call == tc.changedCall {
+					enrollment, binding = "replacement-helper", "fixture-replacement"
+				}
+				claims, _ := json.Marshal(map[string]string{"eid": enrollment})
+				return helper.Response{
+					OK: true, Proof: "x." + base64.RawURLEncoding.EncodeToString(claims) + ".x",
+					RequestObject: "fixture-signed-object", SignerBinding: binding,
+				}
+			})
+			rig.env["AGENT_SECRETS_HELPER_SOCK"] = socket
+			code, stdout, _ := rig.run("identity", "--source", "--binding")
+			var selected identityBindingReport
+			if code != 0 || json.Unmarshal([]byte(stdout), &selected) != nil || selected.Source != "helper" {
+				t.Fatalf("the identity probe did not select the helper: exit %d", code)
+			}
+			binding := strings.Join([]string{selected.Broker, selected.Source, selected.Revision}, ":")
+			use := append([]string{"TEST_KEY", "--identity-binding", binding}, useArgs[1:]...)
+			code, stdout, stderr := rig.run(use...)
+			signed := broker.requestsSignedBy()
+			if tc.changedCall >= 0 {
+				if code == 0 || stdout != "" || !strings.Contains(stderr, errHelperSelectionChanged.Error()) || len(signed) != 0 {
+					t.Fatalf("a helper change during signing did not refuse before the grant: exit %d, request signers %v", code, signed)
+				}
+			} else if code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) ||
+				!slices.Equal(signed, []string{"original-helper"}) {
+				t.Fatalf("the matching helper did not issue the grant: exit %d, request signers %v", code, signed)
+			}
+		})
+	}
+}
+
 var useArgs = []string{"TEST_KEY", "--wait", "0s", "--", "sh", "-c", "echo ${#TEST_KEY}"}
 
 func (r *chainRig) use() (code int, stdout, stderr string) {
@@ -1375,11 +1550,25 @@ func writeSignInFixture(t *testing.T, r *chainRig, person string) string {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { endSignInRenewers(t, store.RenewalDir(person)) })
+	t.Cleanup(func() {
+		parent := store.RenewalDir(person)
+		scopes, err := os.ReadDir(parent)
+		if errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("read renewal directories: %v", err)
+		}
+		for _, scope := range scopes {
+			if scope.IsDir() {
+				endSignInRenewers(t, filepath.Join(parent, scope.Name()))
+			}
+		}
+	})
 	return thumbprint
 }
 
-// endSignInRenewers removes the sign-in's renewal directory before the test's directories go, and
+// endSignInRenewers removes the login and broker's renewal directory before the test's directories go, and
 // leaves no sign-in renewer that can add to it. A renewer adds to that directory only while it
 // holds its lock, and a renewer that finds the lock held or gone exits having added nothing, so
 // the cleanup sends SIGTERM to each renewer the directory notes until it holds the lock itself, and

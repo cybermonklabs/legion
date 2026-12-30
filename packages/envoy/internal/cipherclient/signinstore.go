@@ -2,6 +2,7 @@ package cipherclient
 
 import (
 	"crypto/ecdsa"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -9,6 +10,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,8 +40,52 @@ type SignInRecord struct {
 	EnrollmentID string    `json:"enrollment_id,omitempty"`
 	SignedInAt   time.Time `json:"signed_in_at"`
 
-	path string
+	binding SignInBinding
 }
+
+// SignInBinding identifies a selected record and the fields that survive an enrollment renewal.
+type SignInBinding struct {
+	Revision   string `json:"revision"`
+	Lineage    string `json:"lineage"`
+	Enrollment string `json:"enrollment"`
+}
+
+// Binding returns the fingerprints of a record read from the sign-in store.
+func (r SignInRecord) Binding() SignInBinding {
+	return r.binding
+}
+
+func signInDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func bindSignIn(directoryID, name, fileID string, modified time.Time, raw []byte, enrollment string) (SignInBinding, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return SignInBinding{}, err
+	}
+	for field := range fields {
+		if strings.EqualFold(field, "enrollment_id") {
+			delete(fields, field)
+		}
+	}
+	lineage, err := json.Marshal(fields)
+	if err != nil {
+		return SignInBinding{}, err
+	}
+	var enrollmentDigest string
+	if enrollment != "" {
+		enrollmentDigest = signInDigest([]byte(enrollment))
+	}
+	return SignInBinding{
+		Revision:   signInDigest(fmt.Appendf(nil, "%q:%q:%s:%d:%s", directoryID, name, fileID, modified.UnixNano(), signInDigest(raw))),
+		Lineage:    signInDigest(fmt.Appendf(nil, "%q:%q:%s", directoryID, name, lineage)),
+		Enrollment: enrollmentDigest,
+	}, nil
+}
+
+var errSignInChanged = errors.New("the selected sign-in changed while registering its session")
 
 func (r SignInRecord) Key() (*ecdsa.PrivateKey, error) {
 	block, _ := pem.Decode([]byte(r.BoxKey))
@@ -60,36 +107,162 @@ type SignInStore struct {
 	Dir string
 }
 
-func (s SignInStore) Path(person string) string {
+func signInFileName(person string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(person))))
-	return filepath.Join(s.Dir, hex.EncodeToString(sum[:])+".json")
+	return hex.EncodeToString(sum[:]) + ".json"
+}
+
+func (s SignInStore) Path(person string) string {
+	return filepath.Join(s.Dir, signInFileName(person))
 }
 
 func (s SignInStore) RenewalDir(person string) string {
 	return strings.TrimSuffix(s.Path(person), ".json") + ".renewal"
 }
 
-func (s SignInStore) Write(record SignInRecord) error {
+type signInDirectory struct {
+	root *os.Root
+	id   string
+}
+
+func openSignInDirectory(root *os.Root) (signInDirectory, error) {
+	file, err := root.Open(".")
+	if err != nil {
+		return signInDirectory{}, fmt.Errorf("open %s to identify it: %w", SignInStoreName, redact.File(err))
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return signInDirectory{}, fmt.Errorf("stat %s to identify it: %w", SignInStoreName, redact.File(err))
+	}
+	id, err := signInFileID(file, info)
+	if err != nil {
+		return signInDirectory{}, fmt.Errorf("identify %s: %w", SignInStoreName, redact.File(err))
+	}
+	return signInDirectory{root: root, id: id}, nil
+}
+
+func (s SignInStore) whileWriteLocked(write func(signInDirectory) error) error {
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return fmt.Errorf("make %s: %w", SignInStoreName, redact.File(err))
 	}
-	if err := os.Chmod(s.Dir, 0o700); err != nil {
+	root, err := os.OpenRoot(s.Dir)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", SignInStoreName, redact.File(err))
+	}
+	defer root.Close()
+	if err := root.Chmod(".", 0o700); err != nil {
 		return fmt.Errorf("hold %s to this person's own user: %w", SignInStoreName, redact.File(err))
 	}
+	lock, err := root.OpenFile(".record-write-lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("open the write lock in %s: %w", SignInStoreName, redact.File(err))
+	}
+	defer lock.Close()
+	if err := lockSignInFile(lock); err != nil {
+		return fmt.Errorf("lock %s for a write: %w", SignInStoreName, redact.File(err))
+	}
+	dir, err := openSignInDirectory(root)
+	if err != nil {
+		return err
+	}
+	return write(dir)
+}
+
+func (s SignInStore) Write(record SignInRecord) error {
+	return s.whileWriteLocked(func(dir signInDirectory) error {
+		return dir.write(record)
+	})
+}
+
+// UpdateEnrollment stores a renewed enrollment only while the same login still holds.
+func (s SignInStore) UpdateEnrollment(prior SignInRecord, enrollment string) (SignInRecord, error) {
+	return s.updateEnrollment(prior, enrollment, false)
+}
+
+// UpdateBoundEnrollment stores an enrollment while the exact selected record still holds.
+func (s SignInStore) UpdateBoundEnrollment(prior SignInRecord, enrollment string) (SignInRecord, error) {
+	return s.updateEnrollment(prior, enrollment, true)
+}
+
+func (s SignInStore) updateEnrollment(prior SignInRecord, enrollment string, bound bool) (SignInRecord, error) {
+	if prior.binding.Lineage == "" || enrollment == "" {
+		return SignInRecord{}, errSignInChanged
+	}
+	var renewed SignInRecord
+	err := s.whileWriteLocked(func(dir signInDirectory) error {
+		records, err := dir.list()
+		if err != nil {
+			return err
+		}
+		current, err := chooseSignIn(records, prior.Person)
+		if err != nil {
+			return err
+		}
+		if prior.binding.Lineage != current.binding.Lineage || (bound && prior.binding.Revision != current.binding.Revision) {
+			return errSignInChanged
+		}
+		current.EnrollmentID = enrollment
+		if err := dir.write(current); err != nil {
+			return err
+		}
+		renewed, err = dir.read(signInFileName(current.Person))
+		return err
+	})
+	return renewed, err
+}
+
+func (s signInDirectory) write(record SignInRecord) error {
 	raw, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(s.Path(record.Person), append(raw, '\n')); err != nil {
+	if err := s.writeFileAtomic(signInFileName(record.Person), append(raw, '\n')); err != nil {
 		return fmt.Errorf("keep %s's sign-in in %s: %w", record.Person, SignInStoreName, redact.File(err))
 	}
 	return nil
 }
 
 func (s SignInStore) Read(path string) (SignInRecord, error) {
-	raw, err := os.ReadFile(path)
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return SignInRecord{}, fmt.Errorf("locate a sign-in in %s: %w", SignInStoreName, redact.File(err))
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return SignInRecord{}, fmt.Errorf("open the directory of a sign-in in %s: %w", SignInStoreName, redact.File(err))
+	}
+	defer root.Close()
+	dir, err := openSignInDirectory(root)
+	if err != nil {
+		return SignInRecord{}, err
+	}
+	return dir.read(filepath.Base(path))
+}
+
+func (s signInDirectory) read(name string) (SignInRecord, error) {
+	file, err := s.root.Open(name)
+	if err != nil {
+		return SignInRecord{}, fmt.Errorf("open a sign-in in %s: %w", SignInStoreName, redact.File(err))
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return SignInRecord{}, fmt.Errorf("stat a sign-in in %s: %w", SignInStoreName, redact.File(err))
+	}
+	if !info.Mode().IsRegular() {
+		return SignInRecord{}, fmt.Errorf("a sign-in in %s is not a regular file", SignInStoreName)
+	}
+	raw, err := io.ReadAll(file)
 	if err != nil {
 		return SignInRecord{}, fmt.Errorf("read a sign-in in %s: %w", SignInStoreName, redact.File(err))
+	}
+	named, err := s.root.Stat(name)
+	if err != nil {
+		return SignInRecord{}, fmt.Errorf("stat the selected sign-in in %s: %w", SignInStoreName, redact.File(err))
+	}
+	if !os.SameFile(info, named) || info.Size() != named.Size() || !info.ModTime().Equal(named.ModTime()) {
+		return SignInRecord{}, errors.New("the selected sign-in changed while it was read")
 	}
 	var record SignInRecord
 	if json.Unmarshal(raw, &record) != nil {
@@ -98,15 +271,35 @@ func (s SignInStore) Read(path string) (SignInRecord, error) {
 	if record.Person == "" || record.RefreshToken == "" || record.BoxKey == "" {
 		return SignInRecord{}, WithHint(fmt.Errorf("a sign-in in %s names no person, no refresh token or no box key", SignInStoreName), FailureNoSignIn)
 	}
-	record.path = path
+	id, err := signInFileID(file, info)
+	if err != nil {
+		return SignInRecord{}, fmt.Errorf("identify a sign-in in %s: %w", SignInStoreName, redact.File(err))
+	}
+	record.binding, err = bindSignIn(s.id, name, id, info.ModTime(), raw, record.EnrollmentID)
+	if err != nil {
+		return SignInRecord{}, fmt.Errorf("could not identify a sign-in record in %s", SignInStoreName)
+	}
 	return record, nil
 }
 
 func (s SignInStore) List() ([]SignInRecord, error) {
-	entries, err := os.ReadDir(s.Dir)
+	root, err := os.OpenRoot(s.Dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", SignInStoreName, redact.File(err))
+	}
+	defer root.Close()
+	dir, err := openSignInDirectory(root)
+	if err != nil {
+		return nil, err
+	}
+	return dir.list()
+}
+
+func (s signInDirectory) list() ([]SignInRecord, error) {
+	entries, err := fs.ReadDir(s.root.FS(), ".")
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", SignInStoreName, redact.File(err))
 	}
@@ -115,9 +308,12 @@ func (s SignInStore) List() ([]SignInRecord, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		record, err := s.Read(filepath.Join(s.Dir, entry.Name()))
+		record, err := s.read(entry.Name())
 		if err != nil {
 			return nil, err
+		}
+		if entry.Name() != signInFileName(record.Person) {
+			return nil, fmt.Errorf("a sign-in record has an unexpected file name in %s", SignInStoreName)
 		}
 		records = append(records, record)
 	}
@@ -130,15 +326,26 @@ func (s SignInStore) Choose(person string) (SignInRecord, error) {
 	if err != nil {
 		return SignInRecord{}, err
 	}
+	return chooseSignIn(records, person)
+}
+
+func chooseSignIn(records []SignInRecord, person string) (SignInRecord, error) {
 	person = strings.ToLower(strings.TrimSpace(person))
 	switch {
 	case len(records) == 0:
 		return SignInRecord{}, ErrNoSignIn
 	case person != "":
+		var match SignInRecord
 		for _, record := range records {
 			if strings.EqualFold(record.Person, person) {
-				return record, nil
+				if match.Person != "" {
+					return SignInRecord{}, fmt.Errorf("more than one record matches the selected person in %s", SignInStoreName)
+				}
+				match = record
 			}
+		}
+		if match.Person != "" {
+			return match, nil
 		}
 		return SignInRecord{}, WithHint(fmt.Errorf("%s names nobody signed in on this machine; signed in here: %s",
 			PersonVar, namesOf(records)), FailureNoSignIn)
@@ -158,12 +365,12 @@ func namesOf(records []SignInRecord) string {
 	return strings.Join(names, ", ")
 }
 
-func writeFileAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+func (s signInDirectory) writeFileAtomic(name string, data []byte) error {
+	tmp, tmpName, err := s.createTemp(name)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer s.root.Remove(tmpName)
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
@@ -175,5 +382,16 @@ func writeFileAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return s.root.Rename(tmpName, name)
+}
+
+func (s signInDirectory) createTemp(name string) (*os.File, string, error) {
+	for range 10 {
+		tmpName := "." + name + "." + rand.Text()
+		tmp, err := s.root.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if !errors.Is(err, os.ErrExist) {
+			return tmp, tmpName, err
+		}
+	}
+	return nil, "", os.ErrExist
 }

@@ -6,11 +6,15 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func storeFor(t *testing.T) SignInStore {
@@ -119,6 +123,222 @@ func TestMoreThanOneSignInIsRefusedUntilToldWhich(t *testing.T) {
 	_, err = store.Choose("mallory@example.com")
 	if err == nil || !strings.Contains(err.Error(), SignInCommand) {
 		t.Fatalf("Choose of someone not signed in here = %v, want a refusal naming %s", err, SignInCommand)
+	}
+}
+
+func TestTwoFilesForOnePersonDoNotChooseASigner(t *testing.T) {
+	t.Parallel()
+	const person = "ada@example.com"
+	store := storeFor(t)
+	if err := store.Write(signedIn(t, person)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(store.Path(person))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "duplicate.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, selector := range []string{"", "ADA@example.com"} {
+		if _, err := store.Choose(selector); err == nil {
+			t.Fatal("the store chose a sign-in despite a second file for the same person")
+		}
+	}
+}
+
+func TestTwoCanonicalFilesThatMatchOneSelectorDoNotChooseASigner(t *testing.T) {
+	t.Parallel()
+	store := storeFor(t)
+	for _, person := range []string{"s@example.com", "ſ@example.com"} {
+		if err := store.Write(signedIn(t, person)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if records, err := store.List(); err != nil || len(records) != 2 {
+		t.Fatalf("list the two canonical files: found %d, error %v", len(records), err)
+	}
+	if _, err := store.Choose("s@example.com"); err == nil || !strings.Contains(err.Error(), "more than one record") {
+		t.Fatalf("choose a selector that matches both records: %v", err)
+	}
+}
+
+func TestRenewalsThatStartedWithTheSameLoginCanBothComplete(t *testing.T) {
+	t.Parallel()
+	store := storeFor(t)
+	record := signedIn(t, "ada@example.com")
+	record.EnrollmentID = "lapsed"
+	if err := store.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := store.Choose(record.Person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enrollment := range []string{"first-renewal", "second-renewal"} {
+		renewed, err := store.UpdateEnrollment(prior, enrollment)
+		if err != nil || renewed.EnrollmentID != enrollment || renewed.BoxKey != record.BoxKey {
+			t.Fatalf("%s did not renew the same login: %v", enrollment, err)
+		}
+	}
+	current, err := store.Choose(record.Person)
+	if err != nil || current.EnrollmentID != "second-renewal" || current.BoxKey != record.BoxKey {
+		t.Fatalf("the store did not retain the second renewal of the same login: %v", err)
+	}
+}
+
+func TestBoundEnrollmentUpdateKeepsTheRevisionThatWon(t *testing.T) {
+	t.Parallel()
+	store := storeFor(t)
+	record := signedIn(t, "ada@example.com")
+	record.EnrollmentID = "initial"
+	if err := store.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := store.Choose(record.Person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	winner, err := store.UpdateBoundEnrollment(prior, "winner")
+	if err != nil || winner.EnrollmentID != "winner" || winner.Binding().Lineage != prior.Binding().Lineage {
+		t.Fatalf("the selected record did not accept its own enrollment update: %v", err)
+	}
+	if _, err := store.UpdateBoundEnrollment(prior, "stale"); !errors.Is(err, errSignInChanged) {
+		t.Fatalf("the now-stale binding got %v, want a sign-in change refusal", err)
+	}
+	kept, err := store.Choose(record.Person)
+	if err != nil || kept.Binding() != winner.Binding() {
+		t.Fatal("the stale update changed the winning revision")
+	}
+}
+
+func TestSignInRenewalStaysInTheDirectoryItLocked(t *testing.T) {
+	// Not parallel: it observes the blocked renewal in the process's goroutine stacks.
+	record := signedIn(t, "ada@example.com")
+	record.EnrollmentID = "initial"
+	a, b, alias := signInStoresWithAlias(t, record)
+	prior, err := alias.Choose(record.Person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockA := holdSignInWriteLock(t, a)
+	holdSignInWriteLock(t, b)
+
+	done := make(chan error, 1)
+	go func() {
+		renewed, err := alias.UpdateEnrollment(prior, "renewed")
+		if err == nil && renewed.EnrollmentID != "renewed" {
+			err = errors.New("renewal did not return the newly written enrollment")
+		}
+		done <- err
+	}()
+
+	stack := make([]byte, 64<<10)
+	testwait.UntilBeforeAnswer(t, "the renewal is waiting in the writer lock", "renewal", done, func() (string, bool) {
+		n := runtime.Stack(stack, true)
+		for n == len(stack) {
+			stack = make([]byte, 2*len(stack))
+			n = runtime.Stack(stack, true)
+		}
+		for _, trace := range strings.Split(string(stack[:n]), "\n\n") {
+			header, _, _ := strings.Cut(trace, "\n")
+			if strings.Contains(header, "[syscall") && strings.Contains(trace, "cipherclient.lockSignInFile(") &&
+				strings.Contains(trace, "cipherclient.SignInStore.updateEnrollment(") {
+				return "waiting in the writer lock", true
+			}
+		}
+		return "still waiting to observe the writer", false
+	})
+	repointSignInStoreAlias(t, alias, b)
+	if err := lockA.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the renewal finishes while B is locked", done); err != nil {
+		t.Fatal(err)
+	}
+
+	inB, err := b.Choose(record.Person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inB.EnrollmentID != "initial" {
+		t.Error("renewal changed B while holding A's lock and B's lock was still held")
+	}
+	inA, err := a.Choose(record.Person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inA.EnrollmentID != "renewed" {
+		t.Error("renewal did not update A after acquiring A's lock")
+	}
+	if inA.Binding().Lineage != prior.Binding().Lineage {
+		t.Error("accessing A directly after renewing through its alias changed the login lineage")
+	}
+}
+
+func TestSignInRenewalRejectsTheSameRecordInAReplacementDirectory(t *testing.T) {
+	t.Parallel()
+	record := signedIn(t, "ada@example.com")
+	record.EnrollmentID = "initial"
+	a, b, alias := signInStoresWithAlias(t, record)
+	prior, err := alias.Choose(record.Person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repointSignInStoreAlias(t, alias, b)
+	if _, err := alias.UpdateEnrollment(prior, "renewed"); !errors.Is(err, errSignInChanged) {
+		t.Errorf("renewal into a replacement directory returned %v, want a stale sign-in refusal", err)
+	}
+	for _, store := range []SignInStore{a, b} {
+		current, err := store.Choose(record.Person)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.EnrollmentID != "initial" {
+			t.Error("a failed renewal changed the enrollment")
+		}
+	}
+}
+
+func signInStoresWithAlias(t *testing.T, record SignInRecord) (a, b, alias SignInStore) {
+	t.Helper()
+	dir := t.TempDir()
+	a, b = SignInStore{Dir: filepath.Join(dir, "a")}, SignInStore{Dir: filepath.Join(dir, "b")}
+	alias = SignInStore{Dir: filepath.Join(dir, "alias")}
+	for _, store := range []SignInStore{a, b} {
+		if err := store.Write(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(a.Dir, alias.Dir); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("cannot create a directory symlink: %v", err)
+		}
+		t.Fatal(err)
+	}
+	return a, b, alias
+}
+
+func holdSignInWriteLock(t *testing.T, store SignInStore) *os.File {
+	t.Helper()
+	lock, err := os.OpenFile(filepath.Join(store.Dir, ".record-write-lock"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+	if err := lockSignInFile(lock); err != nil {
+		t.Fatal(err)
+	}
+	return lock
+}
+
+func repointSignInStoreAlias(t *testing.T, alias, target SignInStore) {
+	t.Helper()
+	if err := os.Remove(alias.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target.Dir, alias.Dir); err != nil {
+		t.Fatal(err)
 	}
 }
 
