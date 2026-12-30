@@ -173,7 +173,7 @@ func TestEachConnectionOfTheStartIsUpWhenItReturnsWhileNATSAnswers(t *testing.T)
 }
 
 func TestALaterConnectionOfTheStartGoesToTheServerThatTheFirstIsOn(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds the later connections to 5 s of the wall clock.
 	const try = 5 * time.Second
 	silent, silentURL := testnats.Start(t)
 	thaw := silent.Freeze(t)
@@ -198,7 +198,7 @@ func TestALaterConnectionOfTheStartGoesToTheServerThatTheFirstIsOn(t *testing.T)
 }
 
 func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
-	t.Parallel()
+	// Not parallel: each row holds the later connections to 5 s or 10 s of the wall clock.
 	const try = 5 * time.Second
 	for _, row := range []struct {
 		name        string
