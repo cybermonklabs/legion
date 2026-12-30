@@ -2155,6 +2155,7 @@ const APPROVAL_NOTE = "Approved with a note for the release.";
 
 const NOTE_DOCUMENTS = [
   {
+    artifact: noteDocument("ask-a"),
     document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
     state: "awaiting" as const,
   },
@@ -2187,6 +2188,7 @@ type FootDocuments = Parameters<typeof ApprovalRequestReview>[0]["documents"];
 
 const APPROVED_DOCUMENTS: FootDocuments = [
   {
+    artifact: noteDocument("ask-a"),
     document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
     state: "approved",
   },
@@ -2212,7 +2214,6 @@ function approvalNoteCard(
             ask={ask as unknown as InboxRow}
             documents={documents}
             held={held}
-            look="foot"
             note={note}
             onAnswered={onAnswered}
           />

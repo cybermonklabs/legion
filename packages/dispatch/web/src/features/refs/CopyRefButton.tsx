@@ -15,7 +15,6 @@ export function CopyRefButton({
   primary,
   role,
   route,
-  showLabel = false,
   statusIn,
 }: {
   className?: string;
@@ -24,7 +23,6 @@ export function CopyRefButton({
   primary?: { label: string; value: string };
   role?: "menuitem";
   route: DispatchReferenceRoute;
-  showLabel?: boolean;
   statusIn?: Element | null;
 }): ReactNode {
   const reference = buildDispatchReference(route);
@@ -47,9 +45,7 @@ export function CopyRefButton({
             : (event) => (event.metaKey || event.ctrlKey ? reference : primary.value)
         }
         what="reference"
-      >
-        {showLabel ? "Copy reference" : undefined}
-      </CopyButton>
+      />
     </span>
   );
 }

@@ -143,9 +143,7 @@ function askHeaderFacts(
   if (state !== undefined) attributes["data-ask-state"] = state;
   if (provenance && ask !== undefined) attributes["data-ask-at"] = ask.created_at;
   if (asker !== undefined) attributes["data-ask-asker"] = asker.label;
-  if (provenance && reference !== undefined) {
-    attributes["data-ask-copy"] = buildDispatchReference(reference);
-  }
+  if (copied !== undefined) attributes["data-ask-copy"] = buildDispatchReference(copied);
 
   const urgencyPill =
     block === undefined ? null : block.malformed ? (

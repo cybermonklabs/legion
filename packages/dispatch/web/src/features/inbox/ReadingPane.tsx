@@ -38,7 +38,7 @@ import {
   type RequestDocument,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
-import { AskCard } from "./AskCard";
+import { AskCard, type AskCardHead } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
 import { useBlockQuestionHeld } from "./block-question";
 import { AnsweredPane } from "./DonePane";
@@ -85,7 +85,7 @@ interface PaneFlowProps {
   viewer: string | undefined;
 }
 
-function columnHead({ ask, viewer }: PaneFlowProps) {
+function columnHead({ ask, viewer }: Pick<PaneFlowProps, "ask" | "viewer">): AskCardHead {
   return {
     issue: { elementTiming: "inbox-content" },
     actions: {
@@ -116,9 +116,9 @@ function ApprovalFoot({
     <ApprovalRequestReview
       artifact={artifact}
       ask={ask}
+      cardShowsFormRefusal
       documents={documents}
       held={held}
-      look="foot"
       note={note}
       onAnswered={onAnswered}
     />
@@ -145,7 +145,7 @@ function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
     <AskCard
       approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
       ask={ask}
-      head={columnHead({ ask, onAnswered, viewer })}
+      head={columnHead({ ask, viewer })}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -221,7 +221,7 @@ function MarkingLine({
   onNextChange,
   version,
 }: {
-  approved: MarkedAgainst | null | undefined;
+  approved: MarkedAgainst | undefined;
   changes: ChangeReading;
   name: string;
   onNextChange: (() => void) | undefined;
@@ -240,10 +240,10 @@ function MarkingLine({
       className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
       data-approval-marking=""
     >
-      {approved === undefined || approved === null
+      {approved === undefined
         ? `No change is marked: no earlier version of ${name} was approved`
         : `${name} v${version}: ${
-            approved.by === undefined || approved.by === null
+            approved.by === undefined
               ? counted
               : `${counted}, which ${agentText.label(approved.by)} approved`
           }`}
@@ -277,7 +277,7 @@ function markOf(
   approval: AskApproval,
   artifactId: string,
   artifact: Artifact | undefined
-): MarkedAgainst | null | undefined {
+): MarkedAgainst | undefined {
   if (artifactId === approval.artifact_id) return approval.approved;
   return artifact?.approval?.state === "approved" && typeof artifact.approval.version === "number"
     ? { version: artifact.approval.version }
@@ -333,10 +333,11 @@ function ApprovalBody({
   const pickedBaseline = markOf(approval, pickedId, picked)?.version;
   const pickedBaselineQuery = useQuery(versionRead(pickedId, pickedBaseline, settled));
   const pickedVersionQuery = useQuery(versionRead(pickedId, pickedVersion, settled));
-  const pickFailed =
-    pickedQuery.isError ||
+  const versionUnread =
     pickedVersionQuery.isError ||
-    (picked !== undefined && latestVersion === undefined);
+    (pickedVersionQuery.isSuccess && !isText(pickedVersionQuery.data));
+  const pickFailed =
+    pickedQuery.isError || versionUnread || (picked !== undefined && latestVersion === undefined);
   const pickReady =
     settled &&
     picked !== undefined &&
@@ -436,13 +437,11 @@ function ApprovalBody({
     drawnHere !== undefined &&
     !pickFailed &&
     (drawnHere.artifact.id !== pickedId || drawnHere.version !== pickedVersion);
-  const shownName =
-    documents.find(({ document }) => document.artifact_id === shownId)?.document.name ??
-    approval.name;
-  const pickedName =
-    documents.find(({ document }) => document.artifact_id === pickedId)?.document.name ??
-    approval.name;
-  const head = columnHead({ ask, onAnswered, viewer });
+  const nameOf = (id: string): string =>
+    documents.find(({ document }) => document.artifact_id === id)?.document.name ?? approval.name;
+  const shownName = nameOf(shownId);
+  const pickedName = nameOf(pickedId);
+  const head = columnHead({ ask, viewer });
   const awaitsDecision = documents.some(({ state }) => state !== "approved");
 
   return (
@@ -477,7 +476,10 @@ function ApprovalBody({
                   setAsked({
                     artifactId: picking,
                     askId: ask.id,
-                    version: picking === shownId ? shown?.version : undefined,
+                    version:
+                      picking === shownId && shown?.version !== shownVersions[0]?.number
+                        ? shown?.version
+                        : undefined,
                   })
                 }
                 shown={shownId}
@@ -498,7 +500,7 @@ function ApprovalBody({
                     if (pickedQuery.isError || latestVersion === undefined) {
                       void pickedQuery.refetch();
                     }
-                    if (pickedVersionQuery.isError) void pickedVersionQuery.refetch();
+                    if (versionUnread) void pickedVersionQuery.refetch();
                   }}
                   retrying={pickedQuery.isFetching || pickedVersionQuery.isFetching}
                 />
@@ -572,7 +574,7 @@ function DecisionBody({
     <DocumentPane
       anchoredThread={undefined}
       around={(document, at) => {
-        const head = columnHead({ ask, onAnswered, viewer });
+        const head = columnHead({ ask, viewer });
         return (
           <AskCard
             approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}

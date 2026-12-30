@@ -121,6 +121,7 @@ export function AskMoreMenu({
           setOpen((was) => !was);
         }}
         ref={trigger}
+        tabIndex={0}
         title={tooltips ? name : undefined}
         type="button"
       >
@@ -138,6 +139,7 @@ export function AskMoreMenu({
         onKeyDown={walkMenuItems}
         ref={panel}
         role="menu"
+        tabIndex={-1}
       >
         {assign === undefined ? null : (
           <span className="flex px-2">

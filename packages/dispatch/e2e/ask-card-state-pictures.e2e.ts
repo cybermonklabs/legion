@@ -80,9 +80,6 @@ function inside(box: Box, card: Box): Box {
   return { height: box.height, width: box.width, x: box.x - card.x, y: box.y - card.y };
 }
 
-/** The head band is this card's own: the element carrying `data-ask-card-head` inside it. From
- *  the split width that element lays out as contents and has no box of its own, so the band is
- *  the box its drawn lines take up, which `headBand` reads. */
 async function headBoxOf(card: Locator): Promise<Box> {
   const band = await headBand(card);
   return {
@@ -93,9 +90,6 @@ async function headBoxOf(card: Locator): Promise<Box> {
   };
 }
 
-/** Where the question's words themselves start: the box the first drawn line of its text takes
- *  up. The question's own box holds its padding, so a pad planted inside it moves the words and
- *  not the box. */
 async function wordsBoxOf(question: Locator): Promise<Box> {
   const drawn = await question.evaluate((element) => {
     const range = document.createRange();
@@ -173,8 +167,6 @@ async function holdTheAnswer(page: Page, askId: string): Promise<HeldAnswer> {
     out: () => held !== undefined,
     release: async () => {
       await page.unroute(path);
-      // Playwright hands an outstanding route on when the route is removed, so the abort is the
-      // one this run still owes and may already be answered.
       await held?.abort().catch(() => undefined);
     },
   };
@@ -192,8 +184,7 @@ function sameSize(drawn: readonly Drawn[], read: (one: Drawn) => Picture): void 
 }
 
 for (const width of WIDTHS) {
-  // SLOW(>=2s): one seeded ask walked through four states, with a picture of the card and of its
-  // head in each.
+  // SLOW(>=2s): one seeded ask walked through four states, each with two pictures
   test(`the card keeps its head and the place of its question and first option through rewriting, rewritten, failed and a write out at ${width} px`, async ({
     page,
   }) => {

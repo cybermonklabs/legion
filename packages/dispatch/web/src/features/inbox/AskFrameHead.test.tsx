@@ -1,23 +1,28 @@
-import { beforeAll, expect, test } from "bun:test";
-import { waitFor, within } from "@testing-library/react";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { disarm } from "../../__tests__/armed-press";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { details, pickIn, signedInHolding } from "../../__tests__/issue-picks";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { inboxQuery, issueQuery } from "../../api/queries";
 import type { Ask, AskAnswer } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { AskCard } from "./AskCard";
 import type { AskCardHead } from "./AskFrameHead";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import {
+  agentWording,
   answeredAsk,
   installAskCardApiMocks,
   openAsk,
   renderCard,
+  rewrittenAt,
   thread,
 } from "./ask-card-fixture";
 import { AskSnoozeWritesProvider } from "./useAskSnooze";
@@ -72,6 +77,67 @@ function openHead(actions?: AskCardHead["actions"]) {
   if (head === null) throw new Error("the card drew no head band");
   return { ...drawn, head, open };
 }
+
+test("Try again in the framed badge's panel hands the focus on inside the card when the badge goes", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockImplementation(() => new Promise(() => {}));
+  const ask = openAsk({
+    rewrite: {
+      at: rewrittenAt,
+      by: "person",
+      original: agentWording,
+      reason: "The rewrite changed an option's label.",
+      state: "failed",
+    },
+  });
+  const { view } = renderCard(
+    <main>{headCard(ask)}</main>,
+    signedInHolding([inboxQuery().queryKey, []])
+  );
+  try {
+    await user.click(await screen.findByRole("button", { name: "Rewrite failed" }));
+    const panel = await screen.findByRole("dialog", { name: "Rewrite failed" });
+    within(panel)
+      .getByRole("button", { name: /^Try again/u })
+      .focus();
+    await user.keyboard("{Enter}");
+    expect(rewriteAsk).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("button", { name: "Rewrite failed" })).toBeNull();
+    expect(view.getByTestId("ask-ask-1").contains(document.activeElement)).toBe(true);
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+    rewriteAsk.mockRestore();
+  }
+});
+
+test("Change the instructions in the framed badge's panel puts the cursor in the instructions box", async () => {
+  const user = userEvent.setup();
+  const ask = openAsk({
+    rewrite: {
+      at: rewrittenAt,
+      by: "person",
+      instructions: "Shorter.",
+      original: agentWording,
+      reason: "The rewrite changed an option's label.",
+      state: "failed",
+    },
+  });
+  const { view } = renderCard(headCard(ask), signedInHolding([inboxQuery().queryKey, []]));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Rewrite failed" }));
+    const panel = await screen.findByRole("dialog", { name: "Rewrite failed" });
+    await user.click(within(panel).getByRole("button", { name: /^Change the instructions/u }));
+    await afterFrameAndTasks();
+    expect(screen.getByRole("textbox", { name: "Rewrite with instructions" })).toHaveFocus();
+  } finally {
+    disarm();
+    view.unmount();
+  }
+});
 
 test("a Snooze Dispatch refuses says so with Retry and adds no row to the card head", async () => {
   const user = userEvent.setup();
@@ -213,6 +279,35 @@ test("the card head's open More menu hangs over the card and takes no room in th
     expect(menu).toHaveAttribute("data-ask-more-menu");
     expect(menu).toHaveClass("absolute", "top-full", "right-0", "z-30");
   } finally {
+    view.unmount();
+  }
+});
+
+test("pressed as Safari presses it, More's menu stays open for its row and a second press of More closes it", async () => {
+  const user = userEvent.setup();
+  const { head, view } = openHead();
+  const safariPress = (event: MouseEvent) => {
+    event.preventDefault();
+    const target = event.target as Element;
+    const takesFocus = target.closest<HTMLElement>("[tabindex]");
+    if (takesFocus === null) (document.activeElement as HTMLElement | null)?.blur();
+    else takesFocus.focus();
+  };
+  document.addEventListener("mousedown", safariPress);
+  try {
+    const more = within(head).getByRole("button", { name: /^More/u });
+    await user.click(more);
+    const menu = within(head).getByRole("menu");
+    const row = within(menu).getByRole("menuitem", { name: /^Copy session ID/u });
+    const hiddenAtPress: boolean[] = [];
+    row.addEventListener("click", () => hiddenAtPress.push(menu.hasAttribute("hidden")));
+    await user.click(row);
+    expect(hiddenAtPress).toEqual([false]);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    await user.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    document.removeEventListener("mousedown", safariPress);
     view.unmount();
   }
 });

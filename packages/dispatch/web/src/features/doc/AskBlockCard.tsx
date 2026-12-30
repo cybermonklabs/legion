@@ -20,18 +20,22 @@ import {
   type ServedAsk,
 } from "./typed-block-drawing";
 
-export interface AskBlockCardProps {
+export type AskBlockCardProps = {
   ask: Ask | undefined;
   detached?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: a render callback, so AskBlockCard's chunk does not carry AskCard; ProofDocument, which draws the card, supplies it (96968adc2d7, route budgets)
-  hostedCard?: (ask: Ask) => ReactNode;
   host: AskBlockHost;
   inBody: boolean;
   owner: DocumentOwner | undefined;
-  readOnly: boolean;
   rowResolution: boolean;
   served?: ServedAsk;
-}
+} & (
+  | { hostedCard?: undefined; readOnly: true }
+  | {
+      // biome-ignore lint/plugin/free-element-prop: a render callback, so AskBlockCard's chunk does not carry AskCard; ProofDocument, which draws the card, supplies it (96968adc2d7, route budgets)
+      hostedCard: (ask: Ask) => ReactNode;
+      readOnly: boolean;
+    }
+);
 
 export const AskBlockCard = memo(function AskBlockCard({
   ask,

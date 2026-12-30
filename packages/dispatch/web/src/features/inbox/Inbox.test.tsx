@@ -10723,7 +10723,7 @@ test("the first draw of a question's document puts the column at the start of it
   }
 });
 
-test("a question's document lost and read again leaves the column where the reader left it", async () => {
+test("a question's document whose later read fails stays drawn where the reader left it, and so does the next good read", async () => {
   const narrow = widenToReadingPane();
   const ask = decisionRow("ask-a", "block-a", "Ship behind a flag?");
   const rows = [ask];
@@ -10752,23 +10752,20 @@ test("a question's document lost and read again leaves the column where the read
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
-    await waitFor(() => expect(fake.connections[0]?.destroyed).toBe(true));
+    expect(queryClient.getQueryState(["artifact", "artifact-1"])?.status).toBe("error");
+    await afterFrameAndTasks();
+    expect(fake.connections[0]?.destroyed).toBe(false);
+    expect(scroller.contains(editor.root)).toBe(true);
+    expect(scroller.scrollTop).toBe(240);
 
     reads.getArtifact.mockResolvedValue(SPEC_DOCUMENT);
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
-    await waitFor(() => expect(fake.connections).toHaveLength(2));
-    act(() => fake.sync());
-    const reopened = await waitFor(() => {
-      const live = fake.editors.find((candidate) => scroller.contains(candidate.root));
-      if (live === undefined) throw new Error("the column mounted no editor of its own");
-      return live;
-    });
-    await within(screen.getByTestId("inbox-pane")).findByTestId("ask-ask-a");
     await afterFrameAndTasks();
 
-    expect(scroller.contains(reopened.root)).toBe(true);
+    expect(fake.connections).toHaveLength(1);
+    expect(scroller.contains(editor.root)).toBe(true);
     expect(scroller.scrollTop).toBe(240);
   } finally {
     unmount();

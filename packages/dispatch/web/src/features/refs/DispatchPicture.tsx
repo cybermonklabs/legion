@@ -73,6 +73,7 @@ function BlockPicture({
     const element = picture.current;
     if (element === null) return;
     const host = framed ? element.parentElement : null;
+    const pressed = host ?? element;
     let lightbox: HTMLDialogElement | undefined;
     const show = () => {
       lightbox = openPictureLightbox(element.ownerDocument, src, caption) ?? lightbox;
@@ -89,10 +90,10 @@ function BlockPicture({
       event.stopPropagation();
       show();
     };
-    element.addEventListener("click", open);
+    pressed.addEventListener("click", open);
     host?.addEventListener("keydown", openByKey);
     return () => {
-      element.removeEventListener("click", open);
+      pressed.removeEventListener("click", open);
       host?.removeEventListener("keydown", openByKey);
       lightbox?.close();
     };
@@ -151,9 +152,6 @@ export function DispatchPicture({
   if (src === undefined || src === failedSrc) {
     return <RefLink address reads="name" route={route} text={caption} />;
   }
-  if (variant === "framed") {
-    return <BlockPicture caption={caption} framed onError={() => setFailedSrc(src)} src={src} />;
-  }
   return variant === "inline" ? (
     <>
       <img
@@ -166,6 +164,11 @@ export function DispatchPicture({
       {caption}
     </>
   ) : (
-    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
+    <BlockPicture
+      caption={caption}
+      framed={variant === "framed"}
+      onError={() => setFailedSrc(src)}
+      src={src}
+    />
   );
 }

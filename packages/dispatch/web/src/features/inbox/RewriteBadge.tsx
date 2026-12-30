@@ -2,7 +2,7 @@ import { Button } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
 import type { TextRewrite } from "../../api/types";
-import { dsGhostControl, dsPageGhostControl } from "../../components/design-controls";
+import { armAcceptedPress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PanelPopover } from "../../components/PanelPopover";
 import { StripMeasure } from "../../components/strip-text";
@@ -19,12 +19,10 @@ import {
   pageHairBorder,
   pageLabelChip,
   pagePaperBg,
-  textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
   badgeBlocking,
   borderTransparent,
-  pageInkText,
   pageMutedText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -57,7 +55,9 @@ function ReasonBadge({
   tipProps,
   words,
 }: {
-  action: { onPress: () => void; pressed?: boolean; words: string } | undefined;
+  action:
+    | { onPress: (badge: Element | null) => void; pressed?: boolean; words: string }
+    | undefined;
   children: ReactNode;
   look: string;
   mark: string;
@@ -68,9 +68,10 @@ function ReasonBadge({
   const tooltips = useTooltips();
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const act = (press: () => void) => () => {
+  const act = (press: (badge: Element | null) => void) => () => {
     setOpen(false);
-    press();
+    trigger.current?.focus({ preventScroll: true });
+    press(trigger.current);
   };
   return (
     <>
@@ -170,7 +171,17 @@ export function RewriteBadge({
     if (reasonPanel && rewrite.reason !== undefined) {
       return (
         <ReasonBadge
-          action={onRetry === undefined ? undefined : { onPress: onRetry, words: press }}
+          action={
+            onRetry === undefined
+              ? undefined
+              : {
+                  onPress: (badge) => {
+                    if (badge !== null) armAcceptedPress(badge);
+                    onRetry();
+                  },
+                  words: press,
+                }
+          }
           look={look}
           mark="failed"
           reason={rewrite.reason}

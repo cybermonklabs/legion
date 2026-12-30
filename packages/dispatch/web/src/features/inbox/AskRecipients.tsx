@@ -286,6 +286,7 @@ export function AskRecipients({
     );
   };
 
+  const heading = counted ? reachLabel({ count, unknownRoute }) : "Recipients";
   return (
     <section aria-label="Recipients" className={disclosure ? "min-w-0" : undefined}>
       {disclosure ? (
@@ -298,9 +299,7 @@ export function AskRecipients({
           type="button"
         >
           <span className="grid tabular-nums *:col-start-1 *:row-start-1">
-            <span className="whitespace-nowrap">
-              {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
-            </span>
+            <span className="whitespace-nowrap">{heading}</span>
             <StripMeasure className="whitespace-nowrap" text="Recipients" />
             <StripMeasure
               className="whitespace-nowrap"
@@ -310,9 +309,7 @@ export function AskRecipients({
           <ChevronIcon expanded={opened} />
         </button>
       ) : (
-        <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>
-          {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
-        </h3>
+        <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>{heading}</h3>
       )}
       {!listed || followers.length === 0 ? null : (
         <ul aria-label="Followers" className="mt-2 flex flex-wrap gap-2">

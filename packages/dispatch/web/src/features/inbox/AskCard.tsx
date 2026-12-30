@@ -38,7 +38,7 @@ import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
-import { PANE_CARD_COLUMN, PaneCardColumn, usePaneScroll } from "./pane-scroll";
+import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isSnoozed } from "./snooze";
@@ -51,7 +51,7 @@ export const ASK_CARD_FRAME = `relative w-full rounded-lg border ${dsCardFrame}`
 
 export interface AskCardProps {
   artifactSlug?: string;
-  ask: OwnedAsk;
+  ask: OwnedAsk & Partial<Pick<InboxRow, "snoozed_until">>;
   owner?: DocumentOwner;
   thread?: "inline" | "collapsed";
   variant?: "compact" | "full";
@@ -133,13 +133,12 @@ export const AskCard = memo(function AskCard({
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
-  const row = ask as OwnedAsk & Partial<Pick<InboxRow, "snoozed_until">>;
   const snoozeState = useAskSnoozeState(
     ask.id,
     head?.actions?.snoozes === true && completed === null && displayedAsk.state === "open",
-    row.snoozed_until
+    ask.snoozed_until
   );
-  const snoozedUntil = snoozeState.state === "ready" ? snoozeState.until : row.snoozed_until;
+  const snoozedUntil = snoozeState.state === "ready" ? snoozeState.until : ask.snoozed_until;
   const tooltips = useTooltips();
   const urgency = askUrgency(displayedAsk.urgency);
   const dense = useContext(ReadingViewSlotsContext) !== null;
@@ -392,7 +391,7 @@ export const AskCard = memo(function AskCard({
             : inset
               ? "relative"
               : scrolls
-                ? `${ASK_CARD_FRAME} ${PANE_CARD_COLUMN}`
+                ? `${ASK_CARD_FRAME} ${PANE_FILL}`
                 : ASK_CARD_FRAME
         }
         data-ask-card={displayedAsk.id}
@@ -401,11 +400,9 @@ export const AskCard = memo(function AskCard({
         ref={setArticle}
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
       >
-        {inBlock ? (
+        {inBlock || inset ? (
           content
-        ) : inset ? (
-          content
-        ) : scrolls && pane !== null ? (
+        ) : scrolls ? (
           <PaneCardColumn pane={pane}>{framedContent}</PaneCardColumn>
         ) : (
           framedContent
