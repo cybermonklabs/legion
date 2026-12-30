@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1064,4 +1065,150 @@ func TestMarksPreservesOpaqueClockWhileApplyingWithdrawal(t *testing.T) {
 			}
 		})
 	}
+}
+
+type marksSendClock struct {
+	base   *http.Transport
+	sentAt atomic.Int64
+}
+
+func (s *marksSendClock) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.sentAt.CompareAndSwap(0, time.Now().UnixMilli())
+	return s.base.RoundTrip(r)
+}
+
+type marksHeldRead struct {
+	err                error
+	before, sentAt     int64
+	publishedAt, after int64
+	observation        int64
+	requests           int32
+	base, repoDir      string
+}
+
+func runMarksAcrossWithdrawal(t *testing.T, hold, answerAtRelease bool) marksHeldRead {
+	t.Helper()
+	const bucket = "fixture-west"
+	const repoKey = "v1/forge.example/team/project/repositories/123456789"
+	root := t.TempDir()
+	identity := prepareContractIdentity(1000)
+	engine := identity.index.Hash
+	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, bucket, objectTestRepositoryID)
+	lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), fmt.Sprintf(`{%q:{%q:1234}}`, repoKey, bucket))
+	indexPath := "/storage/v1/b/" + bucket + "/o/" + repoKey + "/engines/" + engine + "/index.json"
+	var withdrawn atomic.Bool
+	var requests atomic.Int32
+	received := make(chan struct{}, 1)
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != indexPath {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		requests.Add(1)
+		published := withdrawn.Load()
+		if hold {
+			select {
+			case received <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			if answerAtRelease {
+				published = withdrawn.Load()
+			}
+		}
+		list := ""
+		if published {
+			list = fmt.Sprintf("%q", lifecycleGeneration)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Goog-Generation", "42")
+		fmt.Fprintf(w, `{"engine":{"hash":%q,"release":"v1.2.3","settings":{}},"entries":[],"withdrawn":[%s],"retired":[]}`, engine, list)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(releaseOnce)
+	transport := &marksSendClock{base: http.DefaultTransport.(*http.Transport).Clone()}
+	t.Cleanup(transport.base.CloseIdleConnections)
+	client, err := storage.NewClient(context.Background(), option.WithEndpoint(server.URL+"/storage/v1/"), option.WithHTTPClient(&http.Client{Transport: transport}), storage.WithJSONReads())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	c := Consumer{Root: root, Objects: Store{Client: client}}
+	result := marksHeldRead{
+		base:    filepath.Join(root, engine, lifecycleRepo, "bases", lifecycleGeneration),
+		repoDir: filepath.Join(root, engine, lifecycleRepo),
+		before:  time.Now().UnixMilli(),
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.Marks(t.Context()) }()
+	if hold {
+		select {
+		case <-received:
+		case err := <-done:
+			t.Fatalf("marks returned %v before the index request arrived", err)
+		}
+		for time.Now().UnixMilli() <= transport.sentAt.Load() {
+			time.Sleep(time.Millisecond)
+		}
+		withdrawn.Store(true)
+		result.publishedAt = time.Now().UnixMilli()
+		for time.Now().UnixMilli() <= result.publishedAt {
+			time.Sleep(time.Millisecond)
+		}
+		releaseOnce()
+	}
+	result.err = <-done
+	result.after = time.Now().UnixMilli()
+	result.sentAt = transport.sentAt.Load()
+	result.requests = requests.Load()
+	result.observation = marksClock(t, root, engine)[repoKey][bucket]
+	return result
+}
+
+func TestMarksStampsObservationAtIndexRequestStart(t *testing.T) {
+	t.Run("ordinary_read_records_fresh_observation", func(t *testing.T) {
+		got := runMarksAcrossWithdrawal(t, false, false)
+		if got.err != nil || got.requests != 1 {
+			t.Fatalf("marks returned %v after %d index requests, want nil after 1", got.err, got.requests)
+		}
+		if got.observation < got.before || got.observation > got.after {
+			t.Errorf("marks-read observation = %d, want a fresh observation within this run [%d, %d]", got.observation, got.before, got.after)
+		}
+		lifecycleExists(t, filepath.Join(got.base, "withdrawn"), false)
+	})
+	t.Run("clean_response_held_across_withdrawal", func(t *testing.T) {
+		got := runMarksAcrossWithdrawal(t, true, false)
+		if got.err != nil || got.requests != 1 {
+			t.Fatalf("marks returned %v after %d index requests, want nil after 1", got.err, got.requests)
+		}
+		if got.sentAt == 0 || got.sentAt >= got.publishedAt {
+			t.Fatalf("withdrawal published at %d, want it after the index request start %d", got.publishedAt, got.sentAt)
+		}
+		lifecycleExists(t, filepath.Join(got.base, "withdrawn"), false)
+		lifecycleExists(t, filepath.Join(got.repoDir, "withdrawn", lifecycleGeneration), false)
+		if got.observation < got.before {
+			t.Errorf("marks-read observation = %d, want a fresh observation of this run, which began at %d", got.observation, got.before)
+		}
+		if got.observation > got.sentAt {
+			t.Errorf("marks-read observation %d is after the index request start %d: the clean response predates the withdrawal published at %d, so the fork would trust it %d ms past one hour after that withdrawal", got.observation, got.sentAt, got.publishedAt, max(got.observation-got.publishedAt, 0))
+		}
+	})
+	t.Run("held_response_carrying_withdrawal_reports_it", func(t *testing.T) {
+		got := runMarksAcrossWithdrawal(t, true, true)
+		if got.err != nil || got.requests != 1 {
+			t.Fatalf("marks returned %v after %d index requests, want nil after 1", got.err, got.requests)
+		}
+		lifecycleExists(t, filepath.Join(got.repoDir, "withdrawn", lifecycleGeneration), true)
+		lifecycleExists(t, filepath.Join(got.base, "withdrawn"), true)
+		if got.observation < got.before || got.observation > got.after {
+			t.Errorf("marks-read observation = %d, want a fresh observation within this run [%d, %d]", got.observation, got.before, got.after)
+		}
+	})
 }
