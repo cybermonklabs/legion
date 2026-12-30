@@ -1459,43 +1459,44 @@ type blockState struct {
 }
 
 // writeWindows writes windows as the windows of owner ownerKey, of kind kind, in the caller's
-// transaction: each takes the id "<owner key>#<its id suffix>", a row is rewritten, and its
-// attempts and its wait begin again, only where the hash of its text moved, and the owner's rows
-// of that kind the new set does not name are deleted. Rewriting an owner's windows when none of
-// them changed therefore leaves every row's vector, attempts and wait as they stand, and an owner
-// left with no block loses every window it had.
+// transaction: each takes the id "<owner key>#<its id suffix>" through
+// embedding_windows_enqueue, which rewrites a row only where the hash of its text moved, and the
+// owner's rows of that kind the new set does not name are deleted. Rewriting an owner's windows
+// when none of them changed therefore leaves every row's vector, attempts and wait as they
+// stand, and an owner left with no block loses every window it had.
 //
-// The write is one statement, sent with the lock before it (lockWindows), so a document of fifty
-// windows costs one round trip, and the marker that listed the owner is settled in that same
-// round trip, an item's and a document's alike (clearItemWindowsOwed, WriteDocumentWindows). It is
-// the last statement of the transaction that sends it, and everything it writes was decided before
-// the lock, so the transaction takes its transaction id here and holds it only to the commit
-// (WriteDocumentWindows, WriteItemWindows).
+// One statement writes every window, sent with its locks before it and the delete of the owner's
+// queued windows after it, so a document of fifty windows costs one round trip, and the marker that
+// listed the owner is settled in that same round trip, an item's and a document's alike
+// (clearItemWindowsOwed, WriteDocumentWindows). The owner's slot (takeWindowSlot) goes before the
+// rows (lockWindows), the order that the embedder and the activation of search upkeep take them in.
+// These are the last statements of the transaction that sends them, and everything they write was
+// decided before the locks, so the transaction takes its transaction id here and holds it only to
+// the commit (WriteDocumentWindows, WriteItemWindows).
 //
-// The stored windows meet the wanted ones in a full join, which Postgres can run as a hash or a
-// merge join alone, so no estimate makes the write grow with the square of the windows.
+// The state query, the stamp of what it returns and the delete are common table expressions, and
+// Postgres runs a data-modifying one exactly once and to completion whether or not the select reads
+// it. The delete cannot race the enqueue: it names only ids the new set does not hold, and the
+// enqueue writes only ids it does.
 //
-// The lock and the read of the stored windows name the kind twice, as the parameter and in the
-// literal list of every window kind, because a generic plan knows nothing of what the parameter
-// holds: the literal list is what lets the planner prove embeddings_window_owner's partial
-// predicate and read the owner's rows through that index.
+// The stored windows meet the wanted ones in a full join (droppedWindows), which Postgres can run as
+// a hash or a merge join alone, so no estimate makes a delete grow with the square of the windows. It
+// stands in a materialized expression: the delete's own condition would else turn it into a join that
+// a nested loop can run.
+//
+// The lock and the delete name the kind twice, as the parameter and in the literal list of every
+// window kind, because a generic plan knows nothing of what the parameter holds: the literal list
+// is what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
+// rows through that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
-	if err != nil {
-		return err
-	}
-	batch := &pgx.Batch{}
-	store.QueueLockWait(batch, "", lockWindows, kind, ownerKey)
-	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
-	batch.Queue(statement, args...)
-	restore()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return fmt.Errorf("write the windows of %s %s: %w", kind, ownerKey, err)
-	}
-	return nil
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		return queueWindowsBounded(b, kind, ownerKey, windows, state, windowsStatementTimeout)
+	})
 }
 
 const windowsStatementTimeout = 150 * time.Second
+
+const takeWindowSlot = `select public.search_upkeep_touch_slots(array[public.search_upkeep_slot($1, $2)])`
 
 const lockWindows = `
 	select from embeddings
@@ -1503,27 +1504,49 @@ const lockWindows = `
 	order by kind, id
 	for update`
 
-// queueWindows is writeWindows' lock and statement queued on a write phase's batch, for a writer
+// queueWindows is writeWindows' locks and statements queued on a write phase's batch, for a writer
 // that decides the windows before it writes anything and sends its writes as one batch: the delete
 // of a post, whose item is left with no block and so with no window (TombstoneItem).
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
+	return queueWindowsBounded(b, kind, ownerKey, windows, state, 0)
+}
+
+func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState, bound time.Duration) error {
+	statement, args, ids, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
+	b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
+	b.QueueLockWait(fmt.Sprintf("take the search upkeep slot of %s %s", kind, ownerKey), takeWindowSlot, kind, ownerKey)
 	b.QueueLockWait(fmt.Sprintf("lock the windows of %s %s", kind, ownerKey), lockWindows, kind, ownerKey)
+	restore := func() {}
+	if bound > 0 {
+		restore = b.QueueStatementTimeout(bound)
+	}
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
+	restore()
+	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
+		with gone as materialized (`+droppedWindows("embedding_queue", "$3")+`)
+		delete from embedding_queue q using gone where q.kind = $1 and q.id = gone.id
+	`, kind, ownerKey, ids)
 	return nil
 }
 
-// windowsStatement is the write that writeWindows sends and queueWindows queues behind the lock,
-// with its arguments.
-//
-// kept for one release: embeddings-enqueue-window
-// The release before this one writes the windows through the function embeddings_enqueue_window,
-// which nothing else calls.
-func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
+func droppedWindows(table, wanted string) string {
+	return `
+			select stored.id
+			from (
+				select id from ` + table + `
+				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+			) stored
+			full join unnest(` + wanted + `::text[]) as wanted (id) on wanted.id = stored.id
+			where wanted.id is null
+		`
+}
+
+func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, []string, error) {
 	type row struct {
+		Suffix string   `json:"suffix"`
 		Text   string   `json:"text"`
 		Covers []string `json:"covers"`
 	}
@@ -1531,19 +1554,19 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 	ids := make([]string, 0, len(windows))
 	places := make(map[string]int, len(windows))
 	for _, window := range windows {
-		id, written := ownerKey+"#"+window.IDSuffix, row{Text: window.Text, Covers: window.Covers}
+		written := row{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
 		// A block can carry the very id that names a piece of a longer one (itemblocks.Windows), and
 		// one insert cannot write a row twice.
-		if place, named := places[id]; named {
+		if place, named := places[window.IDSuffix]; named {
 			rows[place] = written
 			continue
 		}
-		places[id] = len(ids)
-		rows, ids = append(rows, written), append(ids, id)
+		places[window.IDSuffix] = len(rows)
+		rows, ids = append(rows, written), append(ids, ownerKey+"#"+window.IDSuffix)
 	}
 	payload, err := json.Marshal(rows)
 	if err != nil {
-		return "", nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
+		return "", nil, nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
 	}
 	return `
 		with state as (
@@ -1555,51 +1578,14 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			on conflict (kind, owner_key) do update
 			  set block_state = excluded.block_state, written_at = excluded.written_at
 		),
-		compared as (
-			select coalesce(e.id, w.id) as id, w.text, w.covers, w.content_hash
-			from (
-				select id, content_hash from embeddings
-				where kind = $1 and kind in ` + WindowKinds + `
-				  and split_part(id, '#', 1) = $2
-			) e
-			full join (
-				select id, text, covers, encode(sha256(convert_to(text, 'UTF8')), 'hex') as content_hash
-				from rows from (unnest($4::text[]), jsonb_to_recordset($3::jsonb) as (text text, covers text[]))
-				  as wanted (id, text, covers)
-			) w on w.id = e.id
-			where e.content_hash is distinct from w.content_hash
-		),
+		gone as materialized (` + droppedWindows("embeddings", "$4") + `),
 		dropped as (
-			delete from embeddings e using compared c
-			where c.content_hash is null and e.kind = $1 and e.id = c.id
-		),
-		written as (
-			insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key)
-			select $1, c.id, c.text, c.content_hash, c.covers, (select embeddings_owner_project_key($1, $2))
-			from compared c where c.content_hash is not null
-			on conflict (kind, id) do update
-			  set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
-			      covers = excluded.covers, project_key = excluded.project_key,
-			      attempt_count = 0, confirmed_failures = 0, next_attempt_at = now(),
-			      dead = false, dead_model = null, pending_since = now()
-			returning 1
+			delete from embeddings e using gone where e.kind = $1 and e.id = gone.id
 		)
-		select pg_notify('dispatch_embeddings', '') where exists (select 1 from written)
-	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
+		select embedding_windows_enqueue($1, $2, $3::jsonb)
+	`, append([]any{kind, ownerKey, payload, ids}, state.args...), ids, nil
 }
 
-// documentBlockState is the state of a document's blocks that its windows are stamped with
-// (WriteDocumentWindows): the version they are indexed at, over document_block_versions v. The
-// state is read from document_block_versions in the statement that writes the windows, so what
-// is stamped is the version the blocks those windows cover are indexed at, and a document owed
-// its first block index holds a null version, which stamps as the empty string.
-//
-// Nothing in the server reads the stamp back: windows_owed_at says which documents are owed
-// their windows (DocumentsOwedWindows), and that marker replaced the comparison this stamp
-// served. Two readers of it are left, which is why the write still makes it. Migration
-// 20261108070100 reads it once, to mark every document whose windows were already stale when
-// the column arrived, and the release before this one decides owedness from it, so a rollback
-// finds the stamp it has always read.
 const documentBlockState = `coalesce(v.version::text, '')`
 
 // DocumentsOwedWindows lists at most limit documents whose blocks the index holds - a document

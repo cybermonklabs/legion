@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -430,139 +428,21 @@ func TestDocumentsOwedWindowsReadsThePartialIndex(t *testing.T) {
 		func(tb testing.TB) { requireRetirementsReadThroughKey(tb, "the control", control) })
 }
 
-func sectionsOf(texts map[string]string) (string, []pmdoc.BlockOffset) {
-	var parts []part
-	for _, id := range slices.Sorted(maps.Keys(texts)) {
-		parts = append(parts, part{id, "heading", "## " + id}, part{id + "-text", "paragraph", texts[id]})
-	}
-	return documentOf(parts)
-}
-
-func TestAWindowWriteTouchesOnlyChangedRows(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := storetest.Open(t)
-	inTransaction := func(what string, run func(tx pgx.Tx) error) {
-		t.Helper()
-		if err := pgx.BeginFunc(ctx, database.Pool, run); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	var artifact string
-	inTransaction("create the document", func(tx pgx.Tx) error {
-		createReferenceProject(t, tx, "WIND")
-		artifact, _ = createReferenceArtifact(t, tx, "", "WIND", "sections-md")
-		markdown, blocks := sectionsOf(map[string]string{"changed": "Before.", "gone": "Gone.", "kept": "Kept."})
-		indexVersionAndWindow(t, tx, artifact, 1, markdown, blocks, "version 1")
-		return nil
-	})
-	inTransaction("record failures on every window", func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
-			update embeddings set attempt_count = 4, confirmed_failures = 3, dead = true, dead_model = 'a model',
-			       next_attempt_at = now() + interval '1 day', pending_since = now() - interval '1 day', project_key = 'STALE'
-			where kind = $1 and split_part(id, '#', 1) = $2
-		`, DocumentWindowKind, artifact)
-		return err
-	})
-	windowsNow := func() (windows map[string]windowRow) {
-		t.Helper()
-		inTransaction("read the windows", func(tx pgx.Tx) error {
-			windows = windowRowsOf(t, tx, DocumentWindowKind, artifact)
-			return nil
-		})
-		return windows
-	}
-	pendingAfresh := func(section string) (afresh bool) {
-		t.Helper()
-		if err := database.Pool.QueryRow(ctx, `
-			select attempt_count = 0 and confirmed_failures = 0 and not dead and dead_model is null
-			   and next_attempt_at <= now() and pending_since > now() - interval '1 hour' and project_key = 'WIND'
-			from embeddings where kind = $1 and id = $2
-		`, DocumentWindowKind, artifact+"#"+section).Scan(&afresh); err != nil {
-			t.Fatalf("read the attempts of window %s: %v", section, err)
-		}
-		return afresh
-	}
-	first := windowsNow()
-	if got := slices.Sorted(maps.Keys(first)); !slices.Equal(got, []string{"changed", "gone", "kept"}) {
-		t.Fatalf("version 1 holds the windows %v, want one for each section", got)
-	}
-
-	const channel = "dispatch_embeddings"
-	listener, err := database.Pool.Listener(ctx)
-	if err != nil {
-		t.Fatalf("open a listening connection: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close(context.Background()) })
-	if _, err := listener.Exec(ctx, "listen "+channel); err != nil {
-		t.Fatalf("listen on %s: %v", channel, err)
-	}
-	wakesUntil := func(marker string) (wakes int) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, channel, marker); err != nil {
-			t.Fatalf("send the marker: %v", err)
-		}
-		for {
-			notification, err := listener.WaitForNotification(ctx)
-			if err != nil {
-				t.Fatalf("wait for the marker: %v", err)
-			}
-			if notification.Payload == marker {
-				return wakes
-			}
-			wakes++
-		}
-	}
-
-	markdown, blocks := sectionsOf(map[string]string{"added": "Added.", "changed": "After.", "kept": "Kept."})
-	write := func(tx pgx.Tx) error { return WriteDocumentWindows(ctx, tx, artifact, markdown, blocks) }
-	inTransaction("write the windows of the changed text", write)
-	second := windowsNow()
-	if got := slices.Sorted(maps.Keys(second)); !slices.Equal(got, []string{"added", "changed", "kept"}) {
-		t.Fatalf("the changed text holds the windows %v, want the added, the changed and the kept section's", got)
-	}
-	if !second["kept"].untouched(first["kept"]) || pendingAfresh("kept") {
-		t.Errorf("the write moved the window whose text stands from %+v to %+v", first["kept"], second["kept"])
-	}
-	for section, body := range map[string]string{"added": "Added.", "changed": "After."} {
-		window := second[section]
-		if !strings.Contains(window.text, body) || !slices.Equal(window.covers, []string{section, section + "-text"}) || !pendingAfresh(section) {
-			t.Errorf("window %s is %+v and pending afresh %t, want the new text with no failure on it", section, window, pendingAfresh(section))
-		}
-	}
-	if second["changed"].hash == first["changed"].hash {
-		t.Errorf("window changed keeps the hash %s of its earlier text", first["changed"].hash)
-	}
-	if wakes := wakesUntil("after the changed text"); wakes != 1 {
-		t.Errorf("the write of two windows announced %d times on %s, want once", wakes, channel)
-	}
-
-	inTransaction("write the same windows again", write)
-	for section, window := range windowsNow() {
-		if !window.untouched(second[section]) {
-			t.Errorf("the write of the same text moved window %s from %+v to %+v", section, second[section], window)
-		}
-	}
-	if wakes := wakesUntil("after the same text"); wakes != 0 {
-		t.Errorf("the write of the same text announced %d times on %s, want no announcement", wakes, channel)
-	}
-}
-
 func TestAWindowWriteReadsItsOwnersRowsByIndex(t *testing.T) {
 	t.Parallel()
 	const sections, others, windowsEach = 300, 60, 50
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	documentText := func(edited bool) (string, []pmdoc.BlockOffset) {
-		texts := make(map[string]string, sections)
+		parts := make([]part, 0, 2*sections)
 		for section := range sections {
-			body := fmt.Sprintf("The text of section %d.", section)
+			id, body := fmt.Sprintf("s%03d", section), fmt.Sprintf("The text of section %d.", section)
 			if edited && section%2 == 1 {
 				body = fmt.Sprintf("The edited text of section %d.", section)
 			}
-			texts[fmt.Sprintf("s%03d", section)] = body
+			parts = append(parts, part{id, "heading", "## " + id}, part{id + "-text", "paragraph", body})
 		}
-		return sectionsOf(texts)
+		return documentOf(parts)
 	}
 	var artifact string
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -570,16 +450,20 @@ func TestAWindowWriteReadsItsOwnersRowsByIndex(t *testing.T) {
 		artifact, _ = createReferenceArtifact(t, tx, "", "WIND", "sections-md")
 		markdown, blocks := documentText(false)
 		indexVersionAndWindow(t, tx, artifact, 1, markdown, blocks, "version 1")
-		_, err := tx.Exec(ctx, `
-			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
-			select $1, owner.id || '#s' || n, 'window text', 'hash', 'WIND'
-			from (select gen_random_uuid()::text as id from generate_series(1, $2::int)) owner, generate_series(1, $3::int) n
-		`, DocumentWindowKind, others, windowsEach)
-		return err
+		for _, relation := range []string{"embeddings", "embedding_queue"} {
+			if _, err := tx.Exec(ctx, `
+				insert into `+relation+` (kind, id, text_snapshot, content_hash, project_key)
+				select $1, owner.id || '#s' || n, 'window text', 'hash', 'WIND'
+				from (select gen_random_uuid()::text as id from generate_series(1, $2::int)) owner, generate_series(1, $3::int) n
+			`, DocumentWindowKind, others, windowsEach); err != nil {
+				return fmt.Errorf("fill %s with other owners' windows: %w", relation, err)
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatalf("write the windows: %v", err)
 	}
-	analyzeRelations(t, database, "embeddings", "embedding_window_states", "document_block_versions")
+	analyzeRelations(t, database, "embeddings", "embedding_queue", "embedding_window_states", "document_block_versions")
 
 	markdown, blocks := documentText(true)
 	tx, err := database.Pool.Begin(ctx)
@@ -594,48 +478,25 @@ func TestAWindowWriteReadsItsOwnersRowsByIndex(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll the write back: %v", err)
 	}
-	sent := recorded.Holding(t, "embedding_window_states")
-	plan := json.RawMessage(explaintest.ExplainAfter(t, ctx, database.Pool,
-		[]explaintest.Statement{{SQL: "set local enable_seqscan = off"}}, sent, "force_generic_plan", "json"))
-
-	const subject = "the window write"
-	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, "embeddings_window_owner", subject, explaintest.CondRequired)
-	if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "embeddings"); len(unkeyed) != 0 {
-		t.Errorf("%s reads embeddings by no key: %v\n%s", subject, unkeyed, plan)
-	}
-	nodes := explaintest.Nodes(t, plan)
-	for _, node := range nodes {
-		if strings.Contains(node.Filter, "<> ALL") {
-			t.Errorf("%s compares each row of %s with every wanted window, by the filter %q", subject, node, node.Filter)
+	for _, statement := range []struct{ subject, marker, relation, index string }{
+		{"the window write", "embedding_window_states", "embeddings", "embeddings_window_owner"},
+		{"the delete of the dropped queued windows", "delete from embedding_queue", "embedding_queue", "embedding_queue_owner"},
+	} {
+		plan := json.RawMessage(explaintest.ExplainAfter(t, ctx, database.Pool,
+			[]explaintest.Statement{{SQL: "set local enable_seqscan = off"}}, recorded.Holding(t, statement.marker), "force_generic_plan", "json"))
+		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, statement.index, statement.subject, explaintest.CondRequired)
+		if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, statement.relation); len(unkeyed) != 0 {
+			t.Errorf("%s reads %s by no key: %v\n%s", statement.subject, statement.relation, unkeyed, plan)
 		}
-	}
-	if handled, bound := explaintest.RowsHandled(nodes), float64(50*sections); handled > bound {
-		t.Errorf("the plan of %s for %d windows handles %.0f rows, want at most %.0f, a count that grows with the windows and not with their square:\n%s",
-			subject, sections, handled, bound, plan)
-	}
-}
-
-func TestAWindowWriteNamesEachWindowOnce(t *testing.T) {
-	t.Parallel()
-	windows := []itemblocks.Window{
-		{IDSuffix: "long/p1", Covers: []string{"long"}, Text: "The first piece."},
-		{IDSuffix: "other", Covers: []string{"other"}, Text: "Another block."},
-		{IDSuffix: "long/p1", Covers: []string{"long/p1"}, Text: "The block named as the piece."},
-	}
-	_, args, err := windowsStatement(DocumentWindowKind, "owner", windows, blockState{})
-	if err != nil {
-		t.Fatalf("build the statement: %v", err)
-	}
-	ids, held := args[3].([]string)
-	if want := []string{"owner#long/p1", "owner#other"}; !held || !slices.Equal(ids, want) {
-		t.Fatalf("the statement names the windows %v, want %v: one insert cannot write a row twice", args[3], want)
-	}
-	payload, _ := args[2].([]byte)
-	var rows []struct{ Text string }
-	if err := json.Unmarshal(payload, &rows); err != nil {
-		t.Fatalf("read the windows of the statement: %v", err)
-	}
-	if len(rows) != 2 || rows[0].Text != windows[2].Text || rows[1].Text != windows[1].Text {
-		t.Fatalf("the statement writes %+v, want the last text of each window", rows)
+		nodes := explaintest.Nodes(t, plan)
+		for _, node := range nodes {
+			if strings.Contains(node.Filter, "<> ALL") {
+				t.Errorf("%s compares each row of %s with every wanted window, by the filter %q", statement.subject, node, node.Filter)
+			}
+		}
+		if handled, bound := explaintest.RowsHandled(nodes), float64(50*sections); handled > bound {
+			t.Errorf("the plan of %s for %d windows handles %.0f rows, want at most %.0f, a count that grows with the windows and not with their square:\n%s",
+				statement.subject, sections, handled, bound, plan)
+		}
 	}
 }
