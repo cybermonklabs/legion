@@ -963,6 +963,7 @@ export class AgentStreamPublisher {
   readonly #toolStarts = new Map<string, number>();
   readonly #toolEnds = new Set<string>();
   readonly #children = new Map<string, Map<string, AgentStreamToolChild>>();
+  readonly #childrenDue = new Set<string>();
   readonly #tools: AgentStreamToolFrames;
   readonly #startsDue = new Map<string, string>();
 
@@ -1144,6 +1145,7 @@ export class AgentStreamPublisher {
     this.#subagents = undefined;
     this.#subagentsJson = undefined;
     this.#children.clear();
+    this.#childrenDue.clear();
   }
 
   replaceConversation(
@@ -1320,8 +1322,30 @@ export class AgentStreamPublisher {
     if (this.watched) this.#publishState(subject, this.#plan);
   }
 
+  noteSubagents(subagents: readonly AgentStreamSubagent[]): void {
+    for (const subagent of subagents) {
+      const { toolCallId } = subagent;
+      if (toolCallId === undefined || toolCallId === "") continue;
+      const child = toolChild(subagent);
+      let children = this.#children.get(toolCallId);
+      const known = children?.get(child.id);
+      if (known !== undefined && JSON.stringify(known) === JSON.stringify(child)) continue;
+      if (children === undefined) {
+        children = new Map();
+        this.#children.set(toolCallId, children);
+        if (this.#children.size > TOOL_STARTS_KEPT) {
+          const oldest = this.#children.keys().next().value ?? toolCallId;
+          this.#children.delete(oldest);
+          this.#childrenDue.delete(oldest);
+        }
+      }
+      children.set(child.id, child);
+      this.#childrenDue.add(toolCallId);
+    }
+  }
+
   setSubagents(subject: string, subagents: readonly AgentStreamSubagent[]): void {
-    const moved = this.#noteChildren(subagents);
+    this.noteSubagents(subagents);
     const kept = keptSubagents(subagents).map(workSubagent);
     const omitted = subagents.length - kept.length;
     const json = JSON.stringify([kept, omitted]);
@@ -1337,7 +1361,9 @@ export class AgentStreamPublisher {
       };
       if (this.watched) this.#publishState(subject, this.#subagents);
     }
-    for (const toolCallId of moved) {
+    const due = [...this.#childrenDue];
+    this.#childrenDue.clear();
+    for (const toolCallId of due) {
       const key = `t:${toolCallId}`;
       const previous = this.#history.get(key);
       if (previous === undefined || previous.streaming) continue;
@@ -1345,28 +1371,6 @@ export class AgentStreamPublisher {
       this.#history.set(key, entry);
       this.#show(subject, entry);
     }
-  }
-
-  #noteChildren(subagents: readonly AgentStreamSubagent[]): Set<string> {
-    const moved = new Set<string>();
-    for (const subagent of subagents) {
-      const { toolCallId } = subagent;
-      if (toolCallId === undefined || toolCallId === "") continue;
-      const child = toolChild(subagent);
-      let children = this.#children.get(toolCallId);
-      const known = children?.get(child.id);
-      if (known !== undefined && JSON.stringify(known) === JSON.stringify(child)) continue;
-      if (children === undefined) {
-        children = new Map();
-        this.#children.set(toolCallId, children);
-        if (this.#children.size > TOOL_STARTS_KEPT) {
-          this.#children.delete(this.#children.keys().next().value ?? toolCallId);
-        }
-      }
-      children.set(child.id, child);
-      moved.add(toolCallId);
-    }
-    return moved;
   }
 
   #fitCommands(subject: string): void {
