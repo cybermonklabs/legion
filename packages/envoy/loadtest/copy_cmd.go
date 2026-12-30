@@ -137,6 +137,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if err := progress.ensure(ctx); err != nil {
 		return nil, err
 	}
+	if err := progress.requireOnlyCopy(ctx); err != nil {
+		return nil, err
+	}
 	if err := progress.requireScrubIdentity(ctx, opts); err != nil {
 		return nil, err
 	}
@@ -269,6 +272,23 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return nil, err
 	}
 	return rec, nil
+}
+
+func (p copyProgress) requireOnlyCopy(ctx context.Context) error {
+	var held []string
+	if err := p.pool.QueryRow(ctx, `select coalesce(array_agg(copy_id order by copy_id), '{}')
+		from public.loadtest_copy_progress where step = $1`, copyStepCensus).Scan(&held); err != nil {
+		return fmt.Errorf("read which copies the database holds: %w", err)
+	}
+	if len(held) == 0 || len(held) == 1 && held[0] == p.copyID {
+		return nil
+	}
+	next := "restore the dump afresh and copy it under a new copy id"
+	if len(held) == 1 {
+		next = fmt.Sprintf("go on with -copy-id %q, or %s", held[0], next)
+	}
+	return fmt.Errorf("copy %q: this database already holds the census of copy %s, and a second copy id would move its times again and lose its records of the indexes and constraints it dropped: %s",
+		p.copyID, strings.Join(held, " and of copy "), next)
 }
 
 func setServerRoleLimit(ctx context.Context, pool *store.Pool) error {
