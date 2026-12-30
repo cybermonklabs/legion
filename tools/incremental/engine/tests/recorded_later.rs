@@ -74,6 +74,20 @@ fn what_ran_without_the_recorder_is_kept_once_it_is_recorded_behind_the_user() {
     wait_for_the_recording(&scratch);
 }
 
+/// The recording goes on behind all else that the machine does, and a unit can ask for that. Its record holds for the user all the same.
+#[test]
+fn a_unit_that_asks_how_far_behind_it_runs_is_recorded_as_a_run_of_the_user() {
+    let scratch = Scratch::new();
+    let units = ["asks=shell:nice > /dev/null", "quiet=shell:echo same > /dev/null"];
+    let options = ["--then-record"];
+    let ends = |lines: &[String]| ["asks", "quiet"].map(|unit| end_of(lines, unit));
+    let (lines, _) = run(&scratch, &options, &units);
+    assert_eq!(ends(&lines), ["ran", "ran"], "{lines:?}");
+    wait_for_the_recording(&scratch);
+    let (lines, said) = run(&scratch, &options, &units);
+    assert_eq!(ends(&lines), ["kept", "kept"], "{lines:?}\n{said}");
+}
+
 /// The recorder would need ten minutes for this unit. Whoever comes next waits for none of that, and nothing of it goes on.
 #[test]
 fn the_next_command_ends_the_recording_and_all_that_it_started() {

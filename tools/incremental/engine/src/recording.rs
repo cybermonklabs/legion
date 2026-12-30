@@ -5,10 +5,14 @@
 //! The next engine in this project ends it at once: what was recorded by then stays, and all else runs again. No result of the
 //! first run is ever kept for itself.
 //!
+//! A unit that asks how far behind it runs has another answer there than in a run of the user. So these few are recorded once more, as
+//! a run of the user goes, when all others are done.
+//!
 //! The two runs can end differently. The next run says so for each such unit, and one that failed first is not kept as good.
 
 use crate::engine::Engine;
-use crate::message::{Complete, Ended};
+use crate::message::{Complete, Ended, Question};
+use crate::store::Store;
 use crate::world::digest;
 use crate::{Error, On as _, Result, start};
 use serde::{Deserialize, Serialize};
@@ -198,19 +202,42 @@ pub fn begin(store: &Path, root: &Path, units: BTreeMap<String, bool>) -> Result
     Ok(log)
 }
 
-/// The option of the first run, and the one that it gives to the second.
+/// The option of the first run, and the one that it gives to the second. That one gives the last one to the run that does the work
+/// behind the user, and waits for it: no process can come forward again.
 pub const THEN_RECORD: &str = "--then-record";
 /// See [`THEN_RECORD`].
 pub const RECORDING: &str = "--recording";
+/// See [`THEN_RECORD`].
+pub const BEHIND: &str = "--recording-behind";
 
-/// Puts this process and all that it starts behind the user: in a session of its own, so that no key at the terminal ends it and no
-/// test can open that, and after all else for the processor and the disk.
+/// Records all of it behind the user, by a process of its own. Then gives the units whose new record says how far behind that was: it
+/// can hold in no run of the user.
+pub fn behind(store: &Path, root: &Path) -> Result<Vec<String>> {
+    // No key at the terminal ends it, and no test can open that.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::setsid();
+    }
+    let mut words: Vec<_> = std::env::args_os().skip(1).collect();
+    // The plug-in's own words come after this one.
+    words.iter_mut().find(|word| *word == RECORDING).into_iter().for_each(|word| *word = BEHIND.into());
+    Command::new(std::env::current_exe().on("this program")?).args(words).status().on("the recording")?;
+    let Some((_, left)) = read(store, root)? else { return Ok(Vec::new()) };
+    let store = Store::open(store)?;
+    let asked = |unit: &String| {
+        let newest = store.records(unit).iter().find(|record| record.at_ms >= left.since_ms);
+        let mut notes = newest.into_iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
+        notes.any(|note| *store.facts.question(*note) == Question::Host("nice".to_owned()))
+    };
+    Ok(left.units.into_keys().filter(asked).collect())
+}
+
+/// Puts this process and all that it starts after all else for the processor and the disk.
 pub fn step_back() {
     #[cfg(target_os = "linux")]
     unsafe {
         /// The class for what works while nothing else wants the disk, for this process.
         const IDLE: libc::c_int = 3 << 13;
-        libc::setsid();
         libc::setpriority(libc::PRIO_PROCESS, 0, 19);
         libc::syscall(libc::SYS_ioprio_set, 1, 0, IDLE);
     }

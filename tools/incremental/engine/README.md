@@ -606,6 +606,8 @@ The run says at its end how many results are not recorded yet, and where the sec
   One that failed first is not kept as good, though its record says so, and it runs again.
   An edit between the two runs can be the reason too: the engine does not tell the two apart, and one more run is the price.
 - Your program gets `PATH` and what `--give` names in both runs, or the two would differ for that.
+- A unit that asks for its priority (`{"host": "nice"}`) is recorded once more after all others, at the priority that you have.
+  A record made behind you would never hold for you.
 
 ## Running all again
 

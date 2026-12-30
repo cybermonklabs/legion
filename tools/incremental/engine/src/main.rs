@@ -92,6 +92,8 @@ struct Options {
     /// The results first and the record afterwards ([`recording`]), and that this is the second of the two runs.
     then_records: bool,
     is_recording: bool,
+    /// It is the part of that run which works behind the user.
+    is_behind: bool,
     key: Option<PathBuf>,
     plain: Vec<String>,
 }
@@ -120,6 +122,9 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--watch") => options.is_watched = true,
             Some(recording::THEN_RECORD) => options.then_records = true,
             Some(recording::RECORDING) => (options.is_watched, options.is_recording) = (true, true),
+            Some(recording::BEHIND) => {
+                (options.is_watched, options.is_recording, options.is_behind) = (true, true, true);
+            }
             Some("--beside") => {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
             }
@@ -252,9 +257,18 @@ fn run(options: &Options) -> Result<bool> {
     if options.then_records && options.is_watched {
         return Err(Error::new("--then-record is for a run without --watch, which records itself"));
     }
-    if options.is_recording {
+    if options.is_behind {
         recording::step_back();
+    } else if options.is_recording {
+        let root =
+            options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
+        let units = recording::behind(options.store.as_deref().unwrap_or(Path::new("")), &root)?;
+        return if units.is_empty() { Ok(true) } else { settle(&Options { units, ..options.clone() }) };
     }
+    settle(options)
+}
+
+fn settle(options: &Options) -> Result<bool> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
     let named = &options.maker;
