@@ -681,7 +681,14 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("drop the meaning vectors partition of %s, whose rows its new key holds: %w", r.old, err)
 		}
 	}
+	restorePins, err := x.pauseReviewPins(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), private); err != nil {
+		return nil, err
+	}
+	if err := restorePins(); err != nil {
 		return nil, err
 	}
 	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
@@ -1385,6 +1392,22 @@ func (x *copyPrivateIDs) issueKey(key string) string {
 		return key
 	}
 	return x.key(project) + "-" + number
+}
+
+func (x *copyPrivateIDs) pauseReviewPins(ctx context.Context, tx pgx.Tx) (func() error, error) {
+	rows, err := tx.Query(ctx, `select distinct content_sha256 from artifact_reviews
+		where content_sha256 = any($1::text[]) and content_sha256 = artifact_version_text_sha256(artifact_id, version)`, slices.Collect(maps.Keys(x.words)))
+	if err != nil {
+		return nil, fmt.Errorf("read the review pins that match their versions: %w", err)
+	}
+	matched, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the review pins that match their versions: %w", err)
+	}
+	for _, pin := range matched {
+		delete(x.words, pin)
+	}
+	return pauseTriggers(ctx, tx, []string{"artifact_reviews_content_sha256_update"}, nil)
 }
 
 func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() error, error) {
