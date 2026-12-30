@@ -17,7 +17,7 @@
 
 - **Live proof:** For launch, pod or daemon run changes, give the task a full check from `scripts/e2e/`. Use the script that exercises the changed behavior.
 
-- **Reach of each task:** Before you settle the tasks, count the test targets that each task's files reach, with the query in `docs/testing/bazel-edit-impact.md`.
+- **Reach of each task:** Before you settle the tasks, count the test targets that each task's files reach.
   When a shared package reaches thousands, its pull request's `ci` can run out of time before any test starts.
   Give that package a pull request of its own, so that the other tasks get a result.
   Weigh this against the extra merge runs that `skill://legion-plan-review` counts.
