@@ -202,6 +202,7 @@ func narrowedAnswer(t *testing.T, kind, jkt, session string, exp int64) oauthwir
 	if !ok {
 		t.Fatalf("the narrowed answers hold no answer for %s", kind)
 	}
+	answer.HoldPerson = answer.Person
 	return answer
 }
 

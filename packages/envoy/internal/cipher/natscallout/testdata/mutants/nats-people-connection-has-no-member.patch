@@ -10,5 +10,5 @@
 -		{"member", string(member)},
 +		{"member", string(member)[:0]},
  	}
- }
- 
+ 	if answer.Person == "" {
+ 		_, held, _ := strings.Cut(sessionpath.HolderOf(answer.HoldPerson, ""), ":")

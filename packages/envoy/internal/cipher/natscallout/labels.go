@@ -40,7 +40,7 @@ type record struct{ kind, id string }
 // connection, which says nothing about whether one stands.
 func IsLabelKind(kind string) bool {
 	switch kind {
-	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list", "member":
+	case "token", "credential", "signin", "registration", "binding", "person", "hold", "service", "pod", "path", "list", "member":
 		return true
 	}
 	return false
@@ -74,7 +74,7 @@ func (d Deps) labelsWhereRead(records ...record) (labels []string, unread ReadRe
 
 func sessionRecords(answer oauthwire.Introspection, link string, member rights.Member) []record {
 	holder, name, _ := strings.Cut(sessionpath.HolderOf(answer.Person, answer.Service), ":")
-	return []record{
+	records := []record{
 		{"token", answer.Records.Request},
 		{"credential", answer.Records.Credential},
 		{"signin", answer.Records.SignIn},
@@ -84,6 +84,11 @@ func sessionRecords(answer oauthwire.Introspection, link string, member rights.M
 		{"path", link},
 		{"member", string(member)},
 	}
+	if answer.Person == "" {
+		_, held, _ := strings.Cut(sessionpath.HolderOf(answer.HoldPerson, ""), ":")
+		records = append(records, record{"hold", held})
+	}
+	return records
 }
 
 func serviceRecords(account, pod string) []record {
