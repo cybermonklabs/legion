@@ -329,7 +329,7 @@ export function codexRowDrawing(
 
   return {
     event(event, read) {
-      if (event.kind === "subagent") return
+      if (event.kind === "subagent" || event.kind === "tool-item") return
       if (event.kind === "tool-failed") {
         failedCalls.add(event.callId)
         failLate(event.callId)
