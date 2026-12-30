@@ -33,9 +33,6 @@ const allFailureLayersObserved = `not exists (select 1 from jsonb_array_elements
 		and l->>'number'=m->>'number' and l->>'head'=m->>'head'
 		and (a.confirmed_at is not null or (` + outsideFailureAction + ` and l->>'parent'<>'' and l->>'tree'<>''))))`
 
-// groupMainFailureFrom binds the group's failure evidence to main's commit after its landing only
-// where that commit holds the tested tree. Where members left, or main moved under a merge, the
-// main build of the landed tree gives the record.
 const groupMainFailureFrom = `from merge_bot_build_journal j
 	join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
 	cross join lateral (

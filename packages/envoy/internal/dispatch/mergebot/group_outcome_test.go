@@ -44,7 +44,7 @@ func TestMergeBotRedGroupProvenCauses(t *testing.T) {
 	})
 	t.Run("others_run_again_together", func(t *testing.T) {
 		o := DecideGroupOutcome(group, GroupResult{Push: push, Cause: proven})
-		if len(o.Halves) != 0 || slices.Contains(leftNumbers(o.Left), 2) || slices.Contains(leftNumbers(o.Left), 5) {
+		if len(o.Halves) != 0 || slices.ContainsFunc(o.Left, func(l StagingLeft) bool { return l.Number == 2 || l.Number == 5 }) {
 			t.Fatalf("outcome %+v; want #2 and #5 to stay together, with no split", o)
 		}
 	})

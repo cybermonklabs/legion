@@ -32,7 +32,7 @@ func TestStagingChangedLowerHeadConsumesTheEmptyHalfAndMakesProgress(t *testing.
 	}
 }
 
-func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member, base string, verdict mergebot.StagingVerdict, halves [][]int) mergebot.Staging {
+func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member, base string, verdict mergebot.StagingVerdict, halves [][]int, left ...mergebot.StagingLeft) mergebot.Staging {
 	t.Helper()
 	s := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: base, Members: members}
 	if ok, err := r.s.StartStaging(t.Context(), s, nil); err != nil || !ok {
@@ -43,7 +43,7 @@ func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member,
 			t.Fatal(ok, err)
 		}
 	} else {
-		if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 0, 0, verdict, nil, halves, mergebot.ModeLand); err != nil || !ok {
+		if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 0, 0, verdict, left, halves, mergebot.ModeLand); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 		if verdict == mergebot.StagingPassed || verdict == mergebot.StagingLands {
@@ -55,18 +55,9 @@ func seedSelectionEnding(t *testing.T, r *stagingRig, members []mergebot.Member,
 	return s
 }
 
-// seedFailedAlone ends a staging of m alone on base with m leaving as failed alone, which holds
-// m's head out of later groups.
 func seedFailedAlone(t *testing.T, r *stagingRig, m mergebot.Member, base string) {
 	t.Helper()
-	s := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: base, Members: []mergebot.Member{m}}
-	if ok, err := r.s.StartStaging(t.Context(), s, nil); err != nil || !ok {
-		t.Fatal(ok, err)
-	}
-	left := []mergebot.StagingLeft{{Repo: stagingRepo, Staging: s.ID, Number: m.Number, Head: m.Head, Reason: mergebot.LeftFailedAlone}}
-	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, s.ID, 0, 0, mergebot.StagingLeaves, left, nil, mergebot.ModeLand); err != nil || !ok {
-		t.Fatal(ok, err)
-	}
+	seedSelectionEnding(t, r, []mergebot.Member{m}, base, mergebot.StagingLeaves, nil, mergebot.StagingLeft{Number: m.Number, Head: m.Head, Reason: mergebot.LeftFailedAlone})
 }
 
 func TestStagingStoredHoldConsumesAHalfEvenWithoutFallbackCI(t *testing.T) {

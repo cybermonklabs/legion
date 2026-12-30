@@ -61,7 +61,7 @@ func evidenceCause(group Group, v WindowVerdict) string {
 	return fmt.Sprintf("the merge window's evidence for #%d names a fact this bot does not know: %s", v.Number, v.Fact)
 }
 
-func holdCause(h StagingMemberHold, _ string) string {
+func holdCause(h StagingMemberHold) string {
 	return "held: cooling down until " + h.Cooldown.Until.UTC().Format(time.RFC3339)
 }
 

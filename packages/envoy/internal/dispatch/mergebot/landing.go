@@ -110,9 +110,6 @@ func (l *landing) step(ctx context.Context) error {
 	return nil
 }
 
-// errMemberLeft ends one pass over the units after a member left the landing: the next pass
-// merges the members that are left, on the main of that moment. Each departure removes a member,
-// so a landing of n members ends its step within n+1 passes.
 var errMemberLeft = errors.New("a member left the landing")
 
 func memberLeft(err error) error {
@@ -127,11 +124,10 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 	if err != nil {
 		return err
 	}
-	departed, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
+	members, err := l.remainingMembers(ctx)
 	if err != nil {
 		return err
 	}
-	members := slices.DeleteFunc(slices.Clone(l.s.Members), func(m Member) bool { return departed[m.Number] == m.Head })
 	mainAt, lastMerge := l.s.BaseSHA, ""
 	proved, readAll := false, true
 	for i, unit := range StagingUnits(members) {
@@ -179,7 +175,7 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 			return nil
 		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
-		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0, readAll)
+		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, i == 0, readAll)
 		if err != nil || !landedNow {
 			return err
 		}
@@ -189,20 +185,20 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 	return l.finish(ctx, lastMerge)
 }
 
-// landRetryWait is the wait after the first merge call of a unit that ended with no merge and no
-// refusal of the member: a GitHub fault, a lost answer, or a call that did not reach GitHub. Each
-// later such call waits twice as long as the one before, up to landRetryWaitMax.
+func (l *landing) remainingMembers(ctx context.Context) ([]Member, error) {
+	departed, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(l.s.Members), func(m Member) bool { return departed[m.Number] == m.Head }), nil
+}
+
 const (
 	landRetryWait    = 15 * time.Second
 	landRetryWaitMax = 16 * time.Minute
+	mergeCallNotSent = "the merge call did not reach GitHub"
 )
 
-// mergeCallNotSent is the failure reason of a merge call that did not reach GitHub. It names no
-// detail of the proxy, since GitHub shows it on the head.
-const mergeCallNotSent = "the merge call did not reach GitHub"
-
-// retryDue reports whether unit's next merge call may start, from the journal's stored times and
-// the database clock of this step.
 func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
 	var last time.Time
 	wait := time.Duration(0)
@@ -240,7 +236,6 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		journal.Layers = slices.Clone(journal.Layers)
 	}
 	pulls, layers := make([]PullRequestState, len(unit)), make([]MergeLayer, len(unit))
-	merged := 0
 	for i, m := range unit {
 		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
 		if err != nil {
@@ -253,11 +248,9 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		}
 		pulls[i] = pull
 		layers[i] = MergeLayer{Number: m.Number, Head: m.Head, Commit: pull.MergeCommit, LandedAt: pull.MergedAt}
-		if pull.Merged {
-			merged++
-		}
 	}
-	if merged == 0 {
+	firstMerged := slices.IndexFunc(pulls, func(p PullRequestState) bool { return p.Merged })
+	if firstMerged < 0 {
 		return unitOpen, "", pulls, nil
 	}
 	parent, action := mergeParent(merges, unit, mainAt)
@@ -274,10 +267,8 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		return unitOpen, "", nil, err
 	}
 	if reason != "" {
-		if i := slices.IndexFunc(pulls, func(p PullRequestState) bool { return p.Merged }); i >= 0 {
-			if err := l.leaveNotReady(ctx, unit[i], pulls[i].Head, reason); err != nil {
-				return unitOpen, "", nil, err
-			}
+		if err := l.leaveNotReady(ctx, unit[firstMerged], pulls[firstMerged].Head, reason); err != nil {
+			return unitOpen, "", nil, err
 		}
 		return unitStopped, "", nil, l.fail(ctx, reason)
 	}
@@ -374,8 +365,6 @@ func invalidLandTrailers(ctx context.Context, s Staging, layers []MergeLayer, co
 	return "", nil
 }
 
-// ownMerge answers how many lower layers of unit merged as one stack in stack order, each one
-// commit on the layer below, or why the layers that merged did not.
 func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullRequestState, layers []MergeLayer) (int, []Commit, string, error) {
 	run := 0
 	for run < len(unit) && pulls[run].Merged {
@@ -415,8 +404,6 @@ func mergeParent(merges []MergeAction, unit []Member, mainAt string) (string, Me
 	return mainAt, MergeAction{}
 }
 
-// readChain reads each layer's merge: the first is one commit on whatever main was then, and each
-// later layer is one commit on the layer below.
 func readChain(ctx context.Context, reads LandReads, repo string, layers []MergeLayer) ([]Commit, string, error) {
 	commits := make([]Commit, 0, len(layers))
 	parent := ""
@@ -431,8 +418,6 @@ func readChain(ctx context.Context, reads LandReads, repo string, layers []Merge
 	return commits, "", nil
 }
 
-// squashOn reads commit, the merge of #number, and answers why it is not one commit on parent,
-// or on any one parent when parent is empty.
 func squashOn(ctx context.Context, reads LandReads, repo, parent string, number int, commit string) (Commit, string, error) {
 	read, err := reads.Commit(ctx, repo, commit)
 	if err != nil {
@@ -456,9 +441,7 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 	return id, true, err
 }
 
-// mergeUnit merges one unit. With readAll, as for a pass's first merge, it reads every member left,
-// so the group may merge; each later unit of the pass reads its own members again.
-func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, pulls []PullRequestState, workflows bool, rest []Member, mainAt string, first, readAll bool) (bool, string, error) {
+func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, pulls []PullRequestState, workflows bool, rest []Member, first, readAll bool) (bool, string, error) {
 	if !l.b.readinessCurrent(l.s.Repo, &seen) {
 		return false, "", nil
 	}
@@ -517,11 +500,10 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			targets = append(targets, memberGroupTargets{member: m, checks: checks})
 		}
 	}
-	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
+	mainAt, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
 		return false, "", err
 	}
-	mainAt = head
 	if first {
 		input, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
 		if err != nil || input != seen.evaluation.InputFingerprint {
@@ -740,8 +722,6 @@ func landRun(s Staging) string {
 	return strconv.FormatInt(run, 10)
 }
 
-// mergesCleanly asks git whether the unit's tested heads still merge into main at mainAt. checked
-// is false while the bot has no access for the check; the unit then waits.
 func (l *landing) mergesCleanly(ctx context.Context, unit []Member, mainAt string) (conflict *conflicts.StageConflict, checked bool, err error) {
 	members := slices.Clone(unit)
 	if _, below := memberNumber(unit, members[0].Lower); !below {
@@ -798,8 +778,6 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 	return false, "", memberLeft(l.leaveRefused(ctx, found.refused))
 }
 
-// leaveRefused records that the first unmerged layer of each refused merge left the landing at
-// its tested head, with GitHub's reason; the stack layers above it leave with it.
 func (l *landing) leaveRefused(ctx context.Context, refused []MergeAction) error {
 	for _, a := range refused {
 		i := slices.IndexFunc(a.Layers, func(layer MergeLayer) bool { return !layer.ObservedMerged && layer.Commit == "" })
@@ -901,8 +879,6 @@ func unitContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), landUnitBudget)
 }
 
-// settlement is what the journal's open merges showed. refused holds each merge that GitHub
-// refused for a reason of its pull request; its unit leaves the landing.
 type settlement struct {
 	waiting bool
 	doubt   bool
@@ -1308,8 +1284,6 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 	return l.rollback(ctx, found.waiting, reason)
 }
 
-// leave records that member, at head, left the landing for reason, with the stack layers above
-// it; the other members merge on.
 func (l *landing) leave(ctx context.Context, member Member, head, reason, test string) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, reason, run, test)
@@ -1361,11 +1335,11 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	departed, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
+	members, err := l.remainingMembers(ctx)
 	if err != nil {
 		return false, err
 	}
-	units := StagingUnits(slices.DeleteFunc(slices.Clone(l.s.Members), func(m Member) bool { return departed[m.Number] == m.Head }))
+	units := StagingUnits(members)
 	for i, unit := range units {
 		if _, confirmed := confirmedIn(merges, unit); confirmed {
 			continue

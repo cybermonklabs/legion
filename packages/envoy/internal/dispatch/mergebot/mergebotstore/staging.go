@@ -155,7 +155,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if err != nil {
 		return false, err
 	}
-	if !mergebot.StartsAfterStagingHolds(staging.Members, staging.BaseSHA, holds) {
+	if !mergebot.StartsAfterStagingHolds(staging.Members, holds) {
 		return false, nil
 	}
 	members := memberRowsOf(staging.Members)

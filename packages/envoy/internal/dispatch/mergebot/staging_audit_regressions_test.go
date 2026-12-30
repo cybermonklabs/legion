@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -55,10 +56,8 @@ func requireUnknownStaging(t *testing.T, r *stagingRig, count int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range left {
-		if row.Staging == all[count-1].ID {
-			t.Fatalf("unknown result wrote departure rows: %+v", left)
-		}
+	if slices.ContainsFunc(left, func(row mergebot.StagingLeftTold) bool { return row.Staging == all[count-1].ID }) {
+		t.Fatalf("unknown result wrote departure rows: %+v", left)
 	}
 	excluded, err := r.s.ExcludedHeads(t.Context(), stagingRepo, all[count-1].Members)
 	if err != nil || len(excluded) != 0 {

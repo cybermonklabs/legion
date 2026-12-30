@@ -185,7 +185,6 @@ type LandStore interface {
 	MarkStackCall(ctx context.Context, id int64, call bool) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
-	ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []MergeLayer, reason string) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error
 	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
@@ -201,7 +200,6 @@ type LandStore interface {
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
 	RecordLandingDeparture(context.Context, StagingLeft) error
-	// LandingDepartures answers the head at which each member left the staging.
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }

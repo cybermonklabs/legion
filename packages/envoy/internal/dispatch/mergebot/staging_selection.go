@@ -54,10 +54,10 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 		}
 		kept = append(kept, m)
 	}
-	eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)
+	eligible, blocked := splitByStagingHolds(kept, holds)
 	for _, m := range kept {
 		if h, held := blocked[m.Number]; held {
-			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: holdCause(h, group.BaseSHA)})
+			out.Drops = append(out.Drops, StagingDrop{Member: m, Cause: holdCause(h)})
 		}
 	}
 	out.Members = eligible
@@ -67,9 +67,7 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 			break
 		}
 	}
-	if len(out.Members) == 0 && len(kept) > 0 {
-		out.CoolingDown = len(eligibleAfterStagingHolds(kept, group.BaseSHA, holds, false)) > 0
-	}
+	out.CoolingDown = len(out.Members) == 0 && len(kept) > 0
 	out.ReadHeads = slices.DeleteFunc(out.ReadHeads, func(number int) bool {
 		return !slices.ContainsFunc(out.Members, func(m Member) bool { return m.Number == number })
 	})

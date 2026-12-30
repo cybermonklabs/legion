@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"time"
@@ -35,8 +36,8 @@ type GroupOutcome struct {
 // DecideGroupOutcome decides what follows one ended run of s. A passed run, or a failure that no
 // member can have caused, merges the group. Each member that a failed test proves as its only
 // possible cause leaves, and the others run again together. With no proven cause the group splits
-// in two, in board order; a group of one unit cannot split, so it runs once more alone on main,
-// and leaves when that run fails too.
+// in two, in board order. A group of one unit cannot split: with no cause evidence it leaves, and
+// with an unknown cause it runs once more alone on main and leaves when that run fails too.
 func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	run := r.Push.Run
 	if len(r.NotReady) > 0 {
@@ -79,14 +80,11 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 		o.Verdict, o.Left = StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, run, strings.Join(record.Tests, ", "))
 		return o
 	}
-	o.Verdict, o.Unknown = StagingUnknown, r.Cause.Unknown
-	if o.Unknown == "" {
-		o.Unknown = "the failed targets do not identify a unique responsible member of this unit"
-	}
+	o.Verdict = StagingUnknown
+	o.Unknown = cmp.Or(r.Cause.Unknown, "the failed targets do not identify a unique responsible member of this unit")
 	return o
 }
 
-// applyGroupOutcome writes o as the end of push, the run of s that decided it.
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, push StagingPush, o GroupOutcome) (bool, error) {
 	switch o.Verdict {
 	case "":
@@ -97,7 +95,6 @@ func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, push StagingPush
 	return b.endStaging(ctx, s, push.N, push.Run, o.Verdict, o.Left, o.Halves)
 }
 
-// priorUnknown counts the earlier ends of s's one unit, at its heads, with no known cause.
 func (b *Bot) priorUnknown(ctx context.Context, s Staging) (int, error) {
 	if len(StagingUnits(s.Members)) != 1 {
 		return 0, nil

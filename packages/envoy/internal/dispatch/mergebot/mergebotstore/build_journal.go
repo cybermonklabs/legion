@@ -55,8 +55,6 @@ const lastStagingPush = `(select max(p.n) from merge_bot_staging_pushes p where 
 
 const confirmedLandingMerge = `select 1 from merge_bot_merges a where (a.repo,a.staging)=(s.repo,s.id) and a.confirmed_at is not null`
 
-// laterMemberFirst orders a staging's merge rows by the staging position of their last layer, so
-// the first row is the group's last merge whichever members left.
 const laterMemberFirst = `order by (select e.o from jsonb_array_elements(s.members) with ordinality e(m,o)
 	where e.m->>'number'=a.layers->(-1)->>'number' and e.m->>'head'=a.layers->(-1)->>'head') desc nulls last, a.id desc`
 
@@ -81,16 +79,14 @@ func appendLandingMainIntent(ctx context.Context, tx pgx.Tx, repo string, stagin
 	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
 		return err
 	}
-	return appendMainIntent(ctx, tx, at, `from merge_bot_stagings s`, `(s.repo,s.id)=($1,$2) and exists (`+confirmedLandingMerge+`)`, repo, staging)
+	return appendMainIntent(ctx, tx, at, `from merge_bot_stagings s`, `(s.repo,s.id)=($1,$2)`, repo, staging)
 }
 
-// appendMainIntent records the main build owed after the last confirmed merge of a landing
-// whose every member merged or left.
 func appendMainIntent(ctx context.Context, tx pgx.Tx, at time.Time, from, where string, args ...any) error {
 	e := mergebot.BuildEvent{Kind: mergebot.BuildMainIntent, At: at.UTC()}
 	err := tx.QueryRow(ctx, `select s.repo, s.id, p.n+1, coalesce(landed.commit,''), coalesce(landed.parent,''), coalesce(landed.tree,'')
 		`+from+`
-		left join `+confirmedLastLayer+` on true
+		cross join `+confirmedLastLayer+`
 		cross join lateral (select `+lastStagingPush+` as n) p
 		where `+where+` and p.n>0 and `+landBuildStaging+` and `+everyStagingMemberSettled,
 		args...).Scan(&e.Repo, &e.Staging, &e.Push, &e.MainCommit, &e.MainBase, &e.MainTree)

@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// landingGit answers the bot's git check before each merge from the GitHub stand-in's main, and
-// records each check in the stand-in's calls so a test reads it in order with the merges.
 type landingGit struct {
 	mergebot.StagingBuilder
 	g         *landingGitHub
@@ -69,8 +67,6 @@ func requireDeparture(t *testing.T, r *stagingRig, number int, reason, test stri
 	}
 }
 
-// moveMergeCallsBack moves the stored time of each merge call of the landing back, as the wait
-// before a retry would.
 func moveMergeCallsBack(t *testing.T, r *stagingRig, seconds int) {
 	t.Helper()
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_merges set intended_at=intended_at-$3::int*interval '1 second' where repo=$1 and staging=$2`,

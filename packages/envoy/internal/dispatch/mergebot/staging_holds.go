@@ -19,12 +19,6 @@ type StagingMemberHold struct {
 	Cooldown StagingCooldown
 }
 
-func (h StagingMemberHold) blocks(_ string, cooldowns bool) bool {
-	return cooldowns && h.Cooldown.Active
-}
-
-// runsAlone reports whether unit ended with no known cause at these heads, so that its next run
-// is alone on the current main.
 func runsAlone(unit []Member, holds []StagingMemberHold) bool {
 	return slices.ContainsFunc(holds, func(h StagingMemberHold) bool {
 		return h.History.Count > 0 && sameStagingMembers(h.Members, unit)
@@ -81,31 +75,22 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 	return holds, nil
 }
 
-func EligibleAfterStagingHolds(members []Member, base string, holds []StagingMemberHold) []Member {
-	return eligibleAfterStagingHolds(members, base, holds, true)
-}
-
 // StartsAfterStagingHolds reports whether members may start as one staging: no cooldown holds
 // them, and a unit that ended with no known cause at its heads starts only alone.
-func StartsAfterStagingHolds(members []Member, base string, holds []StagingMemberHold) bool {
-	if len(EligibleAfterStagingHolds(members, base, holds)) != len(members) {
+func StartsAfterStagingHolds(members []Member, holds []StagingMemberHold) bool {
+	if eligible, _ := splitByStagingHolds(members, holds); len(eligible) != len(members) {
 		return false
 	}
 	units := StagingUnits(members)
 	return len(units) == 1 || !slices.ContainsFunc(units, func(unit []Member) bool { return runsAlone(unit, holds) })
 }
 
-func eligibleAfterStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) []Member {
-	eligible, _ := splitByStagingHolds(members, base, holds, cooldowns)
-	return eligible
-}
-
-func splitByStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) ([]Member, map[int]StagingMemberHold) {
+func splitByStagingHolds(members []Member, holds []StagingMemberHold) ([]Member, map[int]StagingMemberHold) {
 	if len(holds) == 0 {
 		return members, nil
 	}
 	for _, h := range holds {
-		if h.Whole && h.blocks(base, cooldowns) && sameStagingMembers(h.Members, members) {
+		if h.Whole && h.Cooldown.Active && sameStagingMembers(h.Members, members) {
 			blocked := make(map[int]StagingMemberHold, len(members))
 			for _, m := range members {
 				blocked[m.Number] = h
@@ -116,7 +101,7 @@ func splitByStagingHolds(members []Member, base string, holds []StagingMemberHol
 	var blocked map[int]StagingMemberHold
 	for _, unit := range StagingUnits(members) {
 		for _, h := range holds {
-			if h.Whole || !h.blocks(base, cooldowns) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
+			if h.Whole || !h.Cooldown.Active || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
 				continue
 			}
 			if blocked == nil {

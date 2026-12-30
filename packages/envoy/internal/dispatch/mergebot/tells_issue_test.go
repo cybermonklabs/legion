@@ -44,8 +44,6 @@ func issueTellingRig(t *testing.T, key string) *stagingRig {
 	return r
 }
 
-// pullRequestComments stands in for GitHub's comments of a pull request. loseNext loses the
-// answer of the next post after GitHub took the comment.
 type pullRequestComments struct {
 	mu       sync.Mutex
 	posted   []postedComment

@@ -172,18 +172,6 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error { return confirmMergeTx(ctx, tx, id, layers, found) })
 }
 
-// ConfirmMergeAndStop records that merge id landed as no staging tested it, and stops its landing in
-// the same transaction, so no pass reads the merge as landed without the stop. It takes no fence:
-// the pass that made the call may be the only one that knows. A landing that ended keeps its end.
-func (s *Store) ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []mergebot.MergeLayer, reason string) error {
-	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
-		if _, err := stopLandingTx(ctx, tx, repo, staging, reason); err != nil {
-			return err
-		}
-		return confirmMergeTx(ctx, tx, id, layers, false)
-	})
-}
-
 func confirmMergeTx(ctx context.Context, tx pgx.Tx, id int64, layers []mergebot.MergeLayer, found bool) error {
 	if len(layers) == 0 {
 		return errors.New("a confirmed merge needs each layer's commit")

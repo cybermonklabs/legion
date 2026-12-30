@@ -94,10 +94,8 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 		return false, err
 	}
 	if quiet {
-		if left.IssueKey == "" && left.Reason != mergebot.LeftFromFork {
-			if err := t.tellPullRequest(ctx, tx, left); err != nil {
-				return false, err
-			}
+		if err := t.tellPullRequest(ctx, tx, left); err != nil {
+			return false, err
 		}
 		err := tx.Commit(ctx)
 		return err == nil, err
@@ -137,10 +135,10 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	return true, nil
 }
 
-// tellPullRequest writes left's comment on its pull request, the place of a member with no issue,
-// and records it on left's tell row. A comment that GitHub took in an earlier try, whose answer
-// or row was lost, starts with the same first line; it is recorded and not written again.
 func (t *MergeBotTeller) tellPullRequest(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) error {
+	if left.IssueKey != "" || left.Reason == mergebot.LeftFromFork {
+		return nil
+	}
 	if t.comments == nil {
 		return errors.New("the merge bot has no GitHub writer for the comment on a pull request with no issue")
 	}
