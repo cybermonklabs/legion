@@ -671,8 +671,8 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
 			}
-			if sink.sequence != 2 {
-				t.Fatalf("stored %d envelopes, want the raw check run and its receipt", sink.sequence)
+			if sink.sequence != 3 {
+				t.Fatalf("stored %d envelopes, want the raw check run between its two receipts", sink.sequence)
 			}
 			if got := readGitHubReadinessTest(t, r)[tc.field]; (got == nil) != tc.mask {
 				t.Fatalf("before any settlement and with the census held, %s = %v, want masked=%t", tc.field, got, tc.mask)

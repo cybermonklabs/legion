@@ -206,14 +206,21 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	stop()
 	epoch := r.copyEpoch()
 	var lastCopy, lastReceipt uint64
+	// Each attempt stores what the listener stores: the receipt that names a lower bound of the
+	// copy's sequence, the copy, and the receipt that names the sequence the broker acknowledged. The
+	// lower bound alone proves no copy, so the repair reads only by the second receipt.
 	for _, delivery := range []string{"missed-before-reconnect", "missed-before-reconnect-redelivery"} {
 		input, raw, seq := copies(delivery, missed)
 		lastCopy = seq
-		item, err := contracts.GitHubCIReceiptFirstForCopy(input, seq, epoch)
-		if err != nil {
-			t.Fatal(err)
+		for _, receipt := range []func(contracts.GithubEnvelopeInput, uint64, int64) (contracts.Envelope, error){
+			contracts.GitHubCIReceiptFirstForCopy, contracts.GitHubCIAcceptedCopy,
+		} {
+			item, err := receipt(input, seq, epoch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lastReceipt = put(contracts.GitHubCIReceiptForDispatch(raw, item), cievidence.ReceiptsStream).Sequence
 		}
-		lastReceipt = put(contracts.GitHubCIReceiptForDispatch(raw, item), cievidence.ReceiptsStream).Sequence
 	}
 	seed := runSeed{id: missed, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: at}
 	r.set(runRead(missed), http.StatusOK, seed.json())
