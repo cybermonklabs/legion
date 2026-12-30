@@ -284,7 +284,11 @@ func (l lapsedClose) runHeld(t *testing.T, want error) (settle func()) {
 	held := l.claim(t)
 	l.second.now = func() time.Time { return l.at }
 	err := l.second.execute(t.Context(), held)
-	if !errors.Is(err, want) {
+	matches := errors.Is(err, want)
+	if _, reason := want.(*finishedWith); reason {
+		matches = errors.As(err, new(*finishedWith))
+	}
+	if !matches {
 		t.Fatalf("the second run of the close row %d answered %v, want %v", l.row, err, want)
 	}
 	return func() { l.second.settle(t.Context(), held, err) }
@@ -296,9 +300,17 @@ func architectRuns(t *testing.T, runner *outbox, issue string) {
 	architectClaimOn(t, runner.supervisor, issue, supervise.StateWorking, "ses_architect")
 }
 
+func (l lapsedClose) closedByAnother() {
+	reopened := l.closes.board.issue.LastSeq + 1
+	l.closes.board.issue.LastSeq = reopened + 1
+	l.closes.records = append(l.closes.records, dispatch.CloseRecord{Issue: closeRequestIssue, RequestID: "another close",
+		ExpectedRevision: reopened, Outcome: closedOutcome, Revision: reopened + 1})
+}
+
 func (l lapsedClose) runReopened(t *testing.T, answer *dispatch.Error) (settle func()) {
 	t.Helper()
 	architectRuns(t, l.second, closeRequestIssue)
+	l.closedByAnother()
 	l.closes.board.issue.Status, l.closes.board.issue.LastSeq = "in_progress", l.closes.board.issue.LastSeq+1
 	l.second.requestClose = func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 		return dispatch.CloseRecord{}, answer
@@ -438,36 +450,33 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 			closeRows: 2,
 		},
 		{
-			name: "the second run finishes the close row it held: the issue has a new generation",
+			name: "the second run finds the close of the row it held: the issue has a new generation",
 			meanwhile: func(t *testing.T, l lapsedClose) func() {
 				tag, err := l.second.pool.Exec(t.Context(), `update issues set generation = generation + 1 where key = $1`, closeRequestIssue)
 				if err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("take %s back in a new generation: %d rows, %v; want one", closeRequestIssue, tag.RowsAffected(), err)
 				}
-				return l.runHeld(t, nil)
+				return l.runHeld(t, &finishedWith{})
 			},
 			closeRows: 1,
 		},
 		{
 			name: "the second run finishes the close row it held: the newest close of the issue is another one",
 			meanwhile: func(t *testing.T, l lapsedClose) func() {
-				reopened := l.closes.board.issue.LastSeq + 1
-				l.closes.board.issue.LastSeq = reopened + 1
-				l.closes.records = append(l.closes.records, dispatch.CloseRecord{Issue: closeRequestIssue, RequestID: "another close",
-					ExpectedRevision: reopened, Outcome: closedOutcome, Revision: reopened + 1})
+				l.closedByAnother()
 				return l.runHeld(t, nil)
 			},
 			closeRows: 1,
 		},
 		{
-			name: "the second run retries the close row it held: the issue is open again and Dispatch is out",
+			name: "the second run retries the close row it held: the issue is open again after another close, and Dispatch is out",
 			meanwhile: func(t *testing.T, l lapsedClose) func() {
 				return l.runReopened(t, &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "try later"})
 			},
 			closeRows: 1,
 		},
 		{
-			name: "the second run drops the close row it held: the issue is open again and Dispatch refuses the next close",
+			name: "the second run drops the close row it held: the issue is open again after another close, and Dispatch refuses the next one",
 			meanwhile: func(t *testing.T, l lapsedClose) func() {
 				return l.runReopened(t, &dispatch.Error{Status: http.StatusConflict, Code: "CLOSE_CHECK_PENDING", Message: "Check c-tests has not passed at 3f2a."})
 			},
@@ -587,10 +596,7 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 			name:   "the request closed the issue and its answer was lost, and close_root is called again with the issue shown done",
 			closed: true,
 			followed: func(t *testing.T, l lapsedClose) {
-				tag, err := l.second.pool.Exec(t.Context(), `update issues set dispatch_status = 'done' where key = $1`, closeRequestIssue)
-				if err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("record %s as done in Dispatch: %d rows, %v; want one", closeRequestIssue, tag.RowsAffected(), err)
-				}
+				l.shownDone(t)
 				l.closeAgain(t)
 			},
 			looks: []bool{true}, sent: 1, final: record.DoneStatus, comment: closeReason,
@@ -635,6 +641,35 @@ func TestALostLeasePostsTheCloseReasonOnce(t *testing.T) {
 				l.closes.board.issue.Status = "backlog"
 			},
 			looks: []bool{true}, final: "backlog",
+		},
+		{
+			name:   "the request closed the issue and its answer was lost, a listing shows it, and a person moved it to in_progress before the look",
+			closed: true,
+			followed: func(t *testing.T, l lapsedClose) {
+				l.listedDone(t)
+				l.movedTo(t, "in_progress", true)
+			},
+			looks: []bool{true}, sent: 1, final: "in_progress", comment: closeReason,
+		},
+		{
+			name:   "the request closed the issue and its answer was lost, close_root is called again on the closed issue, and a person moved it to todo before the look",
+			closed: true,
+			followed: func(t *testing.T, l lapsedClose) {
+				l.ownCloseRead(t)
+				l.closeAgain(t)
+				l.movedTo(t, "todo", true)
+			},
+			looks: []bool{true}, sent: 1, final: "todo", comment: closeReason,
+		},
+		{
+			name:   "the request closed the issue and its answer was lost, close_root is called again on the closed issue, and a person moved it to backlog before the look",
+			closed: true,
+			followed: func(t *testing.T, l lapsedClose) {
+				l.ownCloseRead(t)
+				l.closeAgain(t)
+				l.movedTo(t, "backlog", true)
+			},
+			looks: []bool{true}, sent: 1, final: "backlog", comment: closeReason,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -724,6 +759,25 @@ func (l lapsedClose) lastCheckPasses(t *testing.T) {
 	}
 }
 
+func (l lapsedClose) ownCloseRead(t *testing.T) {
+	t.Helper()
+	seq := readIssue(t, l.second.pool, closeRequestIssue).LastDispatchSeq + 1
+	l.apply(t, "dispatch", intake.DispatchIssue{Key: closeRequestIssue, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.closed",
+		Status: record.DoneStatus, Title: closeRequestIssue, DaemonActor: true, StatusChanged: true, StatusMoveSeq: seq})
+	if got := readIssue(t, l.second.pool, closeRequestIssue); got.Status != record.DoneStatus {
+		t.Fatalf("after the daemon read its own close the record stands at %s, want done", got.Status)
+	}
+	l.shownDone(t)
+}
+
+func (l lapsedClose) shownDone(t *testing.T) {
+	t.Helper()
+	tag, err := l.second.pool.Exec(t.Context(), `update issues set dispatch_status = 'done' where key = $1`, closeRequestIssue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record %s as done in Dispatch: %d rows, %v; want one", closeRequestIssue, tag.RowsAffected(), err)
+	}
+}
+
 func (l lapsedClose) movedTo(t *testing.T, status string, read bool) {
 	t.Helper()
 	l.closes.board.issue.Status, l.closes.board.issue.LastSeq = status, l.closes.board.issue.LastSeq+1
@@ -745,6 +799,7 @@ func TestACloseRefusedWhileTheLastCheckPassesIsAskedAgain(t *testing.T) {
 		other     bool
 		moves     bool
 		takenBack bool
+		closeRead bool
 		left      int
 		reopened  string
 		read      bool
@@ -765,6 +820,12 @@ func TestACloseRefusedWhileTheLastCheckPassesIsAskedAgain(t *testing.T) {
 		{name: "a person moves the closed issue to in_progress, unread", reopened: "in_progress", sent: 1, final: "in_progress", postedBy: 1},
 		{name: "a person moves the closed issue to todo, unread", reopened: "todo", sent: 1, final: "todo", postedBy: 1},
 		{name: "a person moves the issue another close closed to in_progress", other: true, reopened: "in_progress", read: true, sent: 1, final: "in_progress"},
+		{name: "the answer is lost, and a person moves the closed issue to in_progress", lose: true, closeRead: true, left: 2, reopened: "in_progress", read: true, sent: 1, final: "in_progress", postedBy: 1},
+		{name: "the answer is lost, and a person moves the closed issue to todo", lose: true, closeRead: true, left: 2, reopened: "todo", read: true, sent: 1, final: "todo", postedBy: 1},
+		{name: "the answer is lost, and a person moves the closed issue to in_progress, unread", lose: true, left: 2, reopened: "in_progress", sent: 1, final: "in_progress", postedBy: 1},
+		{name: "the answer is lost, and a person moves the closed issue to todo, unread", lose: true, left: 2, reopened: "todo", sent: 1, final: "todo", postedBy: 1},
+		{name: "the answer is lost, and a person moves the closed issue to backlog", lose: true, closeRead: true, left: 2, reopened: "backlog", read: true, sent: 1, final: "backlog", postedBy: 1},
+		{name: "the answer is lost, and a person moves the closed issue to backlog, unread", lose: true, left: 2, reopened: "backlog", sent: 1, final: "backlog", postedBy: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -792,6 +853,9 @@ func TestACloseRefusedWhileTheLastCheckPassesIsAskedAgain(t *testing.T) {
 			runOutboxAt(t, runner, start)
 			if left := waitingCloseRows(t, runner); len(left) != tc.left {
 				t.Errorf("after the first run the close rows are %+v, want %d", left, tc.left)
+			}
+			if tc.closeRead {
+				l.ownCloseRead(t)
 			}
 			if tc.reopened != "" {
 				l.movedTo(t, tc.reopened, tc.read)

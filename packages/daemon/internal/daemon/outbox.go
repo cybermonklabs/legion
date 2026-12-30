@@ -1302,27 +1302,24 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 	if r.requestClose == nil {
 		return errors.New("the close request executor has no Dispatch close route")
 	}
-	if stands, err := closeStands(ctx, r, row, payload); err != nil || !stands {
+	stands, err := closeStands(ctx, r, row, payload)
+	if err != nil {
 		return err
 	}
+	asks := stands && !payload.OnlyLooks()
 	for range statusWriteReads {
 		issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 		if err != nil {
 			return fmt.Errorf("read Dispatch issue %s before its close request: %w", row.Issue, err)
 		}
-		if issue.Status == record.DoneStatus {
-			closed, err := r.closedByRow(ctx, row)
-			if err != nil {
-				return err
-			}
-			r.log.Info("outbox close request found the issue closed in Dispatch and asked nothing; the daemon takes the close from its event",
-				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "closed_by_this_row", closed)
-			return r.closeTaken(row, payload, closed)
+		closed, err := r.closedByRow(ctx, row)
+		if err != nil {
+			return err
 		}
-		if payload.OnlyLooks() {
-			r.log.Info("outbox dropped close request found the issue open in Dispatch and asked nothing; its reason is not posted",
-				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status)
-			return nil
+		if closed || !asks || issue.Status == record.DoneStatus {
+			r.log.Info("outbox close request asked Dispatch nothing; its reason is posted only where this row had closed the issue",
+				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status, "closed_by_this_row", closed)
+			return r.closeTaken(row, payload, closed)
 		}
 		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
 		answer, err := r.requestClose(ctx, row.Issue, request)
@@ -1333,7 +1330,7 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 		if err != nil {
 			return fmt.Errorf("ask Dispatch to close %s: %w", row.Issue, err)
 		}
-		closed := answer.Outcome == closedOutcome
+		closed = answer.Outcome == closedOutcome
 		message := closeAnsweredLine + "Dispatch closed the issue at this request, and the daemon takes the close from its event"
 		if !closed {
 			message = closeAnsweredLine + "another close had closed the issue, and the daemon takes the close from its event"
@@ -1352,10 +1349,10 @@ func (r *outbox) closedByRow(ctx context.Context, row record.OutboxRow) (bool, e
 	}
 	state, err := r.closeState(ctx, row.Issue)
 	if err != nil {
-		return false, fmt.Errorf("read the close of %s, which Dispatch shows done: %w", row.Issue, err)
+		return false, fmt.Errorf("read the newest close request of %s: %w", row.Issue, err)
 	}
 	newest := state.Request
-	return state.Disposition == "verified" && newest != nil && newest.Outcome == closedOutcome &&
+	return newest != nil && newest.Outcome == closedOutcome &&
 		newest.RequestID == closeRequestID(r.dispatchProject, row, newest.ExpectedRevision), nil
 }
 
@@ -1667,7 +1664,7 @@ func closeStands(ctx context.Context, r *outbox, row record.OutboxRow, payload r
 		return false, fmt.Errorf("judge the close queued for %s: %w", row.Issue, err)
 	}
 	if issue != nil && issue.Generation != payload.CloseGeneration {
-		r.log.Info("outbox close finished without writing: the issue was taken back into the workflow in a generation of its own",
+		r.log.Info("outbox close request will ask for no close: the issue was taken back into the workflow in a generation of its own",
 			"row", row.ID, "issue", row.Issue, "closed", payload.CloseGeneration, "recorded", issue.Generation)
 		return false, nil
 	}
