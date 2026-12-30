@@ -139,6 +139,9 @@ type LauncherHello struct {
 	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool     `json:"pool,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	// Orders names the orders of the controller that this launcher takes, such as
+	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
+	Orders []string `json:"orders,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -196,12 +199,17 @@ type LauncherRefreshGitHubResult struct {
 }
 
 type LauncherHelloAck struct {
-	MemoryGuard   *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
-	VolumeTrim    *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
-	KernelKills   bool                 `json:"kernelKills,omitempty"`
-	AgentKills    bool                 `json:"agentKills,omitempty"`
-	AgentRuns     bool                 `json:"agentRuns,omitempty"`
-	DeclaredWaits bool                 `json:"declaredWaits,omitempty"`
+	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
+	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
+	KernelKills bool                 `json:"kernelKills,omitempty"`
+	AgentKills  bool                 `json:"agentKills,omitempty"`
+	// AgentRuns says that this daemon takes launcher_start_task, launcher_turn_ended and
+	// launcher_saved_report. A launcher sends none of them without it, because an unknown frame ends the
+	// connection.
+	AgentRuns bool `json:"agentRuns,omitempty"`
+	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
+	// keeps each one and the runner goes on with the ends of its turns.
+	DeclaredWaits bool `json:"declaredWaits,omitempty"`
 }
 
 type LauncherMemoryGuard struct {
@@ -1402,6 +1410,18 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherTurnEnded](trimmed)
 	case TypeLauncherTurnEndedAnswer:
 		return decodeInto[LauncherTurnEndedAnswer](trimmed)
+	case TypeLauncherSavedReport:
+		return decodeInto[LauncherSavedReport](trimmed)
+	case TypeLauncherSavedReportAnswer:
+		return decodeInto[LauncherSavedReportAnswer](trimmed)
+	case TypeLauncherCancelTurn:
+		return decodeInto[LauncherCancelTurn](trimmed)
+	case TypeLauncherCancelTurnAnswer:
+		return decodeInto[LauncherCancelTurnAnswer](trimmed)
+	case TypeLauncherCompact:
+		return decodeInto[LauncherCompact](trimmed)
+	case TypeLauncherCompactAnswer:
+		return decodeInto[LauncherCompactAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

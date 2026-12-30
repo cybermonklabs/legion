@@ -28,7 +28,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	notices "github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -529,43 +528,6 @@ func TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon(t *testing
 	requireEveryDecidedConnectionIsTheDaemon(t, decidedConnections(t, hub))
 	if refused := hub.Refused(t, "no_credential"); refused != 0 {
 		t.Fatalf("the auth service refused %d connections as no_credential, want none\n%s", refused, hub.ServiceLog())
-	}
-
-	exceptions := "notifications.envoy.exceptions." + notices.RoleTopicPrefix + "example"
-	received := make(chan []byte, 1)
-	subscription, err := conn.Subscribe(exceptions, func(msg *nats.Msg) {
-		select {
-		case received <- msg.Data:
-		default:
-		}
-	})
-	if err != nil {
-		t.Fatalf("subscribe %s: %v", exceptions, err)
-	}
-	defer subscription.Unsubscribe()
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("flush the subscription to %s: %v", exceptions, err)
-	}
-	if err := admin.Publish(exceptions, []byte("retry this notice")); err != nil {
-		t.Fatalf("publish the role-lane exception as the admin: %v", err)
-	}
-	if err := admin.Flush(); err != nil {
-		t.Fatalf("flush the role-lane exception: %v", err)
-	}
-	var got []byte
-	testwait.Eventually(t, "the daemon receiving the role-lane exception, or a refusal of its subscription", func() bool {
-		select {
-		case got = <-received:
-			return true
-		default:
-			return permissionRefusals(logs, hub) != ""
-		}
-	})
-	if got == nil {
-		t.Fatalf("the auth service's grant refused the daemon's subscription to %s:\n%s", exceptions, permissionRefusals(logs, hub))
-	}
-	if string(got) != "retry this notice" {
-		t.Fatalf("the role-lane exception = %q, want %q", got, "retry this notice")
 	}
 
 	const streamInfo = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"

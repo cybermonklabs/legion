@@ -183,7 +183,7 @@ test("the shared vectors hold every section", () => {
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
   expect(subjects.merge_state_bound.length).toBeGreaterThanOrEqual(4);
   expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(20);
-  expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
+  expect(subjects.wakes.length).toBeGreaterThanOrEqual(8);
   expect(agentInput.build.length).toBeGreaterThanOrEqual(10);
   expect(agentInput.parse.length).toBeGreaterThanOrEqual(22);
   expect(agentInput.origin.length).toBeGreaterThanOrEqual(11);
@@ -705,7 +705,7 @@ test("the chain identity bound is derived from both limits: at it every subject 
   });
 });
 
-test("a project's wake goes through legionProjectToken, and a private one keeps its prefix", () => {
+test("a public project's wake goes through legionProjectToken, and a private one is the shared wake behind the project's prefix", () => {
   for (const row of subjects.wakes) {
     const wake = () => projectWakeSubject(row.project, row.private);
     if (row.refused) {
@@ -717,6 +717,12 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
       });
     }
   }
+});
+
+test("a private project's wake subject takes the longest key that fits and refuses one byte more", () => {
+  const longest = "A".repeat(SUBJECT_MAX_BYTES - projectWakeSubject("A", true).length + 1);
+  expect(projectWakeSubject(longest, true)).toHaveLength(SUBJECT_MAX_BYTES);
+  expect(() => projectWakeSubject(`${longest}A`, true)).toThrow("longer than");
 });
 
 test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {

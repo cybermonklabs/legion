@@ -222,6 +222,9 @@ export async function answerDecision(issue: Tracked, example: Example): Promise<
 
 export async function requestSpecApproval(issue: Tracked, example: Example): Promise<string> {
   const api = await dispatchApi();
+  await expect
+    .poll(async () => (await api.getArtifactText(issue.spec)).unsettled)
+    .toBe(false);
   const requested = await api.requestApproval(
     issue.spec,
     { summary: example.approvalSummary },
@@ -236,22 +239,10 @@ export async function requestSpecApproval(issue: Tracked, example: Example): Pro
 export async function approve(approval: string): Promise<void> {
   const api = await dispatchApi();
   const read = await api.getAsk(approval);
-  const answer = {
+  await api.answerAsk(approval, {
     expected_edited_at: read.ask.edited_at ?? null,
     selected: ["Approve"],
-  };
-  try {
-    await api.answerAsk(approval, answer);
-  } catch (error) {
-    if (!(error instanceof api.ApiError) || error.status !== 409 || error.code !== "ASK_EDITED") {
-      throw error;
-    }
-    const current = await api.getAsk(approval);
-    await api.answerAsk(approval, {
-      ...answer,
-      expected_edited_at: current.ask.edited_at ?? null,
-    });
-  }
+  });
 }
 
 export async function linkPullRequest(issue: Tracked, example: Example): Promise<void> {

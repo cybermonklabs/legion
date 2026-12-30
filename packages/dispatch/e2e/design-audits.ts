@@ -38,6 +38,69 @@ export async function expectFieldRow(row: Locator): Promise<void> {
   expect(misses).toEqual([]);
 }
 
+export function pressFaults(control: Locator, neighbours: string): Promise<string[]> {
+  return control.evaluate(
+    (element, { neighbours, nothing, side }) => {
+      element.scrollIntoView({ block: "center" });
+      const words = (one: Element) => (one.textContent ?? "").trim().slice(0, 30) || one.tagName;
+      const pressed = (one: Element): DOMRect => {
+        const box = one.getBoundingClientRect();
+        let { height, width } = box;
+        for (const part of ["::before", "::after"]) {
+          const style = getComputedStyle(one, part);
+          if (style.content === "none" || style.position !== "absolute") continue;
+          height = Math.max(height, Number.parseFloat(style.height) || 0);
+          width = Math.max(width, Number.parseFloat(style.width) || 0);
+        }
+        return new DOMRect(
+          box.x + box.width / 2 - width / 2,
+          box.y + box.height / 2 - height / 2,
+          width,
+          height
+        );
+      };
+      const faults: string[] = [];
+      const face = element.getBoundingClientRect();
+      const own = pressed(element);
+      const size = `${Math.round(own.width)} by ${Math.round(own.height)} px`;
+      if (
+        Math.abs(own.width - Math.max(face.width, side)) > 0.5 ||
+        Math.abs(own.height - Math.max(face.height, side)) > 0.5
+      ) {
+        faults.push(
+          `its press area is ${size} round a face of ${Math.round(face.width)} by ${Math.round(face.height)} px`
+        );
+      }
+      for (const x of [own.left + 1, own.left + own.width / 2, own.right - 1]) {
+        for (const y of [own.top + 1, own.top + own.height / 2, own.bottom - 1]) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit === null || !element.contains(hit)) {
+            faults.push(
+              `a press at ${Math.round(x - own.left)}, ${Math.round(y - own.top)} of ${size} lands on ${hit === null ? "nothing" : words(hit)}`
+            );
+          }
+        }
+      }
+      let read = 0;
+      for (const near of document.querySelectorAll(neighbours)) {
+        if (near.contains(element) || element.contains(near) || !near.checkVisibility()) continue;
+        const box = near.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0) continue;
+        read += 1;
+        const other = pressed(near);
+        const across = Math.min(own.right, other.right) - Math.max(own.left, other.left);
+        const down = Math.min(own.bottom, other.bottom) - Math.max(own.top, other.top);
+        if (across > 0.5 && down > 0.5) {
+          faults.push(`its press area covers ${words(near)} by ${down.toFixed(1)} px`);
+        }
+      }
+      if (read === 0) faults.push(`${nothing} no neighbour matches ${neighbours}`);
+      return faults;
+    },
+    { neighbours, nothing: NOTHING_READ, side: PRESS_SQUARE }
+  );
+}
+
 export type DesignAudit =
   | "controls"
   | "dots"

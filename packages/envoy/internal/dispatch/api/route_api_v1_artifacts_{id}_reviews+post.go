@@ -26,5 +26,4 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusCreated, Response: model.ArtifactReview{}, Request: createArtifactReviewInput{},
 		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 	},
-	DecisionBlockExempt: reviewExemption,
 })
