@@ -214,9 +214,9 @@ func init() {
 		{
 			name:     "seed-finish",
 			synopsis: "(-pg <postgres url> | -pg-file <path>) [-timeout 15m] [-url <dispatch url> -token-file <path> [-embed-timeout 8h] [-embed-progress <path>]]",
-			description: "after seed: wait for the outbox, the block-index backfill and, with -url, for\n" +
-				"meaning search to embed the seed; delete every row of request_keys (all\n" +
-				"idempotency keys); vacuum, install the commit-time trigger",
+			description: "after seed: wait for the outbox, the block-index backfill, the search windows\n" +
+				"and, with -url, for meaning search to embed the seed; delete every row of\n" +
+				"request_keys (all idempotency keys); vacuum, install the commit-time trigger",
 			run: runSeedFinish,
 		},
 		{
