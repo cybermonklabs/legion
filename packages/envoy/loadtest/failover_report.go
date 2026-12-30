@@ -25,6 +25,9 @@ const (
 	failoverExitFailed    = 3
 	failoverExitNotJudged = 4
 
+	// A healthy run can leave a rarer route short, as when its one-time targets run out.
+	failoverRouteRequests = 1000
+
 	failoverNoIntakeMerge = "none"
 	failoverIntakeWarning = "The server of this run does not hold %s. GitHub events that Dispatch's delivery intake took during the failover could be lost, and this run does not measure that."
 )
@@ -119,26 +122,30 @@ func (s *failoverSchedule) withoutWrites(from, to time.Time) (minutes []string) 
 	return minutes
 }
 
-func (s *failoverSchedule) sent(from, to time.Time) (short, during, spared []string) {
-	var unsent int64
+type failoverSent struct {
+	short, during, spared []string
+	offered, sent         int64
+}
+
+func (s *failoverSchedule) sent(from, to time.Time) (l failoverSent) {
 	for i, row := range s.Minutes {
 		switch {
 		case s.during(i, from, to):
-			unsent += row.Offered - row.Sent
-			during = append(during, fmt.Sprintf("%d: %d of %d", row.Minute, row.Sent, row.Offered))
+			l.offered, l.sent = l.offered+row.Offered, l.sent+row.Sent
+			l.during = append(l.during, fmt.Sprintf("%d: %d of %d", row.Minute, row.Sent, row.Offered))
 		case float64(row.Sent) < mixUnmeasuredBelow*float64(row.Offered):
-			short = append(short, fmt.Sprintf("source minute %d sent %d of %d", row.Minute, row.Sent, row.Offered))
+			l.short = append(l.short, fmt.Sprintf("source minute %d sent %d of %d", row.Minute, row.Sent, row.Offered))
 		}
 	}
 	for _, e := range s.Unmeasured {
-		// The summary counts a route over the whole window, so a rare route can be short by the failover alone.
-		if float64(e.Sent+unsent) < mixUnmeasuredBelow*float64(e.Offered) {
-			short = append(short, fmt.Sprintf("%s sent %d of %d", e.Entry, e.Sent, e.Offered))
+		// The summary counts a route over the whole window, so the failover's minutes alone can leave it short.
+		if e.Offered >= failoverRouteRequests && float64(e.Sent+l.offered-l.sent) < mixUnmeasuredBelow*float64(e.Offered) {
+			l.short = append(l.short, fmt.Sprintf("%s sent %d of %d", e.Entry, e.Sent, e.Offered))
 		} else {
-			spared = append(spared, fmt.Sprintf("`%s`: %d of %d, not judged", e.Entry, e.Sent, e.Offered))
+			l.spared = append(l.spared, fmt.Sprintf("`%s`: %d of %d, not judged", e.Entry, e.Sent, e.Offered))
 		}
 	}
-	return short, during, spared
+	return l
 }
 
 type failoverMoments struct {
@@ -259,13 +266,13 @@ func (r *failoverRecord) judge() {
 		unjudged("no new connection reached a server that started after the failover did, so the run saw no failover")
 	case !ended:
 		unjudged("the end of the failover is not known")
-	case !served && slowest.server.Returned != nil:
-		fail("web server %s served a read and acknowledged a write after its last failed probe only at %s, after the %s that the run waited and the load after it",
-			slowest.server.Name, clockText(*slowest.server.Returned), r.Waited.Round(time.Millisecond))
 	case !served && r.Interrupted != "" && (r.Load.Schedule == nil || r.Load.Asked.IsZero()):
 		unjudged("web server %s had not served a read and acknowledged a write after its last failed probe when the run was cut short", slowest.server.Name)
 	case !served:
 		fail("web server %s served no read or acknowledged no write after its last failed probe, in the %s that the run waited and the load after it", slowest.server.Name, r.Waited.Round(time.Millisecond))
+	case slowest.least > failoverLimit && slowest.server.Returned != nil:
+		fail("web server %s served a read and acknowledged a write after its last failed probe only at %s, after the %s that the run waited and the load after it",
+			slowest.server.Name, clockText(*slowest.server.Returned), r.Waited.Round(time.Millisecond))
 	case slowest.least > failoverLimit:
 		fail("web server %s served again %s or more after the failover's end, and the limit is %s", slowest.server.Name, tenths(slowest.least), failoverLimit)
 	case slowest.atMost > failoverLimit:
@@ -296,12 +303,12 @@ func (r *failoverRecord) judge() {
 		if minutes := s.withoutWrites(r.Times.Started, r.Load.Asked); len(minutes) > 0 {
 			unjudged("the schedule offered less than one write in source minutes %s, so no write load ran through the failover and the load after it, whatever the server did", strings.Join(minutes, ", "))
 		}
-		if short, _, _ := s.sent(r.Times.Started, r.loadAfterEnded()); len(short) > 0 {
-			unjudged("the load sent under %.0f%% of the requests that it offered: %s", mixUnmeasuredBelow*100, strings.Join(short, "; "))
+		if sent := s.sent(r.Times.Started, r.loadAfterEnded()); len(sent.short) > 0 {
+			unjudged("the load sent under %.0f%% of the requests that it offered: %s", mixUnmeasuredBelow*100, strings.Join(sent.short, "; "))
 		}
 	}
 	for _, f := range r.Later {
-		unjudged("%s failed %d probes from %s to %s, after the wait for the failover had ended", f.Name, f.Failed, clockText(f.First), clockText(f.Last))
+		unjudged("%s failed %d probes from %s to %s, after the wait for the failover had ended or %s or more after the failover's end", f.Name, f.Failed, clockText(f.First), clockText(f.Last), failoverLimit)
 	}
 	if r.Interrupted != "" {
 		unjudged("%s", r.Interrupted)
@@ -432,12 +439,13 @@ func (r *failoverRecord) markdown() string {
 		} else {
 			line("| Load in the failover's minute | not known, planned for source minute %d |", s.PlannedMinute)
 		}
-		_, during, spared := s.sent(r.Times.Started, r.loadAfterEnded())
-		if len(during) > 0 {
-			line("| Requests sent from the failover's minute to the end of the load after it, not judged | source minute %s offered |", strings.Join(during, ", "))
+		sent := s.sent(r.Times.Started, r.loadAfterEnded())
+		if len(sent.during) > 0 {
+			line("| Requests sent from the failover's minute to the end of the load after it, not judged | %d of %d offered in all |", sent.sent, sent.offered)
+			line("| Requests sent in each of those minutes | source minute %s offered |", strings.Join(sent.during, ", "))
 		}
-		if len(spared) > 0 {
-			line("| Routes short by no more than those minutes left unsent | %s |", strings.Join(spared, "; "))
+		if len(sent.spared) > 0 {
+			line("| Routes that sent under %.0f%%, too rare or short by no more than those minutes left unsent | %s |", mixUnmeasuredBelow*100, strings.Join(sent.spared, "; "))
 		}
 	}
 	line("| Instance | %s |", instanceText(r.Instance))

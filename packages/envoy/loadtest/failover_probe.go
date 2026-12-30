@@ -215,6 +215,7 @@ type failoverProbes struct {
 	servers         []*webWatch
 	wg              sync.WaitGroup
 	stop            context.CancelFunc
+	ended           time.Time
 }
 
 func startFailoverProbes(ctx context.Context, cfg probeConfig) *failoverProbes {
@@ -277,6 +278,10 @@ func failuresOf(name string, probes []failoverProbe, from, until time.Time) []la
 }
 
 func (p *failoverProbes) databaseFailures(from, until time.Time) []laterFailure {
+	// The wait also lasts until the operation's answer is read, long after a path can have recovered and failed again.
+	if recovered := p.ended.Add(failoverLimit); !p.ended.IsZero() && recovered.Before(from) {
+		from = recovered
+	}
 	return slices.Concat(failuresOf("the database at its own address", p.direct.without, from, until),
 		failuresOf("the database through the Auth Proxy", p.proxied.without, from, until))
 }
@@ -400,6 +405,9 @@ type webServerTimes struct {
 }
 
 func (s webServerTimes) again() (time.Time, bool) {
+	if s.Returned != nil {
+		return *s.Returned, true
+	}
 	if s.Served == nil || s.Acknowledged == nil {
 		return time.Time{}, false
 	}
@@ -437,6 +445,9 @@ func (p *failoverProbes) read(t failoverTimes) failoverTimes {
 	t.Direct, t.Proxied, t.Servers = p.direct.times(), p.proxied.times(), nil
 	for _, s := range p.servers {
 		t.Servers = append(t.Servers, s.times(t.Started))
+	}
+	if end, known := t.end(); known {
+		p.ended = end.latest
 	}
 	return t
 }

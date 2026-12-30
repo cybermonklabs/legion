@@ -518,7 +518,8 @@ The run refuses a schedule without 60 factors whose mean is 1, or with another `
    The verdict holds the run to no rate.
    With `--schedule`, both rates are those of the whole window, and the verdict holds the load to what it offered, as below.
    The report also gives the time that the load ran and the time planned, the minutes in which it sent, and the minute in which the failover began beside the planned one: its factor, the requests/s offered and the writes/s acknowledged in it, without the run's own probes.
-   For each minute from that one to the end of the load after the servers' return it gives the requests sent beside those offered; they judge nothing.
+   For the minutes from that one to the end of the load after the servers' return it gives the requests sent beside those offered, in all and for each minute.
+   They judge nothing, so read them before you accept a pass: those minutes can have sent little or nothing.
    The run's own probe writes are part of the writes acknowledged, and the report says how many they are.
 4. To judge a run again, give `loadgen failover-match` the directory of its files, packed or not, where both instances and an Auth Proxy can be reached; `./stack.sh loadgen failover-match -h` describes its flags.
    Both instances must still be there: `--keep-earlier` keeps the clone until `--delete-after`.
@@ -540,10 +541,15 @@ With a schedule the run is not judged in these cases too, and each reason names 
 
 - The load ended before its planned duration, or a signal stopped the run before the load's end.
 - The schedule offered less than one write in a minute between the one in which the failover began and the one in which the load after the servers' return ended.
-- The load sent under 95% of the requests that it offered in any other minute, or on a route. The report lists a route that is short by no more than the failover's minutes left unsent, but does not judge it.
-- The database failed a probe, or its old server answered one, after the wait for the failover had ended, or a web server failed one after the load that follows it. One failed probe is enough. *failover.json* holds each of them under `later_failures`, with the number of failed probes and the time and the status or error of the first and the last. Those errors can name the database's address and user, so *failover.md* leaves them out.
+- The load sent under 95% of the requests that it offered in any other minute, or on a route of at least 1,000 offered requests. The report lists a rarer route, or one that is short by no more than the failover's minutes left unsent, but does not judge it.
+- The database failed a probe, or its old server answered one, after the earlier of two moments: the end of the wait for the failover, or 60 s after the failover's end. A failure before that is part of the recovery.
+- A web server failed a probe after the load that follows its return.
 
-A run without a schedule does not count a database path that fails again after that wait.
+For the last two, one failed probe is enough.
+*failover.json* holds each server and path under `later_failures`, with the number of failed probes and the time and the status or error of the first and the last.
+Those errors can name the database's address and user, so *failover.md* leaves them out.
+
+A run without a schedule does not count a database path that fails again after its recovery.
 
 The run looks for each acknowledged write by what only that write left: the event that its answer names, with the request's marker or the server's own time in it, and its row.
 The server commits that event with the row.
