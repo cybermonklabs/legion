@@ -391,7 +391,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
     wrap && dismiss !== undefined
       ? "@max-[24rem]/askhead:basis-full @max-[30rem]/askhead:pointer-coarse:-mr-2"
       : "";
-  const below = inIssue ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : "";
+  const below = inIssue ? "@max-[96rem]/askhead:col-span-2 @max-[96rem]/askhead:row-start-2" : "";
   return (
     <span
       className={

@@ -30,12 +30,12 @@ export function usePaneItemHead(): boolean {
   return inColumn && !inReadingView;
 }
 
-const WIDE_HEAD_REM = 44;
+const ONE_LINE_FROM_REM = { titled: 96, untitled: 44 } as const;
 
-function holdsOneLine(line: HTMLElement): boolean | undefined {
+function holdsOneLine(line: HTMLElement, fromRem: number): boolean | undefined {
   if (line.clientWidth === 0) return undefined;
   const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  return line.clientWidth >= WIDE_HEAD_REM * rem;
+  return line.clientWidth >= fromRem * rem;
 }
 
 // biome-ignore lint/plugin/literal-style: the pane's first head line keeps main's strip layer (z-10, as PhoneReadingView's reading strip), above the column's text and below the head's menus; its notes lie inside it at z-20
@@ -52,13 +52,14 @@ export function PaneItemHead({
 }): ReactNode {
   const line = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
+  const fromRem = ONE_LINE_FROM_REM[drawn.head.issue === undefined ? "untitled" : "titled"];
   useLayoutEffect(() => {
     const element = line.current;
     if (element === null) return;
     const column = element.closest<HTMLElement>("[data-inbox-pane-content]");
     const measure = () => {
       column?.style.setProperty("--pane-head-line", `${element.getBoundingClientRect().height}px`);
-      const fits = holdsOneLine(element);
+      const fits = holdsOneLine(element, fromRem);
       if (fits !== undefined) setWide(fits);
     };
     measure();
@@ -66,7 +67,7 @@ export function PaneItemHead({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [fromRem]);
   return (
     <div
       className={

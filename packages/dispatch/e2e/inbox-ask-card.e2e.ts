@@ -27,7 +27,6 @@ import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note"
 import { drawer } from "./inbox-drawer";
 import {
   DONE,
-  dragDividerTo,
   headControls,
   inboxPane,
   inboxRow,
@@ -138,8 +137,8 @@ async function seedApproval({
   return { id: ask.id };
 }
 
-// SLOW(>=2s): one question seeded, its card read at 1440 with the sidebar shown, then hidden.
-test("the card head names the issue first, then priority, urgency, status and actions, with the kind at its top right, and is one 44 px line once the card is 44 rem wide", async ({
+// SLOW(>=2s): one question seeded, its card read at 1440 px, then at 2560 px.
+test("the card head names the issue first, then priority, urgency, status and actions, with the kind at its top right, and is one 44 px line once the card is 96 rem wide", async ({
   page,
 }) => {
   const { id } = await seedQuestion();
@@ -206,11 +205,10 @@ test("the card head names the issue first, then priority, urgency, status and ac
     expect(after.left, `${order[at + 1]} after ${order[at]}`).toBeGreaterThan(before.left);
   }
 
-  await page.getByRole("button", { name: "Hide sidebar" }).click();
-  await dragDividerTo(page, 0);
+  await page.setViewportSize({ height: 900, width: 2560 });
   await expect
     .poll(async () => (await boxOf(line, "the head's first line")).height, {
-      message: "the head of a card 44 rem wide is one 44 px line",
+      message: "the head of a card 96 rem wide is one 44 px line",
     })
     .toBe(44);
   const wide = await measure();
@@ -221,14 +219,12 @@ test("the card head names the issue first, then priority, urgency, status and ac
 });
 
 for (const name of ["Priority", "Snooze", "More"] as const) {
-  // SLOW(>=2s): one question seeded, its column taken across 44 rem and back with a head control focused, then open.
+  // SLOW(>=2s): one question seeded, its column taken across 96 rem and back with a head control focused, then open.
   test(`the head's ${name} keeps the focus and its open menu while the column crosses the width of a one-line head`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
     const card = await openCard(page, 1440, id);
-    await page.getByRole("button", { name: "Hide sidebar" }).click();
-    await dragDividerTo(page, 0);
     const head = card.locator("[data-ask-card-head]");
     const control = {
       More: head.locator("[data-ask-more]"),
@@ -250,12 +246,12 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
       const over = (stands.top + stands.bottom) / 2 < line.bottom;
       expect(over, `at ${width} px ${name} stands on the first line`).toBe(lines === 1);
     };
-    await cross(1440, 1);
+    await cross(2560, 1);
 
     await control.focus();
     for (const [width, lines] of [
       [1024, 2],
-      [1440, 1],
+      [2560, 1],
     ] as const) {
       await cross(width, lines);
       await expect.soft(control, `${name} keeps the focus at ${width} px`).toBeFocused();
@@ -266,7 +262,7 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
     await expect(menu, `${name} opens`).toBeVisible();
     for (const [width, lines] of [
       [1024, 2],
-      [1440, 1],
+      [2560, 1],
     ] as const) {
       await cross(width, lines);
       await expect(menu, `${name} is open at ${width} px`).toBeVisible();

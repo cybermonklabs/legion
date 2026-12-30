@@ -5,14 +5,7 @@ import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./a
 import { indexedBlockAsk } from "./editor";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { drawnBox, expectNoteOverTheHead } from "./head-note";
-import {
-  dragDividerTo,
-  headControls,
-  inboxPane,
-  inboxRow,
-  paneScroller,
-  selectRow,
-} from "./inbox-pane";
+import { headControls, inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
 import {
   asSession,
@@ -269,7 +262,7 @@ function wordsUnderRefusal(card: Locator): Promise<{ read: string[]; under: stri
 }
 
 for (const { host, lines, width } of [
-  { host: "split pane", lines: 1, width: 1440 },
+  { host: "split pane", lines: 1, width: 2560 },
   { host: "split pane", lines: 2, width: 1024 },
   { host: "drawer", lines: 2, width: 390 },
 ] as const) {
@@ -294,10 +287,6 @@ for (const { host, lines, width } of [
     if (host === "split pane") {
       await page.goto("/");
       await selectRow(page, id);
-      if (lines === 1) {
-        await page.getByRole("button", { name: "Hide sidebar" }).click();
-        await dragDividerTo(page, 0);
-      }
       card = await headControls(page);
       await expect(
         card.locator("[data-pane-head-second]"),

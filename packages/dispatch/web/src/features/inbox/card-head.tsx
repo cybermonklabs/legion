@@ -36,7 +36,7 @@ export function CardHead({
   const columns =
     head.issue === undefined
       ? "grid-cols-[minmax(0,1fr)_auto]"
-      : `grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1 ${wrap ? "@max-[44rem]/askhead:pointer-coarse:pt-1 @max-[44rem]/askhead:pointer-coarse:pb-0" : ""}`;
+      : `grid-cols-[minmax(0,1fr)_auto_auto] @max-[96rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[96rem]/askhead:gap-y-1 ${wrap ? "@max-[96rem]/askhead:pointer-coarse:pt-1 @max-[96rem]/askhead:pointer-coarse:pb-0" : ""}`;
   const reading = inReadingView ? "min-h-9 max-md:py-0" : "";
   return (
     <div className="relative @container/askhead">
