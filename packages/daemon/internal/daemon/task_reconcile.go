@@ -1256,7 +1256,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			}
 		} else if resumeStopped && ownResume && !change.Resumed {
 			// A session's todo clears only the stop that session made on that child itself (R35, R36).
-			changed, err = nil, nil
+			changed, err = records.ResumeOwnStop(ctx, tx, hint.Issue, change.Actor)
 		} else if resumeStopped {
 			issue, _ := settled.(intake.DispatchIssue)
 			// Own-write attribution has settled the fact: only the write a person asked for clears the stop.
@@ -1291,7 +1291,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				})
 				return nil
 			}
-			changed, err = nil, nil
+			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 			askedResumed = asked && len(changed) != 0
 		}
 		return err

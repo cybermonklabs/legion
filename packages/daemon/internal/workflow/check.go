@@ -803,7 +803,7 @@ func (e *Engine) checkIssue(ctx context.Context, tx pgx.Tx, check record.Product
 
 func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.CheckLookEnded) (intake.Result, error) {
 	check, err := e.store.ProductionCheckAt(ctx, tx, fact.Issue, fact.OpenedAt)
-	if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look {
+	if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look || check.Last {
 		return intake.Result{}, err
 	}
 	first, err := e.store.MarkProcessed(ctx, tx, string(record.ProductionCheckHeldNotice), check.Issue+":"+check.ID())
