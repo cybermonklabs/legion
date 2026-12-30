@@ -1,5 +1,7 @@
 /** @stack real an issue's labels, components, links and priorities, and the agents listed, are the
  *  server's own rows */
+import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { boxSession, setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -12,6 +14,8 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { openIssueDetails } from "./issue-details";
+import { gotoIssue, marginShell, openDetails } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
 import { readPresses } from "./press-areas";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -163,6 +167,37 @@ for (const width of [1280, 390]) {
         );
         await expectClear(more, place.shows.length, `${place.name}, opened`);
       }
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): a sign-in on a touch screen and a load of the page with Details open.
+  test(`by touch at ${width} px, Edit priorities on the issue page takes a 44 px press that covers no words and meets no other control`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", title: "It advances a priority" });
+    const { id } = await createPriority({ owner: "alice", title: "The first priority" });
+    await patchIssue(key, { advances: [id] });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await openDetails(page);
+      const details = marginShell(page);
+      await expect(details.getByRole("link", { name: /The first priority/ })).toBeVisible();
+      await expectClear(
+        details.getByRole("button", { exact: true, name: CONTROL_LABELS.edit_priorities }),
+        1,
+        "the page's Details"
+      );
     } finally {
       await context.close();
     }
