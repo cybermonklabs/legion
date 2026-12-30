@@ -30,7 +30,6 @@
 ["TestEveryObjectWriterRestatesItsNode"]	300
 ["TestEveryStoreWriteTakesOneLockOrder"]	300
 ["TestGraphstoretestBaseAttributesAreTheStoresOwn"]	300
-["TestNoMigrationDeletesANodeOrATuple"]	300
 ["TestOnlyASessionTheServerProvedEarnsAnAlias"]	300
 ["TestPartiesValueRefusesAPartyThatHoldsWhiteSpace"]	300
 ["TestReadNodeRefusesAnUnknownAttribute"]	300
