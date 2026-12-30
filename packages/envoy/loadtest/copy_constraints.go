@@ -56,7 +56,7 @@ func withChecksAside(ctx context.Context, tx pgx.Tx, table string, write func() 
 	if err := write(); err != nil {
 		return err
 	}
-	return runStatements(ctx, tx, definitions)
+	return nil
 }
 
 func runEach(ctx context.Context, tx pgx.Tx, column string) error {
