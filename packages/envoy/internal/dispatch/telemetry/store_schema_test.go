@@ -433,12 +433,6 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 	return arguments, problems
 }
 
-// readerRolesWorkers is how many reads TestTheReaderRolesReadTheStoreUnderTheirLimits has in flight.
-// On GitHub's runner its server reported 2 cores. There, with 3, the slowest read as
-// legion_dispatch_reader took 2.8 s of its 5 s limit; with 4, beside two servers that applied
-// migrations, one took 5.5 s.
-const readerRolesWorkers = 3
-
 // The reader roles' grants and limits. legion_dispatch_reader reads every table and view of the
 // migrations, a parameterized view with a sample value for each parameter (sampleArguments);
 // legion_reader reads each but readerWithheld, the views among them, and is refused each of
@@ -451,9 +445,9 @@ const readerRolesWorkers = 3
 // limit's control is the same query as legion_reader, which runs under no such limit and answers
 // it. Both roles carry the join setting (query_plan_join_swap_table = 0) and read with the query
 // condition cache off (use_query_condition_cache = 0) with no setting on the query; their control
-// is the admin login. The reads of the tables have up to readerRolesWorkers queries in flight. For
-// each table, legion_dispatch_reader's read comes before legion_reader's read or refusal. A read
-// that fails is reported, and the other reads still run.
+// is the admin login. The tables are read one at a time, in their order. For each table,
+// legion_dispatch_reader's read comes before legion_reader's read or refusal. A read that fails
+// is reported, and the other reads still run.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
@@ -476,35 +470,24 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	for _, problem := range problems {
 		t.Error(problem)
 	}
-	work := make(chan string)
-	var readers sync.WaitGroup
-	for range readerRolesWorkers {
-		readers.Go(func() {
-			for table := range work {
-				read := "SELECT count() FROM events." + table + arguments[table]
-				count, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), read+" FORMAT TabSeparated")
-				if err != nil {
-					t.Errorf("%s as %s: %v", read, telemetrytest.DispatchReader.User, err)
-				} else if count = strings.TrimSuffix(count, "\n"); table == "code_repositories" && count != "0" {
-					t.Errorf("the migration populated the repository list: %s rows", count)
-				}
-				if !slices.Contains(readerWithheld, table) {
-					if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), read+" FORMAT TabSeparated"); err != nil {
-						t.Errorf("%s as %s: %v", read, telemetrytest.Reader.User, err)
-					}
-					continue
-				}
-				if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
-					t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", table, err)
-				}
-			}
-		})
-	}
 	for _, table := range tables {
-		work <- table
+		read := "SELECT count() FROM events." + table + arguments[table]
+		count, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), read+" FORMAT TabSeparated")
+		if err != nil {
+			t.Errorf("%s as %s: %v", read, telemetrytest.DispatchReader.User, err)
+		} else if count = strings.TrimSuffix(count, "\n"); table == "code_repositories" && count != "0" {
+			t.Errorf("the migration populated the repository list: %s rows", count)
+		}
+		if !slices.Contains(readerWithheld, table) {
+			if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), read+" FORMAT TabSeparated"); err != nil {
+				t.Errorf("%s as %s: %v", read, telemetrytest.Reader.User, err)
+			}
+			continue
+		}
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
+			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", table, err)
+		}
 	}
-	close(work)
-	readers.Wait()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "CREATE VIEW events.limits_control AS SELECT {n:UInt8} AS n"); err != nil {
 		t.Fatalf("control: make a view of a parameter no sample stands for: %v", err)
 	}
