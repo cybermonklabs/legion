@@ -1,0 +1,16 @@
+{
+  "projects": [
+    "CORE",
+    "OPS",
+    "WEB",
+    "DOCS"
+  ],
+  "issues": [
+    "CORE-1",
+    "OPS-1",
+    "WEB-1",
+    "DOCS-1",
+    "CORE-2",
+    "OPS-2"
+  ]
+}

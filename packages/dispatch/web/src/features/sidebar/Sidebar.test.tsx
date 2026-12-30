@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -77,10 +77,17 @@ function renderRail({
   entries = ["/"],
   listed = [agent(PLANNER, "Planner"), agent(REVIEWER, "Reviewer"), agent(TESTER, "Tester")],
 }: {
-  agentState?: UserAgentStates;
+  agentState?: UserAgentStates | Error;
   entries?: string[];
   listed?: Agent[];
-} = {}): { putAgentState: Mock<typeof api.putAgentState> } {
+} = {}): {
+  getMyAgentState: Mock<typeof api.getMyAgentState>;
+  putAgentState: Mock<typeof api.putAgentState>;
+  queryClient: QueryClient;
+} {
+  const getMyAgentState = spyOn(api, "getMyAgentState");
+  if (agentState instanceof Error) getMyAgentState.mockRejectedValue(agentState);
+  else getMyAgentState.mockResolvedValue(agentState);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getCredentialPending").mockResolvedValue(null),
@@ -93,10 +100,11 @@ function renderRail({
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf(listed)),
-    spyOn(api, "getMyAgentState").mockResolvedValue(agentState)
+    getMyAgentState
   );
   const putAgentState = answerAgentStates().mockImplementation(async (session, input) => {
-    const { pinned_at: held, ...rest } = agentState[session] ?? {};
+    const { pinned_at: held, ...rest } =
+      (agentState instanceof Error ? {} : agentState)[session] ?? {};
     return input.pinned === true ? { ...rest, pinned_at: "2026-09-14T12:00:00Z" } : rest;
   });
   spies.push(putAgentState);
@@ -114,7 +122,7 @@ function renderRail({
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { putAgentState };
+  return { getMyAgentState, putAgentState, queryClient };
 }
 
 function pinnedRows(): HTMLElement[] {
@@ -145,9 +153,10 @@ test("the rail lists the pinned agents, oldest pin first, with their state and u
     ],
   });
 
-  await screen.findByRole("link", { name: "Planner" });
+  await screen.findByRole("link", { name: "Running Planner" });
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
   expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
+  expect(screen.getByRole("link", { name: "Agents" }).textContent).toBe("Agents");
   expect(screen.queryByRole("link", { name: "Nobody pinned me" })).toBeNull();
   const rows = pinnedRows();
   expect(
@@ -155,6 +164,66 @@ test("the rail lists the pinned agents, oldest pin first, with their state and u
       .getByRole("img")
       .getAttribute("aria-label")
   ).toBe("Running");
+  expect(within(rows[0] as HTMLElement).getByRole("link")).toHaveAccessibleName("Running Planner");
+  expect(within(rows[2] as HTMLElement).getByRole("link")).toHaveAccessibleName("Running Tester");
+});
+
+test("the selected pinned agent's row marks the current page once", async () => {
+  renderRail({ agentState: pins, entries: [`/agents/${PLANNER}/live`] });
+
+  await waitFor(() => expect(rowTexts()).toHaveLength(3));
+  const row = pinnedRows()[0] as HTMLElement;
+  const current = [row, ...row.querySelectorAll("*")]
+    .filter((node) => node.hasAttribute("aria-current"))
+    .map((node) => `${node.tagName.toLowerCase()} ${node.getAttribute("aria-current")}`);
+  expect(current).toEqual(["a page"]);
+  expect(within(row).getByRole("link")).toHaveAttribute("aria-current", "page");
+});
+
+test("a refresh of the pinned agents that fails keeps the rows and the count, says so, and puts Retry above them", async () => {
+  const { getMyAgentState, queryClient } = renderRail({ agentState: pins });
+
+  await waitFor(() => expect(rowTexts()).toHaveLength(3));
+  getMyAgentState.mockRejectedValue(new Error("the read failed"));
+  await act(() => queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+
+  const region = screen.getByRole("region", { name: "Pinned agents" });
+  const alert = await within(region).findByRole("alert");
+  expect(alert).toHaveTextContent("Could not refresh pinned agents.");
+  const retry = within(region).getByRole("button", { name: "Retry agents" });
+  expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
+  const first = within(region).getByRole("link", { name: "Running Planner" });
+  expect(retry.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  getMyAgentState.mockResolvedValue(pins);
+  await userEvent.setup().click(retry);
+  await waitFor(() => expect(within(region).queryByRole("alert")).toBeNull());
+  expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
+});
+
+test("a first read of the pinned agents that fails stands in place of the rows, and its Retry holds the focus while it reads", async () => {
+  const { getMyAgentState } = renderRail({ agentState: new Error("the read failed") });
+
+  const region = await screen.findByRole("region", { name: "Pinned agents" });
+  expect(await within(region).findByRole("alert")).toHaveTextContent(
+    "Could not load pinned agents."
+  );
+  expect(within(region).queryAllByRole("link")).toEqual([]);
+  const retry = within(region).getByRole("button", { name: "Retry agents" });
+  expect(document.getElementById("rail-pinned-agents")).toContainElement(retry);
+
+  const answer = Promise.withResolvers<UserAgentStates>();
+  getMyAgentState.mockReturnValue(answer.promise);
+  act(() => retry.focus());
+  await userEvent.setup().keyboard("{Enter}");
+  expect(retry).toBeInTheDocument();
+  expect(document.activeElement).toBe(retry);
+  expect(retry).toHaveAttribute("aria-busy", "true");
+  expect(within(region).getByRole("status")).toHaveTextContent("Loading pinned agents…");
+
+  await act(async () => answer.resolve(pins));
+  await waitFor(() => expect(rowTexts()).toHaveLength(3));
+  expect(within(region).queryByRole("alert")).toBeNull();
 });
 
 test("a pinned session Dispatch no longer lists reads as not running", async () => {
@@ -163,7 +232,7 @@ test("a pinned session Dispatch no longer lists reads as not running", async () 
     listed: [agent(REVIEWER, "Reviewer")],
   });
 
-  await waitFor(() => expect(rowTexts()).toHaveLength(1));
+  await waitFor(() => expect(rowTexts()).toEqual(["session:planner-…"]));
   const rows = pinnedRows();
   await waitFor(() =>
     expect(
@@ -172,6 +241,62 @@ test("a pinned session Dispatch no longer lists reads as not running", async () 
         .getAttribute("aria-label")
     ).toBe("Not running")
   );
+  expect(within(rows[0] as HTMLElement).getByRole("link")).toHaveAccessibleName(
+    "Not running session:planner-…"
+  );
+});
+
+test("two pinned daemon sessions without a title keep their own names, on their rows and on their Unpin buttons", async () => {
+  const east = "legion-daemon:build-east";
+  const west = "legion-daemon:build-west";
+  renderRail({
+    agentState: {
+      [east]: { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 },
+      [west]: { pinned_at: "2026-09-14T00:00:02Z", unread_replies: 0 },
+    },
+    listed: [],
+  });
+
+  await waitFor(() => expect(rowTexts()).toEqual([east, west]));
+  expect(
+    pinnedRows().map((row) => within(row).getByRole("button").getAttribute("aria-label"))
+  ).toEqual([`Unpin ${east} from the sidebar`, `Unpin ${west} from the sidebar`]);
+});
+
+function foldInAnotherTab(section: string, folded: boolean): void {
+  act(() => {
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: `dispatch.sidebar.fold.${section}:alice`,
+        newValue: String(folded),
+      })
+    );
+  });
+}
+
+function focusAndSettle(control: HTMLElement): Promise<void> {
+  return act(async () => {
+    control.focus();
+    await frameAndTasks();
+  });
+}
+
+test("a list that another tab folds hands the focus inside it to its own fold button, and takes no other focus", async () => {
+  renderRail({ agentState: pins });
+  await waitFor(() => expect(rowTexts()).toHaveLength(3));
+
+  await focusAndSettle(screen.getByRole("link", { name: "Running Reviewer" }));
+  foldInAnotherTab("agents", true);
+  expect(document.getElementById("rail-pinned-agents")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Show pinned agents" }));
+
+  foldInAnotherTab("agents", false);
+  expect(rowTexts()).toHaveLength(3);
+  const away = screen.getByRole("link", { name: "Agents" });
+  await focusAndSettle(away);
+  foldInAnotherTab("agents", true);
+  expect(document.getElementById("rail-pinned-agents")).toBeNull();
+  expect(document.activeElement).toBe(away);
 });
 
 test("the rail says where the pin is when nothing is pinned", async () => {
@@ -185,7 +310,7 @@ test("the rail says where the pin is when nothing is pinned", async () => {
   expect(document.getElementById("rail-pinned-agents")?.tagName).toBe("P");
 });
 
-test("the Agents heading folds its rows and still opens the Agents page", async () => {
+test("folding Pinned agents keeps the Agents link available", async () => {
   const user = userEvent.setup();
   renderRail({ agentState: pins });
 
@@ -245,13 +370,13 @@ test("a move between pinned agents from the rail replaces the address, and one f
   renderRail({ agentState: pins, entries: ["/", `/agents/${PLANNER}/live`] });
 
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  await user.click(await screen.findByRole("link", { name: "Reviewer" }));
+  await user.click(await screen.findByRole("link", { name: "Running Reviewer" }));
   expect(screen.getByTestId("address").textContent).toBe(`/agents/${REVIEWER}/live`);
 
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(screen.getByTestId("address").textContent).toBe("/");
 
-  await user.click(screen.getByRole("link", { name: "Tester" }));
+  await user.click(screen.getByRole("link", { name: "Running Tester" }));
   expect(screen.getByTestId("address").textContent).toBe(`/agents/${TESTER}/live`);
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(screen.getByTestId("address").textContent).toBe("/");

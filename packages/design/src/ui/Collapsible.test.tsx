@@ -14,6 +14,9 @@ test("a collapsible's button opens and closes its panel", () => {
   fireEvent.click(button);
   expect(button.getAttribute("aria-expanded")).toBe("true");
   expect(screen.getByText("The panel")).toBeDefined();
+  fireEvent.click(button);
+  expect(button.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByText("The panel")).toBeNull();
 });
 
 test("a collapsible drawn open shows its panel", () => {

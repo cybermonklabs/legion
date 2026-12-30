@@ -197,6 +197,12 @@ export default defineConfig({
       "importTooltipPopup"
     ),
     nativeImport(
+      "./src/features/sidebar/account-actions-loader.ts",
+      "./src/features/sidebar/AccountActions.tsx",
+      "AccountActions",
+      "importAccountActions"
+    ),
+    nativeImport(
       "./src/components/panel-parts-loader.ts",
       "./src/components/panel-parts.ts",
       "panel-parts",

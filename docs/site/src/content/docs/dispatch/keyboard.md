@@ -51,6 +51,11 @@ These work on every page.
 | `Shift+S` | Toggle the sidebar (wide screens) |
 | `Shift+M` | Toggle the margin (wide screens, on a page with a document) |
 
+The navigation column shows the shortcut when you focus a link. Use **Enter** on a section
+heading to fold or expand it. Dispatch remembers that choice in this browser for your account.
+Open **Dispatch** at the top of the column to visit your profile or sign out. **Escape**
+closes the account menu and returns focus to **Dispatch**.
+
 ## Inbox
 
 From 1024 px the Inbox page is two columns, and these keys act on the **selected** row: the one

@@ -171,7 +171,7 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
   }
   await expect(openRow(column, first).getByTitle("New reply 1")).toHaveText("1");
   const pin = railAgentRow(page, first.id);
-  await expect(agentLink(pin, first)).toBeVisible();
+  await expect(pin.getByRole("link", { exact: true, name: `Running ${first.name}` })).toBeVisible();
   await expect(pin.getByRole("img", { name: "Running", exact: true })).toBeVisible();
   await expect(pin.getByTitle("New reply 1")).toHaveText("1");
   for (const word of ["live", "live 30s", "asleep"]) {
