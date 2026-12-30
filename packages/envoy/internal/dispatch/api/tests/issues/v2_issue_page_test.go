@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"cmp"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -635,6 +636,86 @@ func routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T, profile issue
 				}
 			}
 		}
+	}
+}
+
+func TestV2IssueOffsetPageUsesItsSnapshotAccess(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		path   string
+		offset int
+	}{
+		{name: "ranked", path: "/api/v2/issues", offset: 1},
+		{name: "ranked past the end", path: "/api/v2/issues", offset: 100},
+		{name: "filtered by key", path: "/api/v2/issues", offset: 1},
+		{name: "project route", path: "/api/v2/projects/VAULT/issues", offset: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			probe := &holdReadOfTheTest{apitest.HoldConversationStatement{Prefix: "begin isolation level repeatable read"}}
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+			open := apitest.CreateListedIssues(t, handler, "OPEN", 2)
+			vault := apitest.CreateListedIssues(t, handler, "VAULT", 1)
+			testserver.SeedMember(t, database, deps, "bob", "full", "")
+
+			target := tc.path + "?open=true&sort=rank&limit=100&offset=" + strconv.Itoa(tc.offset)
+			if tc.name == "filtered by key" {
+				target += "&key=" + strings.Join(slices.Concat(open, vault), "&key=")
+			}
+			var late string
+			revoke := func() {
+				testserver.MakeMessageProjectPrivate(t, deps)
+				late = testserver.CreateProjectIssue(t, handler, "VAULT", "Issue created after revocation", "")
+			}
+			probe.Before.Store(&revoke)
+			request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), apitest.ReadOfTheTest{}, true)))
+			if late == "" {
+				t.Fatal("the read did not reach the transaction that triggers the revocation")
+			}
+			var seen struct {
+				Items []struct {
+					Key string `json:"key"`
+				} `json:"items"`
+				Total *int   `json:"total"`
+				Code  string `json:"code"`
+			}
+			_ = json.Unmarshal(response.Body.Bytes(), &seen)
+			seenKeys := []string{}
+			for _, item := range seen.Items {
+				seenKeys = append(seenKeys, item.Key)
+			}
+			seenTotal := "none"
+			if seen.Total != nil {
+				seenTotal = strconv.Itoa(*seen.Total)
+			}
+			t.Logf("PROBE %s: status %d total %s keys %v code %q; open %v vault %v late %s", tc.name, response.Code, seenTotal, seenKeys, seen.Code, open, vault, late)
+			if tc.name == "project route" {
+				apitest.WantStatus(t, target, response, http.StatusNotFound)
+				if problem := apitest.DecodeBody[apitest.ApiErrorBody](t, response); problem.Code != "PROJECT_NOT_FOUND" {
+					t.Errorf("revoked project returns %q, want PROJECT_NOT_FOUND", problem.Code)
+				}
+				return
+			}
+			apitest.WantStatus(t, target, response, http.StatusOK)
+			page := apitest.DecodeV2IssueListPage(t, response)
+			if page.Total == nil {
+				t.Fatal("offset page gives no total")
+			}
+			keys := make([]string, len(page.Items))
+			for i, item := range page.Items {
+				keys[i] = item.Key
+			}
+			wantRows := max(0, len(open)-tc.offset)
+			if *page.Total != len(open) || len(keys) != wantRows || slices.ContainsFunc(keys, func(key string) bool {
+				return !slices.Contains(open, key)
+			}) {
+				t.Errorf("offset page gives keys %v and total %d, want %d issues from %v and total %d; %s was created after revocation",
+					keys, *page.Total, wantRows, open, len(open), late)
+			}
+		})
 	}
 }
 
