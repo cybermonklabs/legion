@@ -34,6 +34,9 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
 
 export { buttonLook };
 
+const WRAPS =
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
+
 interface ShownReason {
   readonly id: string;
   readonly words: string;
@@ -58,6 +61,7 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly variant?: IconButtonVariant;
         readonly presentation?: never;
         readonly surface?: never;
+        readonly wrap?: never;
         readonly type?: "button" | "submit";
       }
     | {
@@ -65,12 +69,14 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly variant?: StandardButtonVariant | OwnLookVariant | TextVariant;
         readonly presentation?: never;
         readonly surface?: never;
+        readonly wrap?: boolean;
         readonly type?: "button" | "submit";
       }
     | ({
         readonly square: false;
         readonly type?: "button";
         readonly variant: "inline";
+        readonly wrap?: never;
       } & InlinePresentation)
   );
 
@@ -86,10 +92,8 @@ function pressButtonLook(all: PressButtonProps): string {
       : INLINE_RETRY[all.surface];
   }
   const variant = all.variant ?? "secondary";
-  if (isStandard(variant)) {
-    return buttonLook(variant, all.square);
-  }
-  return OWN_LOOK[variant];
+  const look = isStandard(variant) ? buttonLook(variant, all.square) : OWN_LOOK[variant];
+  return all.wrap ? `${look} ${WRAPS}` : look;
 }
 
 export function PressButton(all: PressButtonProps) {
@@ -98,6 +102,7 @@ export function PressButton(all: PressButtonProps) {
     variant,
     presentation,
     surface,
+    wrap,
     refused,
     pending = false,
     square,
@@ -154,7 +159,11 @@ export function PressButton(all: PressButtonProps) {
 }
 
 export type ButtonProps = PressProps & { readonly children: string } & (
-    | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
+    | {
+        readonly variant?: StandardButtonVariant;
+        readonly icon?: IconName;
+        readonly wrap?: boolean;
+      }
     | { readonly variant: OwnLookVariant; readonly icon?: never }
   );
 
