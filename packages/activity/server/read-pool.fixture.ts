@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute, type Route, routeRunner } from "./http";
 import { openReadModel } from "./model";
@@ -17,6 +17,7 @@ export type FixtureConfig = {
   startupMs?: number;
   database?: string;
   gate?: string;
+  releaseReads?: string;
 };
 
 const echoSchema = z.strictObject({ changeAt: z.iso.datetime() });
@@ -26,6 +27,10 @@ function block(ms: number): number {
   let spins = 0;
   while (performance.now() < end) spins++;
   return spins;
+}
+
+async function waitForRelease(file: string, signal: AbortSignal) {
+  while (!signal.aborted && !existsSync(file)) await Bun.sleep(10);
 }
 
 /** Counts its own calls, so a caller can tell whether every request reaches one process. */
@@ -40,16 +45,17 @@ export function fixtureMainRoutes(): Route[] {
   ];
 }
 
-export function fixtureRoutes({ directory, database }: FixtureConfig): Route[] {
+export function fixtureRoutes({ directory, database, releaseReads }: FixtureConfig): Route[] {
   const scratch = new Database(":memory:");
   const model = database === undefined ? undefined : openReadModel(database);
   return [
     defineRoute({
       path: "/api/fixture/slow",
       schema: z.strictObject({ pid: z.int() }),
-      handle() {
+      async handle({ signal }) {
         writeFileSync(join(directory, `slow-${process.pid}`), "");
-        block(2_000);
+        if (releaseReads === undefined) block(2_000);
+        else await waitForRelease(releaseReads, signal);
         return { pid: process.pid };
       },
     }),
@@ -67,11 +73,17 @@ export function fixtureRoutes({ directory, database }: FixtureConfig): Route[] {
         const id = url.searchParams.get("id");
         const file = join(directory, `store-${id}-${process.pid}`);
         writeFileSync(file, String(Date.now()));
-        // A cancel ends the wait, as it ends a store query, and leaves `cancelled-<id>`.
-        const cancelled = new Promise<void>((resolve) =>
-          signal.addEventListener("abort", () => resolve(), { once: true })
-        );
-        await Promise.race([Bun.sleep(Number(url.searchParams.get("ms") ?? 2_000)), cancelled]);
+        if (releaseReads === undefined) {
+          // A cancel ends the wait, as it ends a store query, and leaves `cancelled-<id>`.
+          const cancelled = Promise.withResolvers<void>();
+          signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+          await Promise.race([
+            Bun.sleep(Number(url.searchParams.get("ms") ?? 2_000)),
+            cancelled.promise,
+          ]);
+        } else {
+          await waitForRelease(releaseReads, signal);
+        }
         if (signal.aborted) writeFileSync(join(directory, `cancelled-${id}`), "");
         appendFileSync(file, `,${Date.now()}`);
         return { pid: process.pid };
@@ -152,17 +164,26 @@ export async function recordedPool(size: number, config: FixtureConfig, restartG
   const spawned: Bun.Subprocess[] = [];
   const store: Bun.Subprocess[] = [];
   let starts = 0;
-  const pool = await startReadPool({
+  const startup = new AbortController();
+  const starting = startReadPool({
     size,
+    signal: startup.signal,
     spawn(receive, lane) {
       const reader = (starts++ >= first && restartGate ? restart : spawn)(receive, lane);
       (lane === "store" ? store : spawned).push(reader);
       return reader;
     },
   });
-  // The pool serves once one worker loads; these tests count on every worker being warm.
-  await until("every worker to load", () => pool.health().state === "ready");
-  return { pool, spawned, store };
+  try {
+    const pool = await settled("the first model worker to load", starting);
+    await until("every worker to load", () => pool.health().state === "ready");
+    return { pool, spawned, store };
+  } catch (cause) {
+    startup.abort();
+    const pool = await starting.catch(() => undefined);
+    await pool?.close();
+    throw cause;
+  }
 }
 
 if (import.meta.main) {

@@ -127,7 +127,13 @@ When the replica check holds a read, the routes return 503 `skills_replica_held`
 Direct callers can use `Retry-After` when transient lag delays the read.
 The Skills panel shows the refusal with a Retry button.
 
-To stop a question, send `POST /api/ask/cancel?id=<id>` with `Content-Type: application/json`. You can read or cancel only your own questions. Each caller can run two questions at a time, and the service runs at most eight; a start beyond either limit returns 429 `ask_busy`. Questions are temporary and are lost when the service restarts. If a question is no longer available (404 `ask_not_found`), ask it again.
+To stop a question, send `POST /api/ask/cancel?id=<id>` with `Content-Type: application/json`.
+You can read or cancel only your own questions.
+Each caller can run two questions at a time, and the service runs at most eight.
+A question counts toward both limits until its launcher has stopped, including after cancellation or failure.
+A start beyond either limit returns 429 `ask_busy`.
+Questions are temporary and are lost when the service restarts.
+If a question is no longer available (404 `ask_not_found`), ask it again.
 
 Status, cancel and follow-up return 503 `source_unavailable` while a hold covers the saved query's scope or a copied event's certified origin. A count of zero has the same scope as a count with matches.
 This applies to exploratory issue events and verified Dispatch events.

@@ -9,12 +9,9 @@ export function surfaceIndexPlugin(directory = surfaceDirectory): BunPlugin {
     setup(builder) {
       builder.onLoad({ filter: /(?:^|\/)surface-modules\.ts$/ }, ({ path }) => {
         if (path !== resolve(import.meta.dir, "surface-modules.ts")) return undefined;
-        const routes = entries.map((entry, index) => ({ entry, alias: `surface${index}` }));
-        const imports = routes.map(
-          ({ entry, alias }) => `import * as ${alias} from ${JSON.stringify(entry)};`
-        );
+        const imports = entries.map((entry) => `import(${JSON.stringify(entry)})`);
         return {
-          contents: `${imports.join("\n")}\nexport async function loadSurfaceModules() { return [${routes.map(({ alias }) => alias).join(", ")}]; }`,
+          contents: `export function loadSurfaceModules() { return Promise.all([${imports.join(", ")}]); }`,
           loader: "ts",
         };
       });
