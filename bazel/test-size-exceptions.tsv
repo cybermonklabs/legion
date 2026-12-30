@@ -678,6 +678,7 @@
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_11
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_12
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_13
+//packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_64
 //packages/envoy/internal/dispatch/api/tests/documents:no_database_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_35
 //packages/envoy/internal/dispatch/api/tests/github:github_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_14
 //packages/envoy/internal/dispatch/api/tests/going:going_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_15
@@ -804,7 +805,6 @@
 //packages/envoy/internal/dispatch/docs:docs_test_shard_61	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_62	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_63	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_64	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_7	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_8	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_9	medium	moderate	300

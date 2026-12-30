@@ -25,9 +25,10 @@ func MarkSchema() SchemaMark { return SchemaMark{manifest: active.Load()} }
 // Served reports that the process serves the marked schema now: the same one, or an equal one that
 // was installed again. A rendering marked with another one can hold a block that is written
 // otherwise now.
-func (m SchemaMark) Served() bool {
-	served := active.Load()
-	return m.manifest == served || m.manifest != nil && bytes.Equal(m.manifest.json, served.json)
+func (m SchemaMark) Served() bool { return m.equal(MarkSchema()) }
+
+func (m SchemaMark) equal(other SchemaMark) bool {
+	return m == other || m.manifest != nil && other.manifest != nil && bytes.Equal(m.manifest.json, other.manifest.json)
 }
 
 type blockFlags uint8

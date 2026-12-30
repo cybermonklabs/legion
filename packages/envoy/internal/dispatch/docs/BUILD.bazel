@@ -815,7 +815,7 @@ go_test(
         "cpu:6",
         "resources:memory:384",
     ],  # keep
-    shards = 64,  # keep
+    shards = 63,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
