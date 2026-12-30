@@ -343,6 +343,7 @@ var copyWrittenAfter = map[string][]string{
 	"issue_role_session_holders":    {"issue_role_holders"},
 	"legion_current":                {"legion_observations"},
 	"check_state_serials":           {"artifact_reviews"},
+	"artifact_reviews":              {"artifact_versions", "artifact_version_forms"},
 }
 
 // copyPausedTriggers names, by table, the triggers that the rename of private keys pauses beside
@@ -1179,6 +1180,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	switch {
 	case table == "check_state_serials" && (c.Name == "basis_owed" || c.Name == "parent_verification_owed"):
 		return "case when " + col + " is not null then " + copyOwedToken + " end", true
+	case table == "artifact_reviews" && c.Name == "content_sha256":
+		return copyReviewPinSQL, true
 	case c.UDT == "xid8":
 		return "", false
 	case table == "events" && c.Name == "id":
