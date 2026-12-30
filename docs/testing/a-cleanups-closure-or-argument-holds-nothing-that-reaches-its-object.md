@@ -36,6 +36,8 @@ The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_norace_render_test` runs the full-size render storms.
 
+- `docs_history_words_test`, `docs_history_paragraphs_test` and `docs_history_pages_test` check stored-history size and page edits across fifty rewrites.
+
 - `docs_edit_rebuild_test` checks edit rebuilds past the decode cap, and `docs_edit_rebuild_refusal_test` their refusals.
 
 - `docs_alone_test` checks the transaction ID window and runs alone when Bazel executes it locally (`exclusive-if-local`).
