@@ -1322,16 +1322,6 @@ func endedAndConnected(ctx context.Context, closed <-chan struct{}, conn *nats.C
 		return false
 	case <-closed:
 	}
-	for forget(broke); !conn.IsConnected(); forget(broke) {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-changed:
-			if conn.IsClosed() {
-				return false
-			}
-		}
-	}
 	return true
 }
 
