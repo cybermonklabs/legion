@@ -17,8 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -31,7 +33,7 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
 	t.Run("check opened event before owner lock", func(t *testing.T) {
-		plan := apitest.PlanWithoutSeqScans(t, database, core.AskOwnerForTransitionQueryForTest, "10000000-0000-0000-0000-000000000001")
+		plan := apitest.PlanWithoutSeqScans(t, database, asks.FactsStatement, "10000000-0000-0000-0000-000000000001")
 		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan,
 			apitest.AskPayloadIndex, "load the ask owner before locking it", explaintest.CondRequired)
 	})
@@ -61,7 +63,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		{
 			name: "select comment thread page",
 			sql:  core.CommentThreadPageQueryForTest,
-			args: append(core.ThreadPageArgsForTest((*core.NewThreadPageForTest(core.ThreadPageFieldsForTest{Limit: 20})), "TEST-1"), "", "in"),
+			args: append((threadpage.Page{Limit: 20}).Args("TEST-1"), "", "in"),
 		},
 		{
 			name: "load comment reply chain",

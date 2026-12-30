@@ -61,24 +61,28 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 	const sentence = "Dispatch refused the full list that this comment links, with status 403 and code PROJECT_SCOPE."
 	const mentions = "Ready for [@Bob](dispatch://person/bob@example.com) and dispatch://role/a."
 	const shortened = `Ready for [@Bob](dispatch\://person/bob@example.com) and dispatch\://role/a.` + marker
-	rig := newNoticeReceiverRig(t)
-	apitest.SeedPeople(t, rig.Database, apitest.MentionBob)
-	apitest.SeedExec(t, rig.Database, "make the notice project private", `update projects set owner='alice',visibility='private' where key='TEST'`)
-	apitest.SeedExec(t, rig.Database, "give the fixture person read access", `insert into project_access (project_key,principal_kind,principal,added_by)
+	newRig := func(t *testing.T) *noticeReceiverRig {
+		t.Helper()
+		rig := newNoticeReceiverRig(t)
+		apitest.SeedPeople(t, rig.Database, apitest.MentionBob)
+		apitest.SeedExec(t, rig.Database, "make the notice project private", `update projects set owner='alice',visibility='private' where key='TEST'`)
+		apitest.SeedExec(t, rig.Database, "give the fixture person read access", `insert into project_access (project_key,principal_kind,principal,added_by)
 		values ('TEST','person',$1,'{"kind":"user","id":"alice"}')`, apitest.MentionBob)
-	delivering := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": mentions})
-	requireNoticeAnswer(t, delivering, http.StatusCreated, "")
-	deliveringID := apitest.DecodeBody[model.Comment](t, delivering).ID
-	for _, query := range []string{
-		`select count(*) from comment_mentions where comment_id=$1`,
-		`select count(*) from item_person_mentions where comment_id=$1`,
-		`select count(*) from user_threads where thread_id=$1 and login='bob@example.com'`,
-	} {
-		if apitest.CountRows(t, rig.Database, query, deliveringID) == 0 {
-			t.Fatalf("the unescaped text reaches nobody, so the escaped one proves nothing: %s", query)
+		delivering := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": mentions})
+		requireNoticeAnswer(t, delivering, http.StatusCreated, "")
+		deliveringID := apitest.DecodeBody[model.Comment](t, delivering).ID
+		for _, query := range []string{
+			`select count(*) from comment_mentions where comment_id=$1`,
+			`select count(*) from item_person_mentions where comment_id=$1`,
+			`select count(*) from user_threads where thread_id=$1 and login='bob@example.com'`,
+		} {
+			if apitest.CountRows(t, rig.Database, query, deliveringID) == 0 {
+				t.Fatalf("the unescaped text reaches nobody, so the escaped one proves nothing: %s", query)
+			}
 		}
+		apitest.SeedExec(t, rig.Database, "close the private issue", `update issues set status='done',closed_at=now() where key=$1`, rig.issue)
+		return rig
 	}
-	apitest.SeedExec(t, rig.Database, "close the private issue", `update issues set status='done',closed_at=now() where key=$1`, rig.issue)
 
 	routes := []struct{ name, method, version, tail string }{
 		{"PATCH v1", http.MethodPatch, "v1", ""},
@@ -102,7 +106,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 		if len(blocks) != kind.blocks || units != kind.units {
 			t.Fatalf("%s: the stored notice has %d blocks, the largest of %d units, want %d and %d", kind.name, len(blocks), units, kind.blocks, kind.units)
 		}
-		post := func(t *testing.T) string {
+		post := func(t *testing.T, rig *noticeReceiverRig) string {
 			t.Helper()
 			input := rig.input(kind.raw)
 			if kind.refusal != nil {
@@ -118,7 +122,9 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 		}
 		for _, route := range routes {
 			t.Run(kind.name+"/"+route.name, func(t *testing.T) {
-				id := post(t)
+				t.Parallel()
+				rig := newRig(t)
+				id := post(t, rig)
 				path := "/api/" + route.version + "/comments/" + id + route.tail
 				tag := ""
 				if route.method == http.MethodPut {
@@ -159,7 +165,9 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 			})
 		}
 		t.Run(kind.name+"/DELETE", func(t *testing.T) {
-			path := "/api/v2/comments/" + post(t)
+			t.Parallel()
+			rig := newRig(t)
+			path := "/api/v2/comments/" + post(t, rig)
 			requireNoticeAnswer(t, rig.Serve(rig.caller.Presenting(t, http.MethodDelete, path, daemon, nil)), http.StatusOK, "")
 			read := rig.Serve(rig.caller.Presenting(t, http.MethodGet, path, daemon, nil))
 			requireNoticeAnswer(t, read, http.StatusOK, "")
