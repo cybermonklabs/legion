@@ -301,7 +301,7 @@ func TestALossJudgementEndsWithItsTermAndTheNextHolderAsksAgain(t *testing.T) {
 	asked := make(chan struct{}, 8)
 	var questions atomic.Int32
 	rig := recipientExpiryRigAsking(t, access, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
-		if request.Item != nil {
+		if request.Named != nil {
 			questions.Add(1)
 			asked <- struct{}{}
 			select {
