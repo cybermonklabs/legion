@@ -4,12 +4,15 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -668,12 +671,25 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 	updates.PassThenDrop(0, 1)
 	giveUpUpdate(t, fake, func() { awaitSent(t, updates, 1, "the first update") }, restart)
 
+	// The server says that a consumer does not exist before it deletes the consumer's store. A create of the same
+	// name then takes over the stored positions, with the unconfirmed message as delivered. The answer to the delete
+	// comes after that, and the restart that sent the delete no longer listens for it.
+	deleted := make(chan *nats.Msg, 1)
+	if _, err := owner.Conn.ChanSubscribe(deletes.HeldReply(), deleted); err != nil {
+		t.Fatalf("listen for the answer to the held delete: %v", err)
+	}
+	if err := owner.Conn.Flush(); err != nil {
+		t.Fatalf("listen for the answer to the held delete: %v", err)
+	}
 	land := sync.OnceFunc(func() {
 		unhold()
-		testwait.Until(t, "the server's answer to the held delete", func() (bool, bool) {
-			answered := deletes.HeldAnswered()
-			return answered, answered
-		})
+		answer := testwait.Receive(t, "the server's answer to the held delete", deleted)
+		var outcome struct {
+			Success bool `json:"success"`
+		}
+		if err := json.Unmarshal(answer.Data, &outcome); err != nil || !outcome.Success {
+			t.Fatalf("the server's answer to the held delete = %s, %v; want a success", answer.Data, err)
+		}
 	})
 	consumers.SetRequeueFault(func() bool {
 		land()

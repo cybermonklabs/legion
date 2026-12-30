@@ -52,7 +52,6 @@ type UnansweredRelay struct {
 	pings, pongs, pingsAtDrop int
 	release                   <-chan struct{}
 	heldReply                 string
-	heldAnswered              bool
 	writes                    sync.Mutex
 	shift                     func(time.Time) time.Time
 	answersAhead              time.Duration
@@ -198,23 +197,14 @@ func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.to = ""
 	r.release = release
 	r.heldReply = ""
-	r.heldAnswered = false
 }
 
-// HeldAnswered tells whether the server has answered the request that HoldNext held. A test that creates a
-// consumer again after a held delete waits for this and not for the consumer to be gone: the server says that
-// it does not exist before its store is deleted, and a create of the same name then takes over the stored
-// positions, with each unconfirmed message as delivered. The answer to the delete comes after that.
-func (r *UnansweredRelay) HeldAnswered() bool {
+// HeldReply is the subject on which the request that HoldNext held gets its answer. A client that gave up on the
+// request no longer listens there, and the server then sends the answer to nobody.
+func (r *UnansweredRelay) HeldReply() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.heldAnswered
-}
-
-func (r *UnansweredRelay) answered(reply string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.heldAnswered = r.heldAnswered || r.heldReply != "" && reply == r.heldReply
+	return r.heldReply
 }
 
 func (r *UnansweredRelay) rewrites(subject string) bool {
@@ -405,7 +395,6 @@ func (r *UnansweredRelay) toClient(client, server net.Conn) {
 			if _, err := io.ReadFull(reader, payload); err != nil {
 				return
 			}
-			r.answered(fields[1])
 			line, payload = r.overcount(r.shifted(line, payload))
 		}
 		if _, err := io.WriteString(client, line); err != nil {
