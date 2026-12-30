@@ -84,7 +84,7 @@ func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 			t.Errorf("the roles container mounts %s at %s, under the home every role's namespace overlays: it belongs under %s", m.Name, m.MountPath, HomeMountsDir)
 		}
 	}
-	for _, inNamespace := range []string{LauncherDir, LauncherPrivateDir, StateDir, GHConfigDir, AgentSecretsKeyDir} {
+	for _, inNamespace := range []string{earlierLauncherDir, LauncherPrivateDir, StateDir, GHConfigDir, AgentSecretsKeyDir} {
 		if m := mountHolding(c, inNamespace); m != nil {
 			t.Errorf("the roles container mounts %s at %s, which only a role's namespace binds (role-init)", m.Name, m.MountPath)
 		}
@@ -324,7 +324,7 @@ func toEarlierLayout(p *corev1.Pod) {
 	for _, role := range claim.Roles {
 		containers = append(containers, corev1.Container{
 			Name: string(role), Image: testImage,
-			Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, testOptions().StreamURL, "--token-file", LauncherDir + "/" + LauncherTokenFile,
+			Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, testOptions().StreamURL, "--token-file", earlierLauncherDir + "/" + LauncherTokenFile,
 				"--sandbox", p.Name, "--role", string(role), "--private-dir", LauncherPrivateDir, "--stop-grace", "200ms"},
 		})
 	}

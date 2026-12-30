@@ -60,9 +60,9 @@ type Config struct {
 	Pool                                              bool
 	selfPID                                           int
 
-	// ReapOrphans is for a launcher that has no namespaces for its role and is not the first process of
-	// a container. It becomes the parent of every orphan of what it starts, so that it can end all of
-	// an agent run, and can tell when nothing of it is left.
+	// ReapOrphans is for a launcher that has no namespaces for its role. It becomes the parent of every
+	// orphan of what it starts, so that it can end all of an agent run, and can tell when nothing of it is
+	// left. The first process of a container is that parent already, so it always does this.
 	ReapOrphans bool
 
 	containerInit                                        func() bool
@@ -172,6 +172,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		cfg.Workspace = workspace
 	}
+	cfg.ReapOrphans = cfg.ReapOrphans || cfg.RolesDir == "" && os.Getpid() == 1
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
@@ -190,17 +191,7 @@ func Run(ctx context.Context, cfg Config) error {
 		go reapOrphans(ctx, exits, managers, pids)
 	}
 	if cfg.RolesDir == "" {
-		memory := serveMemoryGuard(ctx, cfg, managers, pids)
-		metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].logf)
-		if err != nil {
-			return err
-		}
-		err = managers[0].serveUntil(ctx, address, dial)
-		if metadata != nil {
-			<-metadata
-		}
-		<-memory
-		return err
+		return managers[0].serveUntil(ctx, address, dial)
 	}
 	locks := serveGitLockSweep(ctx, managers)
 	memory := serveMemoryGuard(ctx, cfg, managers, pids)
@@ -661,6 +652,9 @@ func (c Config) validateMetadata() error {
 	}
 	if !c.MicroVM {
 		return errors.New("launcher: the metadata endpoint serves a microVM's pod: it needs --microvm")
+	}
+	if c.RolesDir == "" {
+		return errors.New("launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir")
 	}
 	return nil
 }
@@ -1300,9 +1294,6 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.logf("launcher: wait for generation %d: %v", active.generation, waitErr)
 	}
 	flushRoleOutput(active.output)
-	if !m.namespaced {
-		m.cleanExitedGeneration()
-	}
 	sweepErr := m.sweep(active)
 	if sweepErr != nil {
 		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, sweepErr)

@@ -272,3 +272,63 @@ func TestMovedGhDirsComparesTheOwnerDirectoriesOfThePodsOwnRepository(t *testing
 		}
 	})
 }
+
+const earlierLauncherDir = "/var/run/legion/launcher"
+
+func toSingleRoleForm(p *corev1.Pod) {
+	role := claim.RoleController
+	c := &p.Spec.Containers[0]
+	c.Command = []string{
+		"/opt/legion/bin/legion", "launcher", connectFlag, testOptions().StreamURL, "--token-file", earlierLauncherDir + "/" + LauncherTokenFile,
+		"--sandbox", p.Name, roleFlag, string(role), "--private-dir", LauncherPrivateDir, "--stop-grace", "200ms",
+	}
+	c.VolumeMounts = []corev1.VolumeMount{
+		{Name: issueVolume, MountPath: TreeRoot},
+		{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: earlierLauncherDir, ReadOnly: true},
+		{Name: roleVolume(claim.SlotVolumePrivate, role), MountPath: LauncherPrivateDir},
+		{Name: roleVolume(claim.SlotVolumeState, role), MountPath: StateDir},
+		{Name: configVolume, MountPath: xdgConfigHome},
+		{Name: roleVolume(claim.SlotVolumeGH, role), MountPath: GHConfigDir, ReadOnly: true},
+	}
+	p.Spec.Volumes = slices.DeleteFunc(p.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == roleHomesVolume })
+}
+
+func TestAControllersPodOfTheSingleRoleFormStaysUntilItIsReplacedForAnotherReason(t *testing.T) {
+	t.Parallel()
+	const newer = "ghcr.io/sjawhar/legion@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	for name, tc := range map[string]struct {
+		now      func(*Options)
+		replaced bool
+	}{
+		"the same image":  {now: func(*Options) {}},
+		"another release": {now: func(o *Options) { o.Image = newer }, replaced: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			spec := controllerSpec(t)
+			loc := g.spawn(spec)
+			g.update(g.pod(loc.Sandbox.Name), toSingleRoleForm)
+			r2 := secondRuntime(t, g, tc.now)()
+			g.connectRunning(controllerToken, loc.Sandbox.Generation)
+			g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
+				state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+				return connected && state.Child != nil
+			})
+			if obs := readopt(t, g.ctx, r2, loc)[0]; obs.Kind != runtime.Alive {
+				t.Fatalf("the restarted daemon reads the running controller as %s (%s)", obs.Kind, obs.Detail)
+			}
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-controller-g2", controllerSession
+			next, err := r2.Resume(g.ctx, &loc, spec)
+			if err != nil {
+				t.Fatalf("Resume the controller: %v", err)
+			}
+			if replaced := next.Sandbox.PodUID != loc.Sandbox.PodUID; replaced != tc.replaced {
+				t.Fatalf("the controller's next start replaced its pod: %t, want %t", replaced, tc.replaced)
+			}
+			if command := g.pod(loc.Sandbox.Name).Spec.Containers[0].Command; slices.Contains(command, "--roles-dir") != tc.replaced {
+				t.Fatalf("after its next start the controller's launcher runs %q", command)
+			}
+		})
+	}
+}

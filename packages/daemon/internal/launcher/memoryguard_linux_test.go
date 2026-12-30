@@ -380,7 +380,7 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 	writeTestFile(t, filepath.Join(dir, "kernel.py"), fmt.Sprintf(controllerPythonKernel, controllerPythonHeld))
 
 	const limit = 32 << 20
-	mark := uint64(limit) * uint64(memoryguard.ControllerDefaults().ActPercent) / 100
+	mark := uint64(limit) * uint64(memoryguard.ControllerStart().ActPercent) / 100
 	step := uint64(640 << 10)
 	low, atKill := uint64(8<<20), uint64(30<<20)
 	counterLow, counterHigh := uint64(10<<20), uint64(31<<20)
@@ -883,13 +883,6 @@ func classesOfARealAgentRun(t *testing.T, m *manager, classify func(*memoryguard
 			t.Errorf("%s (pid %d): %+v, want %+v", tc.what, tc.pid, got, tc.want)
 		}
 	}
-}
-
-func TestTheControllersGuardKnowsARealRunOfTheLaunchersOwn(t *testing.T) {
-	t.Parallel()
-	m := agentManager(t)
-	m.role = "controller"
-	classesOfARealAgentRun(t, m, newControllerClassifier(m, m.guard, os.Getpid()).classify)
 }
 
 func TestThePodsGuardKnowsARealRunOfTheLaunchersOwn(t *testing.T) {

@@ -20,7 +20,6 @@ const (
 	TreeRoot           = "/legion"
 	SessionsSubPath    = "sessions"
 	CacheRoot          = "/legion/cache"
-	LauncherDir        = launcher.FixedRoot + "/" + launcher.RoleLauncherDir
 	LauncherPrivateDir = launcher.FixedRoot + "/" + launcher.RolePrivateDir
 	LauncherTokenFile  = launcher.LauncherTokenFile
 	GHConfigDir        = launcher.FixedRoot + "/" + launcher.RoleGHDir
@@ -30,15 +29,14 @@ const (
 )
 
 const (
-	RolesDir                      = launcher.FixedRoot + "/roles"
-	RoleHomesDir                  = RolesDir + "/" + launcher.RoleHomesDir
-	TestPGDir                     = RolesDir + "/" + launcher.TestPGDirName
-	TestPGLogFile                 = launcher.FixedRoot + "/" + launcher.RoleTestPGLog
-	WorkloadIdentityDir           = RolesDir + "/" + launcher.WorkloadIdentityDirName
-	ControllerWorkloadIdentityDir = launcher.FixedRoot + "/" + launcher.WorkloadIdentityDirName
-	SessionWriterDir              = RolesDir + "/" + launcher.SessionWriterDirName
-	HomeMountsDir                 = launcher.HomeMountsDir
-	RoleProbeDir                  = launcher.FixedRoot + "/role-probe"
+	RolesDir            = launcher.FixedRoot + "/roles"
+	RoleHomesDir        = RolesDir + "/" + launcher.RoleHomesDir
+	TestPGDir           = RolesDir + "/" + launcher.TestPGDirName
+	TestPGLogFile       = launcher.FixedRoot + "/" + launcher.RoleTestPGLog
+	WorkloadIdentityDir = RolesDir + "/" + launcher.WorkloadIdentityDirName
+	SessionWriterDir    = RolesDir + "/" + launcher.SessionWriterDirName
+	HomeMountsDir       = launcher.HomeMountsDir
+	RoleProbeDir        = launcher.FixedRoot + "/role-probe"
 )
 
 func roleDir(role claim.Role) string { return RolesDir + "/" + string(role) }

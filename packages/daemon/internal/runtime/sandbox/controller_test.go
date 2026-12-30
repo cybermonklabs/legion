@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -82,22 +83,22 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 	if len(pod.Containers) != 1 || pod.Containers[0].Name != string(claim.RoleController) {
 		t.Fatalf("containers %v, want the controller's launcher alone", pod.Containers)
 	}
-	launcher := pod.Containers[0]
-	if launcher.WorkingDir != TreeRoot {
-		t.Errorf("working directory %s, want its volume's root %s", launcher.WorkingDir, TreeRoot)
+	container := pod.Containers[0]
+	if container.WorkingDir != TreeRoot {
+		t.Errorf("working directory %s, want its volume's root %s", container.WorkingDir, TreeRoot)
 	}
 	if want := []string{
-		opts.Tools.Legion, "launcher", connectFlag, opts.StreamURL, "--token-file", LauncherDir + "/" + LauncherTokenFile,
-		"--sandbox", s.Name, "--role", string(claim.RoleController),
-	}; !slices.Equal(launcher.Command[:len(want)], want) {
-		t.Errorf("launcher command %q, want it to begin %q", launcher.Command, want)
+		opts.Tools.Legion, "launcher", connectFlag, opts.StreamURL, "--sandbox", s.Name,
+		"--roles-dir", RolesDir, "--role", string(claim.RoleController),
+	}; !slices.Equal(container.Command[:len(want)], want) {
+		t.Errorf("launcher command %q, want it to begin %q", container.Command, want)
 	}
-	mounted := map[string]string{}
-	for _, m := range launcher.VolumeMounts {
+	own, mounted := roleDir(claim.RoleController), map[string]string{}
+	for _, m := range container.VolumeMounts {
 		mounted[m.Name] = m.MountPath
 	}
-	if mounted[agentSecretsTokenVolume] != AgentSecretsTokenDir || mounted[roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleController)] != AgentSecretsKeyDir {
-		t.Errorf("the controller's launcher mounts %v, want the broker's token at %s and its own key directory at %s", mounted, AgentSecretsTokenDir, AgentSecretsKeyDir)
+	if mounted[agentSecretsTokenVolume] != AgentSecretsTokenDir || mounted[roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleController)] != own+"/"+launcher.RoleAgentSecretsDir {
+		t.Errorf("the controller's launcher mounts %v, want the broker's token at %s and its own key directory under %s", mounted, AgentSecretsTokenDir, own)
 	}
 
 	volumes := map[string]corev1.Volume{}
@@ -126,8 +127,8 @@ func TestTheControllersPodIsOneLauncherOnAVolumeOfItsOwn(t *testing.T) {
 		t.Errorf("the controller's gh volume projects %+v, want %s's two gh files of each owner as <owner>/hosts.yml and <owner>/config.yml, the bundle's pairs file and the trusted list in the root, read-only",
 			gh, roleSecretName(s.Name, claim.RoleController))
 	}
-	if mount := mountHolding(launcher, GHConfigDir); mount == nil || mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || mount.MountPath != GHConfigDir || !mount.ReadOnly {
-		t.Errorf("the controller's container mounts %+v at %s, want its gh volume read-only", mount, GHConfigDir)
+	if mount := mountHolding(container, own+"/"+launcher.RoleGHDir); mount == nil || mount.Name != roleVolume(claim.SlotVolumeGH, claim.RoleController) || !mount.ReadOnly {
+		t.Errorf("the controller's container mounts %+v for its gh files, want its gh volume read-only under %s", mount, own)
 	}
 	for _, role := range claim.Roles {
 		for _, prefix := range []string{claim.SlotVolumeLauncher, claim.SlotVolumePrivate, claim.SlotVolumeState} {

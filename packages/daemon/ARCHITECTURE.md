@@ -79,6 +79,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A long tool call does not stop the answer, so only a program that hangs shows so.
   When the adapter answers that the program behind it has ended, the runner ends the run, also when no turn runs.
   An agent has the same user as the launcher, so the mode of the socket does not protect it: it is in the roles directory, over which each role's mount namespace has an empty file system.
+  The controller's pod is built as the pod of one role, so this holds for the controller too.
   A launcher without `--roles-dir` has no such place, so nobody can join its agent, and its log says so.
   The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, and start again when they end.
   After the end of the run they have up to 5 seconds to finish their work and exit, then the launcher kills them.
