@@ -101,6 +101,9 @@
       ],
       "type": "object"
     },
+    "conversation_nodes": {
+      "type": "boolean"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
