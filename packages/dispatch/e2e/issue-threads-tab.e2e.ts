@@ -997,6 +997,68 @@ test("on a phone Back returns to the list's place and to the row that was opened
   }
 });
 
+// SLOW(>=2s): it seeds 30 threads and waits for a live read while one is open on a phone.
+test("on a phone Back shows the opened row where it stood, though a thread arrived at the top of the list while it was open", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    await scroller.evaluate((element) => {
+      element.scrollTop = 900;
+    });
+    await nextFrames(page);
+    const shown = await scroller.evaluate((element) => {
+      const top = element.getBoundingClientRect().top;
+      const first = [...element.querySelectorAll<HTMLElement>("[data-inbox-row]")].find(
+        (each) => each.getBoundingClientRect().top >= top
+      );
+      return {
+        id: first?.getAttribute("data-inbox-row") ?? "",
+        top: Math.round(first?.getBoundingClientRect().top ?? Number.NaN),
+      };
+    });
+    const opened = list(page).locator(`[data-inbox-row="${shown.id}"]`);
+    await opened.locator("time").first().click();
+    await expect(pane(page)).toBeVisible();
+    await expect(list(page)).toHaveCount(0);
+
+    const firstPage = (url: URL) =>
+      url.pathname === `/api/v1/issues/${key}/comments` && !url.searchParams.has("before");
+    const newest: string[] = [];
+    page.on("response", async (response) => {
+      if (!firstPage(new URL(response.url())) || response.status() !== 200) return;
+      const answer = (await response.json()) as {
+        readonly threads: readonly { readonly comment: { readonly id: string } }[];
+      };
+      newest.push(answer.threads[0]?.comment.id ?? "");
+    });
+    const arrived = await createComment(key, {
+      body: "A thread that arrives while another is open.",
+    });
+    await expect
+      .poll(() => newest.includes(arrived.id), "a read of the list after the new thread")
+      .toBe(true);
+    await nextFrames(page);
+
+    await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+    await expectAt(page, threadsAt(key));
+    await expect(list(page).locator(`[data-inbox-row="${replyRowId(arrived.id)}"]`)).toHaveCount(1);
+    await expect(opened, "the row takes the focus back").toBeFocused();
+    expect(
+      await opened.evaluate((element) => Math.round(element.getBoundingClientRect().top)),
+      "the opened row's place after Back"
+    ).toBe(shown.top);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds three threads and opens them at two widths.
 test("as in the Inbox, at column width Escape from the open thread gives the focus to its row and Back leaves the threads opened beside the list, and below the split width Escape closes the thread onto its row; a caret in a box keeps Escape", async ({
   browser,

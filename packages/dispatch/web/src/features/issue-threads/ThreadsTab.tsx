@@ -181,6 +181,10 @@ function drawnControl(
   return [...drawn].find((each) => controlName(each) === name);
 }
 
+function offsetIn(scroller: HTMLElement, row: HTMLElement): number {
+  return row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+}
+
 function useSingleView(
   box: HTMLDivElement | null,
   phone: boolean,
@@ -191,7 +195,7 @@ function useSingleView(
 ): {
   readonly land: (threadId: string) => void;
   readonly openedBy: (opener: HTMLElement | undefined) => void;
-  readonly remember: () => void;
+  readonly remember: (threadId?: string) => void;
 } {
   const rowOfNow = useRef(rowOf);
   const opener = useRef<{ readonly control: string | null; readonly name: string } | undefined>(
@@ -200,7 +204,9 @@ function useSingleView(
   useLayoutEffect(() => {
     rowOfNow.current = rowOf;
   });
-  const listPlace = useRef<number | undefined>(undefined);
+  const listPlace = useRef<
+    { readonly offset: number; readonly row: string | undefined; readonly top: number } | undefined
+  >(undefined);
   const placed = useRef<string | undefined>(undefined);
   const left = useRef<string | undefined>(undefined);
   const landing = useRef<string | undefined>(undefined);
@@ -215,7 +221,15 @@ function useSingleView(
       const from = was === NEW_THREAD ? opener.current : undefined;
       opener.current = undefined;
       const scroller = single ? box.querySelector<HTMLElement>(LIST_SCROLLER) : null;
-      if (scroller !== null && back !== undefined) scroller.scrollTop = back;
+      if (scroller !== null && back !== undefined) {
+        scroller.scrollTop = back.top;
+        const row =
+          back.row === undefined
+            ? null
+            : scroller.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(back.row)}"]`);
+        const moved = row === null ? 0 : offsetIn(scroller, row) - back.offset;
+        if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
+      }
       if (was === undefined || !focusFell()) return;
       const control = from === undefined ? undefined : drawnControl(box, from);
       if (control !== undefined) {
@@ -263,9 +277,19 @@ function useSingleView(
           ? undefined
           : { control: element.getAttribute("data-control"), name: controlName(element) };
     },
-    remember: () => {
+    remember: (threadId) => {
       if (!single || box === null) return;
-      listPlace.current = box.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTop ?? 0;
+      const scroller = box.querySelector<HTMLElement>(LIST_SCROLLER);
+      const id = threadId === undefined ? undefined : rowOfNow.current(threadId);
+      const row =
+        scroller === null || id === undefined
+          ? null
+          : scroller.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
+      listPlace.current = {
+        offset: scroller === null || row === null ? 0 : offsetIn(scroller, row),
+        row: row === null ? undefined : id,
+        top: scroller?.scrollTop ?? 0,
+      };
     },
   };
 }
@@ -634,7 +658,7 @@ export default function ThreadsTab({
   }, [record]);
   const open = (threadId: string | undefined, replace = columns) => {
     if (threadId !== undefined && record === undefined && !replace) {
-      single.remember();
+      single.remember(threadId);
       single.land(threadId);
       fromList.current = true;
     }
