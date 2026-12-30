@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -65,7 +66,7 @@ func TestPrivateDependencyFramesRequireTheirTargetProjectAndExactPayload(t *test
 	rig := newPrivateRig(t)
 	for _, project := range []string{"AA", "BB"} {
 		id := "ses_private_wake_" + project
-		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", Projects: []string{project}, BrokerToken: true}); err != nil {
+		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", Projects: []string{project}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 			t.Fatal(err)
 		}
 		body, err := json.Marshal(base)
@@ -122,7 +123,17 @@ func TestPrivateProjectAndDocumentFramesReachTheirProjectsReadersAlone(t *testin
 	const issueSubject = "private.BB.notifications.dispatch.issue.BB.BB-1.comment.created"
 	rig := newPrivateRig(t)
 	for _, key := range []string{"AA", "BB"} {
-		if err := rig.deps.sessions.Put("ses_private_event_"+key, session.SessionEntry{MachineID: "test-machine", Projects: []string{key}, BrokerToken: true}); err != nil {
+		if err := rig.deps.sessions.Put("ses_private_event_"+key, session.SessionEntry{MachineID: "test-machine", Projects: []string{key}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	for id, entry := range map[string]session.SessionEntry{
+		"ses_private_event_old_check": {MachineID: "test-machine", Projects: []string{"BB"}, BrokerToken: true, ProjectsCheckedAt: now.Add(-mailProjectCheckLifetime).UnixMilli()},
+		"ses_private_event_no_check":  {MachineID: "test-machine", Projects: []string{"BB"}, BrokerToken: true},
+		"ses_private_event_no_token":  {MachineID: "test-machine"},
+	} {
+		if err := rig.deps.sessions.Put(id, entry); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -157,6 +168,20 @@ func TestPrivateProjectAndDocumentFramesReachTheirProjectsReadersAlone(t *testin
 					bus.SessionMessage{Subject: row.subject, Data: data})
 				if (shared.action == framePass) != want {
 					t.Errorf("the listener's verdict for a session of %s = %d (%s), want pass %t", reader, shared.action, shared.reason, want)
+				}
+			}
+			for id, unchecked := range map[string]frameAction{
+				"ses_private_event_old_check": frameGiveBack,
+				"ses_private_event_no_check":  frameGiveBack,
+				"ses_private_event_no_token":  frameDrop,
+			} {
+				want := unchecked
+				if !row.reads {
+					want = frameDrop
+				}
+				shared := (&sessionRelays{sessions: rig.deps.sessions}).privateWithholds(id, bus.SessionMessage{Subject: row.subject, Data: data})
+				if shared.action != want {
+					t.Errorf("the listener's verdict for %s = %d (%s), want %d", id, shared.action, shared.reason, want)
 				}
 			}
 		})

@@ -133,6 +133,7 @@ func TestTheTextOfAProjectUpdateKeptFromBeforeItsProjectWasPrivateStaysInItsReco
 				}
 			}
 			r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
+			r.showClaimsAsOf(t, time.Now())
 			assertUnsaid("before the replay")
 
 			giveUps, err := intake.NewGiveUps(intake.Records{Pool: r.pool, Spec: spec})
