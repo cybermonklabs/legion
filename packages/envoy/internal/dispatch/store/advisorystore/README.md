@@ -72,6 +72,10 @@ The keys carry the repository's name: after a rename, a rerun of an earlier run 
 An older recorder's insert of a program never recorded before is outside this exclusion.
 Deploy fan-out changes only its progress fields and can hold a deploy row while waiting for an issue owner without making the close wait for that row.
 
+A settlement of a pull request takes `pull-request-repository-name` shared for each repository name that it reads for the first time, before it counts the issues.
+The worker that marks a renamed repository's pull requests tries every name of the repository in a transaction that takes no other lock.
+It gives them all back when one is held, so no save waits for more than that transaction.
+
 `issue-rank` comes before `document-room` and `spec-terms`.
 A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
 
@@ -148,6 +152,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `hnsw-freeze-work`
 - `process-registry`
 - `build-announce`
+- `pull-request-repository-name`
 - `meaning-vectors-owner`
 - `priority-members`
 - `clickhouse-migration`

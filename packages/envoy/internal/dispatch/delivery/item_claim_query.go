@@ -95,14 +95,16 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     cross join lateral jsonb_to_record(s.own_inputs->'inputs') as parsed(
         "TitleKeys" text[], "CitedIssues" text[], "BranchKeys" text[], "CommitKeys" text[],
         "BodyTrailerKeys" text[], "CommitTrailerKeys" text[], "TitleOnlyKeys" text[], "HeadRepo" text)` + words + `
+), spelled as materialized (
+    select named.name as repo from norm n cross join lateral public.pull_request_repository_names(n.repo) named
 ), linked as materialized (
     select lk.issue_key
-    from norm n
+    from spelled n
     cross join lateral (` + refs.GitHubItemLinkIssueKeysSQL("n.repo", source.number) + `) lk
     union
     select b.issue_key
-    from public.workflow_task_pull_requests b cross join norm n
-    where b.repo = n.repo and b.number = ` + source.number + `
+    from public.workflow_task_pull_requests b join spelled n on b.repo = n.repo
+    where b.number = ` + source.number + `
 ), decision as materialized (
     select
         exists (select from heads) as has_heads,

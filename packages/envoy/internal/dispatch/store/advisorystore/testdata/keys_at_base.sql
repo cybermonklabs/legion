@@ -698,4 +698,17 @@ select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
 \echo '# captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)'
 select 'build-announce', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock(0x44414E4E4F554E43) \g /dev/null
+
+-- 38ff18c9 internal/dispatch/store/migrations/20261230153144_pull_request_item_repository_names.up.sql, the lock on a
+-- repository's name, which a settlement of a pull request takes shared and the worker that marks a renamed repository tries
+begin;
+select pg_advisory_xact_lock_shared(1397052244, hashtext('github_repository_observations ' || :'repo')) \g /dev/null
+\echo '# captured at 38ff18c9 (internal/dispatch/store/migrations/20261230153144_pull_request_item_repository_names.up.sql, settled_pull_request_item_claims)'
+select 'pull-request-repository-name', 'shared', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_try_advisory_xact_lock(1397052244, hashtext('github_repository_observations ' || :'repo')) \g /dev/null
+\echo '# captured at 38ff18c9 (internal/dispatch/store/migrations/20261230153144_pull_request_item_repository_names.up.sql, pass_pull_request_item_rename)'
+select 'pull-request-repository-name', 'tried', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
+rollback;
 \endif

@@ -81,10 +81,12 @@ type itemAnswerHead struct {
 	CommitTrailerKeys   []string   `json:"commit_trailer_keys"`
 }
 
-func itemEvidenceOf(facts attributionFacts, headRepo string, attributor *Attributor, whole bool) *itemHeadEvidence {
+// itemEvidenceOf keeps facts for the attribution and what words names for the item. A fork's pull request is attributed without
+// the title and the body that hide it.
+func itemEvidenceOf(facts, words attributionFacts, headRepo string, attributor *Attributor, whole bool) *itemHeadEvidence {
 	body := facts.bodyInputs()
 	body.Keys, body.Cites, body.Trailers = slices.Clone(body.Keys), slices.Clone(body.Cites), slices.Clone(body.Trailers)
-	inputs := attributionInputsFrom(facts)
+	inputs := attributionInputsFrom(words)
 	inputs.CommitKeys, inputs.CommitTrailerKeys = slices.Clone(inputs.CommitKeys), slices.Clone(inputs.CommitTrailerKeys)
 	commitsRead := facts.CommitMessages != nil || facts.commits != nil
 	inputs.HeadRepo = &headRepo
@@ -150,6 +152,8 @@ func (a *itemHeadAnswer) sameClaims(b *itemHeadAnswer) bool {
 		l.check.facts.HeadRef == r.check.facts.HeadRef && l.body.Version == r.body.Version &&
 		slices.Equal(l.body.Keys, r.body.Keys) && slices.Equal(l.body.Cites, r.body.Cites) &&
 		slices.Equal(l.body.Trailers, r.body.Trailers) &&
+		slices.Equal(l.inputs.TitleKeys, r.inputs.TitleKeys) && slices.Equal(l.inputs.CitedIssues, r.inputs.CitedIssues) &&
+		slices.Equal(l.inputs.BodyTrailerKeys, r.inputs.BodyTrailerKeys) &&
 		l.commitsRead == r.commitsRead &&
 		slices.Equal(l.inputs.CommitKeys, r.inputs.CommitKeys) &&
 		slices.Equal(l.inputs.CommitTrailerKeys, r.inputs.CommitTrailerKeys)

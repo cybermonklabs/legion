@@ -466,6 +466,15 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
+	case row == &PullRequestRepositoryName && statement.Mode == Shared:
+		_, err = q.Exec(ctx, `select from public.settled_pull_request_item_claims($1, 1)`, want.input["repo"])
+		must(t, err)
+	case row == &PullRequestRepositoryName:
+		_, err = q.Exec(ctx, `insert into public.github_repository_observations (source, source_key, repository_id, queried_repository, observed_at, last_observed_at)
+			values ('repository_authority_rest', 'fixture', 1, $1, now(), now())`, want.input["repo"])
+		must(t, err)
+		_, err = q.Exec(ctx, `select public.pass_pull_request_item_rename(1)`)
+		must(t, err)
 	case row == &MeaningVectorsOwner:
 		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)
