@@ -200,12 +200,7 @@ func (r *approvalCommitRig) requireHeldBranchWake(t *testing.T, head string, bef
 		t.Errorf("before the base moved there were %d check-state marks, want none", marks)
 	}
 	beforeWake := r.branchReads.Load()
-	payload := fmt.Sprintf(`{"kind":"push","repo":%q,"ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":"false"}`, mergewindowtest.Repo, r.base, r.tip)
-	wrote, err := delivery.RecordWindowEnvelope(t.Context(), r.f.Database.Pool, []string{mergewindowtest.Repo}, payload)
-	if err != nil || !wrote {
-		t.Fatalf("record the default-branch push: wrote=%v, error=%v", wrote, err)
-	}
-	r.base = r.tip
+	r.recordBasePush(t)
 	r.Settle(t)
 	if got := r.branchReads.Load() - beforeWake; got != 1 {
 		t.Errorf("the base move made %d branch reads, want 1", got)
@@ -214,6 +209,94 @@ func (r *approvalCommitRig) requireHeldBranchWake(t *testing.T, head string, bef
 		t.Fatalf("the merge of the now-recorded base left the join receipt %q, want pass", decision)
 	}
 	t.Logf("branch reads through idle replay = %d, through base move = %d", beforeWake-before, r.branchReads.Load()-before)
+}
+
+func TestAQueueReadWakesAHeldCheckWhenTheBranchReturnsToTheRecordedBase(t *testing.T) {
+	t.Parallel()
+	r := newApprovalCommitRig(t)
+	head := r.headWhileMainIsAhead(t)
+	before := r.branchReads.Load()
+	r.Settle(t)
+	if got := r.Decision(t); got != "pass" {
+		t.Fatalf("the mismatched base left the decision %q, want pass", got)
+	}
+	r.tip = r.base
+	client := r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: apitest.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/"+mergewindowtest.Repo+"/rules/branches/main" {
+			return nil, fmt.Errorf("fixture refused the rules read after the queue")
+		}
+		return http.DefaultTransport.RoundTrip(req)
+	})}))
+	window := delivery.NewWindowReconcile(r.f.Database.Pool, client, nil, []string{mergewindowtest.Repo}, nil)
+	readQueue := func() {
+		t.Helper()
+		if err := window.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "fixture refused the rules read after the queue") {
+			t.Fatalf("the window pass answered %v, want the refusal after the queue read", err)
+		}
+	}
+	readQueue()
+	if marks := apitest.MarksOf(t, r.f.Database, r.f.Issue.Key); marks != 0 {
+		t.Fatalf("the fresh hold left %d check-state marks, want none", marks)
+	}
+	r.h.Exec(`update check_state_base_waits set check_after = now() - interval '1 second' where issue_key = $1`, r.f.Issue.Key)
+	readQueue()
+	if marks := apitest.MarksOf(t, r.f.Database, r.f.Issue.Key); marks != 1 {
+		t.Fatalf("the queue confirmed the original base and left %d check-state marks, want 1", marks)
+	}
+	r.Settle(t)
+	if got := r.branchReads.Load() - before; got != 2 {
+		t.Errorf("the initial hold and its wake made %d branch reads, want 2", got)
+	}
+	if got := r.Decision(t); got != "stale" {
+		t.Errorf("the ordinary head %s left the decision %q after the wake, want stale", head, got)
+	}
+}
+
+func TestABaseMoveDuringHoldRegistrationOwesTheCheckAgain(t *testing.T) {
+	t.Parallel()
+	r := newApprovalCommitRig(t)
+	head := r.headWhileMainIsAhead(t)
+	r.h.Exec(`delete from workflow_task_attempt_inputs where issue_key = $1 and not attests`, r.f.Issue.Key)
+	r.beforeBranchAnswer = func() {
+		r.beforeBranchAnswer = nil
+		r.recordBasePush(t)
+	}
+	before := r.branchReads.Load()
+	more, err := api.CheckStatesSettlerSettleRoundForTest(r.settler, t.Context(), r.f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.branchReads.Load() - before; got != 1 {
+		t.Fatalf("the first settle made %d branch reads, want 1", got)
+	}
+	if marks := apitest.MarksOf(t, r.f.Database, r.f.Issue.Key); !more || marks != 1 {
+		t.Fatalf("the move before registration left %d marks and more=%v, want one immediate check-state mark", marks, more)
+	}
+	r.Settle(t)
+	if got := r.branchReads.Load() - before; got != 2 {
+		t.Errorf("the initial hold and its retry made %d branch reads, want 2", got)
+	}
+	if got := r.Decision(t); got != "stale" {
+		t.Errorf("the ordinary head %s left the decision %q after the move, want stale", head, got)
+	}
+}
+
+func (r *approvalCommitRig) headWhileMainIsAhead(t *testing.T) string {
+	t.Helper()
+	r.tip = r.h.Origin.Commit(t, r.worktree, r.base, "main moves past the recorded base", map[string]string{"main_next.txt": "next\n"})
+	head := r.h.Origin.Commit(t, r.worktree, r.reported, "An ordinary commit", map[string]string{"own.txt": "own\n"})
+	r.readHead(t, head, "main")
+	return head
+}
+
+func (r *approvalCommitRig) recordBasePush(t *testing.T) {
+	t.Helper()
+	payload := fmt.Sprintf(`{"kind":"push","repo":%q,"ref":"refs/heads/main","before":%q,"after":%q,"forced":"false","code_owners_owed":"false"}`, mergewindowtest.Repo, r.base, r.tip)
+	wrote, err := delivery.RecordWindowEnvelope(t.Context(), r.f.Database.Pool, []string{mergewindowtest.Repo}, payload)
+	if err != nil || !wrote {
+		t.Fatalf("record the default-branch push: wrote=%v, error=%v", wrote, err)
+	}
+	r.base = r.tip
 }
 
 // TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock makes the reads of a return with no lock
@@ -364,6 +447,7 @@ type approvalCommitRig struct {
 	worktree, base, reported            string
 	forward, tip                        string
 	branchReads                         atomic.Int32
+	beforeBranchAnswer                  func()
 	gate                                *api.GateReader
 	settler, publisher                  *api.CheckStatesSettlerForTest
 	join, review, test, accept          string
@@ -395,6 +479,9 @@ func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.MergeWindowRepos = []string{repo}
 	branches := approvalBranchTransport{next: transport, tip: func() string {
+		if r.beforeBranchAnswer != nil {
+			r.beforeBranchAnswer()
+		}
 		if r.tip != "" {
 			return r.tip
 		}
