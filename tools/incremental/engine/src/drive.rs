@@ -67,10 +67,17 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// a later one is told as in the earlier one. For a host that looks back ([`Engine::look_back`]) all is decided once more, once,
 /// where somebody wrote unsaid, and a unit that ran starts again only where an output that it read is another one now.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
+    engine.begin_run();
+    let ends = pass(engine, wanted, jobs);
+    engine.end_run();
+    ends
+}
+
+/// Passes over the units until one stands ([`settle`]).
+fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let (mut before, mut went_up, mut looked_again) = (BTreeMap::new(), false, false);
     // How each unit ended that failed in an earlier pass of this run.
     let mut failed: BTreeMap<String, End> = BTreeMap::new();
-    engine.begin_run();
     let ends = loop {
         engine.begin_pass();
         let number = engine.store().withdrawn()?.number;
