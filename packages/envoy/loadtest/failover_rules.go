@@ -12,7 +12,7 @@ type failoverRule struct {
 	Nothing string
 
 	Table, Key string
-	Marked     bool
+	Marked     []string
 	Personal   bool
 	Request    map[string]string
 	Names      map[string]string
@@ -51,6 +51,21 @@ const (
 
 	failoverPathID    = "case when w.v->>'path.id' ~ '^[0-9a-f-]{36}$' then (w.v->>'path.id')::uuid end"
 	failoverDismissed = "substr(w.v->>'row', length('reply:') + 1)::uuid"
+	failoverNewFile   = "not t.named and a.name = w.marker || '.bin'"
+)
+
+var (
+	failoverSameVersion = "o.authors = t.authors and " + versions.TextOf("o") + " = " + versions.TextOf("t")
+
+	// The server and later writes add versions of their own to a new document, so only one with the
+	// first version's author and text repeats the upload.
+	failoverUploaded = "t.summary = w.marker or (" + failoverNewFile + ") or (not t.named and a.name = w.marker || '.md' and (t.number = 1" +
+		" or exists (select 1 from public.artifact_versions o where o.artifact_id = t.artifact_id and o.number = 1 and " + failoverSameVersion + ")))"
+
+	// The server gives a block that names no id a new one, so a document that it stored twice can have two texts.
+	failoverUploadedAgain = "e.type = 'artifact.version' and e.payload->'version'->>'named' = 'false' and exists (select 1 from public.artifacts a" +
+		" join public.artifact_versions o on o.artifact_id = a.id and o.number = 1 where a.id = (e.payload->>'artifact_id')::uuid" +
+		" and a.name = w.marker || '.md' and o.authors = e.payload->'version'->'authors')"
 )
 
 func failoverPerson(login string) string {
@@ -65,20 +80,20 @@ func failoverMarked(text string) string { return "position(w.marker in " + text 
 
 func failoverCreate(table, text, owner, event, eventOwner, payload string) *failoverRule {
 	return &failoverRule{
-		Table: table, Key: "id", Marked: true, Names: map[string]string{"id": "id"},
+		Table: table, Key: "id", Marked: []string{payload}, Names: map[string]string{"id": "id"},
 		From: "public." + table + " t", Named: "t.id = (w.v->>'id')::uuid",
 		Trace: "t." + owner + " and " + failoverMarked("t."+text),
 		Event: "e.type = '" + event + "' and " + eventOwner, Is: failoverMarked("e.payload->>'"+payload+"'") + " and " + failoverSame("e.payload->>'id'", "id"),
 	}
 }
 
-func failoverUpload(owner, eventOwner string) *failoverRule {
+func failoverUpload(marked []string, owner, version, event, is, repeat string) *failoverRule {
 	return &failoverRule{
-		Table: "artifact_versions", Key: "artifact_id, number", Marked: true, Names: map[string]string{"artifact_id": "artifact.id", "number": "version.number"},
+		Table: "artifact_versions", Key: "artifact_id, number", Marked: marked, Names: map[string]string{"artifact_id": "artifact.id", "number": "version.number"},
 		From:  "public.artifact_versions t join public.artifacts a on a.id = t.artifact_id",
-		Named: "t.artifact_id = (w.v->>'artifact_id')::uuid and t.number = (w.v->>'number')::int",
-		Trace: owner + " and a.name = w.marker || '.bin'",
-		Event: "e.type = 'artifact.created' and " + eventOwner, Is: "e.payload->'artifact'->>'name' = w.marker || '.bin' and " + failoverSame("e.payload->'artifact'->>'id'", "artifact_id"),
+		Named: "t.artifact_id = (w.v->>'artifact_id')::uuid and t.number = (w.v->>'number')::int and (" + version + ")",
+		Trace: owner + " and (" + version + ")",
+		Event: event, Is: is, Repeat: repeat,
 	}
 }
 
@@ -86,7 +101,7 @@ var failoverRowsOfDocuments = []failoverDocumentRows{
 	{
 		Route: failoverEditRoute, Table: "public.artifact_versions",
 		New: "t.number > d.newest", Key: "jsonb_build_array(t.artifact_id, t.number, t.created_at)",
-		Same: "o.authors = t.authors and " + versions.TextOf("o") + " = " + versions.TextOf("t"),
+		Same: failoverSameVersion,
 		Events: []string{
 			"select jsonb_build_array(e.payload->>'artifact_id', (e.payload->'version'->>'number')::int, (e.payload->'version'->>'created_at')::timestamptz)" +
 				" from pg_temp.failover_events e where e.type = 'artifact.version'",
@@ -107,7 +122,7 @@ var failoverRowsOfDocuments = []failoverDocumentRows{
 
 var failoverRules = map[string]*failoverRule{
 	"POST /api/v1/issues": {
-		Table: "issues", Key: "key", Marked: true, Request: map[string]string{"project": "project"}, Names: map[string]string{"key": "key"},
+		Table: "issues", Key: "key", Marked: []string{"title"}, Request: map[string]string{"project": "project"}, Names: map[string]string{"key": "key"},
 		From: "public.issues t", Named: "t.key = w.v->>'key'",
 		Trace: "t.project_key = w.v->>'project' and " + failoverMarked("t.title"),
 		Event: "e.type = 'issue.created' and e.payload->>'project' = w.v->>'project'", Is: failoverMarked("e.payload->>'title'") + " and " + failoverSame("e.issue_key", "key"),
@@ -117,12 +132,17 @@ var failoverRules = map[string]*failoverRule{
 	"POST /api/v1/issues/{key}/messages":        failoverCreate("messages", "body", "issue_key = w.v->>'path.key'", "message.created", failoverIssueEvent, "body"),
 	"POST /api/v1/agents/{session_id}/messages": failoverCreate("messages", "body", "target = 'session:' || (w.v->>'path.session_id') and t.in_reply_to is null", "message.created", "e.payload->>'target' = 'session:' || (w.v->>'path.session_id')", "body"),
 	"PATCH /api/v1/issues/{key}": {
-		Table: "issues", Key: "key, title", Marked: true, Names: map[string]string{"key": "key"},
+		Table: "issues", Key: "key, title", Marked: []string{"title"}, Names: map[string]string{"key": "key"},
 		From: "public.issues t", Named: "t.key = w.v->>'key'", Holds: failoverMarked("t.title"),
 		Event: "e.type = 'issue.updated' and e.issue_key = w.v->>'path.key' and e.payload->'changed' ? 'title'", Is: failoverMarked("e.payload->>'title'"),
 	},
-	"POST /api/v1/issues/{key}/artifacts":   failoverUpload("a.issue_key = w.v->>'path.key'", failoverIssueEvent),
-	"POST /api/v1/projects/{key}/artifacts": failoverUpload("a.project_key = w.v->>'path.key' and a.issue_key is null and a.session_id is null", "e.artifact_id is not null and e.payload->'artifact'->>'project' = w.v->>'path.key'"),
+	mixUploadRoute: failoverUpload([]string{"summary", "name"}, "a.issue_key = w.v->>'path.key'", failoverUploaded,
+		"e.type in ('artifact.created', 'artifact.version') and "+failoverIssueEvent,
+		"(e.type = 'artifact.created' and e.payload->'artifact'->>'name' in (w.marker || '.bin', w.marker || '.md') and "+failoverSame("e.payload->'artifact'->>'id'", "artifact_id")+
+			") or (e.type = 'artifact.version' and e.payload->'version'->>'summary' = w.marker and "+failoverSame("e.payload->>'artifact_id'", "artifact_id")+")", failoverUploadedAgain),
+	"POST /api/v1/projects/{key}/artifacts": failoverUpload([]string{"name"}, "a.project_key = w.v->>'path.key' and a.issue_key is null and a.session_id is null", failoverNewFile,
+		"e.type = 'artifact.created' and e.artifact_id is not null and e.payload->'artifact'->>'project' = w.v->>'path.key'",
+		"e.payload->'artifact'->>'name' = w.marker || '.bin' and "+failoverSame("e.payload->'artifact'->>'id'", "artifact_id"), ""),
 	"POST /api/v1/issues/{key}/claim": {
 		Table: "issues", Key: "key, claimed_by", Optional: map[string]string{"actor": "actor.id"}, Names: map[string]string{"key": "key", "holder": "claim.actor.id", "at": "claim.at"},
 		From: "public.issues t", Named: "t.key = w.v->>'key'", Holds: "t.claimed_by->>'id' = w.v->>'holder'",
@@ -141,7 +161,7 @@ var failoverRules = map[string]*failoverRule{
 		Is:    "e.payload->'holders' @> (w.v->>'recorded')::jsonb and jsonb_array_length(e.payload->'holders') = jsonb_array_length((w.v->>'recorded')::jsonb)",
 	},
 	"POST /api/v1/issues/{key}/handoffs/{phase}": {
-		Table: "handoffs", Key: "id", Marked: true, Names: map[string]string{"id": "id"},
+		Table: "handoffs", Key: "id", Marked: []string{"body"}, Names: map[string]string{"id": "id"},
 		From: "public.handoffs t", Named: "t.id = (w.v->>'id')::uuid",
 		Trace: "t.issue_key = w.v->>'path.key' and t.phase = w.v->>'path.phase' and " + failoverMarked("t.body"),
 		Event: "e.type = 'handoff.recorded' and e.issue_key = w.v->>'path.key'", Is: "e.payload->>'handoff_id' = w.v->>'id'",
@@ -164,35 +184,35 @@ var failoverRules = map[string]*failoverRule{
 		Is:    "case when w.v ? 'ended_at' then " + failoverStepTime("ended_at") + " else " + failoverStepTime("started_at") + " end",
 	},
 	"PUT /api/v1/issues/{key}/steps/{id}/rating": {
-		Table: "workflow_nodes", Key: "kind step, id, rating_reason", Marked: true, Names: map[string]string{"id": "id"},
+		Table: "workflow_nodes", Key: "kind step, id, rating_reason", Marked: []string{"rating_reason"}, Names: map[string]string{"id": "id"},
 		From: "public.workflow_nodes t", Named: "t.kind = 'step' and t.id = w.v->>'id'", Holds: failoverMarked("t.attributes->>'rating_reason'"),
 		Event: "e.type = 'step.recorded' and e.payload->>'id' = w.v->>'path.id' and e.payload->'changed' ? 'rating_reason'", Is: failoverMarked("e.payload->>'rating_reason'"),
 	},
 	"POST /api/v1/issues/{key}/results": {
-		Table: "check_results", Key: "id", Marked: true, Names: map[string]string{"id": "result.id"},
+		Table: "check_results", Key: "id", Marked: []string{"observed"}, Names: map[string]string{"id": "result.id"},
 		From: "public.check_results t", Named: "t.id = (w.v->>'id')::uuid",
 		Trace: "t.issue_key = w.v->>'path.key' and " + failoverMarked("t.observed"),
 		Event: "e.type = 'result.recorded' and e.issue_key = w.v->>'path.key'", Is: "e.payload->>'result_id' = w.v->>'id'",
 	},
 	"POST /api/v1/issues/{key}/results/dry-run": {Nothing: "a dry run stores nothing"},
 	"POST /api/v1/results/{id}/retract": {
-		Table: "check_result_retractions", Key: "result_id", Marked: true, Names: map[string]string{"result_id": "result_id"},
+		Table: "check_result_retractions", Key: "result_id", Marked: []string{"reason"}, Names: map[string]string{"result_id": "result_id"},
 		From: "public.check_result_retractions t", Named: "t.result_id = (w.v->>'result_id')::uuid", Holds: failoverMarked("t.reason"),
 		Trace: "t.result_id = " + failoverPathID + " and " + failoverMarked("t.reason"),
 		Event: "e.type = 'result.retracted' and e.payload->>'result_id' = w.v->>'path.id'", Is: failoverMarked("e.payload->>'reason'"),
 	},
 	"PATCH /api/v1/comments/{id}": {
-		Table: "comments", Key: "id, body", Marked: true, Names: map[string]string{"id": "id"},
+		Table: "comments", Key: "id, body", Marked: []string{"body"}, Names: map[string]string{"id": "id"},
 		From: "public.comments t", Named: "t.id = (w.v->>'id')::uuid", Holds: failoverMarked("t.body"),
 		Event: "e.type = 'comment.edited' and e.payload->>'id' = w.v->>'path.id'", Is: failoverMarked("e.payload->>'body'"),
 	},
 	"POST /api/v1/asks/{id}/answer": {
-		Table: "asks", Key: "id, answer", Marked: true, Names: map[string]string{"id": "id"},
+		Table: "asks", Key: "id, answer", Marked: []string{"text"}, Names: map[string]string{"id": "id"},
 		From: "public.asks t", Named: "t.id = (w.v->>'id')::uuid", Holds: failoverMarked("t.answer->>'text'"),
 		Event: "e.type = 'ask.answered' and e.payload->>'id' = w.v->>'path.id'", Is: failoverMarked("e.payload->'answer'->>'text'"),
 	},
 	"POST /api/v1/artifacts/{id}/approval-requests": {
-		Table: "asks", Key: "id, question", Marked: true, Names: map[string]string{"id": "ask.id"},
+		Table: "asks", Key: "id, question", Marked: []string{"summary"}, Names: map[string]string{"id": "ask.id"},
 		From: "public.asks t", Named: "t.id = (w.v->>'id')::uuid", Holds: failoverMarked("t.question"),
 		Trace: "t.kind = 'approval' and " + failoverMarked("t.question"),
 		Event: "e.type in ('ask.opened', 'ask.edited') and e.payload->'approval'->>'artifact_id' = w.v->>'path.id' and " + failoverSame("e.payload->>'id'", "id"),
@@ -203,7 +223,8 @@ var failoverRules = map[string]*failoverRule{
 		Table: "artifact_versions", Key: "artifact_id, number, created_at", Optional: map[string]string{"actor": "actor.id"},
 		Names: map[string]string{"changed": "changed", "number": "version.number", "created_at": "version.created_at"},
 		From:  "public.artifact_versions t", Named: "t.artifact_id = " + failoverPathID + " and t.number = (w.v->>'number')::int and t.created_at = (w.v->>'created_at')::timestamptz",
-		Event:  "e.type = 'artifact.version' and e.payload->>'artifact_id' = w.v->>'path.id'",
+		Event: "e.type = 'artifact.version' and e.payload->>'artifact_id' = w.v->>'path.id' and coalesce(e.payload->'version'->>'summary', '') not in" +
+			" (select u.marker from pg_temp.failover_writes u where u.name = '" + mixUploadRoute + "' and u.marker is not null)",
 		Is:     "e.payload->'version'->>'number' = w.v->>'number' and (e.payload->'version'->>'created_at')::timestamptz = (w.v->>'created_at')::timestamptz",
 		Group:  "w.v->>'path.id'",
 		Repeat: "e.payload->'version'->'authors' @> jsonb_build_array(jsonb_build_object('kind', e.actor->'kind', 'id', e.actor->'id'))",

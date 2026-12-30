@@ -278,17 +278,19 @@ func (r *failoverRule) query() string {
 		columns["again"] = "case when w.acknowledged then " + rows(r.Trace, "("+r.Named+") is not true") + " else " + rows(r.Trace) + " end"
 	}
 	if r.Event != "" {
-		const named = "e.id = any(w.events)"
+		const named, unnamed = "e.id = any(w.events)", "not e.named"
 		columns["events"] = events("count(*)", named)
 		columns["own"] = events("count(*)", named, r.Event, r.Is)
 		columns["stored"] = events("max(e.created_at)", named, r.Event, r.Is)
 		columns["later"] = "exists " + events("1", r.Event, "e.id > (select max(own) from unnest(w.events) own)")
 		if r.Group == "" {
 			columns["again"] = "greatest(" + columns["again"] + ", " + events("count(*)", r.Event, r.Is, "("+named+") is not true") + ")"
+			if r.Repeat != "" {
+				columns["alike"] = events("count(*)", unnamed, r.Event, r.Repeat)
+			}
 		} else {
 			actor := "coalesce(" + events("max(e.actor->>'id')", named, r.Event, r.Is) + ", w.v->>'actor')"
 			columns["own_group"], columns["own_actor"] = r.Group, actor
-			const unnamed = "not e.named"
 			same := "e.actor->>'id' = " + actor
 			columns["mine"] = events("count(*)", named, r.Event, same)
 			columns["alike"] = events("count(*)", unnamed, r.Event, same, cmp.Or(r.Repeat, "true"))

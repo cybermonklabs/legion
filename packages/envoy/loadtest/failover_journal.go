@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -219,14 +220,18 @@ func (w *journalWrite) describe(payload, answer []byte) {
 		return
 	}
 	w.Named = holes
-	if rule.Marked {
-		w.Marker = string(markerPattern.Find(payload))
+	request := bodyFields(payload)
+	for _, field := range rule.Marked {
+		if text, ok := fieldText(request, field); ok && w.Marker == "" {
+			w.Marker = markerPattern.FindString(text)
+		}
 	}
-	nameFields(w.Named, rule.Request, payload)
-	nameFields(w.Named, rule.Optional, payload)
+	nameFields(w.Named, rule.Request, request)
+	nameFields(w.Named, rule.Optional, request)
 	if w.acknowledged() {
-		nameFields(w.Named, rule.Names, answer)
-		nameFields(w.Named, rule.Optional, answer)
+		told := bodyFields(answer)
+		nameFields(w.Named, rule.Names, told)
+		nameFields(w.Named, rule.Optional, told)
 		w.Events = answerEvents(answer)
 	}
 }
@@ -241,16 +246,36 @@ func answerEvents(answer []byte) []int64 {
 	return named.WriteRecipients.EventIDs
 }
 
-func nameFields(named map[string]string, fields map[string]string, body []byte) {
-	if len(fields) == 0 {
-		return
+func bodyFields(body []byte) any {
+	if form, ok := bytes.CutPrefix(body, []byte("--")); ok {
+		boundary, _, _ := bytes.Cut(form, []byte("\r\n"))
+		return formFields(multipart.NewReader(bytes.NewReader(body), string(boundary)))
 	}
 	var document any
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	if decoder.Decode(&document) != nil {
-		return
+		return nil
 	}
+	return document
+}
+
+func formFields(form *multipart.Reader) map[string]any {
+	fields := map[string]any{}
+	for {
+		part, err := form.NextPart()
+		if err != nil || part.FileName() != "" {
+			return fields
+		}
+		text, err := io.ReadAll(part)
+		if err != nil {
+			return fields
+		}
+		fields[part.FormName()] = string(text)
+	}
+}
+
+func nameFields(named, fields map[string]string, document any) {
 	for name, path := range fields {
 		if value, ok := fieldText(document, path); ok {
 			named[name] = value
