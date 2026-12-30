@@ -307,7 +307,6 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/poolguard",
         "//packages/envoy/roleresolution",
         "//packages/envoy/testcheckout",
         "//packages/envoy/topicmatch",
