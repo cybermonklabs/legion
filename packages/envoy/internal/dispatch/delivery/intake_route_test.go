@@ -185,7 +185,9 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 		})
 	})
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.mergedHeadRecords = recordsOfOneSuccess()
+	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
 	topic := contracts.GithubResourceSubject("acme", "widgets", "pr", "7")
@@ -232,7 +234,7 @@ func TestIntakeGivesUpAWorkflowRunWhoseRunIDIsNotAString(t *testing.T) {
 	awaitAcknowledged(t, natsClient)
 
 	if lost := messagesOf(logs(), eventGivenUpLine); len(lost) != 1 || lost[0]["level"] != "ERROR" || lost[0]["part"] != string(partDeployRun) || lost[0]["subject"] != topic ||
-		!strings.HasPrefix(fmt.Sprint(lost[0]["error"]), `workflow envelope: malformed run_id ""`) {
+		!strings.HasPrefix(fmt.Sprint(lost[0]["error"]), errMalformedPayload.Error()+": the run_id of a workflow run of acme/widgets: ") {
 		t.Errorf("the lines of what was given up are %v, want one ERROR of the deploy run that names %s and the malformed run_id; logged %v", lost, topic, logs())
 	}
 	settings, err := GetSettings(ctx, pool)

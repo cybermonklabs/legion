@@ -138,6 +138,9 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 	if meta, err := msg.Metadata(); err == nil {
 		keeping = withStreamSeq(keeping, meta.Sequence.Stream)
 	}
+	arrived = !slices.ContainsFunc(failures, func(f partFailure) bool {
+		return !errors.Is(f.err, errWindowMalformed) && !errors.Is(f.err, errMergedHeadCILost)
+	})
 	var givenUp []partFailure
 	for i, f := range failed {
 		var kept bool
@@ -174,7 +177,7 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 		}
 	}
 	if len(givenUp) == 0 {
-		return end, len(failed) == 1 && errors.Is(failed[0].err, errWindowMalformed)
+		return end, arrived
 	}
 	if handling.Err() != nil {
 		return deliverHandBack, false
@@ -183,7 +186,7 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 		log.Error(eventGivenUpLine, "part", f.part, "delivery", delivered, "error", githubapp.ShownErr(f.err))
 		in.outcomes.count(f.part, outcomeGaveUp)
 	}
-	return deliverGiveUp, false
+	return deliverGiveUp, arrived
 }
 
 func failedParts(failures []partFailure, spent bool) (failed []partFailure, fates []fate) {

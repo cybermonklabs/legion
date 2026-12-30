@@ -983,7 +983,7 @@ func TestAMergeWhoseWindowWriteAloneFailsAtTheCapLogsNothingAfterThePark(t *test
 	tuning.headWriteMaxDeliveries = 1
 	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.windowRepos = []string{"acme/widgets"}
+	intake.windowRepos, intake.mergedHeadRecords = []string{"acme/widgets"}, recordsOfOneSuccess()
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, deployMergePayload(42))
@@ -1314,6 +1314,7 @@ func TestASavedMergeWaitsForThePermissionCheckForItsTimelineRow(t *testing.T) {
 		t.Fatalf("while the permission check fails: head %q, merge stored %t, %d saved envelopes; want merged, false and 1", state, mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
 	}
 	fake.permissions["actions"] = "read"
+	replayAtOnce(t, pool)
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records).runOnce(ctx)
 	if !mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 0 {
 		t.Errorf("once the check passes: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
