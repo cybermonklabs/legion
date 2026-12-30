@@ -52,6 +52,7 @@ const (
 	meaningFilteredWalk
 	meaningFilteredFallback
 	meaningFilteredFirstSearch
+	meaningFilteredKept
 )
 
 type meaningFilteredOutcome int
@@ -145,6 +146,8 @@ func (item *meaningItem) filteredPath() meaningFilteredPath {
 	switch {
 	case item.kind == meaningPassItem:
 		return meaningFilteredPass
+	case item.kind == meaningKeptItem:
+		return meaningFilteredKept
 	case item.filtered != nil:
 		return item.filtered.path
 	}
@@ -199,6 +202,10 @@ func (q *meaningQueue) filteredTimeout(item *meaningItem) (time.Duration, bool) 
 	defer q.mu.Unlock()
 	now := q.clock.Now()
 	share := q.shareLocked(now)
+	if item.kind == meaningKeptItem {
+		timeout := share / meaningKeptOrWalked
+		return timeout, timeout > 0
+	}
 	var deadline *time.Time
 	if pass := item.pass; pass != nil {
 		deadline = &pass.deadline
@@ -226,7 +233,11 @@ func (q *meaningQueue) filteredTimeout(item *meaningItem) (time.Duration, bool) 
 	return timeout, timeout > 0
 }
 
-func (q *meaningQueue) filteredTimedOut(item *meaningItem) {
+func (q *meaningQueue) filteredTimedOut(item *meaningItem, elapsed time.Duration) {
+	if item.kind == meaningKeptItem {
+		q.endKept(item, meaningFilteredTimedOut, elapsed)
+		return
+	}
 	if item.pass == nil {
 		q.causes = append(q.causes, SearchCauseFilterBudget)
 		return
@@ -280,7 +291,7 @@ func (q *meaningQueue) queueFilteredWalk(arm *meaningVectorArmKind, project stri
 	}
 }
 
-const meaningScanTuplesRestored = "20000"
+const meaningScanTuples = 20000
 
 type meaningFilters uint8
 
@@ -328,8 +339,11 @@ func meaningFilteredSQL(arm *meaningVectorArmKind, kind meaningItemKind, window 
 	}
 	a := meaningItemArmOf(arm, window, projects)
 	statement := a.codeStatement()
-	if kind == meaningPassItem {
+	switch kind {
+	case meaningPassItem:
 		statement = a.passStatement(filters)
+	case meaningKeptItem:
+		statement = a.keptStatement(filters)
 	}
 	built, _ := meaningFilteredForms.LoadOrStore(key, statement)
 	return built.(meaningItemStatement)
