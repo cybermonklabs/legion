@@ -320,10 +320,15 @@ def xml_skip_cases(root):
 
 
 def suite_cases(root):
-    cases = [
-        case for node in root.iter()
-        if node.tag in {"testsuite", "testsuites"} for case in node if case.tag == "testcase"
-    ]
+    cases = []
+    suites = [root]
+    while suites:
+        suite = suites.pop()
+        for child in suite:
+            if child.tag in {"testsuite", "testsuites"}:
+                suites.append(child)
+            elif child.tag == "testcase":
+                cases.append(child)
     if len(cases) != len(list(root.iter("testcase"))):
         raise ValueError("test.xml has a test case outside a suite")
     return cases

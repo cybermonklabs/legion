@@ -416,6 +416,11 @@ esac
             '<testcase name="TestNeedsFixture"><skipped><testcase name="TestGhost"/></skipped>'
             '</testcase></testsuite>'
         )
+        suite_inside_a_skip = (
+            '<testsuite tests="2" skipped="1">'
+            '<testcase name="TestNeedsFixture"><skipped><testsuite><testcase name="TestGhost"/></testsuite>'
+            '</skipped></testcase></testsuite>'
+        )
         declared_error = (
             '<testsuite tests="2" skipped="1" errors="1"><testcase name="TestRan"/>'
             '<testcase name="TestNeedsFixture"><skipped/></testcase></testsuite>'
@@ -437,6 +442,7 @@ esac
             ("a skip no suite counts", uncounted, None, "skip count does not match"),
             ("a skip outside a case", outside_a_case, None, "declares a skip outside a test case"),
             ("a case inside a skip", inside_a_skip, None, "test.xml has a test case outside a suite"),
+            ("a suite inside a skip", suite_inside_a_skip, None, "test.xml has a test case outside a suite"),
             ("a declared error beside a skip", declared_error, None, "test.xml reports errors cases"),
             ("a reported error beside a skip", reported_error, None, "test.xml contains a error case"),
             ("a disabled count beside a skip", declared_disabled, None, "test.xml reports disabled cases"),
@@ -994,6 +1000,9 @@ esac
             ("a skip named in place of the one the events show", report({"TestRan"}),
              "native XML skips do not match the Go events"),
             ("a passing case the report leaves out", report({"TestOptIn"}, ("TestRan", "TestOptIn")),
+             "native XML cases do not match the Go events"),
+            ("a passing case the report names in place of one that ran",
+             report({"TestOptIn"}, ("TestRan", "TestOther", "TestOptIn")),
              "native XML cases do not match the Go events"),
         ):
             with self.subTest(case):
