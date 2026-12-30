@@ -416,13 +416,51 @@ func DeletePullRequest(ctx context.Context, pool *store.Pool, settings DeliveryS
 	return err == nil && left, err
 }
 
+func deleteMergedDelivery(ctx context.Context, pool *store.Pool, settings DeliverySettings, repo string, number int, readFrom time.Time) error {
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	claimed, err := claimEffect(ctx, tx, effectPullRequest)
+	if err != nil {
+		return err
+	}
+	if claimed {
+		left, err := deletePullRequest(ctx, tx, settings, repo, number, readFrom)
+		if err != nil {
+			return err
+		}
+		if !left {
+			return tx.Commit(ctx)
+		}
+	} else {
+		tag, err := tx.Exec(ctx, `
+			delete from applied_deliveries
+			where delivery_id = $5 and effect = $6 and exists (
+				select from delivery_pull_requests
+				where repo = $1 and number = $2 and not (`+pullRequestPopulationDeleteGuard+`)
+			)
+		`, repo, number, readFrom, settings.UpdatedAt, deliveryIDOf(ctx), effectPullRequest)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("left the row of %s#%d, judged not to count: the row was written, or delivery settings were saved, since that judgment's facts were read", repo, number)
+}
+
+const pullRequestPopulationDeleteGuard = `updated_at < $3
+	and not exists (select from delivery_settings where updated_at > $4)`
+
 func deletePullRequest(ctx context.Context, q dbWriter, settings DeliverySettings, repo string, number int, readFrom time.Time) (bool, error) {
 	var left bool
 	err := q.QueryRow(ctx, `
 		with deleted as (
 			delete from delivery_pull_requests
-			where repo = $1 and number = $2 and updated_at < $3
-				and not exists (select from delivery_settings where updated_at > $4)
+			where repo = $1 and number = $2 and `+pullRequestPopulationDeleteGuard+`
 			returning 1
 		)
 		select exists (select from delivery_pull_requests where repo = $1 and number = $2) and not exists (select from deleted)

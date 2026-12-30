@@ -950,13 +950,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		return false, appliedInTx(ctx, pool, effectPullRequest, func(q dbWriter) error {
-			left, err := deletePullRequest(ctx, q, settings, repoFull, number, readFrom)
-			if err == nil && left {
-				return fmt.Errorf("left the row of %s#%d, judged not to count: the row was written, or delivery settings were saved, since that judgment's facts were read", repoFull, number)
-			}
-			return err
-		})
+		return false, deleteMergedDelivery(ctx, pool, settings, repoFull, number, readFrom)
 	}
 
 	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
