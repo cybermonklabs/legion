@@ -1873,40 +1873,105 @@ test("Accept refused because the suggestion was already decided reads the thread
   }
 });
 
-test("a decided suggestion whose thread could not be read again offers a retry of the read alone", async () => {
+const COMMENTS_FAILED = "Could not load the comments.";
+
+test.each([
+  { place: "the page", width: DESKTOP_WIDTH },
+  { place: "the open thread of a phone", width: PHONE_WIDTH },
+])(
+  "a decided suggestion whose thread could not be read again says so once, in $place, and its Retry reads once and keeps the focus there",
+  async ({ width }) => {
+    const user = userEvent.setup();
+    const restoreViewport = stubViewport(width);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const root = suggested("unread-comment");
+    const decided = {
+      ...root,
+      resolved: true,
+      suggestion: { accepted: false, replace_with: "Replacement words" },
+    };
+    const stub = stubLists({ comments: [root] });
+    const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+    const reread = Promise.withResolvers<CommentThreadPage>();
+    const write = spyOn(api, "acceptComment").mockRejectedValue(
+      new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+    );
+    const client = newQueryClient();
+    client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 0 } });
+    const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
+    try {
+      await screen.findByText(root.body);
+      await user.click(screen.getByRole("button", { name: "Expand thread" }));
+      const place =
+        width === PHONE_WIDTH
+          ? await screen.findByRole("dialog", { name: "Thread" })
+          : screen.getByRole("region", { name: "Conversation" });
+      list.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+      await user.click(within(place).getByRole("button", { name: "Accept suggestion" }));
+      await within(place).findByText(DECIDED_WORDS);
+      await within(place).findByText(COMMENTS_FAILED);
+      expect(screen.getAllByText(COMMENTS_FAILED, { exact: false })).toHaveLength(1);
+
+      const retry = screen.getByRole("button", { name: "Retry" });
+      list.mockReturnValue(reread.promise);
+      const reads = list.mock.calls.length;
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+      await user.keyboard("{Enter}");
+      expect(retry).toHaveFocus();
+      expect(list.mock.calls.length).toBe(reads + 1);
+
+      await act(async () => reread.resolve(commentThreadPage([decided])));
+      await waitFor(() => expect(screen.queryByText(COMMENTS_FAILED)).toBeNull());
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(place).toContainElement(document.activeElement as HTMLElement);
+      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally {
+      reread.resolve(commentThreadPage([decided]));
+      view.unmount();
+      client.clear();
+      write.mockRestore();
+      stub.restore();
+      stopFocusFixup();
+      restoreViewport();
+    }
+  }
+);
+
+test("a first read of the comments that failed keeps its line and the focus while Retry reads again", async () => {
   const user = userEvent.setup();
-  const root = suggested("unread-comment");
-  const decided = {
-    ...root,
-    resolved: true,
-    suggestion: { accepted: false, replace_with: "Replacement words" },
-  };
-  const stub = stubLists({ comments: [root] });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const stub = stubLists({ comments: [] });
   const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
-  const write = spyOn(api, "acceptComment").mockRejectedValue(
-    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
-  );
+  const read = Promise.withResolvers<CommentThreadPage>();
+  list.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
   const client = newQueryClient();
   client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, retryDelay: 0 } });
   const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
   try {
-    await screen.findByText(root.body);
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    list.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
-    await user.click(screen.getByRole("button", { name: "Accept suggestion" }));
-    await screen.findByText(`${DECIDED_WORDS} Could not load the comments.`);
-    list.mockResolvedValue(commentThreadPage([decided]));
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull()
-    );
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(write).toHaveBeenCalledTimes(1);
+    await screen.findByText(COMMENTS_FAILED);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    list.mockReturnValue(read.promise);
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+    expect(retry).toHaveFocus();
+    expect(screen.getByText(COMMENTS_FAILED)).toBeVisible();
+    await act(async () => read.resolve(commentThreadPage([comment("late", { body: "Late" })])));
+    await screen.findByText("Late");
+    await afterFrameAndTasks();
+    expect(screen.queryByText(COMMENTS_FAILED)).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
   } finally {
+    read.resolve(commentThreadPage([]));
     view.unmount();
     client.clear();
-    write.mockRestore();
     stub.restore();
+    stopFocusFixup();
   }
 });
 

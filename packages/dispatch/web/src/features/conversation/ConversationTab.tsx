@@ -22,6 +22,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
+import { QueryError } from "../../components/QueryError";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -49,6 +50,7 @@ import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
+import { standsFailed } from "../refs/reference-target";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -104,8 +106,6 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
   { label: "Open", value: "open" },
   { label: "Closed", value: "closed" },
 ];
-
-const COMMENTS_NOT_LOADED = "Could not load the comments.";
 
 export const ConversationTab = memo(function ConversationTab({
   issueArtifacts,
@@ -330,17 +330,16 @@ export const ConversationTab = memo(function ConversationTab({
   }
   const newestShown = loading ? undefined : shown.at(0);
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
-  const commentsFailed = comments.isError && !isFetchNextPageError;
-  const failed = commentActions.actionFailure;
-  const rereadsDecision = failed?.decided === true && commentsFailed;
-  const actionFailure = rereadsDecision
-    ? { ...failed, message: `${failed.message}\n${COMMENTS_NOT_LOADED}`, retryable: true }
-    : failed;
-  const retryCommentAction = rereadsDecision
-    ? () => void comments.refetch()
-    : commentActions.retryItem;
+  const { actionFailure } = commentActions;
+  const commentsFailed = (comments.isError || standsFailed(comments)) && !isFetchNextPageError;
+  const commentsFailure = commentsFailed ? (
+    <QueryError
+      message="Could not load the comments."
+      onRetry={() => void comments.refetch({ cancelRefetch: false })}
+      retrying={isFetching}
+    />
+  ) : null;
   const failures = [
-    commentsFailed ? COMMENTS_NOT_LOADED : undefined,
     asks.isError ? "Could not load the questions." : undefined,
     messages.isError ? "Could not load the messages." : undefined,
     handoffs.isError ? "Could not load the handoffs." : undefined,
@@ -464,7 +463,7 @@ export const ConversationTab = memo(function ConversationTab({
     pin: pinConversation,
     quote: quoteMessage,
     reply: beginReply,
-    retryCommentAction,
+    retryCommentAction: commentActions.retryItem,
     setEditing,
     setThreadOpen,
   };
@@ -597,6 +596,7 @@ export const ConversationTab = memo(function ConversationTab({
             </button>
           ) : null}
           {}
+          {phoneThread === undefined ? commentsFailure : null}
           {failures.map((failure) => (
             <p className={`text-sm ${dangerText}`} key={failure} role="alert">
               {failure}
@@ -649,6 +649,9 @@ export const ConversationTab = memo(function ConversationTab({
                   Back
                 </button>
               </header>
+              {phoneThread === undefined || commentsFailure === null ? null : (
+                <div className="px-4 pt-4">{commentsFailure}</div>
+              )}
               {phoneThread === undefined ? null : (
                 <ol
                   className="min-h-0 flex-1 overflow-y-auto px-4 pb-32"
@@ -677,7 +680,7 @@ export const ConversationTab = memo(function ConversationTab({
                     onAction={(id, kind) => commentActions.mutateItem({ id, kind })}
                     onEditingChange={(id) => setEditing(phoneThread.root.id, id)}
                     onPhoneThreadToggle={phone.leave}
-                    onRetryAction={retryCommentAction}
+                    onRetryAction={commentActions.retryItem}
                     pendingAction={commentActions.pendingActionIds.has(phoneThread.root.id)}
                     onPin={() => pinConversation(phoneThread.id)}
                     onReply={phone.beginReply}
@@ -723,7 +726,7 @@ export const ConversationTab = memo(function ConversationTab({
             </section>
           )}
           {}
-          {shown.length === 0 && failures.length === 0 && !hasNextPage ? (
+          {shown.length === 0 && !commentsFailed && failures.length === 0 && !hasNextPage ? (
             <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
               No conversations yet.
             </p>
