@@ -2545,20 +2545,18 @@ every source it is written for carries its `proxy` tag. And a `proxy` object of 
 tokens.
 
 A `proxy` object of no kind, of kind `aws` or of kind `azure`, the form a profile took before the
-kinds, is read in every profiles file, whether or not the file declares kinds, so a broker of this
-release starts against a file written before the kinds. Each such object serves its profile's name
-behind the object's `hosts`, `headers` and `allow`, in the way its kind took: no kind swaps a stored
-value or a minted token in, `aws` signs with a stored key pair, and `azure` exchanges an
-`azure-login` token. The name is behind a kind of its own, named for the profile (`DEEL_API_KEY`'s
-is `deelxapixkey`), after the file's declared kinds, and a file that also declares a kind of that
-name is refused. No `proxy` tag and no profile's `proxy` string can name that kind: a secret tagged
-`proxy` with that name is refused as naming no kind (`proxy-kind-unknown`), and a profile with such
-an object whose source carries a `proxy` tag is refused (`proxy-kind-conflict`). A `proxy` object
-of any other kind but `dpop` is refused. The name's fingerprint is the one the broker before the
-kinds gave it, the whole object with its source's `judge` seconds, so it does not move at the
-upgrade, and a change of the object's `kind`, `hosts`, `headers` or `allow` ends the name's live
-grants. A `judge` or `guidance` in such an object is refused, naming the source's tag that holds it
-now.
+kinds, is read in every profiles file, whether or not the file declares kinds. Each such object
+serves its profile's name behind the object's `hosts`, `headers` and `allow`, in the way its kind
+took: no kind swaps a stored value or a minted token in, `aws` signs with a stored key pair, and
+`azure` exchanges an `azure-login` token. The name is behind a kind of its own, named for the
+profile (`DEEL_API_KEY`'s is `deelxapixkey`), after the file's declared kinds, and a file that also
+declares a kind of that name is refused. No `proxy` tag and no profile's `proxy` string can name
+that kind: a secret tagged `proxy` with that name is refused as naming no kind
+(`proxy-kind-unknown`), and a profile with such an object whose source carries a `proxy` tag is
+refused (`proxy-kind-conflict`). A `proxy` object of any other kind but `dpop` is refused. The
+name's fingerprint holds the whole object with its source's `judge` seconds, so a change of the
+object's `kind`, `hosts`, `headers` or `allow` ends the name's live grants. A `judge` or
+`guidance` in such an object is refused, naming the source's tag that holds it now.
 
 Who decides a request for a value is no part of a kind: that is the secret's own `judge` and
 `guidance` tags ([The model judge](#the-model-judge)), and a profiles file that still sets `judge`
