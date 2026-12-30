@@ -78,7 +78,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
-- Each durable consumer of the daemon has one open pull, so the hub delivers it one message at a time: the time a message has to be acknowledged starts at its delivery.
+- Each durable consumer of the daemon has at most one open pull, and none while a message is in hand, so the hub delivers it one message at a time: the time a message has to be acknowledged starts at its delivery.
   The NATS client forgets an open pull, without ending it, when its connection breaks or it misses the hub's heartbeats.
   So `consumeOwn` (`internal/intake/consume.go`) ends the reading there, once the message in hand is handled, and begins a new one on an inbox of its own; the hub drops a pull whose inbox nobody hears.
 

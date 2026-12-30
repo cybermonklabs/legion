@@ -6,7 +6,6 @@ Four facts decide when it hands one over a second time.
 The comment on `ConsumerSpec.HandlerLimit` (`packages/daemon/internal/intake/consume.go`) is where the mechanism is written whole, with the measurement behind each part.
 
 - The intake consumer asks for one message at a time, so no pull is outstanding while a handler runs and nothing reaches the consumer then.
-  A reconnect, which pulls again, is the one exception.
 
 - The progress keeper prevents a second delivery while each of its reports reaches the server
   before the acknowledgement window lapses: each such report starts the window again.
@@ -58,6 +57,13 @@ Two kinds of row keep an exact count.
 - `TestTheListenerAnswersTheRepeatOfAnAnsweredMessage` (`packages/envoy/cmd/listener/relay_answered_test.go`) is of the second kind: its claim is that the listener answers the one repeat of a message with one acknowledgement.
   It sets the consumer's acknowledgement window to 5 s.
   The whole test took 5.39 s on a build machine with 8 processors, beside the other tests of its rule, so all that is not the one window took about 0.4 s.
+
+- Two tests of a reader whose connection breaks are of the first kind: `TestAReaderHandlesOneMessageAtATimeHoweverOftenItsConnectionBreaks` and `TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery` (`packages/daemon/internal/intake/one_open_pull_test.go`).
+  Each sets the consumer's acknowledgement window to one minute.
+  With the race detector on a build machine with 8 processors, the longest of 200 runs of the first took 1.72 s, and the longest of 3,000 runs of the second took 0.36 s, so no message of theirs falls due.
+  The hub also delivers a message again at once, whatever the window, when it finds no listener at the moment it sends the message.
+  The hub counts a message as delivered before it sends it, so `NumAckPending` does not show that the client has the message.
+  The second test therefore breaks the connection only after the client's own count of received messages has grown.
 
 A new row of either kind names its window, and the measurement that sized it, on this page, as the row of the first kind does above.
 A later reader changes the window, the handler or the keeper's period, and this page is what tells the reader which number the count rests on.

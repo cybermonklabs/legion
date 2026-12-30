@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -34,12 +35,25 @@ func newPullRig(t *testing.T, options ...nats.Option) pullRig {
 	admin := testnats.InProcessJetStream(t)
 	stream := testnats.CreateStream(t, admin, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
 	proxy := testnats.NewCutProxy(t, strings.TrimPrefix(admin.Conn().ConnectedUrl(), "nats://"))
-	conn := testnats.Connect(t, "nats://"+proxy.Addr, append(options, nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond), nats.ReconnectJitter(0, 0))...)
+	conn, err := connectAsTheDaemon(t, proxy, t.Name(), options...)
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
 	js, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return pullRig{proxy: proxy, conn: conn, js: js, admin: admin, stream: stream}
+}
+
+func connectAsTheDaemon(t *testing.T, proxy *testnats.CutProxy, name string, options ...nats.Option) (*nats.Conn, error) {
+	t.Helper()
+	conn, err := natsauth.Connect([]string{"nats://" + proxy.Addr}, "", name,
+		append(options, natsauth.ReconnectForever(), nats.ReconnectWait(50*time.Millisecond), nats.ReconnectJitter(0, 0))...)
+	if err == nil {
+		t.Cleanup(conn.Close)
+	}
+	return conn, err
 }
 
 func (r pullRig) breaks(t *testing.T, times int, conns ...*nats.Conn) {
@@ -78,9 +92,24 @@ func (r pullRig) info(t *testing.T) *jetstream.ConsumerInfo {
 func (r pullRig) publish(t *testing.T, messages int) {
 	t.Helper()
 	for i := range messages {
-		if _, err := r.admin.Publish(testwait.Context(t), fmt.Sprintf("notifications.pull.%d", i), nil); err != nil {
-			t.Fatal(err)
-		}
+		r.publishOne(t, i)
+	}
+}
+
+func (r pullRig) publishOne(t *testing.T, i int) {
+	t.Helper()
+	if _, err := r.admin.Publish(testwait.Context(t), fmt.Sprintf("notifications.pull.%d", i), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r pullRig) publishToTheClient(t *testing.T, i int) {
+	t.Helper()
+	before := r.conn.Stats().InMsgs
+	r.publishOne(t, i)
+	testwait.Eventually(t, "the message in the client", func() bool { return r.conn.Stats().InMsgs > before })
+	if err := r.conn.Flush(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -161,9 +190,8 @@ func TestEachReaderHasOneOpenPullHoweverOftenItsConnectionBreaks(t *testing.T) {
 				cutover(t, migrated, consumernames.CutoverDone)
 				spec = freshSpec(t, &lockedBuffer{}, r.js)
 				var mu sync.Mutex
-				connect := spec.Connect
-				spec.Connect = func(ctx context.Context, name string) (*nats.Conn, error) {
-					conn, err := connect(ctx, name)
+				spec.Connect = func(_ context.Context, name string) (*nats.Conn, error) {
+					conn, err := connectAsTheDaemon(t, r.proxy, name)
 					mu.Lock()
 					defer mu.Unlock()
 					conns = append(conns, conn)
@@ -310,8 +338,8 @@ func TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery(t *tes
 	r := newPullRig(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	deliveries := make(chan string, 4)
-	twoAtOnce := readsWith{r.consumer(t, 5*time.Second), []jetstream.PullConsumeOpt{jetstream.PullMaxMessages(2)}}
-	r.publish(t, 2)
+	twoAtOnce := readsWith{r.consumer(t, time.Minute), []jetstream.PullConsumeOpt{jetstream.PullMaxMessages(2)}}
+	r.publish(t, 1)
 	r.read(t, twoAtOnce, func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
@@ -328,10 +356,7 @@ func TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery(t *tes
 		deliveries <- fmt.Sprintf("%s, delivery %d", message.Subject(), metadata.NumDelivered)
 	})
 	testwait.Receive(t, "the first message", entered)
-	testwait.Eventually(t, "the second message sent", func() bool { return r.info(t).NumAckPending == 2 })
-	if err := r.conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
+	r.publishToTheClient(t, 1)
 	r.breaks(t, 1, r.conn)
 	close(release)
 	for i := range 2 {
@@ -501,12 +526,9 @@ func TestAReaderStopsWhileItsConnectionIsAway(t *testing.T) {
 			})
 			testwait.Eventually(t, "the first pull", func() bool { return r.info(t).NumWaiting == 1 })
 			if held {
-				r.publish(t, 2)
+				r.publish(t, 1)
 				testwait.Receive(t, "the first message", entered)
-				testwait.Eventually(t, "the second message sent", func() bool { return r.info(t).NumAckPending == 2 })
-				if err := r.conn.Flush(); err != nil {
-					t.Fatal(err)
-				}
+				r.publishToTheClient(t, 1)
 			}
 			r.proxy.Cut()
 			testwait.Eventually(t, "the connection cut", r.conn.IsReconnecting)
