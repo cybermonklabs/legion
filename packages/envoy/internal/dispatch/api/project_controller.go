@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 
 	"errors"
 	"fmt"
@@ -71,7 +72,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	_, viewer, err := core.SnapshotViewerOf(ctx, tx)
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -85,8 +86,66 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if err := tx.Commit(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	record, err := s.shownController(ctx, state.projectControllerRecord)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	core.WriteJSON(w, http.StatusOK, state.projectControllerRecord)
+	core.WriteJSON(w, http.StatusOK, record)
+}
+
+func (s *server) shownController(ctx context.Context, record projectControllerRecord, sent ...*string) (projectControllerRecord, error) {
+	named := func(session *string) bool {
+		return slices.ContainsFunc(sent, func(id *string) bool { return id != nil && *id == *session })
+	}
+	stored := make([]**string, 0, 2)
+	var ids []string
+	for _, session := range [...]**string{&record.Session, &record.StatusSession} {
+		if *session != nil && !named(*session) {
+			stored, ids = append(stored, session), append(ids, **session)
+		}
+	}
+	shown, err := s.ShownSessions(ctx, ids)
+	if err != nil {
+		return projectControllerRecord{}, fmt.Errorf("read which controller sessions the caller sees: %w", err)
+	}
+	for _, session := range stored {
+		if !shown(**session) {
+			*session = nil
+		}
+	}
+	return record, nil
+}
+
+// ProjectKeyedController gives body, the kept answer of a repeated controller write, as ctx's reader may see it now, and
+// whether that changed it. The sessions that the repeated request sends itself stay.
+func (s *server) ProjectKeyedController(ctx context.Context, body []byte) ([]byte, bool, error) {
+	var kept struct {
+		projectControllerRecord
+		Recipients json.RawMessage `json:"write_recipients,omitempty"`
+	}
+	if err := json.Unmarshal(body, &kept); err != nil {
+		return nil, false, fmt.Errorf("read a kept controller answer: %w", err)
+	}
+	var session, statusSession *string
+	if decoded, read := ctx.Value(core.V2RequestKey{}).(*core.V2Request); read {
+		if input, ok := decoded.Body.(core.ProjectControllerInput); ok {
+			_ = json.Unmarshal(input.Session, &session)
+			_ = json.Unmarshal(input.StatusSession, &statusSession)
+		}
+	}
+	shown, err := s.shownController(ctx, kept.projectControllerRecord, session, statusSession)
+	if err != nil || core.StringPointersEqual(shown.Session, kept.Session) && core.StringPointersEqual(shown.StatusSession, kept.StatusSession) {
+		return body, false, err
+	}
+	kept.projectControllerRecord = shown
+	projected, err := json.Marshal(kept)
+	return projected, true, err
 }
 
 func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +182,10 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	stored, err := s.storeProjectController(ctx, key, writer, session, statusSession, revision)
 	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if stored, err = s.shownController(ctx, stored, session, statusSession); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

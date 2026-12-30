@@ -8,9 +8,11 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -31,10 +33,12 @@ func (s *server) resumedStatusChange(ctx context.Context) (*core.StatusChangeRec
 		return nil, err
 	}
 	var recovery json.RawMessage
-	err = pool.QueryRow(ctx, `
-		select `+recoveryPointRead+` from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt).Scan(&recovery)
+	err = store.AsOwnerIn(ctx, pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select `+recoveryPointRead+` from request_keys
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
+		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt).Scan(&recovery)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, core.ErrRequestKeyTakenOver
 	}
@@ -60,11 +64,14 @@ func markStatusChangeFinished(ctx context.Context, tx pgx.Tx, issue model.Issue)
 	if err != nil {
 		return fmt.Errorf("mark a status change finished: %w", err)
 	}
-	tag, err := tx.Exec(ctx, `
-		update request_keys set recovery = recovery || jsonb_build_object('`+pointFinished+`', true, '`+pointIssue+`', $4::jsonb)
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, encoded, claim.CreatedAt)
-	if err != nil {
+	var tag pgconn.CommandTag
+	if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
+		tag, err = tx.Exec(ctx, `
+			update request_keys set recovery = recovery || jsonb_build_object('`+pointFinished+`', true, '`+pointIssue+`', $4::jsonb)
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null
+		`, claim.Login, claim.Key, claim.Attempt, encoded, claim.CreatedAt)
+		return err
+	}); err != nil {
 		return fmt.Errorf("mark a status change finished: %w", err)
 	}
 	if tag.RowsAffected() == 0 {

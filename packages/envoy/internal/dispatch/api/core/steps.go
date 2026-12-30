@@ -54,6 +54,29 @@ func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string,
 	return read, nil
 }
 
+func hideListedStepSessions(ctx context.Context, q store.Queryer, read map[string]firstStepRecords) error {
+	var ids []string
+	for _, first := range read {
+		for _, record := range first.records {
+			if record.Session != "" {
+				ids = append(ids, record.Session)
+			}
+		}
+	}
+	shown, err := ShownSessionsTo(ctx, q, ViewerFrom(ctx), ids)
+	if err != nil {
+		return err
+	}
+	for _, first := range read {
+		for index := range first.records {
+			if record := &first.records[index]; record.Session != "" && !shown(record.Session) {
+				record.Session = ""
+			}
+		}
+	}
+	return nil
+}
+
 func StepRecordsOf(tasks []model.StepTask) []model.StepRecord {
 	runs := 0
 	for _, task := range tasks {

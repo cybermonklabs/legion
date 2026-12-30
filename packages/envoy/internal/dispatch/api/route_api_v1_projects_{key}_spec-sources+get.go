@@ -12,7 +12,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern:     "/api/v1/projects/{key}/spec-sources",
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
-	Description: "A project's spec sources, the repositories whose approved spec of The Spec it holds, by repository; [] when it names none, 404 for a project that does not exist.",
+	Description: "A project's spec sources, the repositories whose approved spec of The Spec it holds, by repository; [] when it names none, 404 for a project that does not exist. In each, " + unknownSourceWriterText + ".",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).listProjectSpecSources(arg0, arg1)
 	},

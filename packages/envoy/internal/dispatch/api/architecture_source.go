@@ -67,7 +67,24 @@ func querySources(ctx context.Context, q core.Queryer, tail string, args ...any)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) { return architecture.ScanSource(row) })
+	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArchitectureSource, error) { return architecture.ScanSource(row) })
+	if err != nil {
+		return nil, err
+	}
+	return sources, hideUnknownSourceWriters(ctx, q, sources)
+}
+
+func hideUnknownSourceWriters(ctx context.Context, q core.Queryer, sources []model.ArchitectureSource) error {
+	writers := map[string][]*model.Actor{}
+	for i := range sources {
+		writers[sources[i].Project] = append(writers[sources[i].Project], &sources[i].CreatedBy)
+	}
+	for project, actors := range writers {
+		if err := core.HideUnknownPeople(ctx, q, project, actors...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type putArchitectureSourceInput struct {
@@ -254,6 +271,10 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	}
 	repo := owner + "/" + name
 	source, err := s.Deps.Architecture.Sync(r.Context(), key, repo)
+	if hideErr := core.HideUnknownPeople(r.Context(), s.Deps.Store.Pool, key, &source.CreatedBy); hideErr != nil {
+		s.WriteHandlerError(w, r, hideErr)
+		return
+	}
 	switch {
 	case err == nil:
 		core.WriteJSON(w, http.StatusOK, source)
@@ -311,6 +332,10 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 		}
 		sources = append(sources, result.Source)
 	}
+	if err := hideUnknownSourceWriters(r.Context(), s.Deps.Store.Pool, sources); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
+	}
 	return sources, true
 }
 
@@ -324,31 +349,4 @@ func sourceNotFoundError(key, repo string) *apicode.Refused {
 
 func sourcePathRepo(r *http.Request) (owner, name string, err error) {
 	return core.ParseSourceRepo(r.PathValue("owner") + "/" + r.PathValue("repo"))
-}
-
-// syncVisibleArchitectureSource syncs one source and answers it as the caller reads it afterwards. A source that the caller
-// may not see is none, and is not synced.
-func (s *server) syncVisibleArchitectureSource(ctx context.Context, project, repo string) (model.ArchitectureSource, error) {
-	read := func() (model.ArchitectureSource, error) {
-		sources, err := querySources(ctx, s.Deps.Store.Pool, `where project_key = $1 and repo = $2`, project, repo)
-		if err != nil {
-			return model.ArchitectureSource{}, err
-		}
-		if len(sources) == 0 {
-			return model.ArchitectureSource{}, architecture.ErrNoSource
-		}
-		return sources[0], nil
-	}
-	if _, err := read(); err != nil {
-		return model.ArchitectureSource{}, err
-	}
-	synced, syncErr := s.Deps.Architecture.Sync(ctx, project, repo)
-	source, err := read()
-	if err != nil {
-		return model.ArchitectureSource{}, err
-	}
-	if syncErr != nil && synced.Project == "" {
-		return model.ArchitectureSource{}, syncErr
-	}
-	return source, syncErr
 }

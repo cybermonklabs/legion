@@ -50,6 +50,9 @@ const projectDefaultAssigneeText = "the person a project's unowned work lands on
 
 const architectureSourceText = "components how many components the project holds from it"
 
+const unknownSourceWriterText = "for a limited member, created_by is the system actor dispatch unless the member may know " +
+	"the source's writer in the project"
+
 const projectDefaultRepositoryText = "the repository, owner/name, an issue of the project resolves to when neither " +
 	"the issue nor an issue above it names one"
 
@@ -86,7 +89,7 @@ func (s *server) readProjectsV2(ctx context.Context, key *string, limit, offset 
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
+	projects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
 		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
@@ -99,6 +102,23 @@ func (s *server) readProjectsV2(ctx context.Context, key *string, limit, offset 
 		}
 		return project, nil
 	})
+	if err != nil || !withDefault {
+		return projects, err
+	}
+	viewer, limited := core.RestrictedPersonViewer(ctx)
+	if !limited {
+		return projects, nil
+	}
+	for i := range projects {
+		known, err := core.ProjectNamedPeople(ctx, s.Deps.Store.Pool, viewer, projects[i].Key, []string{*projects[i].DefaultAssignee})
+		if err != nil {
+			return nil, err
+		}
+		if len(known) == 0 {
+			projects[i].DefaultAssignee = nil
+		}
+	}
+	return projects, nil
 }
 
 func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
@@ -375,6 +395,10 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		}
 		sources = append(sources, synced)
 	}
+	if err := hideUnknownSourceWriters(r.Context(), s.Deps.Store.Pool, sources); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 }
 
@@ -485,7 +509,7 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.ProjectNearCopyParents(r.Context(), pool, checks); err != nil {
+	if err := core.ProjectNearCopyChecks(r.Context(), pool, checks); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

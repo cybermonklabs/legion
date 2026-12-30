@@ -292,6 +292,37 @@ func TestAKeptRefusalIsReplayedOnlyWhereEachIssueInItIsReadable(t *testing.T) {
 	}
 }
 
+func TestAStatusConflictNamesNoIssueItsReaderMayNotSee(t *testing.T) {
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible issue", nil)
+	private := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
+	mounted := context.WithValue(t.Context(), core.MountKeyForTest{}, core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{
+		Refusals: []core.RouteAnswerForTest{{Status: http.StatusConflict, Body: core.StatusChangeConflictForTest{}}},
+	}}})}))
+	refuse := func(viewer model.Viewer, unlisted string) string {
+		t.Helper()
+		conflict := core.NewParentStatusConflictForTest(core.ParentStatusConflictFieldsForTest{Issues: []core.ParentStatusConflictIssueForTest{
+			*core.NewParentStatusConflictIssueForTest(core.ParentStatusConflictIssueFieldsForTest{Key: visible, Title: "Visible issue", Status: "todo", Relation: "child", Of: visible, Reason: "is open"}),
+			*core.NewParentStatusConflictIssueForTest(core.ParentStatusConflictIssueFieldsForTest{Key: unlisted, Title: "Title of " + unlisted, Status: "todo", Relation: "child", Of: visible, Reason: "is open"}),
+		}})
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+visible+"/status-change", nil)
+		response := httptest.NewRecorder()
+		api.ServerWriteStatusChangeRefusalForTest(rig.Served, response, request.WithContext(core.WithHeldViewerForTest(rig.Served.RequestContext(mounted), viewer)), conflict, nil)
+		apitest.RequireTaken(t, "a conflict that names "+unlisted, response, http.StatusConflict)
+		return response.Body.String()
+	}
+	outsider := model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: true}
+	member := model.Viewer{Sees: []string{apitest.BrokerTestProject, apitest.PrivateTestProject}, Open: true, AnyPrivate: true}
+	hidden, missing := refuse(outsider, private), refuse(outsider, apitest.PrivateTestProject+"-9999")
+	if hidden != missing || strings.Contains(hidden, private) || !strings.Contains(hidden, visible) {
+		t.Errorf("an outsider's conflict that names %s is %s, want %s alone and what a missing issue gives: %s", private, hidden, visible, missing)
+	}
+	open := refuse(model.Viewer{Open: true}, private)
+	if seen := refuse(member, private); seen != open || !strings.Contains(open, private) || !strings.Contains(open, visible) {
+		t.Errorf("a member's conflict is %s, want both issues and the bytes of one with every project public: %s", seen, open)
+	}
+}
+
 func TestKeptCascadeCloseRefusalHidesAChildMadePrivateAndItsChecks(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {

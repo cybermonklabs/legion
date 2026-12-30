@@ -117,7 +117,8 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"issue's last_event_id, and a changed_after poll would miss an issue whose steps alone changed; "+
 	"GET /api/v2/issues/{key}/steps reads an issue's steps. "+
 	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
-	"The billing owner is null for private issues or when there is no assignee or default.",
+	"The billing owner is null for private issues or when there is no assignee or default. For a limited member, "+
+	"it is null for an unassigned issue unless the member may know the default assignee in the project.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	IssuePriorityFields, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, 2*MaxListLimitForAPI,
 	MaxListLimitForAPI, DefaultListLimitForAPI)

@@ -119,7 +119,11 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if s.Deps.Store != nil {
 		pool = s.Deps.Store.Pool
 	}
-	create, err := s.readIssueCreate(r.Context(), pool, caller, input, outage != nil, func(field string, values ...string) {
+	readCtx := r.Context()
+	if outage != nil {
+		readCtx = WithAdmittedReads(readCtx)
+	}
+	create, err := s.readIssueCreate(readCtx, pool, caller, input, outage != nil, func(field string, values ...string) {
 		apiform.WarnLoneCR(r.Context(), field, values...)
 	})
 	if err != nil {

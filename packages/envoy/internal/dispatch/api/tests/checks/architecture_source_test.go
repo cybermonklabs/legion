@@ -892,3 +892,69 @@ func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
 		t.Fatalf("components owned by snapshot %q err %v, want %s", owned, err, shaRelease)
 	}
 }
+
+const unknownSourceWriter = "hidden.writer@example.com"
+
+// sourceWritersFixture has a person whom the limited member does not know write the first source, and the project's
+// owner, whom they know, the second.
+func sourceWritersFixture(t *testing.T, options testserver.TestServerOptions, first, second string) testserver.AccessFixture {
+	t.Helper()
+	f := testserver.NewAccessFixture(t, options)
+	f.Project(t, "CORE")
+	testserver.SeedMember(t, f.Database, f.Deps, unknownSourceWriter, string(model.MemberFull), "")
+	testserver.SeedMember(t, f.Database, f.Deps, apitest.AccessRestricted, string(model.MemberRestricted), "CORE")
+	for _, write := range []struct{ target, login string }{{first, unknownSourceWriter}, {second, apitest.AccessOwner}} {
+		apitest.RequireTaken(t, "PUT "+write.target+" as "+write.login,
+			f.Send(t, http.MethodPut, write.target, map[string]any{"branch": "main"}, write.login), http.StatusOK)
+	}
+	return f
+}
+
+type sourceWritersAnswer struct {
+	method, target string
+	body           any
+	both           bool
+}
+
+func requireSourceWriters(t *testing.T, f testserver.AccessFixture, answers []sourceWritersAnswer) {
+	t.Helper()
+	const hidden = `"created_by":{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`
+	read := func(when string) {
+		for _, answer := range answers {
+			for login, knows := range map[string]bool{apitest.AccessOwner: true, apitest.AccessRestricted: false} {
+				what := fmt.Sprintf("%s %s %v as %s, the project %s", answer.method, answer.target, answer.body, login, when)
+				response := f.Send(t, answer.method, answer.target, answer.body, login)
+				apitest.RequireTaken(t, what, response, http.StatusOK)
+				body := response.Body.String()
+				if strings.Contains(body, unknownSourceWriter) != knows || strings.Contains(body, hidden) == knows {
+					t.Errorf("%s: names the unknown writer %v, want %v: %s", what, !knows, knows, body)
+				}
+				if strings.Contains(body, apitest.AccessOwner) != answer.both {
+					t.Errorf("%s: names the project's owner %v, want %v: %s", what, !answer.both, answer.both, body)
+				}
+			}
+		}
+	}
+	read("public")
+	f.MakePrivate(t, "CORE")
+	read("private")
+}
+
+// A limited member reads who wrote an architecture source only where they may know that person in the project. Each other
+// member reads every writer.
+func TestALimitedMemberReadsNoUnknownWriterOfAnArchitectureSource(t *testing.T) {
+	t.Parallel()
+	f := sourceWritersFixture(t, testserver.ArchitectureAppOptions(t, apitest.TwoSourceFake()),
+		apitest.SourcePath("CORE", "legion/arch"), apitest.SourcePath("CORE", "acme/infra"))
+	const v1, v2 = "/api/v1/projects/CORE", "/api/v2/projects/CORE"
+	requireSourceWriters(t, f, []sourceWritersAnswer{
+		{http.MethodGet, v1 + "/architecture-sources", nil, true},
+		{http.MethodGet, v1 + "/architecture-source", nil, false},
+		{http.MethodGet, v2 + "/architecture-sources", nil, true},
+		{http.MethodPost, apitest.SourcePath("CORE", "legion/arch") + "/sync", nil, false},
+		{http.MethodPost, v1 + "/architecture-sources/sync", nil, true},
+		{http.MethodPost, v1 + "/architecture-source/sync", nil, false},
+		{http.MethodPost, v2 + "/architecture-syncs", map[string]any{}, true},
+		{http.MethodPost, v2 + "/architecture-syncs", map[string]any{"repos": []string{"legion/arch"}}, false},
+	})
+}

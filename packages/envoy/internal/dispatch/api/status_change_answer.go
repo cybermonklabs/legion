@@ -16,7 +16,7 @@ import (
 
 func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer core.StatusChangeAnswer) {
 	answer.Changed = s.projectStatusChangeKeys(r.Context(), &answer.Issue, answer.Changed)
-	core.WriteJSON(w, http.StatusOK, answer)
+	s.writeProjectedStatusChange(w, r, http.StatusOK, answer)
 }
 
 func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
@@ -54,6 +54,15 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 	})
 }
 
+func (s *server) writeProjectedStatusChange(w http.ResponseWriter, r *http.Request, status int, answer any) {
+	projected, err := s.ProjectIssueAnswer(r.Context(), status, answer)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, status, projected)
+}
+
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {
 	changed = s.projectStatusChangeKeys(r.Context(), nil, changed)
 	if changed == nil {
@@ -63,7 +72,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	if errors.As(err, &conflict) {
 		code, status := core.RefusalPair(r, apicode.ParentStatusConflict)
 		body := conflict.Body(code)
-		core.WriteJSON(w, status, core.StatusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
+		s.writeProjectedStatusChange(w, r, status, core.StatusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
 		return
 	}
 	refused := &core.ErrorAnswer{Outer: w, HeaderForAPI: http.Header{}, Status: http.StatusOK}
@@ -74,7 +83,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	maps.Copy(w.Header(), refused.HeaderForAPI)
-	core.WriteJSON(w, refused.Status, core.StatusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
+	s.writeProjectedStatusChange(w, r, refused.Status, core.StatusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }
 
 // refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides

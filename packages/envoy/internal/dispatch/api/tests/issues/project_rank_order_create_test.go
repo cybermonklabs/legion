@@ -4,10 +4,14 @@ package issues_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -120,5 +124,73 @@ func TestAProjectCreateCarriesItsVisibilityOnItsEvent(t *testing.T) {
 	apitest.SeedExec(t, database, "a default of private", `alter table projects alter column visibility set default 'private'`)
 	for _, route := range routes {
 		created(route.path, "SHUT"+route.suffix, model.ProjectPrivate)
+	}
+}
+
+// A person creates a project while a private one is hidden from them: the answer, the stored rows and the event are those
+// of a create while every project is public, and they read the new project. A key that a hidden project or a stored
+// delivery-rank setting holds is still taken.
+func TestAProjectIsCreatedWhileAnotherIsPrivate(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	f.Project(t, "HIDDEN")
+	routes := []struct{ path, suffix string }{{"/api/v1/projects", "1"}, {"/api/v2/projects", "2"}}
+	send := func(path, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.Send(t, http.MethodPost, path, map[string]string{"key": key, "name": key}, apitest.AccessFull)
+	}
+	ownEvent := func(key string) string {
+		t.Helper()
+		var id int64
+		if err := f.Database.Pool.QueryRow(t.Context(), `select id from events where project_key = $1 and type = 'project.created'`, key).Scan(&id); err != nil {
+			t.Fatalf("read the event of the create of %s: %v", key, err)
+		}
+		return fmt.Sprintf(`"event_ids":[%d]`, id)
+	}
+	stored := func(key string) (projects, settings, events int) {
+		t.Helper()
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			select (select count(*) from projects where key = $1 and owner = $2),
+				(select count(*) from project_rank_orders where project_key = $1),
+				(select count(*) from events where project_key = $1 and type = 'project.created')
+		`, key, apitest.AccessFull).Scan(&projects, &settings, &events); err != nil {
+			t.Fatalf("read what the create of %s stored: %v", key, err)
+		}
+		return projects, settings, events
+	}
+	create := func(path, key string) string {
+		t.Helper()
+		response := send(path, key)
+		apitest.RequireTaken(t, "create "+key+" at "+path, response, http.StatusCreated)
+		if projects, settings, events := stored(key); projects != 1 || settings != 1 || events != 1 {
+			t.Errorf("create %s at %s stored %d projects, %d delivery-rank settings and %d project.created events, want one of each",
+				key, path, projects, settings, events)
+		}
+		access := f.Send(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, apitest.AccessFull)
+		apitest.RequireTaken(t, "the creator reads "+key, access, http.StatusOK)
+		answer := apitest.DecodeBody[map[string]any](t, response)
+		delete(answer, "created_at")
+		encoded := strings.ReplaceAll(apitest.AsJSON(t, answer), key, "<key>")
+		return strings.Replace(encoded, ownEvent(key), `"event_ids":["its own"]`, 1)
+	}
+
+	public := map[string]string{}
+	for _, route := range routes {
+		public[route.path] = create(route.path, "OPEN"+route.suffix)
+	}
+	f.MakePrivate(t, "HIDDEN")
+	apitest.SeedExec(t, f.Database, "a row for a key no project holds", `insert into project_rank_orders (project_key) values ('KEPTRANK')`)
+	for _, route := range routes {
+		if answer := create(route.path, "NEXT"+route.suffix); answer != public[route.path] {
+			t.Errorf("a create at %s while HIDDEN is private answers %s, want %s as while it was public", route.path, answer, public[route.path])
+		}
+		for _, key := range []string{"HIDDEN", "KEPTRANK"} {
+			_, settingsBefore, eventsBefore := stored(key)
+			apitest.WantAccess(t, "create "+key+" at "+route.path, send(route.path, key), http.StatusConflict, apicode.ProjectExists)
+			if projects, settings, events := stored(key); projects != 0 || settings != settingsBefore || events != eventsBefore {
+				t.Errorf("the refused create of %s at %s left %d projects of its caller, %d settings and %d events, want 0, %d and %d",
+					key, route.path, projects, settings, events, settingsBefore, eventsBefore)
+			}
+		}
 	}
 }

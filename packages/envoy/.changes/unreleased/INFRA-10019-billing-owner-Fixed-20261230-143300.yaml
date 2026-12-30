@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/issues?include=billing_owner_email` answers a limited member `null` for an unassigned issue where they may not know the default assignee of its project. It named that person before.
+time: 2026-12-30T14:33:00Z
+custom:
+  Issue: INFRA-10019

@@ -737,3 +737,50 @@ func TestAReadOfThePastHidesAnIssueItsReaderDoesNotSee(t *testing.T) {
 		}
 	}
 }
+
+func TestAReadOfThePastResolvesALinkThatWasRemovedSince(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	open := rig.Issue(t, apitest.BrokerTestProject, "Linked until after the cut", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Linked until after the cut, out of an outsider's sight", nil)
+	links := func(issue string, urls ...map[string]string) {
+		t.Helper()
+		if urls == nil {
+			urls = []map[string]string{}
+		}
+		apitest.RequireTaken(t, "link "+issue, rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"external_links": urls}), http.StatusOK)
+	}
+	links(open, map[string]string{"url": "https://github.com/example/removed/issues/20"})
+	links(hidden, map[string]string{"url": "https://github.com/example/removed/issues/21"})
+	cut := "&as_of=" + url.QueryEscape(apitest.CutAfterSettling(t, rig.Database, func() {}).String())
+	links(open)
+	links(hidden)
+	rig.MakePrivate(t)
+	resolve := func(ref, at, person string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/resolve?ref="+url.QueryEscape(ref)+at, nil, person)
+	}
+	for _, read := range []struct {
+		ref, person, want string
+	}{
+		{"example/removed#20", apitest.BrokerTestPerson, open},
+		{"example/removed#20", "bob", open},
+		{"example/removed#21", apitest.BrokerTestPerson, hidden},
+		{"example/removed#21", "bob", ""},
+	} {
+		now, missing := resolve(read.ref, "", read.person), resolve("example/removed#9999", cut, read.person)
+		if now.Code != http.StatusNotFound || missing.Code != http.StatusNotFound {
+			t.Fatalf("control: %s without its link and a ref that never had one answer %s %d and %d, want 404 for both", read.ref, read.person, now.Code, missing.Code)
+		}
+		past := resolve(read.ref, cut, read.person)
+		if read.want == "" {
+			if past.Code != missing.Code || past.Body.String() != missing.Body.String() {
+				t.Errorf("%s at the cut answers %s %d %s, want what a missing ref answers: %d %s", read.ref, read.person, past.Code, past.Body, missing.Code, missing.Body)
+			}
+			continue
+		}
+		apitest.RequireTaken(t, read.ref+" at the cut as "+read.person, past, http.StatusOK)
+		if got := apitest.DecodeBody[api.IssueRefResolvedForTest](t, past).Key; got != read.want {
+			t.Errorf("%s at the cut resolves to %q for %s, want %q", read.ref, got, read.person, read.want)
+		}
+	}
+}

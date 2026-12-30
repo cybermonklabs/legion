@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -170,6 +171,47 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 			t.Error("a request with as_of changed the project")
 		}
 	})
+}
+
+func TestTheSettingsListsLeaveOutAPrivateProject(t *testing.T) {
+	t.Parallel()
+	const hiddenDefault, hiddenRepo = "hidden.default@example.com", "sample/hidden"
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	f.Project(t, "SHOWN")
+	f.Project(t, "HIDDEN")
+	testserver.SeedMember(t, f.Database, f.Deps, hiddenDefault, string(model.MemberFull), "")
+	apitest.SeedExec(t, f.Database, "the hidden project's default assignee", `update projects set default_assignee = $1 where key = 'HIDDEN'`, hiddenDefault)
+	apitest.SeedExec(t, f.Database, "an architecture source of each project", `
+		insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by) values
+			('HIDDEN', 1, $1, 'main', 1, '{"kind":"system","id":"test"}'),
+			('SHOWN', 2, 'sample/shown', 'main', 1, '{"kind":"system","id":"test"}')`, hiddenRepo)
+	lists := map[string]string{
+		"/api/v1/settings/project-default-assignees": hiddenDefault,
+		"/api/v1/settings/architecture-sources":      hiddenRepo,
+	}
+	read := func(path, login string) (body, headers string) {
+		t.Helper()
+		response := f.Send(t, http.MethodGet, path, nil, login)
+		apitest.RequireTaken(t, path+" as "+login, response, http.StatusOK)
+		return response.Body.String(), fmt.Sprint(response.Header())
+	}
+	public := map[string]string{}
+	for path, named := range lists {
+		public[path], _ = read(path, apitest.AccessFull)
+		if !strings.Contains(public[path], `"HIDDEN"`) || !strings.Contains(public[path], named) || !strings.Contains(public[path], `"SHOWN"`) {
+			t.Fatalf("%s while both projects are public answers %s, want both and %s", path, public[path], named)
+		}
+	}
+	f.MakePrivate(t, "HIDDEN")
+	for path, named := range lists {
+		if inside, _ := read(path, apitest.AccessOwner); inside != public[path] {
+			t.Errorf("%s answers HIDDEN's owner %s, want %s", path, inside, public[path])
+		}
+		outside, headers := read(path, apitest.AccessFull)
+		if !strings.Contains(outside, `"SHOWN"`) || strings.Contains(outside+headers, "HIDDEN") || strings.Contains(outside+headers, named) {
+			t.Errorf("%s answers a full member outside HIDDEN %s with the headers %s, want SHOWN alone", path, outside, headers)
+		}
+	}
 }
 
 func projectSettingsSnapshot(t *testing.T, f testserver.AccessFixture, project string) string {

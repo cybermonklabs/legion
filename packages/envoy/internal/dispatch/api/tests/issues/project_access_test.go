@@ -348,17 +348,48 @@ func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T
 	t.Parallel()
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
 	issue := f.Project(t, "HIDDEN")
+	public := f.Send(t, http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, apitest.AccessAdmin)
+	apitest.WantAccess(t, "the administrator reads HIDDEN's access while it is public", public, http.StatusOK, apicode.Code{})
 	f.MakePrivate(t, "HIDDEN")
 	read := f.Send(t, http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, apitest.AccessAdmin)
 	apitest.WantAccess(t, "the administrator reads HIDDEN's access", read, http.StatusOK, apicode.Code{})
+	if want := strings.Replace(public.Body.String(), `"visibility":"public"`, `"visibility":"private"`, 1); read.Body.String() != want {
+		t.Errorf("the administrator read %s, want %s: what they read while HIDDEN was public, now private", read.Body, want)
+	}
 	if record := apitest.DecodeBody[model.ProjectAccess](t, read); record.Owner != apitest.AccessOwner || record.Visibility != model.ProjectPrivate {
 		t.Errorf("the administrator read %+v, want HIDDEN private and owned by %s", record, apitest.AccessOwner)
 	}
 	apitest.WantAccess(t, "the administrator reads HIDDEN's issue", f.Send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, apitest.AccessAdmin),
 		http.StatusNotFound, apicode.Code{})
 
-	apitest.WantAccess(t, "a full member reads HIDDEN's access", f.Send(t, http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, apitest.AccessFull),
-		http.StatusNotFound, apicode.ProjectNotFound)
+	const person = "/access/persons/" + apitest.AccessRestricted
+	for _, sent := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/access", nil}, {http.MethodPut, "/access", map[string]any{"visibility": model.ProjectPublic}},
+		{http.MethodPut, person, nil}, {http.MethodDelete, person, nil},
+	} {
+		hidden := f.Send(t, sent.method, "/api/v2/projects/HIDDEN"+sent.path, sent.body, apitest.AccessFull)
+		missing := f.Send(t, sent.method, "/api/v2/projects/NOPE"+sent.path, sent.body, apitest.AccessFull)
+		apitest.WantAccess(t, "a full member sends "+sent.method+" "+sent.path+" of HIDDEN", hidden, http.StatusNotFound, apicode.ProjectNotFound)
+		if want := strings.ReplaceAll(missing.Body.String(), "NOPE", "HIDDEN"); hidden.Code != missing.Code || hidden.Body.String() != want {
+			t.Errorf("a full member's %s %s of HIDDEN: %d %s; of a key no project holds: %d %s", sent.method, sent.path, hidden.Code, hidden.Body, missing.Code, want)
+		}
+	}
+	for _, write := range []struct {
+		method string
+		people []string
+	}{
+		{http.MethodPut, []string{apitest.AccessRestricted}},
+		{http.MethodDelete, []string{}},
+	} {
+		written := f.Send(t, write.method, "/api/v2/projects/HIDDEN"+person, nil, apitest.AccessAdmin)
+		apitest.WantAccess(t, "the administrator sends "+write.method+" of a person on HIDDEN's list", written, http.StatusOK, apicode.Code{})
+		if record := apitest.DecodeBody[model.ProjectAccess](t, written); !slices.Equal(record.People, write.people) {
+			t.Errorf("the administrator's %s left the people %v on HIDDEN's list, want %v", write.method, record.People, write.people)
+		}
+	}
 
 	given := f.Send(t, http.MethodPut, "/api/v2/projects/HIDDEN/access", map[string]any{"owner": apitest.AccessFull}, apitest.AccessAdmin)
 	apitest.WantAccess(t, "the administrator gives HIDDEN to the full member", given, http.StatusOK, apicode.Code{})

@@ -228,3 +228,36 @@ func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 	testserver.SeedPrivacyPreparation(t, f, "TEST", "preparing", 1)
 	privacyTestState(t, read(), "TEST", "preparing", 1)
 }
+
+func TestAStoreAcknowledgesForAProjectItDoesNotSee(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), PrivacyStores: testserver.PrivacyTestStores()})
+	f.Project(t, "OPEN")
+	f.Project(t, "HIDDEN")
+	listed := privacyTestToken(t, issuer, apitest.PrivacyTestStoreSubject)
+	acknowledge := func(project string, revision int64) {
+		t.Helper()
+		for version, held := range map[string]string{"/api/v1": "held", "/api/v2": "none"} {
+			response := apitest.AgentRequest(t, f.Handler, http.MethodPut, version+"/projects/"+project+"/privacy-state/acks/archive",
+				map[string]any{"revision": revision, "held": held}, listed)
+			apitest.RequireTaken(t, "acknowledge "+project+" at "+version, response, http.StatusOK)
+			var recorded string
+			if err := f.Database.Pool.QueryRow(t.Context(), `
+				select held from project_privacy_acks where project_key = $1 and revision = $2 and store = 'archive'
+			`, project, revision).Scan(&recorded); err != nil || recorded != held {
+				t.Errorf("%s's acknowledgement at %s is recorded as %q (%v), want %q", project, version, recorded, err, held)
+			}
+		}
+	}
+	testserver.SeedPrivacyPreparation(t, f, "OPEN", "preparing", 8)
+	acknowledge("OPEN", 8)
+
+	f.MakePrivate(t, "HIDDEN")
+	var switched int64
+	if err := f.Database.Pool.QueryRow(t.Context(), `select max(revision) from project_privacy_preparations where project_key = 'HIDDEN'`).Scan(&switched); err != nil {
+		t.Fatalf("read the switch that made HIDDEN private: %v", err)
+	}
+	testserver.SeedPrivacyPreparation(t, f, "HIDDEN", "preparing", switched+1)
+	acknowledge("HIDDEN", switched+1)
+}

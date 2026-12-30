@@ -110,6 +110,8 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Where
 // they lose a project, the revocation of their machine
 // logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
+// It reads the person's projects under store.OwnerManagesProjectAccess, so one that tx's viewer does
+// not see counts too.
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
 // (TestNoAccessErrorNamesAPerson).
@@ -129,7 +131,11 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
 			return model.Member{}, err
 		}
-		if seen, err = lockProjectsSeenAsFull(ctx, tx, login); err != nil {
+		if err := store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) error {
+			var err error
+			seen, err = lockProjectsSeenAsFull(ctx, tx, login)
+			return err
+		}); err != nil {
 			return model.Member{}, err
 		}
 		if err := store.RequireRowSecurity(ctx, tx); err != nil {
@@ -150,10 +156,12 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	}
 	if kind == model.MemberRestricted {
 		var owned MemberOwns
-		if err := tx.QueryRow(ctx, `
-			select array(select key from projects where owner = $1 order by key collate "C"),
-				array(select name from access_groups where owner = $1 order by name collate "C")
-		`, login).Scan(&owned.Projects, &owned.Groups); err != nil {
+		if err := store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				select array(select key from projects where owner = $1 order by key collate "C"),
+					array(select name from access_groups where owner = $1 order by name collate "C")
+			`, login).Scan(&owned.Projects, &owned.Groups)
+		}); err != nil {
 			return model.Member{}, fmt.Errorf("read the projects and groups a member owns: %w", err)
 		}
 		if len(owned.Projects) > 0 || len(owned.Groups) > 0 {
