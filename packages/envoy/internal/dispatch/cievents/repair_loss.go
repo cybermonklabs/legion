@@ -140,7 +140,8 @@ func captureCILossRange(ctx context.Context, tx pgx.Tx, o CILossObservation, che
 			 request_retained_through, request_earliest_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (stream_epoch, first_seq, last_seq) do update
-		set request_retained_through = excluded.request_retained_through, request_earliest_at = excluded.request_earliest_at
+		set request_retained_through = excluded.request_retained_through,
+			request_earliest_at = coalesce(l.request_earliest_at, excluded.request_earliest_at)
 		where l.request_retained_through is null and excluded.request_retained_through is not null
 		returning (select seen from prior_unknown)`,
 		o.Epoch, int64(o.First), int64(o.Last), int64(max(o.RetainedThrough, o.Last)), earliest, observed, phase, reason,
@@ -278,7 +279,8 @@ func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.Notif
 	where g.operator_purge
 	group by f.stream_epoch,f.first_seq,f.last_seq,f.gap_from
 	on conflict (stream_epoch,first_seq,last_seq) do update
-	set request_retained_through=excluded.request_retained_through, request_earliest_at=excluded.request_earliest_at
+	set request_retained_through=excluded.request_retained_through,
+		request_earliest_at=coalesce(l.request_earliest_at, excluded.request_earliest_at)
 	where l.request_retained_through is null`,
 		stream.Epoch, int64(stream.FirstSeq), int64(stream.LastSeq), lossRangesPerPass)
 	return err
@@ -492,6 +494,17 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 		}
 		if !legacy {
 			streamPassed := stream.FirstSeq > uint64(c.last) && stream.LastSeq >= uint64(c.watermark)
+			if streamPassed && c.requestWatermark == 0 && c.requestEarliest != nil && stream.LastSeq <= math.MaxInt64 {
+				updated, err := s.Pool.Exec(ctx, `update ci_loss_recovery set request_retained_through=$2
+					where id=$1 and request_retained_through is null and request_earliest_at=$3`,
+					c.id, int64(stream.LastSeq), *c.requestEarliest)
+				if err != nil {
+					return err
+				}
+				if updated.RowsAffected() == 1 {
+					c.requestWatermark = int64(stream.LastSeq)
+				}
+			}
 			requestAllowed := streamPassed && c.requestWatermark > 0 && stream.LastSeq >= uint64(c.requestWatermark)
 			if !c.proved && !streamPassed {
 				continue
@@ -511,19 +524,20 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			if !ready || !requestAllowed || !c.requestReceiptWindowReady(receipts) {
 				continue
 			}
-			applied := c.watermark <= c.last || stream.FirstSeq > uint64(c.watermark)
+			watermark := max(c.watermark, c.requestWatermark)
+			applied := watermark <= c.last || stream.FirstSeq > uint64(watermark)
 			if !applied {
 				copies, err := s.Publisher.Bus.CIConsumerInfoOn(ctx, s.Publisher.CopyStream(), bus.DispatchCIDurable)
 				if err != nil {
 					return err
 				}
-				if copies.Exists && copies.AckFloorStreamSeq >= uint64(c.watermark) &&
+				if copies.Exists && copies.AckFloorStreamSeq >= uint64(watermark) &&
 					copies.Config.FilterSubject == cievidence.CopiesSubjects && len(copies.Config.FilterSubjects) == 0 &&
 					copies.Config.DeliverPolicy == nats.DeliverAllPolicy && copies.Config.AckPolicy == nats.AckExplicitPolicy &&
 					copies.Config.MaxDeliver <= 0 {
 					if err := s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions
 						where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4)`,
-						copyPositionKey(s.Publisher.CopyStream()), c.epoch, copies.Created, c.watermark).Scan(&applied); err != nil {
+						copyPositionKey(s.Publisher.CopyStream()), c.epoch, copies.Created, watermark).Scan(&applied); err != nil {
 						return err
 					}
 				}
@@ -867,7 +881,7 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 const receiptLead = time.Minute + 2*5*time.Minute
 
 func (c lossCursor) requestReceiptWindowReady(r receiptCoverage) bool {
-	if c.requestEarliest == nil {
+	if c.requestEarliest == nil || c.requestEarliest.After(r.stream.Now) {
 		return false
 	}
 	if !c.requestEarliest.Before(c.earliest) {

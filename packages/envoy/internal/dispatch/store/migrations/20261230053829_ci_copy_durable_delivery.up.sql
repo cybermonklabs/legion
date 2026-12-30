@@ -30,16 +30,19 @@ alter table ci_loss_recovery add column proved_after_guid text not null default 
 alter table ci_loss_recovery add column request_retained_through bigint;
 alter table ci_loss_recovery add column request_earliest_at timestamptz;
 
--- Preserve previously recorded metadata prefixes and operator purges. Other observations can
--- provide receipt coverage without authorizing a GitHub read.
+-- The first recorded prefix or purge supplies the request bound. If a guarded replacement also
+-- recorded this range, its work row may hold the guard's watermark. The repair then takes the
+-- request watermark from a live reading of the same epoch after the stream has passed the range.
 with previous_authority as (
-    select l.id, least(l.earliest_at, min(g.gap_from)) as earliest_at
+    select distinct on (l.id) l.id, g.gap_from as earliest_at
     from ci_loss_recovery l join ci_event_gaps g using (stream_epoch, first_seq, last_seq)
     where g.operator_purge or (not g.unmeasured and not g.durable_proved
         and (g.reason = 'metadata_prefix' or g.reason is null))
-    group by l.id, l.earliest_at
+    order by l.id, g.id
 )
-update ci_loss_recovery l set request_retained_through = l.retained_through,
+update ci_loss_recovery l set request_retained_through = case when not exists (
+        select 1 from ci_event_gaps g where (g.stream_epoch,g.first_seq,g.last_seq) = (l.stream_epoch,l.first_seq,l.last_seq)
+        and g.reason = 'consumer_recreated') then l.retained_through end,
     request_earliest_at = previous_authority.earliest_at
 from previous_authority where l.id = previous_authority.id;
 

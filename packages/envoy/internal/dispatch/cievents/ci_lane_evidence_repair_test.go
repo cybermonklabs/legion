@@ -610,37 +610,43 @@ func TestAStaleRearmLosesToACoverCommittedFirst(t *testing.T) {
 	}
 }
 
-// TestTheRearmRaisesAPurgeCapturedInTheSamePass pins R-3 of the design: the pass re-arms after it
-// captures. An operator purge record of 11..14 from F2 and a metadata prefix row of the same extent
-// from the later F3 leave no work row; one pass captures 11..14 from F2, the re-arm raises it to F3
-// before the pass reads its cursors, and the pass judges it from F3, where the receipt window is
-// complete, and reads the receipt once.
-// Mutant: the re-arm before the capture (the pass judges 11..14 from F2, before the receipt stream
-// existed: unknown, no read; fails).
+// TestTheRearmRaisesAPurgeCapturedInTheSamePass distinguishes a newer receipt-coverage bound
+// from the purge's original request bound. The pass re-arms after capture, so the newer bound
+// enables receipt coverage. The repair can read only if the old bound is in the receipt window.
 func TestTheRearmRaisesAPurgeCapturedInTheSamePass(t *testing.T) {
 	t.Parallel()
-	rig := newLaneRepairRig(t)
-	rig.receive(laneRepairDebt{checkRun: 91, delivery: "lost-12", rawSeq: 12})
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	t1 := now.Add(time.Hour)
-	at := t1.Add(time.Hour)
-	older := rig.from.Add(-time.Hour)
-	rig.exec(`insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,closed_at,operator_purge,unmeasured)
-		values ($1,11,14,$2,$3,$3,true,false)`, rig.epoch, older, at)
-	rig.exec(`insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,counted_at,unmeasured,reason)
-		values ($1,11,14,$2,$3,$3,false,$4)`, rig.epoch, rig.from, t1, CIGapMetadataPrefix)
-	if r := rig.row(11, 14); r.found {
-		t.Fatalf("before the pass a work row 11..14 exists: %+v", r)
-	}
+	for _, row := range []struct {
+		name      string
+		offset    time.Duration
+		wantReads int32
+	}{
+		{"purge before the receipt epoch", -time.Hour, 0},
+		{"purge inside the receipt epoch", 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLaneRepairRig(t)
+			rig.receive(laneRepairDebt{checkRun: 91, delivery: "lost-12", rawSeq: 12})
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			older, newer := rig.from.Add(row.offset), rig.from.Add(time.Microsecond)
+			rig.exec(`insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,closed_at,operator_purge,unmeasured)
+				values ($1,11,14,$2,$3,$3,true,false)`, rig.epoch, older, now)
+			rig.exec(`insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,counted_at,unmeasured,reason)
+				values ($1,11,14,$2,$3,$3,false,$4)`, rig.epoch, newer, now, CIGapMetadataPrefix)
+			if r := rig.row(11, 14); r.found {
+				t.Fatalf("before the pass a work row 11..14 exists: %+v", r)
+			}
 
-	if err := rig.pass(t.Context()); err != nil {
-		t.Fatalf("the repair pass: %v", err)
-	}
-	if r := rig.row(11, 14); r.phase != "ready" || !r.earliest.Equal(rig.from) {
-		t.Errorf("after the pass the work row 11..14 is %+v, want ready from the metadata prefix's bound %v (the purge's is %v)", r, rig.from, older)
-	}
-	if got := rig.reads.Load(); got != 1 {
-		t.Errorf("the pass sent %d GitHub object reads, want the one of check run 91", got)
+			if err := rig.pass(t.Context()); err != nil {
+				t.Fatalf("the repair pass: %v", err)
+			}
+			if r := rig.row(11, 14); r.phase != "ready" || !r.earliest.Equal(newer) || r.covered == nil {
+				t.Errorf("after the pass the work row 11..14 is %+v, want coverage under the newer bound %v", r, newer)
+			}
+			if got := rig.reads.Load(); got != row.wantReads {
+				t.Errorf("the purge with original bound %v sent %d GitHub object reads, want %d", older, got, row.wantReads)
+			}
+		})
 	}
 }
 
