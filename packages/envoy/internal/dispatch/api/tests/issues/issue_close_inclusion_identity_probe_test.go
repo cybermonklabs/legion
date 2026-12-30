@@ -229,12 +229,12 @@ func TestAVerifiedCloseCreditsALegacyReceiptOnlyThroughItsLaunchIDs(t *testing.T
 func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string) string {
 	t.Helper()
 	const version = 20261226044647
-	const proofVersion = 20261229030157
+	const proofVersion = 20261230062500
 	for _, migration := range []struct {
 		version int
 		path    string
 	}{
-		{proofVersion, "migrations/20261229030157_delivery_pull_requests_whole_keys.down.sql"},
+		{proofVersion, "migrations/20261230062500_pull_request_heads_credit_origin.down.sql"},
 		{version, "migrations/20261226044647_workflow_merge_inclusions_attempt.down.sql"},
 	} {
 		down, err := fs.ReadFile(store.Migrations(), migration.path)
