@@ -30,7 +30,7 @@ const maxSites = 8
 // CreatedRoom marked is a take of its row at either end of an edge, as any other take of the row
 // is, and the records keep the class they recorded. An edge from a class to itself is not judged:
 // one statement takes the keys of one row in the order of their hashes, and the dependency locks
-// of several projects are taken in hash order on purpose (api/issue_parent.go). A statement that
+// of several projects are taken in hash order on purpose (api/core/issue_parent.go). A statement that
 // takes several classes takes their keys in the order of their hashes, so it adds edges both ways
 // between them. A try never waits, so it adds no edge into what it took, as lockdep's trylock
 // does not; a class it took orders the takes after it as any held class does.
@@ -287,9 +287,9 @@ type KnownCycle struct {
 var KnownCycles = []KnownCycle{{
 	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
 	Writes: []string{
-		"a create (api.createIssueFrom) takes owner-lock/project, then issue-rank",
-		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
-		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
+		"a create (core.CreateIssueFrom) takes owner-lock/project, then issue-rank",
+		"a board PATCH that moves an issue (core.WriteIssue) takes issue-rank, then owner-lock/issue",
+		"an /api/v1 read mark (inbox.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
 	},
 	KeysMeet:  "yes: one project and one issue of it meet all three writes",
 	Exempt:    []Edge{{IssueRank.Name, OwnerIssue.Name}},
@@ -472,16 +472,16 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
 // (goingrun). A run's reversal takes its reviewed writes' lock
-// (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its deploy,
+// (core.LockGoingWrites, through GoingRouteMutation.PrepareIssueWrite) before its deploy,
 // dependency, rank and owner locks; an approved call holds it in a separate guard transaction
-// around its canonical write route (api.callApprovedRow). A deploy write takes its program's
+// around its canonical write route (core.callApprovedRow). A deploy write takes its program's
 // lock first in its own transaction (delivery.RecordDeploy, delivery.RecordProductionDeploys);
 // a close takes it after a reversal's reviewed writes' lock. An issue's PATCH of a status or a
 // parent takes its project's proven-sessions lock, shared, after a reversal's reviewed writes'
 // lock, and a write of the setting takes it exclusive first in its transaction
-// (api.lockProvenSessions). An issue's create
+// (access.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
-// after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks).
+// after those and before their dependency, rank and owner locks (core.lockGitHubIssueLinks).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{

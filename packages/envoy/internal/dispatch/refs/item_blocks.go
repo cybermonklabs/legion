@@ -301,7 +301,7 @@ func itemBodySource(kind ItemKind, body string, origins text.Origins, located []
 // transaction:
 //
 //   - the block index, which the caller indexes again from the empty body, planned in its read
-//     phase (api's clearDeletedPostBody, planItemWrite): the empty body splits into no block, so
+//     phase (api's clearDeletedPostBody, PlanItemWrite): the empty body splits into no block, so
 //     each block's position is nulled, removed_at is stamped, a null text is written at the new
 //     revision for a kind that records one, and each block mention goes (PlanItemIndex,
 //     ItemIndexing.Queue).
@@ -556,7 +556,7 @@ func PlanItemIndex(
 // links located's mentions write. For binds it to each new item it indexes. It lets a write plan
 // that body before its transaction takes a transaction id, rather than read and index the item
 // after its insert (IndexItem): a write holds its transaction id only for its database
-// statements. Its caller is the api piece's createStoredMessage (api/messages.go), which plans
+// statements. Its caller is the api piece's CreateStoredMessage (api/core/messages.go), which plans
 // the body of a direct message that has a fresh id and answers no message, and binds the plan to
 // the message's id and created_at in its write's batch.
 type NewItemPlan struct {
@@ -865,7 +865,7 @@ type raisedItem struct {
 // reply's comment list and marks the reply with it. A reply carries the text of the block it
 // answers, and whether it is removed, read from these rows (ReplyBlocks): a block of the comment
 // it answers, or a part of the ask it was asked under. The list's validator stands on that
-// watermark (api's readCommentListBasis), and the triggers that mark a comment watch comments,
+// watermark (api's ReadCommentListBasis), and the triggers that mark a comment watch comments,
 // comment_mentions and comment_deliveries, none of which an index of an item's blocks writes. The
 // block-index reconciliation (IndexOwedItemBlocks) and a re-index under this build's grammar
 // (ReindexOwed, ReindexScopeSource) write an item's blocks with no event and no row of those tables, so without

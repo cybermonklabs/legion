@@ -373,7 +373,7 @@ func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing
 }
 
 // whoami answers 503 EVENT_HEAD_UNAVAILABLE only while no event id is proven final yet
-// (api.ErrEventHeadUnproven), the one answer the page asks again for without limit, since it ends
+// (access.ErrEventHeadUnproven), the one answer the page asks again for without limit, since it ends
 // on its own once the open event insert does. The same error wrapped is answered the same, and a
 // failed read is EVENT_HEAD_READ_FAILED.
 func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) {

@@ -16,7 +16,7 @@
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
 // ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
-// (api.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
+// (usecases.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
 // (graphcensus.BackfillObjects) nor that repair acts on a seeded row. No block ask names its issue's
 // spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
 // and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed

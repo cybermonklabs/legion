@@ -177,7 +177,7 @@ type Located struct {
 	Offset int
 	// InCode says the reference sits in a code context - a fenced code block, an indented code
 	// block or a code span, the three codeRanges reads - where it names nobody: a party
-	// reference there is delivered to no one and joins no party set (api.commentPartiesOf), and
+	// reference there is delivered to no one and joins no party set (core.commentPartiesOf), and
 	// a reference the text writes bare there is held by no index, since the text shows the key
 	// rather than writing the reference (Address, Indexed, which every indexer reads its scan
 	// through).
@@ -216,7 +216,7 @@ func Refs(located []Located) []Ref {
 // names its target wherever it stands. Server indexers read their scans through
 // refs.Reader.Mentions. The seed scans addresses only, all of which this rule keeps.
 // What still reads the whole scan is delivery, which tells a party in code from one in prose by
-// the fact itself (api.commentPartiesOf), and the readers of a text that index nothing:
+// the fact itself (core.commentPartiesOf), and the readers of a text that index nothing:
 // Extract, ExtractAt and mentions.Mentions answer every reference,
 // marked.
 //
@@ -773,7 +773,7 @@ func parseDispatch(value string) (Ref, bool) {
 // a role or a person, the three kinds parseDispatch reads out of `agent/<session id>`,
 // `role/<token>` and `person/<login>`. A party is a reader, so the graph keys no node for one
 // (refs.TargetOf) and a comment's delivering parties are read out of these alone
-// (api.commentPartiesOf). Its twin on the web is isPartyRoute in `party-references.ts`.
+// (core.commentPartiesOf). Its twin on the web is isPartyRoute in `party-references.ts`.
 func (r Ref) IsParty() bool {
 	return r.Kind == "session" || r.Kind == "role" || r.Kind == "person"
 }

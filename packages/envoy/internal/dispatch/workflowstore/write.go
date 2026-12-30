@@ -53,7 +53,7 @@ var (
 
 // RunsChannel is the Postgres notification channel a write of a run signals its issue on, with the
 // issue's key as its payload. The rows a run's write appends carry no source event (NoEvent), and
-// the run's own event is the route's (`step.recorded`, api/steps.go), so inside Dispatch a run
+// the run's own event is the route's (`step.recorded`, api/issues/steps.go), so inside Dispatch a run
 // write is heard here: the live hub listens on this channel to mark an open view of the issue's
 // Legion state owed, whose body carries the count IssueRunsRevision reads, and the Legion facts
 // consumer listens on it to compute the issue's stored row again, since a run of a step of a role

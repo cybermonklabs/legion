@@ -209,7 +209,7 @@ func (s *Server) markInboxReadUnder(
 // has committed.
 //
 // This comment is where the Inbox's read-mark lock order is written down. putThreadRead
-// (api/replies.go), the dismiss route (api/inbox_dismiss.go), the lock statements above and the
+// (api/inbox/replies.go), the dismiss route (api/inbox/inbox_dismiss.go), the lock statements above and the
 // race tests point here rather than saying it again.
 //
 // The order is the person's marks lock, then owner, then the root of every Agent thread a
@@ -226,16 +226,16 @@ func (s *Server) markInboxReadUnder(
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
 //  2. the root message of every Agent thread a dismissal writes a mark for, `for update`, in
-//     ascending id order (inboxDismissLockAgentRoots, api/inbox_dismiss.go), which the version
+//     ascending id order (inboxDismissLockAgentRoots, api/inbox/inbox_dismiss.go), which the version
 //     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
 //     writes any mark;
 //  3. the caller's user_threads rows, `for no key update`, in ascending thread_id order
 //     (inboxReadLockThreads), which the update that follows re-locks;
 //  4. the caller's own user_agent_thread_dismissed rows, `for no key update`, in ascending
-//     message_id order (inboxDismissLockAgentThreads, api/inbox_dismiss.go), which the insert
+//     message_id order (inboxDismissLockAgentThreads, api/inbox/inbox_dismiss.go), which the insert
 //     or the delete that follows re-locks;
 //  5. the caller's dead user_agent_reply_read rows, `for no key update`, in ascending reply_id
-//     order, which the same statement deletes (pruneAgentReplies, api/state.go); the other
+//     order, which the same statement deletes (pruneAgentReplies, api/inbox/state.go); the other
 //     writer of that table, putUserAgentState, takes them in that order too;
 //  6. the project of every row that update moved, through LockOwners, in sorted key order and
 //     before the first append.
@@ -253,7 +253,7 @@ func (s *Server) markInboxReadUnder(
 // PUT /api/v1/me/threads/{id}/read is ordered against this transaction by the owner alone, as an
 // ordinary writer is (below), and not by this list: it takes its one thread's owner lock
 // exclusively and then, before its own update, the project its event names (putThreadRead,
-// api/replies.go), which is steps 3 and 6 in the opposite order. The two never cross on it,
+// api/inbox/replies.go), which is steps 3 and 6 in the opposite order. The two never cross on it,
 // because this transaction holds a caller's row only while it holds that row's owner in shared
 // mode, and that exclusive lock conflicts with the shared one: whichever of the two reaches the
 // owner second waits there holding neither the row nor the project. A shared lock there would
@@ -347,7 +347,7 @@ func (s *Server) markInboxReadUnder(
 // so an assertion that races either runs wholly before it, and is retracted with the rest, or
 // wholly after it, and reads the document retired or the check gone, and is refused.
 //
-// A run of the command bar (api/going.go) owns no issue and no document, so none of its writes
+// A run of the command bar (api/going/going.go) owns no issue and no document, so none of its writes
 // takes an owner lock. Its record (recordGoingRequest) writes the run's interaction node, its
 // author's node and their tuples in one graphstore.Write, and only then the going_requests row
 // that projects the node. A frame of a run takes the run's interaction graph_nodes row

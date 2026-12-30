@@ -261,8 +261,8 @@ func commentsShadow(cut string) string {
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
 // message.answered for a reply) began at or before the cut. A message's created_at is the
-// creating transaction's now(), read before its insert (api/messages.go, message_delivery.go) or
-// its column's default (api/broadcasts.go), the very value that transaction's event takes, so
+// creating transaction's now(), read before its insert (api/core/messages.go, message_delivery.go) or
+// its column's default (api/conversations/broadcasts.go), the very value that transaction's event takes, so
 // the row's created_at is that event's.
 //   - body: the body at the cut by the one-clock rule (postBodyAtCut). Only an issue message is
 //     edited or deleted (beginMessageCorrection). Its events are read by the message's id in
@@ -317,7 +317,7 @@ func messagesShadow(cut string) string {
 // dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
 // (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply), read
 // by the comment's id through events_comment_receipts, or by the creating event of the reply that
-// answered it at the cut (state sent, as the callback writes it, api/comment_delivery.go). The
+// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery.go). The
 // receipt of a mention kept for a role with no holder names no session, and the reply that answers
 // it writes its author's on the row with no receipt, so from the reply on, the session is the
 // row's where the receipt names none. The columns its send wrote with that state (envelope_id,

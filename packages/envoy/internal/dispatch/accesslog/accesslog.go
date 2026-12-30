@@ -249,17 +249,17 @@ func (rec *recorder) log() *slog.Logger {
 // operator can split its elapsed_ms: its database statements, as db_ms and db_calls (the store's
 // pool tracer adds each statement's time from its send to its end, and how many it sent), its
 // waits for a pooled connection, as db_wait_ms (that tracer again), its reads of the listener's
-// session list, as roster_wait_ms (api's readRouteRoster), the waits of its since reads for a
-// safe horizon of the event log, as horizon_wait_ms (api's sinceHorizon, so not the wait of a live
+// session list, as roster_wait_ms (api's ReadRouteRoster), the waits of its since reads for a
+// safe horizon of the event log, as horizon_wait_ms (api's SinceHorizon, so not the wait of a live
 // socket's first subscription), and its requests to GitHub, as github_calls (GitHubTransport).
 // horizon_wait_ms overlaps db_ms and db_wait_ms: a request that starts an
 // observation of the horizon is charged that observation's statements and its wait for a connection
 // there too. They add through the request's context (TimingOf), so work run
 // on another context - the server's lifetime, a background worker's, a context Detached masks -
 // adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
-// the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
+// the stored copy (api's ReadRouteRoster), the work a request hands to the background, which is a
 // broadcast's delivery, a question's answering run and the store of display trees (api's
-// detachedFrom, each on a context that masks the request's line), and a websocket's credential
+// DetachedFrom, each on a context that masks the request's line), and a websocket's credential
 // checks of its caller, once a second (api's whileCallerResolves, api.Deps.CredentialCheck). Each
 // add is atomic: statements a request runs side by side each add their own time, so db_ms can
 // pass elapsed_ms.
@@ -756,7 +756,7 @@ func NoteToken(ctx context.Context, kind, id, tokenID string) {
 // one (ciphertoken.Caller.ActingSession, core.BrokerTokenActor). When session is non-empty, the
 // access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
 // Shares charges the session, while Caller keeps returning (KindBrokerToken, writer) until a later
-// Note replaces the caller (as bearerSessionActor does on writes), so search_records keeps holding
+// Note replaces the caller (as BearerSessionActor does on writes), so search_records keeps holding
 // a broker token's search to the person it acts for. When session is empty, the line keeps
 // caller_kind=broker-token caller=<writer> and Shares charges the line's address.
 func NoteBrokerToken(ctx context.Context, writer, session string) {
@@ -1204,7 +1204,7 @@ func NoteRefusal(w http.ResponseWriter, name string) {
 }
 
 // NoteAdvancesForm records on ctx's request's line the form of an issue list's advances filter, as
-// advances_form, from what the listing read of it (api's parseAdvancesFilter): priorities, how many
+// advances_form, from what the listing read of it (api's ParseAdvancesFilter): priorities, how many
 // distinct priority ids it names, and keyword, whether it names none or any. One id alone is one,
 // the list of one priority; none, any or both, with no id, are keyword; any other set, two ids or
 // an id beside a keyword, is several; a filter that names nothing names no form. It takes no id, so
@@ -1529,7 +1529,7 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
 // request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
 // once its parts are done. A writer this package did not wrap, or one that hides what it wraps
-// (api.keyedAnswer, whose answer a key keeps), reports false. A streamed listing that ends the
+// (api.KeyedAnswer, whose answer a key keeps), reports false. A streamed listing that ends the
 // body it has begun when its client closes panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
