@@ -92,8 +92,6 @@ const pgCollisionStep = `p=0
 while [ "$p" -lt $(($1 - 1)) ]; do : & p=$!; wait "$p"; done
 echo "$p"`
 
-// What the starter says while it waits, a marker of the fixture's own, so that the case does not
-// read the launcher's log prefix.
 const pgCollisionWaiting = "collision-starter-waiting"
 
 const pgCollisionPSQL = `#!/bin/sh
@@ -124,23 +122,22 @@ type pgCollisionPlan struct {
 }
 
 type pgCollisionReply struct {
-	Error   string        `json:",omitempty"`
-	Planted []int         `json:",omitempty"`
-	Wrapped string        `json:",omitempty"`
-	Phases  string        `json:",omitempty"`
-	At      int           `json:",omitempty"`
-	Backend int           `json:",omitempty"`
-	Exit    int           `json:",omitempty"`
-	Stderr  string        `json:",omitempty"`
-	Started string        `json:",omitempty"`
-	Log     string        `json:",omitempty"`
-	Watched bool          `json:",omitempty"`
-	Held    []int         `json:",omitempty"`
-	Kept    []int         `json:",omitempty"`
-	Alive   []int         `json:",omitempty"`
-	Elapsed time.Duration `json:",omitempty"`
-	// The bound a test database command outlived, from the typed timeout the launcher returns.
-	TimedOut string `json:",omitempty"`
+	Error    string        `json:",omitempty"`
+	Planted  []int         `json:",omitempty"`
+	Wrapped  string        `json:",omitempty"`
+	Phases   string        `json:",omitempty"`
+	At       int           `json:",omitempty"`
+	Backend  int           `json:",omitempty"`
+	Exit     int           `json:",omitempty"`
+	Stderr   string        `json:",omitempty"`
+	Started  string        `json:",omitempty"`
+	Log      string        `json:",omitempty"`
+	Watched  bool          `json:",omitempty"`
+	Held     []int         `json:",omitempty"`
+	Kept     []int         `json:",omitempty"`
+	Alive    []int         `json:",omitempty"`
+	Elapsed  time.Duration `json:",omitempty"`
+	TimedOut string        `json:",omitempty"`
 }
 
 //nolint:paralleltest // its stage starts and ends 64,000 threads, and gVisor makes each under one lock of the whole sandbox (TaskSet.mu) that every fork also takes, so a parallel test's 5 s reset bound can run out while it runs.
@@ -167,9 +164,6 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 	dir, log := testPGDir(rolesDir), testPGLog(rolesDir)
 	dsn := fmt.Sprintf("postgres://legion_test@/legion_test?host=%s&port=5432", url.QueryEscape(filepath.Join(dir, pgDiskSocketDirName())))
 	env = append(env, TestPGVariable+"="+dsn, testPGDirVariable+"="+dir, testPGLogVariable+"="+log)
-	// Under Bazel the stage starts the cluster Bazel built, as the disk rig does, so the case's
-	// bound holds the planted trials and not an initdb. Outside Bazel TEST_SRCDIR is unset,
-	// unpackCluster returns at once, and the stage's own ensure makes the cluster.
 	superuser, err := exec.Command("id", "-un").Output()
 	if err != nil {
 		t.Fatalf("id -un: %v", err)
@@ -188,8 +182,6 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The user the script grants to is the one its DSN names, and the grant the trial plants is
-	// the one the script declares.
 	grantee, _ := scriptPGDSNNames(t)
 	encoded, err := json.Marshal(pgCollisionPlan{
 		Self: self, Script: link, Starter: starter, Gates: t.TempDir(), RolesDir: rolesDir,
@@ -233,14 +225,10 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 		if killed.ran {
 			return ""
 		}
-		// Signal first: the namespace's processes all end with its leader, and a slow scan of
-		// /proc must not spend the cleanup bound before the signal.
 		if err := stage.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return fmt.Sprintf("; the kill failed: %v", err)
 		}
 		killed.ran = true
-		// The scan runs beside the reap: /proc under this sandbox can take longer than the cleanup
-		// bound, and a list that is not in by the deadline is incomplete evidence, not a wait.
 		listed := make(chan pgListing, 1)
 		killed.listed = listed
 		go func() {
@@ -307,8 +295,6 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 		return reply
 	}
 	ready := read(t, "starting the server, planting the role's groups and wrapping its PID numbers")
-	// The namespace's processes all end with its leader, so a list taken after the kill races their
-	// end; this one, taken while they run, says what the confirmation must find gone.
 	killed.started, killed.census = pgProcessTree(stage.Process.Pid)
 	t.Logf("the role's namespace holds process groups %v; the stage %s, and leads %d processes; its phases: %s",
 		ready.Planted, ready.Wrapped, len(killed.started), ready.Phases)
@@ -331,8 +317,6 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 				t.Fatalf("reset at grant PID %d returned %q and logged %d fresh connections, want exit 0 and one retry after %s\n%s",
 					reply.At, reply.Started, retries, refused, reply.Log)
 			}
-			// The check's own connection is a new server process in the stage's wrapped namespace, so
-			// gVisor can refuse it as well; the rig's psql helper runs it again only then.
 			var answer, said strings.Builder
 			err := runPGDiskPSQL(ctx, filepath.Join(pgDiskServerBin(t), "psql"), &answer, &said,
 				"-X", "-w", "-tAq", "-c", "select current_database(), has_schema_privilege('legion_test', 'pg_toast', 'usage')", dsn)
@@ -516,7 +500,6 @@ func pgCollisionStage() {
 		os.Exit(1)
 	}
 	var plan pgCollisionPlan
-	// What each phase of the stage costs, for a case whose bound must hold them all.
 	var phases []string
 	since := time.Now()
 	mark := func(name string) {
@@ -703,9 +686,6 @@ func pgCollisionGrant(plan pgCollisionPlan, env []string, targets []int, trial i
 	return pgCollisionMarked(plan, mark, reply)
 }
 
-// pgCollisionConnect connects as the disk rig's own clients do, through pgDiskRig.psql, whose
-// psqlPath is the trial's wrapper: the rig runs one program with the stage's own environment, so
-// the wrapper, not env(1), carries the gate's parameters.
 func pgCollisionConnect(plan pgCollisionPlan, dsn string, target, trial int) (pgCollisionReply, error) {
 	const sql = "select pg_backend_pid()"
 	_, wrapper, mark, err := pgCollisionWrap(plan, []int{target}, trial, sql)
@@ -726,9 +706,6 @@ func pgCollisionConnect(plan pgCollisionPlan, dsn string, target, trial int) (pg
 	return pgCollisionMarked(plan, mark, reply)
 }
 
-// pgCollisionWrap writes the psql wrapper that positions the stage's next PID at the first target
-// above its own, once per trial, and returns its parameters, the program that carries them to it
-// and the trial's mark file.
 func pgCollisionWrap(plan pgCollisionPlan, targets []int, trial int, sql string) (vars []string, wrapper, mark string, err error) {
 	gate := filepath.Join(plan.Gates, "psql")
 	if err := testexec.WriteFile(gate, []byte(pgCollisionPSQL), 0o755); err != nil {
@@ -744,8 +721,6 @@ func pgCollisionWrap(plan pgCollisionPlan, targets []int, trial int, sql string)
 		"PG_COLLISION_SQL=" + sql,
 		"PG_COLLISION_PIDS=" + strings.Join(pids, " "),
 		"PG_COLLISION_MARK=" + mark,
-		// The gate reads the server's log through a key of its own: the production one is the
-		// script's to read.
 		"PG_COLLISION_LOG=" + testPGLog(plan.RolesDir),
 	}
 	var script strings.Builder
@@ -924,8 +899,6 @@ type pgProc struct {
 
 func (p pgProc) String() string { return strconv.Itoa(p.pid) + " " + p.comm + " " + p.mnt }
 
-// pgProcessGone tells a read of a process that has ended from one that failed for another reason:
-// a process that is gone is no process left, while any other failure is evidence the case lacks.
 func pgProcessGone(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH)
 }
@@ -958,8 +931,6 @@ func pgReadMnt(pid int) (string, error) {
 	if pgProcessGone(err) {
 		return "gone", nil
 	}
-	// A process that has ended keeps its /proc entry until it is reaped, and this sandbox refuses
-	// its namespace links from then on: that is a process that has gone, not a read it refused.
 	if _, _, state, ok, ended := pgReadProc(pid); ended == nil && (!ok || state == "Z" || state == "X") {
 		return "ended", nil
 	}
@@ -1074,8 +1045,6 @@ func pgUnread(unread []string) error {
 	return fmt.Errorf("%d entries of /proc could not be read, so one of them may still be a process of the stage: %s", len(unread), strings.Join(unread, "; "))
 }
 
-// pgRunningBefore lists what still runs, within the deadline: a scan that the deadline passes is
-// evidence the case lacks, and no scan starts after it.
 func pgRunningBefore(procs []pgProc, mnt string, deadline time.Time) ([]pgProc, error) {
 	if !time.Now().Before(deadline) {
 		return nil, fmt.Errorf("the cleanup deadline passed before a list of the processes that still ran could start")
@@ -1148,7 +1117,6 @@ func (k *pgKill) collect(deadline time.Time) {
 	case listing := <-k.listed:
 		k.tree, k.scan = listing.tree, listing.err
 	default:
-		// A list that is in takes the deadline's place, which a single select would decide by coin.
 		select {
 		case listing := <-k.listed:
 			k.tree, k.scan = listing.tree, listing.err

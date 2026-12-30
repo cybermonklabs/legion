@@ -27,13 +27,6 @@ const launcherScratchMount = "LAUNCHER_TEST_SCRATCH_MOUNT"
 
 const launcherIPCProbeEnv = "LAUNCHER_TEST_IPC_PROBE"
 
-// launcherScratchAttr clones the process that runs the package's tests. It takes an IPC namespace
-// of its own because PostgreSQL keys a cluster's shared memory segment by the device and inode
-// numbers of its data directory, and writes both into the segment's header: under gVisor a freed
-// device minor is handed out again at once and each new memory filesystem starts its inode numbers
-// near 1, so two test processes' data directories can carry the same pair. A segment one process
-// left behind then matches another's cluster, and its server stops with "pre-existing shared memory
-// block ... is still in use" while the first process is attached to it.
 func launcherScratchAttr(uid, gid int) *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{
 		Cloneflags:  unix.CLONE_NEWUSER | unix.CLONE_NEWNS | unix.CLONE_NEWIPC,
@@ -86,8 +79,6 @@ const (
 	launcherSegmentSeen = "visible"
 )
 
-// reportLauncherIPC runs in a child cloned with launcherScratchAttr. It says which IPC namespace it
-// is in, and whether the shared memory segment whose identifier it was given is one it can read.
 func reportLauncherIPC() {
 	own, err := os.Readlink("/proc/self/ns/ipc")
 	if err != nil {

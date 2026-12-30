@@ -189,9 +189,6 @@ func requirePGDiskBy(ctx context.Context, t *testing.T, script string) []string 
 		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
 	var said strings.Builder
-	// A refused start runs no child, so an attempt that gVisor refuses writes nothing: the attempts
-	// share this buffer. procgroup.Configure gives the check its own process group, which the case's
-	// deadline kills whole, and that group start is itself what gVisor can refuse here.
 	check, err := procgroup.StartFresh(func() *exec.Cmd {
 		check := exec.CommandContext(ctx, script, "check")
 		procgroup.Configure(check)
@@ -214,7 +211,6 @@ func requirePGDiskBy(ctx context.Context, t *testing.T, script string) []string 
 	return env
 }
 
-// pgDiskScriptPath finds the script without a test's help, for a helper the package builds once.
 func pgDiskScriptPath() string {
 	script, err := filepath.Abs(filepath.Join("..", "..", "docker", testPGProgram))
 	if err != nil {
@@ -310,9 +306,6 @@ func (r *pgDiskRig) psql(sql string, connection ...string) (string, error) {
 
 var pgDiskClosedConnection = regexp.MustCompile(`^psql: error: connection to server .* failed: server closed the connection unexpectedly$`)
 
-// The rig's connection and the script's follow one rule, so the rig makes as many attempts at an
-// initial connection it loses as the script declares for psql, and writes one line for each fresh
-// connection it makes.
 var pgDiskPSQLAttempts = sync.OnceValue(func() int {
 	limit, err := scriptPGDeclaredLimit(pgDiskScriptPath(), "psql_tries")
 	if err != nil {
@@ -439,8 +432,6 @@ func (r *pgDiskRig) sockets() string { return filepath.Join(r.dir, pgDiskSocketD
 
 func (r *pgDiskRig) data() string { return filepath.Join(r.dir, pgDiskDataDirName()) }
 
-// The rig and the script name the cluster's directory and its sockets the same, and read a server
-// that does not answer the same number of times, so all three come from the script's declarations.
 var pgDiskDataDirName = sync.OnceValue(func() string {
 	name, err := scriptPGAssignment(pgDiskScriptPath(), "data_name")
 	if err != nil {

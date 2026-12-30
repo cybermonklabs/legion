@@ -2,7 +2,6 @@
 set -eu
 
 name=legion-testpg
-# Every name, limit and message a test follows is declared here, once, and used by name below.
 data_name=data
 socket_dir_name=sockets
 timing_file=services-start.jsonl
@@ -33,8 +32,6 @@ superuser=$(id -un)
 
 max_connections=1143
 
-# Writes one of the formats declared above. Every use goes through it, so the rule that a format
-# must be a literal is answered once, here.
 say() {
 	format=$1
 	shift
@@ -190,8 +187,6 @@ serving() {
 	[ "$(PGCONNECT_TIMEOUT=5 psql_retry -X -w -tAq "$LEGION_TEST_PG_DSN" -c "$serving_sql" 2> /dev/null)" = t ]
 }
 
-# Prints what the server log gained from byte $1 to byte $2, less a first line that began before $1:
-# it reads from the byte before $1 and drops through the first newline.
 log_window() {
 	if [ "$1" -eq 0 ]; then
 		head -c "$2" -- "$log" 2> /dev/null
@@ -208,10 +203,8 @@ probe() {
 		pg_isready -q -h "$probe_host" -p "$port" || probe_status=$?
 		[ "$probe_status" -eq 2 ] && [ "$probe_attempt" -lt "$probe_tries" ] || return "$probe_status"
 		after=$(stat -c %s -- "$log" 2> /dev/null) || return "$probe_status"
-		# The probe sends no statement, so a concurrent log write can only add or miss a probe.
 		[ "$after" -ge "$before" ] || before=0
 		[ "$after" -gt "$before" ] || return "$probe_status"
-		# Only whole lines count: a line still being written when the size was read is not one yet.
 		complete=$(log_window "$before" "$after" | wc -l)
 		log_window "$before" "$after" | head -n "$complete" |
 			grep -Eq '^.* \[[0-9]*\] FATAL:  setsid\(\) failed: Operation not permitted$' ||
@@ -238,10 +231,6 @@ ours() {
 
 holders() {
 	target=$(cd "$1" 2> /dev/null && pwd -P) || return 1
-	# One find reads the current directory of every process: a readlink of its own for each entry
-	# of /proc is a process of its own, and a pod running tests holds hundreds of entries, which
-	# this walk then pays for again every second while a reset waits. A find that prints nothing,
-	# as one without -printf does, leaves the walk to readlink.
 	links=$(find /proc -mindepth 2 -maxdepth 2 -name cwd -printf '%h %l\n' 2> /dev/null)
 	if [ -z "$links" ]; then
 		links=$(for entry in /proc/[0-9]*; do
@@ -249,7 +238,6 @@ holders() {
 			printf '%s %s\n' "$entry" "$cwd"
 		done)
 	fi
-	# The loop reads a here-document, not a pipe, so its return and $holder are the function's.
 	while IFS=' ' read -r entry cwd; do
 		pid=${entry#/proc/}
 		case $pid in '' | *[!0-9]*) continue ;; esac

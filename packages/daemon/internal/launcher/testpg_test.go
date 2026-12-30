@@ -292,17 +292,12 @@ func TestTheGuardHoldsATestDatabaseChildWhileItRunsAndForgetsItOnceItsWaitHasRea
 }
 
 const (
-	scriptPGClosed = `psql: error: connection to server at "127.0.0.1", port 5433 failed: server closed the connection unexpectedly`
-	// What psql prints when the server closes the connection: the line the script matches and the
-	// two lines that follow it, which must reach the step's own destination with it.
+	scriptPGClosed      = `psql: error: connection to server at "127.0.0.1", port 5433 failed: server closed the connection unexpectedly`
 	scriptPGClosedWhole = scriptPGClosed + "\n\tThis probably means the server terminated abnormally\n\tbefore or while processing the request."
 	scriptPGFATAL       = "2026-01-01 00:00:00 UTC [42] FATAL:  setsid() failed: Operation not permitted"
 	scriptPGCtl         = "pg_ctl: could not start server due to setsid() failure: Operation not permitted"
 )
 
-// The script declares each name, limit and message once, at its top, and a test reads the
-// declaration rather than restating it. A name assigned nowhere, or more than once, is an error:
-// a test that followed the wrong assignment would check nothing the script does.
 func scriptPGAssignment(path, name string) (string, error) {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -314,8 +309,6 @@ func scriptPGAssignment(path, name string) (string, error) {
 		if !ok {
 			continue
 		}
-		// A declaration is a top-level assignment, quoted where it holds spaces, and its formats
-		// are written for printf, which reads \n itself.
 		if len(value) > 1 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
 			value = value[1 : len(value)-1]
 		}
@@ -327,8 +320,6 @@ func scriptPGAssignment(path, name string) (string, error) {
 	return found[0], nil
 }
 
-// scriptPGDeclaredLimit reads a declared count without a test's help, for a helper the package
-// builds once.
 func scriptPGDeclaredLimit(path, name string) (int, error) {
 	declared, err := scriptPGAssignment(path, name)
 	if err != nil {
@@ -350,7 +341,6 @@ func scriptPGDeclared(t *testing.T, name string) string {
 	return declared
 }
 
-// scriptPGLimit reads a declared count, such as how many attempts a step makes.
 func scriptPGLimit(t *testing.T, name string) int {
 	t.Helper()
 	limit, err := scriptPGDeclaredLimit(pgDiskScript(t), name)
@@ -360,8 +350,6 @@ func scriptPGLimit(t *testing.T, name string) int {
 	return limit
 }
 
-// scriptPGSays renders a declared message. Every placeholder of the script's formats is %s, so a
-// count passed here is written as the shell writes it.
 func scriptPGSays(t *testing.T, name string, args ...any) string {
 	t.Helper()
 	for i, arg := range args {
@@ -376,7 +364,6 @@ type scriptPGFixture struct {
 	dir, bin, log, data, script string
 }
 
-// The user and the database the script works on are the ones its DSN names.
 func scriptPGDSNNames(t *testing.T) (user, database string) {
 	t.Helper()
 	parsed, err := url.Parse(TestPGDSN)
@@ -399,9 +386,6 @@ func newScriptPGFixture(t *testing.T) scriptPGFixture {
 	if err := os.WriteFile(filepath.Join(r.data, "PG_VERSION"), []byte("18\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Each fake selects on the SQL the script declares, and keeps its counters and markers in the
-	// fixture's own directory and log, which the run passes it: the production keys are the
-	// script's to read, not a fake's to spell.
 	r.fake(t, "psql", `
 for sql do :; done
 case $sql in
@@ -447,8 +431,6 @@ if [ "$attempt" -le "$START_FAILURES" ]; then
   exit "$START_STATUS"
 fi
 `)
-	// The script's waits are for a server, which no row here runs: a fake sleep keeps a row's real
-	// time off the run's own bound and records every wait the script asks for.
 	r.fake(t, "sleep", `
 for seconds do :; done
 count sleep
@@ -488,7 +470,6 @@ func (r scriptPGFixture) run(t *testing.T, directGrant bool, command string, env
 	cmd.Env = mergeEnv(os.Environ(), append([]string{
 		"PATH=" + r.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"PGBIN=" + r.bin, TestPGVariable + "=" + TestPGDSN, testPGDirVariable + "=" + r.dir, testPGLogVariable + "=" + r.log,
-		// The fakes' own keys, so that no fake spells a production one.
 		"FIXTURE_DIR=" + r.dir, "FIXTURE_LOG=" + r.log,
 		"SERVING_SQL=" + scriptPGDeclared(t, "serving_sql"),
 		"GRANT_SQL=" + scriptPGSays(t, "grant_sql_format", user),
@@ -528,15 +509,11 @@ func (r scriptPGFixture) serverLog(t *testing.T) string {
 	return string(b)
 }
 
-// How many attempts a row refuses, where the script's own declaration decides it: every attempt
-// up to the limit, which then answers, or one more than the limit, which exhausts it.
 const (
 	scriptPGLastAllowed = -1
 	scriptPGEveryOne    = -2
 )
 
-// longestLiteral is the longest run of literal text in a format: what identifies its lines in a
-// log without restating the words around them.
 var formatVerb = regexp.MustCompile(`%[-+ #0-9.*]*[a-zA-Z]`)
 
 func longestLiteral(format string) string {
@@ -554,8 +531,6 @@ func scriptPGMarker(t *testing.T, name string) string {
 	return longestLiteral(scriptPGDeclared(t, name))
 }
 
-// assertScriptPGRetries checks a step's retry lines: one for each attempt after the first, each
-// rendered from the declaration the script writes it from.
 func assertScriptPGRetries(t *testing.T, log, format string, n int, line func(attempt int) string) {
 	t.Helper()
 	if got := strings.Count(log, scriptPGMarker(t, format)); got != n {
@@ -623,7 +598,6 @@ func TestTheTestDatabaseScriptFinishesEnsureAfterTheTemplateGrantConnectionClose
 		t.Errorf("ensure exit %d:\n%s\nserver log:\n%s", code, out, log)
 	}
 	r.attempts(t, "grant", 2)
-	// The server answers at the first check after the start, so ensure waits for no second one.
 	r.attempts(t, "sleep", 0)
 	assertScriptPGRetries(t, log, "psql_retry_format", 1, func(attempt int) string {
 		return scriptPGSays(t, "psql_retry_format", testPGProgram, r.log, attempt, scriptPGLimit(t, "psql_tries"))
@@ -643,7 +617,6 @@ func TestTheTestDatabaseScriptChecksServingAgainBeforeStarting(t *testing.T) {
 	r.attempts(t, "serving", 2)
 	r.attempts(t, "ready", 0)
 	r.attempts(t, "start", 0)
-	// A server that already serves is found at the first check, so ensure waits for none.
 	r.attempts(t, "sleep", 0)
 	for _, line := range strings.Split(scriptPGClosedWhole, "\n") {
 		if strings.Contains(out, line) {
@@ -724,8 +697,6 @@ func TestTheTestDatabaseScriptAsksAServerThatLeftItsPIDFileAgainAfterANewRefusal
 			limit := scriptPGLimit(t, "probe_tries")
 			ready, retries, lastRetries := tc.ready, tc.retries, tc.lastRetries
 			if tc.ready == scriptPGEveryOne {
-				// Both callers of the probe, listening and answering, use every attempt the
-				// script allows, and each ends with a line naming the last of them.
 				ready, retries, lastRetries = 2*limit, 2*(limit-1), 2
 			}
 			r.attempts(t, "ready", ready)
@@ -821,8 +792,6 @@ func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the PID pg_ctl recorded, %q: %v", pids, err)
 			}
-			// One record for each phase the script names, whatever order the fields are written
-			// in, each naming the process pg_ctl started.
 			seen := map[string]int{}
 			for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 				var record map[string]any
