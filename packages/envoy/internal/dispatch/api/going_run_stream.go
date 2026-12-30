@@ -392,9 +392,6 @@ func (s *server) readableGoingFrames(r *http.Request, admitted model.Actor, run 
 				return nil, false, err
 			}
 		}
-		if sight.Listed && frames[at].WordsThroughout() {
-			continue
-		}
 		if texts[at], err = core.GoingFrameWords(frames[at].Data); err != nil {
 			return nil, false, err
 		}

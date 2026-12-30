@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -203,6 +204,26 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 	slices.Sort(seen)
 	slices.Sort(mentioned)
 	return seen, mentioned, nil
+}
+
+func (s *Server) readNames(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) (read, mentioned []string, err error) {
+	answered, returned, addressed := goingNamesIn(string(answer)), goingIdentityNames(path, answer), goingNamesIn(path)
+	seen, unseen, err := s.namesSeen(ctx, reader, slices.Concat(goingNamesIn(query.Encode()), answered, returned, addressed), before)
+	if err != nil {
+		return nil, nil, err
+	}
+	held := func(name string) bool {
+		_, sees := slices.BinarySearch(seen, name)
+		_, lost := slices.BinarySearch(unseen, name)
+		return sees || lost
+	}
+	read = slices.Concat(seen, slices.DeleteFunc(slices.Concat(returned, addressed), func(name string) bool { return !held(name) }))
+	mentioned = slices.DeleteFunc(unseen, func(name string) bool {
+		_, found := slices.BinarySearch(answered, name)
+		_, identity := slices.BinarySearch(returned, name)
+		return !found || identity
+	})
+	return read, mentioned, nil
 }
 
 func (b *PlanBackend) InputsHidden(ctx context.Context, run string) (bool, error) {

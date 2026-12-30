@@ -287,8 +287,11 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 			}
 			reply := "The ferry work waits for " + named + "."
 			events := []string{"call Read " + named, "reply " + reply}
-			if !sees && name == "was made from a hidden project" {
+			switch {
+			case !sees && name == "was made from a hidden project":
 				reply, events = core.GoingWordsHiddenForTest, []string{"replace true", "reply " + core.GoingWordsHiddenForTest}
+			case !sees && name == "names a hidden issue":
+				reply, events = "", nil
 			}
 			events = append(events, "end failed")
 			if sees {

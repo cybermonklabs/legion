@@ -193,7 +193,7 @@ func ConversationOf(ctx context.Context, q store.Queryer, id, login string) (Con
 	}
 	rows, err = q.Query(ctx, `
 		select run_id::text, step, kind, note, created_at from going_run_steps
-		where run_id = any($1::uuid[]) order by run_id, step
+		where run_id = any($1::uuid[]) and step > 0 order by run_id, step
 	`, ids)
 	if err != nil {
 		return Conversation{}, nil, fmt.Errorf("read the steps of conversation %s: %w", id, err)

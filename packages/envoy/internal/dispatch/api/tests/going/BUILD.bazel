@@ -60,6 +60,7 @@ go_test(
         "going_run_lost_words_test.go",
         "going_run_owner_test.go",
         "going_run_person_test.go",
+        "going_run_read_record_test.go",
         "going_run_reader_test.go",
         "going_run_session_sources_test.go",
         "going_run_words_test.go",

@@ -29,6 +29,7 @@ const (
 	GoingWordsHidden  = "You can no longer see something this answer was made from."
 
 	sourceProject  = "project"
+	sourceIssue    = "issue"
 	sourceDocument = "artifact"
 	sourceComment  = "comment"
 	sourceAsk      = "ask"
@@ -98,12 +99,19 @@ var goingReadSources = map[string]goingReadRows{
 	"/api/v2/search-results":                   {id: "id"},
 }
 
-var goingFreeText = map[string]bool{"title": true, "name": true, "body": true, "question": true, "snippet": true,
-	"markdown": true, "text": true, "label": true, "labels": true}
-
 func (g goingSources) add(kind, id string) {
 	if id != "" {
 		g[goingSource{kind, id}] = true
+	}
+}
+
+func (g goingSources) addNames(names []string) {
+	issues, projects := goingNamesSplit(names)
+	for _, key := range issues {
+		g.add(sourceIssue, key)
+	}
+	for _, key := range projects {
+		g.add(sourceProject, key)
 	}
 }
 
@@ -226,7 +234,7 @@ func (g goingSources) addNamed(value any) {
 			named, _ := each.(string)
 			counted, _ := each.(map[string]any)
 			switch {
-			case goingFreeText[field]:
+			case goingAnswerText[field] || goingAnswerReferences[field]:
 				continue
 			case field == "project" || field == "project_key":
 				g.add(sourceProject, named)
@@ -243,12 +251,14 @@ func (g goingSources) addNamed(value any) {
 }
 
 type goingMadeFrom struct {
-	MadeFrom goingSources `json:"made_from"`
+	MadeFrom  goingSources `json:"made_from"`
+	Mentioned string       `json:"mentioned,omitempty"`
 }
 
 type goingSourceList struct {
 	mu             sync.Mutex
 	saved, unsaved goingSources
+	unmentioned    []string
 	offered        map[string]string
 }
 
@@ -303,10 +313,11 @@ func holdsWord(words, word string) bool {
 		regexp.MustCompile(`(^|[^\pL\pN])`+regexp.QuoteMeta(word)+`($|[^\pL\pN])`).MatchString(words)
 }
 
-func (l *goingSourceList) record(read goingSources) {
+func (l *goingSourceList) record(read goingSources, mentioned ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.add(read)
+	l.unmentioned = append(l.unmentioned, mentioned...)
 }
 
 func (l *goingSourceList) add(read goingSources) {
@@ -320,7 +331,7 @@ func (l *goingSourceList) add(read goingSources) {
 func (l *goingSourceList) wantsSaving() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.saved == nil || len(l.unsaved) != 0
+	return l.saved == nil || len(l.unsaved) != 0 || len(l.unmentioned) != 0
 }
 
 func (l *goingSourceList) all() goingSources {
@@ -341,36 +352,58 @@ func (l *goingSourceList) take() (json.RawMessage, error) {
 	if l.unsaved == nil {
 		l.unsaved = make(goingSources)
 	}
-	body, err := json.Marshal(goingMadeFrom{MadeFrom: l.unsaved})
+	body, err := json.Marshal(goingMadeFrom{MadeFrom: l.unsaved, Mentioned: goingNamesList(l.unmentioned)})
 	if l.saved == nil {
 		l.saved = make(goingSources)
 	}
 	maps.Copy(l.saved, l.unsaved)
-	l.unsaved = nil
+	l.unsaved, l.unmentioned = nil, nil
 	return body, err
 }
 
 // recordRead takes what the reader saw before the read, since a project that they lost while it
 // ran is in the answer and is no more in what they see now.
 func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer) error {
-	if answer.Status/100 != 2 {
-		return nil
-	}
-	read, pattern := make(goingSources), w.a.readPattern(ctx, path)
-	everyProject, unheld := read.readFrom(pattern, path, answer.Body), goingReadSources[pattern].unheld
-	if !everyProject && !unheld {
-		w.sources.record(read)
-		return nil
-	}
-	after, err := w.a.S.ViewerOf(ctx, reader)
+	read, mentioned, err := w.a.readSources(ctx, reader, before, path, answer, w.sources.offer)
 	if err != nil {
 		return err
 	}
+	w.sources.record(read, mentioned...)
+	return nil
+}
+
+func (a *AgentListener) readSources(ctx context.Context, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer,
+	offer func([]byte, func(string) bool) error) (goingSources, []string, error) {
+	read := make(goingSources)
+	if answer.Status/100 != 2 {
+		return read, nil, nil
+	}
+	pattern := a.readPattern(ctx, path)
+	rows := goingReadSources[pattern]
+	everyProject := read.readFrom(pattern, path, answer.Body)
+	asked, err := url.Parse(path)
+	if err != nil {
+		return read, nil, nil
+	}
+	names, mentioned, err := a.S.readNames(ctx, reader, before, asked.Path, asked.Query(), answer.Body)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !rows.projects || offer == nil {
+		read.addNames(names)
+	}
+	if !everyProject && !rows.unheld {
+		return read, mentioned, nil
+	}
+	after, err := a.S.ViewerOf(ctx, reader)
+	if err != nil {
+		return nil, nil, err
+	}
 	sees := slices.Concat(before.Sees, after.Sees)
 	seen := func(project string) bool { return access.SeesEveryRow(before) || slices.Contains(sees, project) }
-	if goingReadSources[pattern].projects {
-		if err := w.sources.offer(answer.Body, seen); err != nil {
-			return err
+	if rows.projects && offer != nil {
+		if err := offer(answer.Body, seen); err != nil {
+			return nil, nil, err
 		}
 	}
 	if everyProject {
@@ -378,20 +411,20 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, before 
 			read.add(sourceProject, project)
 		}
 	}
-	if goingReadSources[pattern].kind == sourceSession {
-		projects, err := w.a.S.projectsOfSessions(ctx, read)
+	if rows.kind == sourceSession {
+		projects, err := a.S.projectsOfSessions(ctx, read)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		maps.Copy(read, projects)
 	}
-	if unheld {
+	if rows.unheld {
 		maps.DeleteFunc(read, func(source goingSource, _ bool) bool {
-			return source.kind == sourceProject && !seen(source.id)
+			project, _, _ := strings.Cut(source.id, "-")
+			return (source.kind == sourceProject || source.kind == sourceIssue) && !seen(project)
 		})
 	}
-	w.sources.record(read)
-	return nil
+	return read, mentioned, nil
 }
 
 func (s *Server) projectsOfSessions(ctx context.Context, read goingSources) (goingSources, error) {
@@ -436,11 +469,34 @@ func (w *changeWork) modelStep(ctx context.Context, note string, frames ...agent
 		return err
 	}
 	w.step++
-	if _, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
-		Kind: agentwire.StepModel, Body: body, Note: note, Frames: frames}); refusal != nil {
+	if _, refusal := w.a.saveStep(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
+		Kind: agentwire.StepModel, Body: body, Note: note, Frames: frames}, false); refusal != nil {
 		return refusal
 	}
 	return nil
+}
+
+func (a *AgentListener) keepWorkerRead(ctx context.Context, request agentwire.CallRequest, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer) *agentwire.Error {
+	read, mentioned, err := a.readSources(ctx, reader, before, path, answer, nil)
+	if err != nil {
+		return goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	err = goingrun.KeepReadRecord(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, agentwire.StepModel, "Noted what was read",
+		func(stored []byte) ([]byte, error) {
+			var kept goingMadeFrom
+			if stored != nil {
+				if err := json.Unmarshal(stored, &kept); err != nil {
+					return nil, err
+				}
+			}
+			if kept.MadeFrom == nil {
+				kept.MadeFrom = make(goingSources)
+			}
+			maps.Copy(kept.MadeFrom, read)
+			kept.Mentioned = goingNamesList(append(strings.Fields(kept.Mentioned), mentioned...))
+			return json.Marshal(kept)
+		})
+	return goingWorkerError(agentwire.CallCall, request.Run, err)
 }
 
 type goingTurn struct {
@@ -649,7 +705,7 @@ func hiddenRows(ctx context.Context, q Queryer, reader model.Actor, viewer model
 	asked := make(map[string][]string)
 	for source := range wanted {
 		switch source.kind {
-		case sourceProject, sourceDocument, sourceComment, sourceAsk, sourceMessage:
+		case sourceProject, sourceIssue, sourceDocument, sourceComment, sourceAsk, sourceMessage:
 			asked[source.kind] = append(asked[source.kind], source.id)
 		case sourceSession:
 		case sourceOpenList:
@@ -660,8 +716,8 @@ func hiddenRows(ctx context.Context, q Queryer, reader model.Actor, viewer model
 			hidden[source] = true
 		}
 	}
-	rows, err := q.Query(ctx, hiddenSourcesSQL, access.VisibilityArgument(viewer), refs.VisibilityArg(reader),
-		access.SeesEveryRow(viewer), asked[sourceProject], asked[sourceDocument], asked[sourceComment], asked[sourceAsk], asked[sourceMessage])
+	rows, err := q.Query(ctx, hiddenSourcesSQL, access.VisibilityArgument(viewer), refs.VisibilityArg(reader), access.SeesEveryRow(viewer),
+		asked[sourceProject], asked[sourceDocument], asked[sourceComment], asked[sourceAsk], asked[sourceMessage], asked[sourceIssue])
 	if err != nil {
 		return nil, fmt.Errorf("read which sources a reader may not see: %w", err)
 	}
@@ -712,4 +768,7 @@ var hiddenSourcesSQL = `
 	union all
 	select 'message', wanted.id from unnest($8::text[]) wanted(id) where not exists (
 		select from messages m where m.id = ` + store.CastableUUID("wanted.id") + ` and m.deleted_at is null
-			and ($3 or ` + access.MessageClause("m", "$1") + `) and ` + refs.VisibleKind("message", "m.id::text", "$2") + `)`
+			and ($3 or ` + access.MessageClause("m", "$1") + `) and ` + refs.VisibleKind("message", "m.id::text", "$2") + `)
+	union all
+	select 'issue', wanted.key from unnest($9::text[]) wanted(key) where not exists (
+		select from issues i where i.key = wanted.key and ($3 or ` + access.ProjectClause("i.project_key", "$1") + `))`

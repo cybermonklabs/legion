@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -547,13 +549,12 @@ func TestARunThatReadANameItsReaderNeverSawStillTellsHerItsWords(t *testing.T) {
 		return path
 	}
 	worked := func(says, words string, keys ...string) string {
-		var steps []agentwire.StepRequest
+		paths := make([]string, len(keys))
 		for at, key := range keys {
-			read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+key, nil, "")
-			apitest.RequireCommandStatus(t, "alice reads "+key, read, http.StatusOK)
-			steps = append(steps, readStep(t, key, fmt.Sprintf("step %d, call 1: status 200\n%s", at+1, read.Body)))
+			paths[at] = "/api/v2/issues/" + key
 		}
-		return workerReplied(t, w, says, words, steps...)
+		path, _ := workerRead(t, w, says, words, true, func() {}, paths...)
+		return path
 	}
 	type told struct {
 		path, words string
@@ -592,6 +593,8 @@ func TestThePlannerKeepsWhatItReadOfFiveThousandIssues(t *testing.T) {
 	apitest.SeedExec(t, w.Db, "five thousand issues", `insert into issues (key, project_key, number, title, created_by, rank)
 		select $1 || '-' || n, $1, n, 'Ferry task ' || n, '{"kind":"user","id":"alice@d.example"}', 'U' || lpad(n::text, 5, '0')
 		from generate_series(2, 5000) as n`, apitest.CommandWitnessProject)
+	unseenIssue(t, w)
+	moved, kept := apitest.CommandWitnessProject+"-7", apitest.CommandWitnessProject+"-8"
 	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
 	path, run, work := claimPlanned(t, w, planner, "close every ferry task", "planner-five-thousand")
 	started := time.Now()
@@ -600,24 +603,40 @@ func TestThePlannerKeepsWhatItReadOfFiveThousandIssues(t *testing.T) {
 	if err != nil || len(issues) != 5000 || total != 5000 {
 		t.Fatalf("the planner reads %d of %d issues, %v; want 5000", len(issues), total, err)
 	}
-	const words = "Read every ferry task"
+	words := "Read every ferry task and " + moved
 	started = time.Now()
 	if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
 		t.Fatal(err)
 	}
-	kept := time.Since(started)
+	keptIn := time.Since(started)
 	endPlanned(t, planner, run, agentwire.StateDone)
 	var size, names int
-	if err := w.Db.Pool.QueryRow(ctx, `select coalesce(sum(octet_length(body->>'read')), 0), coalesce(sum(cardinality(regexp_split_to_array(body->>'read', ' '))), 0)
-		from going_run_steps where run_id = $1::uuid and body->>'read' is not null`, run.ID).Scan(&size, &names); err != nil {
+	if err := w.Db.Pool.QueryRow(ctx, `select coalesce(sum(octet_length(body->>'made_from')), 0), coalesce(sum(jsonb_array_length(coalesce(body->'made_from'->'issue', '[]'))), 0)
+		from going_run_steps where run_id = $1::uuid and body ? 'made_from'`, run.ID).Scan(&size, &names); err != nil {
 		t.Fatal(err)
 	}
 	started = time.Now()
 	_, said := runTells(t, w, path, true)
 	checked := time.Since(started)
-	t.Logf("5000 issues: read in %s; kept %d names in %d bytes in %s; the run and its events read back in %s", read, names, size, kept, checked)
+	t.Logf("5000 issues: read in %s; kept %d names in %d bytes in %s; the run and its events read back in %s", read, names, size, keptIn, checked)
 	if names < 5000 || !strings.Contains(said, words) {
 		t.Errorf("the planner kept %d names in %d bytes, and the run tells %s; want every key it read and its reply", names, size, said)
+	}
+	apitest.SeedExec(t, w.Db, "move "+moved+" to MOAT", `update issues set key = 'MOAT-100', project_key = 'MOAT', number = 100 where key = $1`, moved)
+	if _, said := runTells(t, w, path, true); strings.Contains(said, words) {
+		t.Errorf("after %s moved to MOAT, which alice cannot see, the run that read it among 5000 tells her %s; want %q withheld", moved, said, words)
+	}
+	path, run, work = claimPlanned(t, w, planner, "close every ferry task again", "planner-five-thousand-after")
+	if issues, total, err := work.Issues(ctx, changeplan.Filter{Project: apitest.CommandWitnessProject}); err != nil || len(issues) != 4999 || total != 4999 {
+		t.Fatalf("control: after the move the planner reads %d of %d issues, %v; want 4999", len(issues), total, err)
+	}
+	after := "Read every ferry task and " + kept
+	if err := core.ChangeWorkReplyForTest(work, ctx, after); err != nil {
+		t.Fatal(err)
+	}
+	endPlanned(t, planner, run, agentwire.StateDone)
+	if _, said := runTells(t, w, path, true); !strings.Contains(said, after) {
+		t.Errorf("a run that read the 4999 issues alice still sees and names %s tells her %s; want %q shown", kept, said, after)
 	}
 }
 

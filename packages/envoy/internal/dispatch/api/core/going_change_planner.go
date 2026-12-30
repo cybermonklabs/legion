@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/debug"
@@ -109,15 +110,12 @@ var (
 )
 
 type changeWork struct {
-	a           *AgentListener
-	run         agentwire.ClaimedRun
-	step        int
-	tokens      int
-	lastTry     bool
-	reading     sync.Mutex
-	unkept      []string
-	unmentioned []string
-	sources     goingSourceList
+	a       *AgentListener
+	run     agentwire.ClaimedRun
+	step    int
+	tokens  int
+	lastTry bool
+	sources goingSourceList
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
@@ -253,8 +251,11 @@ func (w *changeWork) request(kind string) agentwire.CallRequest {
 }
 
 func (w *changeWork) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
-	if refusal := w.keepReads(ctx); refusal != nil {
-		return agentwire.CallAnswer{}, refusal
+	if request.Kind == agentwire.KindPlan {
+		var refusal *agentwire.Error
+		if request, refusal = w.keepPlanSources(ctx, request); refusal != nil {
+			return agentwire.CallAnswer{}, refusal
+		}
 	}
 	for try := 1; ; try++ {
 		answer, refusal := w.a.call(ctx, request)
@@ -262,6 +263,33 @@ func (w *changeWork) retried(ctx context.Context, request agentwire.CallRequest)
 			return answer, refusal
 		}
 	}
+}
+
+func (w *changeWork) keepPlanSources(ctx context.Context, request agentwire.CallRequest) (agentwire.CallRequest, *agentwire.Error) {
+	if request.Proposal != nil {
+		encoded, err := json.Marshal(request.Proposal)
+		if err != nil {
+			return request, goingAgentFailed(agentwire.CallStep, err)
+		}
+		words, err := GoingFrameWords(encoded)
+		if err != nil {
+			return request, goingAgentFailed(agentwire.CallStep, err)
+		}
+		w.sources.passOn(words)
+	}
+	if !w.sources.wantsSaving() {
+		return request, nil
+	}
+	err := w.saveSources(ctx)
+	var refusal *agentwire.Error
+	switch {
+	case errors.As(err, &refusal):
+		return request, refusal
+	case err != nil:
+		return request, goingAgentFailed(agentwire.CallStep, err)
+	}
+	request.Step = w.step + 1
+	return request, nil
 }
 
 func (w *changeWork) do(ctx context.Context) (state string, err error) {

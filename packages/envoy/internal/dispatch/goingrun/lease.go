@@ -182,12 +182,12 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, error) {
 	rows, err := tx.Query(ctx, `
 		with tail as (
-			select step from going_run_steps where run_id = $1::uuid and kind = 'model'
+			select step from going_run_steps where run_id = $1::uuid and step > 0 and kind = 'model'
 			order by step desc offset $2 limit 1
 		), history as (
 			select step, kind, note, case when step >= coalesce((select step from tail), 0) then body end as body,
 			  case when kind = 'tool' then body->'call' end as source
-			from going_run_steps where run_id = $1::uuid
+			from going_run_steps where run_id = $1::uuid and step > 0
 			union all
 			select distinct l.step, 'plan-row', 'Processed an approved change', null::jsonb, null::jsonb
 			from going_plan_landings l where l.run_id = $1::uuid
@@ -232,7 +232,7 @@ func ClaimSteps(ctx context.Context, pool *store.Pool, instance string, limit in
 
 func savedSteps(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, error) {
 	rows, err := tx.Query(ctx, `
-		select step, kind from going_run_steps where run_id = $1::uuid
+		select step, kind from going_run_steps where run_id = $1::uuid and step > 0
 		union all
 		select distinct l.step, 'plan-row' from going_plan_landings l where l.run_id = $1::uuid
 		and not exists (select from going_run_steps s where s.run_id = l.run_id and s.step = l.step)
@@ -395,6 +395,37 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 		return 0, err
 	}
 	return sequence, tx.Commit(ctx)
+}
+
+// ReadRecordStep is the number of the step that holds what the server read for a worker. No worker
+// numbers it, and no history gives it.
+const ReadRecordStep = 0
+
+// KeepReadRecord writes what the server read for a worker into the run's ReadRecordStep, under the
+// worker's lease. keep gets the body stored there, nil when there is none, and gives the body to store.
+func KeepReadRecord(ctx context.Context, pool *store.Pool, id, token, kind, note string, keep func(stored []byte) ([]byte, error)) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	var stored []byte
+	err = tx.QueryRow(ctx, `select body from going_run_steps where run_id = $1::uuid and step = $2`, id, ReadRecordStep).Scan(&stored)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	body, err := keep(stored)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into going_run_steps (run_id, step, kind, body, note) values ($1::uuid, $2, $3, $4::jsonb, $5)
+		on conflict (run_id, step) do update set body = excluded.body`, id, ReadRecordStep, kind, []byte(body), note); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // Append saves frames without a step, for example the start of a tool call. It uses the same

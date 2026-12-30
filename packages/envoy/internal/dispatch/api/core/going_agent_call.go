@@ -188,10 +188,18 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
+	before, err := a.S.ViewerOf(ctx, caller.Actor)
+	if err != nil {
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
 	answer := a.serveRead(ctx, caller, path)
 	if request.Tool == agentwire.ReadRoster {
-		answer, err := a.S.goingRosterTold(ctx, caller.Actor, answer)
-		return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
+		if answer, err = a.S.goingRosterTold(ctx, caller.Actor, answer); err != nil {
+			return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+	}
+	if refusal := a.keepWorkerRead(ctx, request, caller.Actor, before, path, answer); refusal != nil {
+		return agentwire.CallAnswer{}, refusal
 	}
 	return answer, nil
 }

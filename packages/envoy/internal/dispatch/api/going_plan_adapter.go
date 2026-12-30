@@ -112,6 +112,7 @@ func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run
 	if err != nil {
 		return "", nil, err
 	}
+	reader.Run = run.ID
 	hides, err := reader.NamesHidden(ctx, run.Words, said)
 	if err != nil {
 		return "", nil, err
@@ -133,7 +134,7 @@ func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run
 	}
 	var told []string
 	for at, reply := range replies {
-		if !unread && (sight.Listed || !hides[at]) {
+		if !unread && !hides[at] {
 			told = append(told, reply)
 		}
 	}
