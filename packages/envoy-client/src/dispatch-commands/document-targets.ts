@@ -513,6 +513,53 @@ export function documentPlaysPlan(
       artifact.slug === "plan-md")
   );
 }
+
+function reviewContent(hash: string | null | undefined, source: string | null | undefined): string {
+  if (hash == null) return "";
+  return `, content sha256:${hash}${source === "backfill" ? " (hashed after approval)" : ""}`;
+}
+
+function approverName(by: string, kind: string | undefined): string {
+  if (kind === "plan_review") return `plan review (${by})`;
+  if (kind === "parent_owner") return `parent architect (${by})`;
+  return by;
+}
+
+export interface VersionApprovalReview {
+  readonly state: string;
+  readonly actor?: { readonly id?: string | undefined } | undefined;
+  readonly kind?: string | undefined;
+  readonly created_at: string;
+  readonly carries_version?: number | null | undefined;
+  readonly reason?: string | null | undefined;
+  readonly content_sha256?: string | null | undefined;
+  readonly content_sha256_source?: string | null | undefined;
+}
+
+export function versionApprovalLine(
+  version: number,
+  review: VersionApprovalReview | undefined,
+  retired: boolean
+): string {
+  if (review?.state !== "approved" && review?.state !== "changes_requested") {
+    return `Approval: v${version} was not approved`;
+  }
+  const by = review.actor?.id ?? "unknown";
+  const content = reviewContent(review.content_sha256, review.content_sha256_source);
+  if (review.state === "changes_requested") {
+    return `Approval: changes requested on v${version} by ${by} at ${review.created_at}: ${review.reason ?? ""}${content}`;
+  }
+  const approver = approverName(by, review.kind);
+  const retirement = retired ? ", superseded by the document's retirement" : "";
+  const origin = review.carries_version;
+  const approval = `Approval: approved v${version} by ${approver}`;
+  if (origin === undefined) {
+    return `${approval}, carry origin unknown (recorded at ${review.created_at})${retirement}${content}`;
+  }
+  const carry = origin === null ? "" : `, carried from v${origin}`;
+  return `${approval}${carry} at ${review.created_at}${retirement}${content}`;
+}
+
 export function approvalLine(
   artifact: Pick<Artifact, "approval" | "role" | "slug" | "issue_key">,
   issueClosed: boolean,
@@ -520,17 +567,9 @@ export function approvalLine(
 ): string | undefined {
   const approval = artifact.approval;
   if (approval === undefined || approval.state === "draft") return undefined;
-  const content =
-    approval.content_sha256 === undefined
-      ? ""
-      : `, content sha256:${approval.content_sha256}${approval.content_sha256_source === "backfill" ? " (hashed after approval)" : ""}`;
+  const content = reviewContent(approval.content_sha256, approval.content_sha256_source);
   const by = approval.by?.id ?? "unknown";
-  const approver =
-    approval.kind === "plan_review"
-      ? `plan review (${by})`
-      : approval.kind === "parent_owner"
-        ? `parent architect (${by})`
-        : by;
+  const approver = approverName(by, approval.kind);
   switch (approval.state) {
     case "awaiting": {
       const turn = approval.waiting_on === undefined ? "" : `, waiting on ${approval.waiting_on}`;

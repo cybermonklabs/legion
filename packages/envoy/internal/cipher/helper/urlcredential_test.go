@@ -131,9 +131,8 @@ func TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats(t *testing.T) {
 		if !errors.As(err, &be) {
 			t.Fatalf("Login: %v, want the broker's refusal as a BrokerError", err)
 		}
-		_, words, _ := strings.Cut(description, ": ")
-		if be.Status != http.StatusBadRequest || be.Code != "REQUEST_INVALID" || be.Message != words {
-			t.Errorf("the refusal is %+v, want 400 REQUEST_INVALID and the broker's description whole, %q", be, words)
+		if be.Status != http.StatusBadRequest || be.Code != "" || err.Error() != "broker 400" {
+			t.Errorf("the refusal is %q (%+v), want the broker's 400 alone: its description holds a credential", err, be)
 		}
 	})
 }
