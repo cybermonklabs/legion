@@ -280,6 +280,25 @@ func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
 	}
 }
 
+// A stored timeout is the run's cause where a later jobs read shows the job only cancelled: failed
+// targets of the run that name a member blame no member, since a job stopped at its time limit
+// leaves its own targets unknown.
+func TestStagingPushRunAStoredTimeoutBlamesNoMember(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = timedOutPushJobs()
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
+	storeATimeoutAndDefer(t, r)
+	r.step(t)
+	s := r.first(t)
+	var verdict string
+	err := r.p.QueryRow(t.Context(), `select verdict from merge_bot_run_causes where repo=$1 and run=100 and attempt=1`, stagingRepo).Scan(&verdict)
+	if s.Verdict != mergebot.StagingSplits || len(s.Pushes) != 1 || len(s.Cancels) != 0 || len(recoveryLeft(t, r)) != 0 || err != nil || verdict != "unknown" {
+		t.Fatalf("a stored timeout let the run's failed targets blame a member: run cause %q, %v; %+v; %s", verdict, err, s, r.logs.String())
+	}
+}
+
 // A run's end that a pod of an earlier build stored without the run's timeout does not hide the
 // timeout: the next read that confirms the timeout stores it beside that end, and the group splits.
 func TestStagingPushRunStoresATimeoutAfterAnEarlierEnd(t *testing.T) {
