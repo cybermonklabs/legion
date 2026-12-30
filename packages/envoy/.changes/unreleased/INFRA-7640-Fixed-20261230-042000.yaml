@@ -1,14 +1,14 @@
 kind: Fixed
 body: |-
-  `POST /api/v2/me/capability-checks` now gives the answer of the call for two forms of
-  `PATCH /api/v2/issues/{key}`. Before, the check could answer `allowed` for a call that the server
-  refuses.
+  The rule that `POST /api/v2/me/capability-checks` applies to `PATCH /api/v2/issues/{key}` now holds
+  two more refusals of that call. No tool declares `check_admission` or `design_gates` today, so the
+  check still answers `at-call` with `INPUT_NOT_DECLARED` for them. If a tool declares one of them, the
+  check gives the answer of the call.
 
-  - For `check_admission`, the check applies the rules of the write. It answers `at-call` with
-    `STATUS_WRITE_INPUT` if the call sends no `expected_sequence`. It denies
-    `STATUS_WRITE_NOT_PERMITTED` for a caller that is not the daemon of the issue's project, and
-    `ISSUE_CHANGED` for an issue that cannot take a slot.
-  - For a fold that also sends `design_gates`, the check denies `INVALID_ISSUE`.
+  - For `check_admission`, that is `at-call` with `STATUS_WRITE_INPUT` if the call sends no
+    `expected_sequence`, `STATUS_WRITE_NOT_PERMITTED` for a caller that is not the daemon of the
+    issue's project, and `ISSUE_CHANGED` for an issue that cannot take a slot.
+  - For a fold that also sends `design_gates`, that is `INVALID_ISSUE`.
 
   A Dispatch server that has no database no longer panics on a request that it refuses without a
   read, or on a rule that must read. It gives the refusal, or `503 DATABASE_UNAVAILABLE`.
